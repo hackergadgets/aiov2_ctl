@@ -368,12 +368,26 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
             updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
             backups = sorted(item for item in folder.iterdir()
                              if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
+            def backup_identity(candidate: Path) -> tuple[int, ...] | None:
+                try:
+                    info = candidate.lstat()
+                except FileNotFoundError:
+                    return None
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"invalid firmware GPIO backup: {candidate}")
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+            def check_backup() -> None:
+                if backup_identity(backup) != expected_backup:
+                    raise ValueError(f"firmware GPIO backup changed during update: {backup}")
+
             if backups:
                 # A failed directory sync leaves the rename visible. Confirm it before
                 # relying on an earlier backup or reporting a retried change complete.
                 os.fsync(fd)
                 backup = backups[0]
-                if backup.is_symlink() or not backup.is_file():
+                expected_backup = backup_identity(backup)
+                if expected_backup is None:
                     raise ValueError(f"invalid firmware GPIO backup: {backup}")
             if updated == original:
                 print(f"Firmware GPIO config already up to date: {path}")
@@ -383,9 +397,15 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 print(f"Keeping original firmware GPIO backup: {backup}")
             else:
                 backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
-                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
+                expected_backup = None
+                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True,
+                              before_replace=check_backup)
+                expected_backup = backup_identity(backup)
+                if expected_backup is None or backup.read_bytes() != original:
+                    raise ValueError(f"could not verify firmware GPIO backup: {backup}")
                 print(f"Saved original firmware GPIO config: {backup}")
-            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original)
+            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original,
+                          before_replace=check_backup)
             print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
             return True
         finally:
