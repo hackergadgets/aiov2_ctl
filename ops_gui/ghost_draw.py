@@ -203,23 +203,47 @@ BADGE_PAD = 6                   # padding either side of a badge chip's text
 BADGE_ROW = 18                  # a mini tile's grown bottom row: the badge chip on the left, the heat strip filling the rest
 HATCH_BAND = 12                 # the 'not live' hatching is a band this tall inside a well's top edge, never across the face
 MINI_CAPTION_LINES = 3          # a mini tile's 'Really:' caption is always this many lines, so the text never jumps
+MINI_ROOMY = 116                # a mini tile at least this tall has the usual rows; a shorter one (the 1280x480
+#                                 screen with four minis) is laid out tight: one 24px row, then what caption fits
+NOTE_PITCH = 18                 # a line of an instrument's note (16px words)
+NOTE_GAP = 4                    # between the well and the note under it
+NOTE_PAD = 8                    # the note's left and right margin inside the tile
+MIN_WELL = 88                   # a note never takes a well below this many pixels
+COMPACT_WELL = 180              # a main tile whose well is shorter than this is laid out compact (no split)
 HEAT_CELLS = 60                 # a mini tile's heat strip is one cell a second over the last minute
 HEAT_STRIP = 6                  # pixels tall
 
 
-def main_layout(x, y, w, h, readout_chars=0, marked=False, full_face=False, pad=12):
-    """Where a main tile's parts go: the head line (24), one grown dark well the instrument sits in, and the
-    'Really:' caption block (16). There is no separate readout row any more: unless the face is the data
-    (`full_face`), the well is split into a left square face and a right reading column, and the big readout,
-    the 'says' phrase and the strip chart live in that column (see `well_split` and `reading_column`). `marked`
-    leaves a line under the head for the REPLAY mark."""
+def note_lines(want, room, keep=MIN_WELL, pitch=NOTE_PITCH):
+    """How many of the `want` lines of an instrument's note a tile shows when the well and the note share
+    `room` pixels: as many as it wants while the well keeps `keep` pixels, and none at all rather than a well
+    too short to draw in. A note cut short this way is ended '...' by the caller and kept whole in the tile's
+    tooltip and accessible description."""
+    return max(0, min(int(want), (int(room) - NOTE_GAP - int(keep)) // int(pitch)))
+
+
+def main_layout(x, y, w, h, readout_chars=0, marked=False, full_face=False, pad=12, note=0):
+    """Where a main tile's parts go: the head line (24), one grown dark well the instrument sits in, the
+    instrument's note (16) wrapped under the well across the whole tile, and the 'Really:' caption block (16).
+    There is no separate readout row any more: unless the face is the data (`full_face`), the well is split
+    into a left square face and a right reading column, and the big readout, the 'says' phrase and the strip
+    chart live in that column (see `well_split` and `reading_column`). `marked` leaves a line under the head
+    for the REPLAY mark. `note` is how many lines the note wants; "note" in the result is (x, y, w, lines
+    given). A tile whose well comes out shorter than COMPACT_WELL is `compact`: it has no room for the split,
+    so it is laid out like a full face (the readout rides the head) and its face draws its small form."""
     lines = 4 if h >= 380 else 3
     cap_y = y + h - pad - lines * 18
     inner = w - 2 * pad
     top = y + pad + 32 + (20 if marked else 0)
-    well = (x + pad, top, inner, max(0, cap_y - 8 - top))
+    room = max(0, cap_y - 8 - top)
+    given = note_lines(note, room)
+    well_h = room - (given * NOTE_PITCH + NOTE_GAP if given else 0)
+    compact = well_h < COMPACT_WELL
+    full_face = bool(full_face) or compact
+    well = (x + pad, top, inner, well_h)
     out = {"head": (x + pad, y + pad, inner), "mark": (x + pad, y + pad + 30),
-           "well": well, "caption": (x + pad, cap_y, inner, lines), "full_face": bool(full_face)}
+           "well": well, "caption": (x + pad, cap_y, inner, lines), "full_face": bool(full_face),
+           "compact": compact, "note": (x + NOTE_PAD, top + well_h + NOTE_GAP, max(0, w - 2 * NOTE_PAD), given)}
     if not full_face:
         face, reading = well_split(*well)
         out["face"], out["reading"] = face, reading
@@ -262,14 +286,22 @@ def mini_layout(x, y, w, h, pad=8):
     """Where a small tile's parts go now: a top row of the number chip, the name (24) and the real number (32,
     right), a 'Really:' caption fixed at three lines, and a six-pixel heat strip of the last minute along the
     bottom. No small instrument face: the strip is the glance."""
-    strip = (x + pad, y + h - 4 - HEAT_STRIP, max(0, w - 2 * pad), HEAT_STRIP)
     nx = x + pad + CHIP + 8
     nw = max(0, x + w - pad - nx)
+    if h < MINI_ROOMY:                                    # tight: a 24px top row, the caption lines that fit, the strip
+        top = y + 2
+        strip = (x + pad, y + h - 1 - HEAT_STRIP, max(0, w - 2 * pad), HEAT_STRIP)
+        cap_y = top + 26
+        lines = max(0, (strip[1] - 2 - cap_y) // 18)
+        return {"chip": (x + pad, top, CHIP, CHIP), "name": (nx, top, nw), "readout": (nx, top, nw),
+                "caption": (x + pad, cap_y, max(0, w - 2 * pad), lines), "strip": strip, "tight": True,
+                "readout_px": 24}
+    strip = (x + pad, y + h - 4 - HEAT_STRIP, max(0, w - 2 * pad), HEAT_STRIP)
     cap_y = y + pad + 32                                  # just under the name/readout top row (24 / 32 tall)
     lines = caption_lines(h)
     return {"chip": (x + pad, y + pad, CHIP, CHIP), "name": (nx, y + pad + 4, nw),
             "readout": (nx, y + pad, nw), "caption": (x + pad, cap_y, max(0, w - 2 * pad), lines),
-            "strip": strip}
+            "strip": strip, "tight": False, "readout_px": 32}
 
 
 def caption_lines(h):
@@ -311,33 +343,77 @@ def cursor_brackets(x, y, w, h, inset=3, arm=14, width=3):
 
 
 # ---- the TOOLS board: a full-board grid, one card for each tool, replacing the side drawer
-def tools_grid(w, h, n=9, cols=3, gap=8, pad=8, header=52):
+TOOLS_SHORT = 400               # a TOOLS board shorter than this (the 1280x480 screen) uses its short form
+
+
+def tools_grid(w, h, n=9, cols=3, gap=8, pad=8, header=52, least=96):
     """Where the TOOLS overlay's parts go: a header strip, then a grid of cards (one for each tool). The cards
-    are about 416x150 on the real screen. {"header": (x, y, w, h), "cards": [(x, y, w, h), ...]}."""
+    are about 416x150 on the real screen. {"header": (x, y, w, h), "cards": [(x, y, w, h), ...]}. `least` is
+    the shortest a card may be."""
     rows = (n + cols - 1) // cols
     top = pad + header
     each_w = (w - 2 * pad - gap * (cols - 1)) // cols
-    each_h = max(96, (h - top - pad - gap * (rows - 1)) // max(1, rows))
+    each_h = max(least, (h - top - pad - gap * (rows - 1)) // max(1, rows))
     return {"header": (pad, pad, w - 2 * pad, header - 8),
             "cards": [(pad + (i % cols) * (each_w + gap), top + (i // cols) * (each_h + gap), each_w, each_h)
                       for i in range(n)]}
 
 
 def tool_card(x, y, w, h, pad=12):
-    """Where one TOOLS card's parts go: the number chip and the name across the top, a square live face on the
-    left below them, and on the right the reads line, the needs chip and the on/off switch."""
+    """Where one TOOLS card's parts go: the number chip, the name and the on/off switch across the top, a
+    square live face on the left below them, and on the right a column of text: the reads line and under it
+    the needs chip, each wrapped to the column ("text" is (x, y, w, lines that fit)). The switch sits in the
+    top row so the words have the whole column. A card too short for a face (the 1280x480 screen) has none,
+    and its words have the whole width."""
+    roomy = h >= 120
+    if not roomy:
+        pad = 3
+    sw, sh = (56, 28) if roomy else (48, 24)
+    switch = (x + w - pad - sw, y + pad - (2 if roomy else 0), sw, sh)
     chip = (x + pad, y + pad, CHIP, CHIP)
-    name = (x + pad + CHIP + 8, y + pad + 2, max(0, w - 2 * pad - CHIP - 8))
-    face_side = min(96, h - pad - (y + pad + CHIP + 10 - y))
-    face_side = max(0, min(face_side, h - 2 * pad - CHIP - 6))
-    fy = y + pad + CHIP + 8
+    nx = x + pad + CHIP + 8
+    name = (nx, y + pad + (2 if roomy else 0), max(0, switch[0] - 8 - nx))
+    fy = y + pad + CHIP + (8 if roomy else 1)
+    body = max(0, y + h - pad - fy)
+    face_side = min(96, body) if body >= 60 else 0
     face = (x + pad, fy, face_side, face_side)
-    rx = x + pad + face_side + 12
+    rx = x + pad + (face_side + 12 if face_side else 0)
     rw = max(0, x + w - pad - rx)
-    switch = (x + w - pad - 56, y + h - pad - 28, 56, 28)
     return {"chip": chip, "name": name, "face": face,
-            "reads": (rx, fy, rw), "needs": (rx, fy + 26, rw),
+            "reads": (rx, fy, rw), "needs": (rx, fy + 26, rw), "text": (rx, fy, rw, body // 18),
             "switch": switch, "switch_label": (rx, y + h - pad - 24, max(0, switch[0] - 8 - rx))}
+
+
+def card_rows(reads, needs, lines, chars=10 ** 6):
+    """The rows of a TOOLS card's text column: the reads rows then the needs rows, as [(text, "reads" |
+    "needs")], and whether anything had to be cut to fit `lines` rows. When they do not all fit the needs
+    chip keeps one row and the reads line the rest, each ended '...' inside `chars` characters (the whole of
+    both is in the card's tooltip)."""
+    reads, needs = list(reads), list(needs)
+    lines = max(0, int(lines))
+    if len(reads) + len(needs) <= lines:
+        return [(t, "reads") for t in reads] + [(t, "needs") for t in needs], False
+    keep_needs = 1 if lines >= 2 and needs else 0
+    keep_reads = max(0, lines - keep_needs)
+
+    def cut(rows, keep):
+        if keep <= 0:
+            return []
+        if len(rows) <= keep:
+            return rows
+        return rows[:keep - 1] + [rows[keep - 1][:max(1, int(chars) - 3)].rstrip(". ") + "..."]
+    return ([(t, "reads") for t in cut(reads, keep_reads)] +
+            [(t, "needs") for t in cut(needs, keep_needs)]), True
+
+
+def text_rows(y, bottom, px, gap=4):
+    """The tops of the rows of `px`-tall words that fit from `y` down to `bottom`, each `gap` clear of the
+    last, so two rows never touch."""
+    out, top = [], int(y)
+    while top + px <= bottom:
+        out.append(top)
+        top += px + gap
+    return out
 
 
 def switch_knob(x, y, w, h, on):

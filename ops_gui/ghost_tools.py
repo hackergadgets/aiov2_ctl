@@ -36,6 +36,9 @@ VISITOR_FULL = 6                # newcomers at which its scale is full
 VISITOR_MOST = 2000             # first-heard times kept in memory (never written anywhere)
 DISTURBANCE_FULL_DB = 20.0
 STATIC_FULL_DB = 12.0
+STATIC_FLOORS_MOST = 512        # frequencies STATIC remembers a quietest floor for
+STATIC_SWEEP_NOTE = ("The SPIRIT BOX is sweeping, so each reading is compared with the quietest heard within "
+                     "about 1 MHz of it.")
 WEAK_DBHZ = 25.0                # a GPS satellite weaker than this counts as a "cold spot"
 RECENT_WORDS = 5
 HERO = ("This is theatre.", "The numbers are real.", "The ghosts are not.")    # the first screen, one beat each
@@ -495,14 +498,31 @@ def _band(mhz):
     return f"{mhz:.3f}"
 
 
-def static(sdr, memory):
+def static(sdr, memory, sweeping=False):
     """STATIC: how far the SDR's noise floor stands above the quietest it has been at this frequency since the
-    tab opened. Radio noise, not a magnetic field; only while the app already has the SDR running."""
+    tab opened. Radio noise, not a magnetic field; only while the app already has the SDR running.
+
+    Another frequency has another floor, so the quietest is remembered for each frequency (the most recent
+    STATIC_FLOORS_MOST of them). It used to be forgotten whenever the frequency changed, which made STATIC
+    start again at every hop of a SPIRIT BOX sweep and read +0.0 dB for as long as the sweep ran.
+
+    `sweeping` says the SPIRIT BOX is moving the radio now. A sweep is on a different channel at every
+    reading, so a floor for each exact frequency would take minutes to have anything to compare with. While it
+    sweeps, the quietest is kept for each whole megahertz of the dial instead (the floor is measured across the
+    whole captured spectrum, wider than that), and the caption says so plainly."""
     if not sdr:
         return prompt("static")
     key = _band(sdr["mhz"])
-    low = min(memory["floor"].get(key, sdr["floor"]), sdr["floor"])
-    memory["floor"] = {key: low}                        # another frequency has another floor: start again there
+    near = int(float(sdr["mhz"]) + 0.5)
+    where = f"near {near} MHz" if sweeping else f"at {key} MHz"
+    slot = f"~{near}" if sweeping else key
+    floors = memory["floor"] if isinstance(memory.get("floor"), dict) else {}
+    low = min(floors.get(slot, sdr["floor"]), sdr["floor"])
+    floors.pop(slot, None)
+    floors[slot] = low                                  # newest last, so the oldest frequency is dropped first
+    while len(floors) > STATIC_FLOORS_MOST:
+        del floors[next(iter(floors))]
+    memory["floor"] = floors
     rise = sdr["floor"] - low
     k = rise / STATIC_FULL_DB
     from .local_tx import SOURCES
@@ -513,16 +533,28 @@ def static(sdr, memory):
     data = {"rise": round(rise, 1), "mhz": round(sdr["mhz"], 3), "full": STATIC_FULL_DB}
     if transmissions:
         data["local_tx"] = transmissions
-    short = (f"Really: SDR noise +{rise:.1f} dB at {key} MHz. Local {context} traffic nearby." if context else
-             f"Really: SDR radio noise at {key} MHz, {rise:.1f} dB above its quietest since this tab opened. "
-             f"Uncalibrated; not magnetism.")
+    if context:
+        short = f"Really: SDR noise +{rise:.1f} dB {where}. Local {context} traffic nearby."
+    elif sweeping:
+        short = (f"Really: SDR radio noise {where} in the sweep, {rise:.1f} dB above its quietest there "
+                 f"since this tab opened. Uncalibrated; not magnetism.")
+    else:
+        short = (f"Really: SDR radio noise {where}, {rise:.1f} dB above its quietest since this tab opened. "
+                 f"Uncalibrated; not magnetism.")
+    sweep_note = (" " + STATIC_SWEEP_NOTE) if sweeping else ""
     return make("static", k, _says("static", k),
-                f"Really: radio noise at {key} MHz, not a magnetic field. The noise floor is {rise:.1f} dB above "
+                f"Really: radio noise {where}, not a magnetic field. The noise floor is {rise:.1f} dB above "
                 f"the quietest heard here since this tab opened (the scale is not calibrated). Chargers, "
-                f"screens, motors and nearby transmitters can raise it." + local_note,
+                f"screens, motors and nearby transmitters can raise it." + local_note + sweep_note,
                 short,
                 f"+{rise:.1f} dB", data,
-                why=local_note.strip() or "Chargers, screens, motors and nearby transmitters can raise it.")
+                why=(local_note + sweep_note).strip()
+                or "Chargers, screens, motors and nearby transmitters can raise it.")
+
+
+def sweep_moving(sweep):
+    """Whether a SPIRIT BOX sweep is moving the radio now (hopping or holding), from the tab's sweep state."""
+    return isinstance(sweep, dict) and sweep.get("phase") in ("hop", "hold")
 
 
 def fm_channels(low=FM_LOW, high=FM_HIGH, spacing=FM_SPACING):
@@ -764,8 +796,9 @@ SWEEP_AUDIO_PROMPT = ("Let SPIRIT BOX retune the SDR and interrupt the station y
 def spiritbox_live(sdr, sweep, memory=None):
     """SPIRIT BOX: the live reading, from the sweep state the ghost tab keeps while it sweeps a software radio
     you started. `sdr` is read_sources()["sdr"] (None while the SDR is off -> the calm prompt, never a start).
-    The readout is the caught frequency while holding, or a sweeping dash; the data carries the frequency, the
-    recently caught frequencies and the VU level. No word, no index, no transcript: it catches a real station,
+    The readout is the caught frequency while holding (to the kilohertz), or the channel it is passing while
+    sweeping ('98.4 MHz'); the dashes are kept for when no frequency is known. The data carries the frequency,
+    the recently caught frequencies and the VU level. No word, no index, no transcript: it catches a real station,
     never a voice, and nobody is speaking to you. For fun; it cannot detect ghosts."""
     sweep = sweep if isinstance(sweep, dict) else {}
     # A sweep that was running and lost its radio says so: that is a drop-out, not a radio nobody switched on.
@@ -786,7 +819,7 @@ def spiritbox_live(sdr, sweep, memory=None):
     recent = [round(float(m), 3) for m in (sweep.get("recent") or []) if number(m)][-RECENT_WORDS:]
     holding = sweep.get("phase") == "hold"
     key = _band(mhz) if number(mhz) else "--"
-    readout = f"{key} MHz" if (holding and number(mhz)) else "-- -- --"
+    readout = "-- -- --" if not number(mhz) else (f"{key} MHz" if holding else f"{float(mhz):.1f} MHz")
     says = "holding a live station" if holding else "sweeping the FM band"
     recent_words = (" caught " + ", ".join(f"{m:.1f}" for m in recent) + " MHz") if recent else ""
     really = (f"Really: a software radio you started, sweeping the FM broadcast band ({FM_LOW:g}-{FM_HIGH:g} MHz) "
@@ -961,7 +994,8 @@ TOOLS = (
     {"id": "disturbance", "reader": lambda _entry, ctx: disturbance(ctx.sources.get("sense")), "record": _keep_disturbance,
      "name": "DISTURBANCE", "kind": "wobble", "needs": "sense", "reads": "a Wi-Fi link wobbling",
      "about": "How much a Wi-Fi link's strength is wobbling. Needs Sense watching."},
-    {"id": "static", "reader": lambda _entry, ctx: static(ctx.sources.get("sdr"), ctx.memory), "record": _keep_static,
+    {"id": "static", "reader": lambda _entry, ctx: static(ctx.sources.get("sdr"), ctx.memory, sweep_moving(ctx.sweep)),
+     "record": _keep_static,
      "name": "STATIC", "kind": "needle", "needs": "sdr", "reads": "radio noise, not magnetism",
      "about": "Radio noise at the SDR's frequency, not a magnetic field. Needs the SDR on."},
     {"id": "spiritbox", "reader": lambda _entry, ctx: spiritbox_live(ctx.sources.get("sdr"), ctx.sweep, ctx.memory), "record": _keep_spiritbox,
