@@ -353,3 +353,41 @@ def test_editor_dropdown_asks_before_discarding_a_draft(monkeypatch, draft, answ
         next(b for b in panel.findChildren(QPushButton) if b.text() == "Save layout").click()
         assert (", ".join(modes.priority("aircraft")), modes.setup_choice("aircraft")) == before
     panel.close()
+
+
+def test_two_editors_cannot_both_publish_against_the_same_layout(monkeypatch):
+    modes.save("aircraft", ["Map"], modes.OFF)
+
+    def editor(draft):
+        root = QWidget()
+        panel, _ = modes.editor(Mock(), lambda: (root, QVBoxLayout(root)),
+                                lambda title, layout: layout, QLabel, QPushButton)
+        panel.findChild(QLineEdit).setText(draft)
+        buttons = {b.text(): b for b in panel.findChildren(QPushButton)}
+        return panel, buttons
+
+    left, first = editor("GPS")
+    right, second = editor("Files")
+    publish = modes.atomic_write_text
+
+    def interleaved(*args, **kwargs):
+        # First editor has checked the old layout but not published it yet.
+        monkeypatch.setattr(modes, "atomic_write_text", publish)
+        second["Save layout"].click()
+        publish(*args, **kwargs)
+
+    monkeypatch.setattr(modes, "atomic_write_text", interleaved)
+    try:
+        first["Save layout"].click()
+        assert modes.priority("aircraft") == ("GPS",)
+        assert right.findChild(QLineEdit).text() == "Files"
+        assert any("try again" in label.text() for label in right.findChildren(QLabel))
+        second["Save layout"].click()
+        assert not second["Keep draft"].isHidden()
+        assert modes.priority("aircraft") == ("GPS",)
+        second["Keep draft"].click()
+        second["Save layout"].click()
+        assert modes.priority("aircraft") == ("Files",)
+    finally:
+        left.close()
+        right.close()

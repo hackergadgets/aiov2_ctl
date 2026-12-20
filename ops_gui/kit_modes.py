@@ -80,14 +80,34 @@ def _valid(tabs):
             and all(tab in TABS for tab in tabs) and len(set(tabs)) == len(tabs))
 
 
-def save(key, tabs, setup=None):
+def save(key, tabs, setup=None, *, expected=None):
+    """Publish one layout, returning the conflicting settings if the editor is stale."""
+    import fcntl
+    from ops_agent.persistence import ensure_directory
+
     if key not in MODES or not _valid(tabs):
         raise ValueError("Choose one or more different tabs from the list.")
     if setup is None:
         setup = kit_setup.OPTIONS[key][0]
     if setup not in (*kit_setup.OPTIONS[key], OFF):
         raise ValueError("Choose a listed setup.")
-    _write_checked(key, {"tabs": tabs, "setup": setup})
+    # Atomic replacement changes the file inode. Hold its stable parent across
+    # the comparison and publication without blocking a second editor's UI.
+    parent = _path(key).parent
+    ensure_directory(parent)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise OSError("Another editor is saving a layout. Keep your draft and try again.") from exc
+        if expected is not None:
+            latest = _layout_settings(key)
+            if latest != expected:
+                return latest
+        _write_checked(key, {"tabs": tabs, "setup": setup})
+    finally:
+        os.close(directory)
 
 
 def _layout_settings(key):
@@ -419,13 +439,13 @@ def editor(win, page, card, label, button):
         win.rebuild_tabs()
 
     def commit():
-        latest = _layout_settings(choice.currentData())
-        if loaded != latest:
-            message.clear()
-            show_conflict(latest)
-            return
         try:
-            save(choice.currentData(), [tab.strip() for tab in field.text().split(",")], setup.currentData())
+            latest = save(choice.currentData(), [tab.strip() for tab in field.text().split(",")],
+                          setup.currentData(), expected=loaded)
+            if latest is not None:
+                message.clear()
+                show_conflict(latest)
+                return
         except (ValueError, OSError) as exc:
             message.setText(str(exc))
             return
