@@ -16,6 +16,7 @@ def test_grid_reflows_in_place_with_full_controls(monkeypatch, look, depth):
     app = QApplication.instance()
     previous = style.SPECTRAL, style.theme(), style.DEPTH_CONTROLS
     monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (True, []))
+    monkeypatch.setattr(decoders_panel, "cached_which", lambda name: None)
     adapter = Mock(lines=lambda: [], running=lambda: False)
     monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: adapter)
     style.set_depth_controls(depth)
@@ -45,6 +46,10 @@ def test_grid_reflows_in_place_with_full_controls(monkeypatch, look, depth):
                 if card.btn is not None:
                     assert not card.state.geometry().intersects(card.btn.geometry())
                     assert card.btn.height() <= 40
+                    if card.repair is not None:
+                        assert card.repair.isVisible() and card.repair.height() <= 40
+                        assert card.repair.width() >= card.repair.fontMetrics().horizontalAdvance("Repair")
+                        assert not card.repair.geometry().intersects(card.state.geometry())
                     assert card.state.height() >= card.state.heightForWidth(card.state.width())
             if width == 1280:
                 assert page.widget().height() < 2000
@@ -76,6 +81,7 @@ def test_decoder_headers_keep_complete_titles_and_statuses(monkeypatch, look, th
     previous = style.SPECTRAL, style.theme(), style.DEPTH_CONTROLS
     missing = ["rtl_433"]
     monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (not missing, missing.copy()))
+    monkeypatch.setattr(decoders_panel, "cached_which", lambda name: None)
     adapter = Mock(lines=lambda: [], running=lambda: False)
     monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: adapter)
     style.set_depth_controls(True)
@@ -123,6 +129,7 @@ def test_decoder_headers_keep_complete_titles_and_statuses(monkeypatch, look, th
 def test_return_from_popup_reconciles_stale_grid_geometry(monkeypatch):
     app = QApplication.instance()
     monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (True, []))
+    monkeypatch.setattr(decoders_panel, "cached_which", lambda name: None)
     monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: Mock(lines=lambda: [], running=lambda: False))
     page, _, _ = decoders_panel.build_panel(SimpleNamespace())
     try:

@@ -148,3 +148,45 @@ def test_local_rs41_still_requires_support_tools(monkeypatch, absent):
     finally:
         close_widget(page)
         dp.clear_tool_cache()
+
+
+def test_repair_only_for_idle_local_decoder(ui, monkeypatch):
+    panel, card, backend, _ = ui
+    if card.spec.key == "sonde":
+        assert card.repair is None
+        return
+    assert card.repair.isHidden()
+    tool = dp.SOURCE_SETUPS[card.spec.key][1]
+    system = {}
+    monkeypatch.setattr(dp, "cached_which", system.get)
+    monkeypatch.setattr(dp.shutil, "which", system.get)
+    monkeypatch.setattr(media, "in_background", lambda work, done: done(work()))
+    backend.local_binary.return_value = "/fixture/" + tool
+    panel.rescan()
+    assert card.btn.text() == "Start" and card.btn.isEnabled() and not card.repair.isHidden()
+    running = Mock(return_value=True)
+    monkeypatch.setattr(card, "running", running)
+    card.refresh()
+    assert card.repair.isHidden() and card.btn.text() == "Stop"
+    running.return_value = False
+    card.refresh()
+    dialogs.confirm.return_value = False
+    card.repair.click()
+    assert dialogs.confirm.call_args.kwargs["default"] == "no"
+    assert "Repair or update" in dialogs.confirm.call_args.args[1]
+    assert card.btn.isEnabled() and not card.repair.isHidden()
+    backend.install.assert_not_called()
+    dialogs.confirm.return_value = True
+    card.repair.click()
+    backend.install.assert_called_once_with([])
+    assert card.btn.isEnabled() and card.btn.text() == "Start"
+
+    def changed(*args, **kwargs):
+        system[tool] = "/usr/bin/" + tool
+        return True
+
+    dialogs.confirm.side_effect = changed
+    card.repair.click()
+    backend.install.assert_called_once()
+    assert card.repair.isHidden() and card.btn.text() == "Start"
+    dp.make_adapter.assert_not_called()

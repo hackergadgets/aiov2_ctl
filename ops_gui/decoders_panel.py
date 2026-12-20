@@ -1443,7 +1443,7 @@ def build_panel(win, Switch=None):
                     label.setWordWrap(True)
                     self.details.append(label)
                     lay.addWidget(label)
-            self.btn = self.box = None
+            self.btn = self.box = self.repair = None
             self.band = None
             if runnable:
                 if spec.key in ("sonde", "pager"):
@@ -1476,6 +1476,14 @@ def build_panel(win, Switch=None):
                 self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
                 actions.addWidget(self.btn)
+                if spec.key in ("hfdl", "ais", "acars", "vdl2"):
+                    self.repair = QPushButton("Repair")
+                    self.repair.setProperty("aceCompact", True)
+                    self.repair.setMaximumHeight(40)
+                    self.repair.setToolTip("Review and rebuild the local decoder using the version supplied by Ops")
+                    self.repair.clicked.connect(lambda: self.setup_decoder(repair=True))
+                    actions.addWidget(self.repair)
+                    self.repair.hide()
                 if spec.key in ("sonde", "wxsat"):
                     self.save_weather = QPushButton("Save readings" if spec.key == "sonde" else "Save pass list")
                     self.save_weather.setProperty("aceCompact", True)
@@ -1583,11 +1591,21 @@ def build_panel(win, Switch=None):
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
             return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
 
-        def setup_decoder(self):
+        def setup_decoder(self, *, repair=False):
             from PyQt6 import sip
             from .media import in_background
 
             title, tool = SOURCE_SETUPS[self.spec.key]
+
+            def repair_target():
+                return not self.running() and not shutil.which(tool) and _local_decoder(self.spec.key)
+
+            if self.setup_busy or self.running():
+                return
+            target = repair_target() if repair else None
+            if repair and not target:
+                rescan()
+                return
 
             def closed():
                 return sip.isdeleted(self) or getattr(win, "_closing", False) is True
@@ -1621,14 +1639,19 @@ def build_panel(win, Switch=None):
                     return
                 details, command = result
                 question = "Set up Radiosondes?" if self.spec.key == "sonde" else f"Download and build {tool}?"
+                if repair:
+                    question = f"Repair or update the local {tool} by downloading and rebuilding this version?"
                 text = (details + f"\n\n{question} Keep Ops open. "
                         "This can take several minutes. Reception stays off.")
-                approved = dialogs.confirm(self, text, f"Review {title} setup", yes="Set up",
+                approved = dialogs.confirm(self, text, f"Review {title} setup", yes="Repair" if repair else "Set up",
                                            default="no", scroll_text=True)
                 if closed():
                     return
                 if approved is not True or self.review_cancelled:
                     finish("Setup cancelled.")
+                    return
+                if repair and repair_target() != target:
+                    finish("Decoder changed. Review setup again.")
                     return
                 progress(f"Setting up {title}… Keep Ops open.")
                 in_background(lambda: backend.install(command), installed)
@@ -1641,6 +1664,8 @@ def build_panel(win, Switch=None):
             self.setup_busy = True
             self.review_cancelled = False
             self.btn.setEnabled(False)
+            if self.repair is not None:
+                self.repair.hide()
             progress(f"Checking {title} requirements…")
             in_background(backend.preview, reviewed)
 
@@ -1655,6 +1680,9 @@ def build_panel(win, Switch=None):
 
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
+            if self.repair is not None:
+                self.local_ready = self.ready and not cached_which(SOURCE_SETUPS[self.spec.key][1])
+                self.repair.setVisible(self.local_ready and not self.setup_busy and not self.running())
             if self.btn is not None:
                 self.btn.setEnabled(not self.setup_busy and (self.ready or self.running() or self.setup_available()))
                 if self.spec.key in SOURCE_SETUPS:
@@ -1788,6 +1816,8 @@ def build_panel(win, Switch=None):
             if self.btn is not None:
                 self.btn.setText(self.action_caption())
                 self.state.setText(self.message)
+                if self.repair is not None:
+                    self.repair.setVisible(self.local_ready and not self.setup_busy and not self.running())
             self.chip()
             self.update()
 
@@ -1810,6 +1840,8 @@ def build_panel(win, Switch=None):
                                                                             t["muted"]))
                 if self.freq_btn is not None:
                     self.freq_btn.setStyleSheet(self.btn.styleSheet())
+                if self.repair is not None:
+                    self.repair.setStyleSheet(self.btn.styleSheet())
                 self.box.setStyleSheet("QPlainTextEdit{background:%s;color:%s;border:1px solid %s;}"
                                        % (t["field"], t["text"], t["border"]))
             if self.sensors is not None:
