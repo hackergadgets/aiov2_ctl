@@ -479,9 +479,12 @@ class DabRunner:
             proc, self.proc = self.proc, None
             audio, self.audio_proc = self.audio_proc, None
             self.web = False
-        for proc in (audio, proc):
-            if proc is None:
-                continue
+        self._terminate(audio)
+        self._terminate(proc)
+
+    @staticmethod
+    def _terminate(proc):
+        if proc is not None:
             try:
                 from . import sdr
                 sdr.terminate_process(proc)
@@ -733,10 +736,13 @@ class DabRunner:
                     if expected is None:
                         expected = identity
                     if identity != expected and not self._metadata_blocked:
+                        self.status = "Waiting for the selected DAB ensemble."
                         self._metadata_epoch += 1
                         st.dls = ""
                         st.dls_history.clear()
                         st.has_slide, st.slide_changed = False, 0
+                    elif identity == expected and self._metadata_blocked:
+                        self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
                     self._metadata_blocked = identity != expected
                 for fresh in found:
                     if not self._metadata_blocked and fresh.sid == st.sid:
@@ -752,6 +758,14 @@ class DabRunner:
         with self._io_lock:
             if self.proc is not proc or proc.poll() is not None or self._cancel.is_set():
                 return False
+            if self._metadata_blocked:
+                # The audio URL uses only the service ID. Keep polling the mux
+                # without playing a different station or spending a retry.
+                audio, self.audio_proc = self.audio_proc, None
+                if audio is not None and audio.poll() is None:
+                    self._audio_starts = max(0, self._audio_starts - 1)
+                    self._terminate(audio)
+                return True
             if self.audio_proc is not None and self.audio_proc.poll() is None:
                 return True
             if self._audio_starts >= AUDIO_RETRIES:

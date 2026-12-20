@@ -669,3 +669,34 @@ def test_scan_tolerates_startup_timeout_and_recognises_real_empty_ensemble():
     receiver, _ = make_runner(fetch, [FakeProc()])
     ok, message = receiver.scan(["12B"], dwell_s=3)
     assert ok and "0 ensembles" in message and receiver.lock_fd is None
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_foreign_ensemble_cannot_play_under_original_label(started):
+    player = FakeProc()
+    runner, calls = make_runner(None, [player])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.proc = FakeProc()
+    runner.web = True
+    runner.playing = "12B|0xC224"
+    old = FakeProc() if started else None
+    runner.audio_proc = old
+    runner._audio_starts = int(started)
+    runner.status = "Playing BBC Radio 4"
+    replies = iter([dict(MUX, ensemble={"id": "0x1234"}), {"services": MUX["services"]}, MUX])
+    runner.fetch = lambda _: next(replies)
+    ticks = []
+
+    def observe(_):
+        ticks.append((runner.audio_proc, runner.status))
+        if len(ticks) == 3:
+            runner._cancel.set()
+
+    runner.sleep = observe
+    runner._watch(runner.proc, runner.playing, ["mock-player"])
+    assert all(audio is None and "ensemble" in status for audio, status in ticks[:2])
+    if started:
+        assert old.poll() is not None
+    assert len(calls) == 1 and ticks[2][0] is player
+    assert ticks[2][1].startswith("Playing BBC Radio 4")
+    assert runner._audio_starts == 1
