@@ -182,3 +182,37 @@ def test_platform_is_idle_until_explicit_start(monkeypatch):
     root.close()
     root.deleteLater()
     assert app is not None
+
+
+def test_invalid_measurements_never_reach_discovery_or_state():
+    client = Mock()
+    opts = settings(gps=True, sensors433=True, mesh=True, battery=True, rails=True)
+    bridge = mb.MqttBridge(opts, client_factory=lambda _: client)
+    assert bridge.start()
+    try:
+        assert not bridge.publish_battery({"percent": "private"})
+        assert not bridge.publish_rails({"GPS": {"on": {"longitude": 1}}, "USB": None})
+        # The CLI can pass decoder fields directly to the bridge.
+        bridge.publish_sensor433("key", "private", {"temperature_C": "private", "humidity": 41,
+                                                     "energy_kWh": float("inf")})
+        bridge.publish_mesh_node("node", "private", {"snr": 5, "rssi": {"latitude": 52}})
+        bridge.publish_gps({"fix": {"latitude": 51}, "satellites": 4, "longitude": 1})
+        messages = [call.args for call in client.publish.call_args_list if len(call.args) == 3]
+        configs = [json.loads(data) for topic, data, retain in messages if retain]
+        states = [json.loads(data) for topic, data, retain in messages if not retain]
+        assert states == [{"humidity": 41}, {"snr": 5}, {"satellites": 4}]
+        assert len(configs) == 3
+        assert all(word not in str(messages) for word in ("private", "latitude", "longitude", "Infinity"))
+        assert bridge.publish_sensor433("key", "private", {"temperature_C": 15}) == 2
+    finally:
+        bridge.stop()
+
+
+def test_position_requires_a_current_fix_even_with_consent():
+    logic = mb.BridgeLogic(dict(settings(gps=True), position=True))
+    for fix in (False, None, "no fix", 1):
+        messages = logic.gps({"fix": fix, "satellites": 0, "latitude": 52, "longitude": 1, "altitude": 5})
+        assert not any(key in str(messages) for key in ("latitude", "longitude", "altitude"))
+    good = logic.gps({"fix": True, "latitude": 52, "longitude": 1, "altitude": 5})
+    assert len([topic for topic, _, retain in good if retain and topic.endswith("_latitude/config")]) == 1
+    assert json.loads(good[-1][1])["latitude"] == 52

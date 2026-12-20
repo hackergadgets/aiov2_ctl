@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now reject duplicate MQTT settings, filter malformed measurements before Home Assistant discovery and require a current GPS fix as well as permission to share coordinates (#465).
+
 - I now report incomplete transcript searches while keeping valid matches. Invalid speech timestamps can no longer overwrite existing notes during transcription (#491).
 
 - I now close web access if I cannot confirm the adapter selection was saved. Retry save keeps access closed until you explicitly turn it back on (#479).
