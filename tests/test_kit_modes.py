@@ -391,3 +391,60 @@ def test_two_editors_cannot_both_publish_against_the_same_layout(monkeypatch):
     finally:
         left.close()
         right.close()
+
+
+def test_tray_and_cli_cannot_both_claim_an_interleaved_selection(monkeypatch):
+    root = QMenu()
+    notify = Mock()
+    menu = modes.tray_menu(root, notify)
+    publish = modes.atomic_write_text
+    result = []
+
+    def interleaved(path, *args, **kwargs):
+        monkeypatch.setattr(modes, "atomic_write_text", publish)
+        result.append(modes.main(["low-power"]))
+        publish(path, *args, **kwargs)
+
+    monkeypatch.setattr(modes, "atomic_write_text", interleaved)
+    menu.actions()[0].trigger()
+    assert result == [1]
+    assert modes.active() == "aircraft" and menu.actions()[0].isChecked()
+    assert modes.main(["low-power"]) == 0
+    menu.aboutToShow.emit()
+    assert modes.active() == "low-power" and menu.actions()[3].isChecked()
+
+
+def test_setup_publication_does_not_overwrite_a_cli_change(monkeypatch):
+    modes.select("aircraft")
+    plan = modes.proposal("walk-survey")
+    monkeypatch.setattr(modes.kit_setup, "apply", Mock())
+    original = modes._read
+    reads = 0
+    results = []
+
+    def interleaved(key):
+        nonlocal reads
+        value = original(key)
+        if key == "active":
+            reads += 1
+            if reads == 2:
+                results.append(modes.main(["low-power"]))
+        return value
+
+    monkeypatch.setattr(modes, "_read", interleaved)
+    ok, _ = modes.execute(plan)
+    assert results == [1]
+    assert ok and modes.active() == "walk-survey"
+
+
+def test_cli_change_while_setup_is_running_wins(monkeypatch):
+    modes.select("aircraft")
+    plan = modes.proposal("walk-survey")
+
+    def change_selection(_):
+        assert modes.main(["low-power"]) == 0
+
+    monkeypatch.setattr(modes.kit_setup, "apply", change_selection)
+    ok, message = modes.execute(plan)
+    assert not ok and "changed during setup" in message
+    assert modes.active() == "low-power"

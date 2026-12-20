@@ -1,4 +1,5 @@
 """Per-user layouts. Hardware setup is a separate, confirmed action every time."""
+from contextlib import contextmanager
 import json
 import os
 import stat
@@ -69,28 +70,11 @@ def active():
     return key if isinstance(key, str) and key in MODES else OFF
 
 
-def select(key):
-    if key not in MODES and key != OFF:
-        raise ValueError("Unknown kit mode")
-    _write_checked("active", key)
-
-
-def _valid(tabs):
-    return (isinstance(tabs, list) and 0 < len(tabs) <= len(TABS)
-            and all(tab in TABS for tab in tabs) and len(set(tabs)) == len(tabs))
-
-
-def save(key, tabs, setup=None, *, expected=None):
-    """Publish one layout, returning the conflicting settings if the editor is stale."""
+@contextmanager
+def _layout_lock(key):
     import fcntl
     from ops_agent.persistence import ensure_directory
 
-    if key not in MODES or not _valid(tabs):
-        raise ValueError("Choose one or more different tabs from the list.")
-    if setup is None:
-        setup = kit_setup.OPTIONS[key][0]
-    if setup not in (*kit_setup.OPTIONS[key], OFF):
-        raise ValueError("Choose a listed setup.")
     # Atomic replacement changes the file inode. Hold its stable parent across
     # the comparison and publication without blocking a second editor's UI.
     parent = _path(key).parent
@@ -100,14 +84,38 @@ def save(key, tabs, setup=None, *, expected=None):
         try:
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise OSError("Another editor is saving a layout. Keep your draft and try again.") from exc
+            raise OSError("Another kit layout change is being saved. Please try again.") from exc
+        yield
+    finally:
+        os.close(directory)
+
+
+def select(key):
+    if key not in MODES and key != OFF:
+        raise ValueError("Unknown kit mode")
+    with _layout_lock("active"):
+        _write_checked("active", key)
+
+
+def _valid(tabs):
+    return (isinstance(tabs, list) and 0 < len(tabs) <= len(TABS)
+            and all(tab in TABS for tab in tabs) and len(set(tabs)) == len(tabs))
+
+
+def save(key, tabs, setup=None, *, expected=None):
+    """Publish one layout, returning the conflicting settings if the editor is stale."""
+    if key not in MODES or not _valid(tabs):
+        raise ValueError("Choose one or more different tabs from the list.")
+    if setup is None:
+        setup = kit_setup.OPTIONS[key][0]
+    if setup not in (*kit_setup.OPTIONS[key], OFF):
+        raise ValueError("Choose a listed setup.")
+    with _layout_lock(key):
         if expected is not None:
             latest = _layout_settings(key)
             if latest != expected:
                 return latest
         _write_checked(key, {"tabs": tabs, "setup": setup})
-    finally:
-        os.close(directory)
 
 
 def _layout_settings(key):
@@ -149,11 +157,13 @@ def execute(plan):
         if proposal(key) != plan:
             return False, "The layout changed. Review it again."
         kit_setup.apply(setup)
-        if proposal(key) != plan:
-            return False, "Setup applied but the layout changed during setup. Check Settings."
-        select(key)
-        if _layout_settings(key) != (plan[2], setup):
-            return False, "Setup applied but the layout changed during selection. Check Settings."
+        # Only serialise the final check and publication, never the hardware work.
+        with _layout_lock("active"):
+            if proposal(key) != plan:
+                return False, "Setup applied but the layout changed during setup. Check Settings."
+            _write_checked("active", key)
+            if _layout_settings(key) != (plan[2], setup):
+                return False, "Setup applied but the layout changed during selection. Check Settings."
     except (OSError, RuntimeError, ValueError) as exc:
         return False, f"Setup incomplete. {exc} Check Power and Services before retrying."
     return True, MODES[key][0] + " setup and layout applied."
