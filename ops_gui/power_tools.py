@@ -457,6 +457,17 @@ def read_tether(paths=None):
     return state, reason or "", paused
 
 
+def charge_restore_warning():
+    """Only check attached phones if the service recorded a failed restoration."""
+    from ops_agent import phone_charge
+    charger = phone_charge.Charger(logger=lambda _m: None)
+    state = charger.read_state()
+    if "restore failed" in state.values():
+        if any(state.get(charger.device_key(phone)) == "restore failed" for phone in charger.phones()):
+            return "Charging restore failed. The phone may still be unable to charge. Check the USB connection"
+    return ""
+
+
 def charge_status():
     from ops_agent import phone_charge
     try:
@@ -742,7 +753,7 @@ def build_panel(win, Switch=None):
                 requested = "on" if self.charge_pending[key] else "off"
                 self.charge_label.setText(f"Charge policy {requested} unconfirmed. Try the switch again.")
             else:
-                self.charge_label.setText(charge_text(charge_on, charge_status() if charge_on else ""))
+                self.charge_label.setText(charge_text(charge_on, charge_status() if charge_on else charge_restore_warning()))
             pending = self.charge_pending.get("iphone_charge_below")
             if pending is not None:
                 self.below_label.setText(f"Threshold {pending}% unconfirmed. Adjust again from {self.below}%.")
