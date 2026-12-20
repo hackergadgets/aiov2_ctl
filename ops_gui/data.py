@@ -666,6 +666,14 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     return names
 
 
+def remember_order(visible: list[str], saved: list[str] | None) -> list[str]:
+    """Reorder the visible tabs without forgetting slots hidden by a disabled rail."""
+    previous = dict.fromkeys(item for item in (saved or []) if isinstance(item, str) and item)
+    slots = iter(visible)
+    result = [next(slots) if name in visible else name for name in previous]
+    return result + list(slots)
+
+
 def apply_order(canonical, saved):
     """The tabs to show, in the order the person last left them. `canonical` is the ordered set that should be
     present now (tab_names); `saved` is the order remembered from a drag, which may name tabs that are no longer

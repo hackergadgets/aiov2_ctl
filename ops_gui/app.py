@@ -1085,8 +1085,11 @@ def build_window(plugin_registry=None):
                 # Keep the usual order intact. The selected layout is edited in Settings.
                 QTimer.singleShot(0, self.rebuild_tabs)
                 return
-            self.settings["tab_order"] = order
-            data.save_settings(dict(data.load_settings(), tab_order=order))
+            values = data.load_settings()
+            remembered = data.remember_order(order, values.get("tab_order"))
+            self.settings["tab_order"] = remembered
+            if data.save_settings(dict(values, tab_order=remembered)) is False:
+                self.say("Could not confirm the tab order was saved. The new order is active for this session.", 10)
             self.refresh_help()
 
         def ghost_hardware_needs(self):
