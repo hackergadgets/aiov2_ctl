@@ -293,6 +293,8 @@ if QWidget is not None:
             self.no_adapters.setVisible(not self._boxes)
             self.badge.setText(st["badge"])
             self.timer_lbl.setText("Closes in " + st["left"] if st["open"] else "")
+            invalid = getattr(self.wa, "adapter_error", False) is True
+            self.toggle.setEnabled(not invalid or self._pending_adapters is not None)
             self.toggle.setText("Turn off" if st["open"] else "Turn on")
             self.duration.setEnabled(not st["open"])
             urls = connection_urls(st["url"], st["serving"], self.wa.port, self.wa.tls)
@@ -315,6 +317,8 @@ if QWidget is not None:
                 self.toggle.setText("Retry save")
                 self.serving_lbl.setText("Access closed. Choose up to four adapters." if len(self._pending_adapters) > 4
                                          else "Access closed. Could not confirm saving adapters. Retry before opening.")
+            elif invalid:
+                self.serving_lbl.setText("Access closed. Cannot read the saved choice. Select adapters again.")
             self.code_lbl.setText("Pairing code %s (%s left)" % (st["code"], st["code_left"])
                                   if st["code"] else "Pairing code: waiting for a browser request (valid for 2 minutes)")
             self.password_lbl.setText("Kit password: set" if st["password_set"] else
