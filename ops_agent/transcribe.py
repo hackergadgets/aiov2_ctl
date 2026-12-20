@@ -57,6 +57,10 @@ class TranscribeError(Exception):
     """A transcription could not run; the message is fit to show the user."""
 
 
+class SpeechSetupRequired(TranscribeError):
+    """The user can install the missing local speech engine or model."""
+
+
 def find_tool(which=shutil.which):
     """Path of the whisper.cpp command, or None. The bare name main only counts if it looks like whisper."""
     for name in TOOL_NAMES:
@@ -350,8 +354,12 @@ def benchmark(recording, folders=MODEL_DIRS, which=shutil.which, run=subprocess.
     if not os.path.isfile(recording) or not recording.lower().endswith(".wav"):
         raise TranscribeError("choose a finished audio WAV recording")
     tool = find_tool(which)
+    if not tool and which is shutil.which:
+        from .speech_setup import installed
+        pair = installed()
+        tool = pair[0] if pair else None
     if not tool:
-        raise TranscribeError(INSTALL_HINT)
+        raise SpeechSetupRequired(INSTALL_HINT)
     models = _model_pair(folders)
     original = os.stat(recording)
     timings = []
@@ -408,11 +416,20 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
                 raise TranscribeError("existing text is stale, damaged or unreadable. Review it before using --force")
             return out_path, cached
     tool = find_tool(which)
+    if which is shutil.which:
+        from .speech_setup import installed
+        pair = installed()
+        if pair:
+            tool = pair[0]
+            if not model and not os.environ.get("AIO_WHISPER_MODEL"):
+                model = pair[1]
     if not tool:
-        raise TranscribeError(INSTALL_HINT)
+        raise SpeechSetupRequired(INSTALL_HINT)
     model = model or find_model()
     if not model:
-        raise TranscribeError(MODEL_HINT)
+        if os.environ.get("AIO_WHISPER_MODEL"):
+            raise TranscribeError("The selected AIO_WHISPER_MODEL file cannot be found.")
+        raise SpeechSetupRequired(MODEL_HINT)
     fd, tmp = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
@@ -484,12 +501,25 @@ def search(query, folder, recordings=None, *, warn=None):
 def main(argv=None, out=print, err=None):
     """python -m ops_agent.transcribe FILE.wav [--force] | --search WORDS [--dir FOLDER]
     python -m ops_agent.transcribe --benchmark FILE.wav [--models FOLDER]
-    Compare local tiny and base models on one WAV without saving text."""
+    python -m ops_agent.transcribe --install
+    Install whisper.cpp and tiny.en for this user, or compare local models with --benchmark."""
     argv = list(sys.argv[1:] if argv is None else argv)
     emit = err or (lambda msg: print(msg, file=sys.stderr))
     if not argv or argv[0] in ("-h", "--help"):
         out(main.__doc__)
         return 0 if argv else 2
+    if argv[0] == "--install":
+        if len(argv) != 1:
+            emit("Use --install on its own.")
+            return 2
+        from . import speech_setup
+        try:
+            folder = speech_setup.install()
+        except (OSError, ValueError, RuntimeError, TranscribeError, subprocess.SubprocessError) as exc:
+            emit(f"Speech setup failed: {exc}")
+            return 1
+        out(f"Verified whisper.cpp and tiny.en in {folder}")
+        return 0
     if argv[0] == "--benchmark":
         if (len(argv) not in (2, 4) or argv[1].startswith("--")
                 or len(argv) == 4 and (argv[2] != "--models" or argv[3].startswith("--"))):
@@ -525,7 +555,7 @@ def main(argv=None, out=print, err=None):
         for message in warnings:
             emit(message)
         return int(bool(warnings))
-    if "--benchmark" in argv or "--models" in argv:
+    if "--benchmark" in argv or "--models" in argv or "--install" in argv:
         emit("usage: --benchmark FILE.wav [--models FOLDER]")
         return 2
     force = "--force" in argv
