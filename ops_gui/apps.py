@@ -583,6 +583,35 @@ def change_package(package, action, ctl=None, source="apt"):
         raise RuntimeError((result.stderr or result.stdout).strip() or f"apt exited with {result.returncode}")
 
 
+def steam_pad_review(entry, settings):
+    """Inspect the selected launcher and saved layout without starting a client."""
+    from . import gamepad_mapping as pad, steam_check
+    guid, name = pad.pad_identity("/sys/class/input")
+    if not guid:
+        return "No uConsole joystick detected. Switch to gamepad mode and check again."
+    argv = entry.get("argv") or []
+    if entry.get("terminal") or pad.client_name(argv) not in ("steamlink", "steam-link"):
+        return "Joystick detected. Apps cannot supply its layout to this launcher."
+    lines = ["uConsole joystick detected."]
+    existing = pad.has_mapping(guid, os.environ.get(pad.SDL_CONFIG, ""))
+    if existing:
+        lines.append("An existing SDL layout takes priority over Apps.")
+    elif settings.get(pad.SETTING) is not True:
+        lines.append("Apps mapping is off. See Settings > Platform > uConsole gamepad for Steam.")
+    else:
+        lines.append("Apps will supply its D-pad and face buttons on the next launch.")
+    if shutil.which(argv[0]) == "/usr/bin/steamlink":
+        home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+        lines.extend(steam_check.native_link_status("/usr/bin/steamlink", home, guid, name))
+        if (not existing and pad.SDL_CONFIG + "_FILE" not in os.environ
+                and settings.get(pad.SETTING) is True and settings.get(pad.PREFER_LINK) is not True):
+            lines.append("If B and X are swapped, see Settings > Platform > Prefer uConsole buttons in Steam Link.")
+    else:
+        lines.append("Saved layouts are checked only for the native Raspberry Pi launcher.")
+    lines.append("Quit and reopen Steam Link from Apps after changes. Test the controls in the client.")
+    return "\n\n".join(lines)
+
+
 def build(win):
     """The Apps page: a sub-tab per section, each a grid of tiles, and a button to open the chosen one. Qt is
     imported here."""
@@ -738,11 +767,13 @@ def build(win):
     class Store(QWidget):
         class Signals(QObject):
             result = pyqtSignal(str, object, str)
+            reviewed = pyqtSignal(object, str)
 
         def __init__(self):
             super().__init__()
             self.signals = self.Signals(self)
             self.signals.result.connect(self.finished)
+            self.signals.reviewed.connect(self.show_review)
             self.busy = False
             self.loaded = False
             self.query = ""
@@ -786,7 +817,12 @@ def build(win):
             layout.addWidget(self.note)
             self.steamlink_open = self.key("Open Steam Link", lambda: launch(steamlink_app()))
             self.steamlink_open.hide()
-            layout.addWidget(self.steamlink_open)
+            self.steamlink_check = self.key("Check controls", self.check_controls)
+            self.steamlink_check.hide()
+            steam_row = QHBoxLayout()
+            steam_row.addWidget(self.steamlink_open)
+            steam_row.addWidget(self.steamlink_check)
+            layout.addLayout(steam_row)
             self.related = QLabel(RELATED)
             self.related.setWordWrap(True)
             self.related.setTextFormat(Qt.TextFormat.PlainText)
@@ -809,6 +845,30 @@ def build(win):
         def message(self, text):
             self.note.setText(text.splitlines()[0] if text else "")
             self.note.setToolTip(text)
+
+        def check_controls(self):
+            entry = steamlink_app()
+            if not entry or not self.steamlink_check.isEnabled():
+                return
+            self.steamlink_check.setEnabled(False)
+            settings = dict(getattr(win, "settings", None) or {})
+
+            def worker():
+                try:
+                    text = steam_pad_review(entry, settings)
+                except Exception:
+                    text = "Could not check the controller. Check gamepad mode and try again."
+                try:
+                    self.signals.reviewed.emit(entry, text)
+                except RuntimeError:
+                    pass  # The page was closed during the check.
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def show_review(self, entry, text):
+            self.steamlink_check.setEnabled(True)
+            if self.steamlink_check.isVisible() and entry == steamlink_app():
+                dialogs.info(self, text, "Steam Link controls", text_width=460)
 
         def run(self, tag, work):
             self.busy = True
@@ -1000,6 +1060,7 @@ def build(win):
         steamlink_button = getattr(store, "steamlink_open", None)
         if steamlink_button is not None:
             steamlink_button.setVisible(steamlink_app(found) is not None)
+            store.steamlink_check.setVisible(steamlink_app(found) is not None)
         if found == state["apps"]:
             return
         was_title = state["titles"][subs.currentIndex()] if 0 <= subs.currentIndex() < len(state["titles"]) else None

@@ -16,6 +16,8 @@ On the ARM uConsole, stream from a gaming PC. For local games on a compatible AM
 
 ## Read-only check on the uConsole
 
+In **Apps > Store**, choose **Check controls** next to **Open Steam Link**. This checks the joystick and Apps setting without starting a stream or changing the controller file. With the native Raspberry Pi launcher it also checks the saved layout. A missing direction in that file does not prove the physical button is broken.
+
 From the checkout in a terminal in your desktop session, run `python3 -B -m ops_gui.steam_check` as your usual user. The check reads the joystick model and firmware, menu entries, saved options and local streaming indicators. It prints no process arguments, personal paths or custom mapping contents. It leaves clients, files, settings and power alone.
 
 - If there is no matching joystick, check gamepad mode and repeat. The GUID identifies a controller model and firmware, not a serial number.
