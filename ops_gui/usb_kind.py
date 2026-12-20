@@ -17,7 +17,7 @@ Rules, first match wins:
    too. An Apple keyboard or drive does not and falls through to rule 5.
 4. ``android``: any device with the ADB interface ff/42/01, or a device from a
    known phone vendor (PHONE_VENDORS) with a still image interface (class 06,
-   used by MTP and PTP) or RNDIS tethering (e0/01/03). A phone from another
+   used by MTP and PTP), RNDIS tethering (e0/01/03) or NCM tethering (02/0d). A phone from another
    vendor without ADB is named by rule 5, usually as storage or network.
 5. Otherwise the most telling interface, in this order: camera (video 0e),
    microphone, headset, speaker or audio (audio 01, told apart by which ALSA
@@ -45,6 +45,7 @@ APPLE = "05ac"
 APPLE_PHONE = {("06", "01", "01"), ("ff", "fe", "02"), ("ff", "fd", "01")}
 ADB = ("ff", "42", "01")
 RNDIS = ("e0", "01", "03")
+NCM = ("02", "0d")                                       # CDC-NCM: USB tethering on newer Android phones
 # Google, Samsung, Motorola, Xiaomi, Huawei, OnePlus, Sony, Oppo, HTC, LG, vivo, Nothing, Fairphone.
 PHONE_VENDORS = frozenset({"18d1", "04e8", "22b8", "2717", "12d1", "2a70", "0fce", "22d9", "0bb4",
                            "1004", "2d95", "2b0e", "2ae5"})
@@ -169,7 +170,7 @@ def classify_device(device):
     pairs = {triple[:2] for triple in triples}
     if vendor == APPLE and triples & APPLE_PHONE:
         return "iphone"
-    if ADB in triples or (vendor in PHONE_VENDORS and ("06" in classes or RNDIS in triples)):
+    if ADB in triples or (vendor in PHONE_VENDORS and ("06" in classes or RNDIS in triples or NCM in pairs)):
         return "android"
     if "0e" in classes:
         return "camera"

@@ -592,8 +592,12 @@ def build_settings(win, Bridge_signals):
     for minutes in desktop_saver.LOCK_MINUTES:
         lock_wait.addItem(f"After {minutes} min" if minutes else "Off", minutes)
     lock_wait.currentIndexChanged.connect(lambda i: choose_saver("saver_lock_minutes", lock_wait.itemData(i)))
-    setting(v, "Desktop lock timeout", "Locks with swaylock after this much total desktop idle time. An earlier lock takes priority over the saver.", lock_wait)
-    lock_wait.setEnabled(bool(os.getenv("WAYLAND_DISPLAY") and shutil.which("swayidle") and shutil.which("swaylock")))
+    from ops_gui.desktop_saver import lock_available
+    lock_ready, lock_why = lock_available()
+    setting(v, "Desktop lock timeout", "Locks with swaylock after this much total desktop idle time. An earlier lock takes priority over the saver."
+            + ("" if lock_ready else " Unavailable: " + lock_why), lock_wait)
+    lock_wait.setEnabled(lock_ready)
+    lock_wait.setToolTip("" if lock_ready else lock_why)
 
     saver_try = button("Show")
     saver_try.clicked.connect(lambda: QTimer.singleShot(400, lambda: win.saver_start(saver_kind.currentData())))

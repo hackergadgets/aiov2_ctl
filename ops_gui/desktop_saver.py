@@ -18,6 +18,18 @@ WHICH_TTL = 30.0
 _which_cache = {}
 
 
+def lock_available(environ=None, which=None):
+    """(ready, why not) for the desktop lock timeout: it needs a Wayland session with swayidle and swaylock."""
+    environ = os.environ if environ is None else environ
+    which = shutil.which if which is None else which
+    if not environ.get("WAYLAND_DISPLAY"):
+        return False, "it needs a Wayland desktop session."
+    missing = [tool for tool in ("swayidle", "swaylock") if not which(tool)]
+    if missing:
+        return False, "%s not installed (sudo apt install %s)." % (" and ".join(missing), " ".join(missing))
+    return True, ""
+
+
 def which(program):
     """shutil.which, remembered per PATH for a short while: the idle tick asks every few seconds."""
     key = (program, os.environ.get("PATH"))

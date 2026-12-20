@@ -675,7 +675,8 @@ def build_window(plugin_registry=None):
         def build_occupancy(self):
             """The Occupancy tab. It reads the shared GPS engine (win.gps) at each pass, as it comes and goes."""
             from . import occupancy_view
-            return occupancy_view.OccupancyPanel(gps=lambda: getattr(self, "gps", None))
+            return occupancy_view.OccupancyPanel(gps=lambda: getattr(self, "gps", None),
+                                                 power=lambda: self.offer_rail("Occupancy", "SDR"))
 
         def build_antenna(self, name):
             page = QWidget()
@@ -980,8 +981,25 @@ def build_window(plugin_registry=None):
             self.webaccess_sync()
             self.toolindex_sync()
             self.tiles_sync()
+            self.resume_pending_tab()
             if self.tour_overlay is not None:
                 QTimer.singleShot(0, self.refresh_tour_geometry)
+
+        def open_tab(self, name, then=None):
+            """Go to a tab by name, for links from other pages (Shortcuts, the Tool index, Favourites). A tab
+            hidden only because its rail is off is offered through the usual rail question (rail_links)."""
+            from . import rail_links
+            return rail_links.open_tab(self, name, then, later=QTimer.singleShot)
+
+        def resume_pending_tab(self):
+            from . import rail_links
+            return rail_links.resume_pending_tab(self, later=QTimer.singleShot)
+
+        def offer_rail(self, consumer, rail, required=True):
+            """Ask for a rail from an action that needs it (an Occupancy recording, a decoder Start): '' to carry
+            on, otherwise the words to show in place of starting. Never switched without a yes."""
+            from . import rail_links
+            return rail_links.offer_rail(self, consumer, rail, required)
 
         def tab_widget(self, name):
             if name not in self.page_factories:

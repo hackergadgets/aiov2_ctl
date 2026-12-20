@@ -785,6 +785,15 @@ def build(win):
     timer.start(1000)
     page.destroyed.connect(lambda *_: (stop_all(), canvas.shutdown()))
     page.canvas, page.store, page.stop_all = canvas, store, stop_all
+
+    def go_to(lat, lon):
+        """Centre the map on a saved place (Favourites)."""
+        if maplayer.valid_position(lat, lon):
+            canvas.view = dict(canvas.view, lat=float(lat), lon=float(lon))
+            canvas.update()
+            canvas.remember()
+
+    page.go_to = go_to
     return page
 
 

@@ -305,10 +305,11 @@ def _load_backends():
         return None
 
 
-def _note_panel(text):
-    """A plain panel that says why the terminal is not available. Used when pyte is missing."""
+def _note_panel(text, win=None, feature=""):
+    """A plain panel that says why the terminal is not available. Used when pyte is missing. Given the window
+    and an installer feature, it also carries the way to add it: a key that opens that row in Settings > Features."""
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
     box = QWidget()
     lay = QVBoxLayout(box)
     lay.setContentsMargins(16, 16, 16, 16)
@@ -316,6 +317,10 @@ def _note_panel(text):
     label.setWordWrap(True)
     label.setAlignment(Qt.AlignmentFlag.AlignTop)
     lay.addWidget(label)
+    if feature and callable(getattr(win, "show_decoder_feature", None)):
+        box.add_feature = QPushButton("Open Settings > Features")
+        box.add_feature.clicked.connect(lambda: win.show_decoder_feature(feature))
+        lay.addWidget(box.add_feature, 0, Qt.AlignmentFlag.AlignLeft)
     lay.addStretch(1)
     box.main_action = lambda: None
     box.stop = lambda: None
@@ -333,7 +338,7 @@ def build(win):
     here, so the module and its helpers load on a machine without them."""
     pyte = _load_backends()
     if pyte is None:
-        return _note_panel(NOT_INSTALLED)
+        return _note_panel(NOT_INSTALLED, win, "terminal")
     try:
         import pty  # noqa: F401  (availability check; the real openpty is below)
     except Exception:

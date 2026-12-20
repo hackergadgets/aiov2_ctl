@@ -321,6 +321,12 @@ def tether_status(win):
         return "iPhone tether: unknown."
 
 
+def usb_tether_status():
+    """A phone's USB tether (Android or iPhone) as a read-only line, '' while no phone is on USB."""
+    from ops_gui import usb_tether
+    return usb_tether.read_text()
+
+
 def build_panel(win, Switch=None):
     from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
@@ -583,7 +589,7 @@ def build_panel(win, Switch=None):
                 mqtt_settings = {}
             self.mqtt_note.setText(mqtt_text(win_flag(win, MQTT_FLAG), mqtt_settings,
                                              getattr(win, "mqtt_bridge", None)))
-            self.tether_note.setText(tether_status(win))
+            self.tether_note.setText("\n".join(filter(None, (tether_status(win), usb_tether_status()))))
 
         def sync(self):
             self.sync_extra()

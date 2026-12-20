@@ -1310,6 +1310,17 @@ def build_panel(win, Switch=None):
         nonlocal confirming
         if confirming:
             return "A radio take-over is already being confirmed."
+        offer = getattr(win, "offer_rail", None)
+        if callable(offer):
+            # The SDR rail is known to be off: ask the usual question in place of a start that would only fail.
+            # A no carries on as before, for a receiver that is not powered from this rail.
+            confirming = True
+            try:
+                note = offer(card.spec.title, "SDR", required=False)
+            finally:
+                confirming = False
+            if note:
+                return note
         panel = getattr(win, "pages", {}).get("SDR")
         current_name = getattr(win, "current_name", lambda: TAB)
         tab = current_name()

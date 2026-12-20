@@ -31,7 +31,7 @@ def build(win):
         return terminal._note_panel(INSTALL_HINT)
     pyte = terminal._load_backends()
     if pyte is None:
-        return terminal._note_panel(terminal.NOT_INSTALLED)
+        return terminal._note_panel(terminal.NOT_INSTALLED, win, "terminal")
     try:
         import fcntl
         import pty
