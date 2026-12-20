@@ -231,8 +231,8 @@ RECOVERY_VERSION = 1
 CHECKPOINT_EVERY = 15                     # seconds between rolling recovery checkpoints while logging a walk
 # The numbers csv_text needs from every stored network. Altitude and accuracy are kept honest: a value when the
 # fix really gave one, None when it did not, so they are not required here but are checked below when present.
-_RECOVERY_NUMS = ("first", "best", "rssi", "lat", "lon")
-_RECOVERY_OPT = ("alt", "acc")
+_RECOVERY_NUMS = ("first", "rssi", "lat", "lon")
+_RECOVERY_OPT = ("best", "alt", "acc")
 
 
 def captures_dir(directory=None):
@@ -252,9 +252,16 @@ def _net_ok(v):
     that is there must be a real number."""
     if not isinstance(v, dict):
         return False
-    if any(not _num(v.get(k)) for k in ("first", "rssi", "lat", "lon")):
+    try:
+        if any(not _num(v.get(k)) for k in _RECOVERY_NUMS):
+            return False
+        if any(v.get(k) is not None and not _num(v.get(k)) for k in _RECOVERY_OPT):
+            return False
+    except OverflowError:  # A JSON integer can exceed the range of math.isfinite.
         return False
-    if any(v.get(k) is not None and not _num(v.get(k)) for k in _RECOVERY_OPT):
+    if not (-90 <= v["lat"] <= 90 and -180 <= v["lon"] <= 180):
+        return False
+    if not all(0 <= v[k] < 253402300800 for k in ("first", "best") if v.get(k) is not None):
         return False
     return all(k in v for k in ("ssid", "auth", "channel"))
 
@@ -325,6 +332,7 @@ class WigleLog:
 
     def __init__(self):
         self.nets = {}
+        self.recovery_skipped = 0
 
     # ---- surviving a crash mid-walk
     def state(self):
@@ -353,6 +361,7 @@ class WigleLog:
             return None
         log = cls()
         log.nets = good
+        log.recovery_skipped = len(nets) - len(good)
         return log
 
     @classmethod
@@ -367,23 +376,26 @@ class WigleLog:
         a reason to stop a walk."""
         if not self.nets:
             return None
-        path = path or self.recovery_path(directory)
         try:
-            raw = json.dumps(self.state(), separators=(",", ":"), default=str)
+            # Never replace the last private copy with records we cannot read back.
+            if not all(isinstance(k, str) and _net_ok(v) for k, v in self.nets.items()):
+                return None
+            path = path or self.recovery_path(directory)
+            raw = json.dumps(self.state(), separators=(",", ":"), allow_nan=False)
             atomic_write_text(path, raw, mode=0o600)
             return path
-        except OSError:
+        except (OSError, ValueError, TypeError, RecursionError):
             return None
 
     @classmethod
     def recover(cls, directory=None, path=None):
         """The log left behind by a walk that did not finish, read back from its checkpoint, or None when there
         is no checkpoint, it cannot be read, or it is not ours."""
-        path = path or cls.recovery_path(directory)
         try:
+            path = path or cls.recovery_path(directory)
             with open(path) as f:
                 state = json.load(f)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return cls.from_state(state)
 
@@ -744,8 +756,10 @@ def build_page(win, sense_network=None):
                 t.viewport().menu_do = do
             if self.recovered:
                 n = len(self.log.nets)
+                skipped = self.log.recovery_skipped
+                warning = f"Skipped {skipped} damaged record{'s' if skipped != 1 else ''}. " if skipped else ""
                 self.say(f"Recovered {n} network{'s' if n != 1 else ''} from a wardrive walk that did not finish. "
-                         "Save wardrive log to keep them, or start a survey (it saves these first).")
+                         f"{warning}Use Save wardrive log to keep the recovered records before starting another walk.")
 
         def _ap_menu_target_at(self, pos):
             from . import sense as _sense
