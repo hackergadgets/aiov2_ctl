@@ -453,3 +453,80 @@ def test_oversize_question_stops_before_inference_without_truncating(folder, mon
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
     assert chat.worker() == 5
     engine.create_chat_completion.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["ok", "deny-run", "deny-share", "expired", "draft", "low", "failed"])
+def test_local_check_consent_and_context(folder, win, monkeypatch, case):
+    from PyQt6 import QtCore, QtWidgets
+    from PyQt6.QtTest import QTest
+    from ops_gui import dialogs
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    scripts, prompts = [], []
+    real_start = QtCore.QProcess.start
+
+    def start(proc, executable, args):
+        assert executable == sys.executable and args[0] == "-I"
+        scripts.append(args)
+        if args[1].endswith("chat_checks.py"):
+            assert args[2:] == ["kernel"]
+            code = 'print(\'"Linux 6.1 aarch64"\')' if case != "failed" else "raise SystemExit(1)"
+        else:
+            code = """import sys,json
+m=json.load(sys.stdin)["messages"]
+print(json.dumps(str(len(m)) + " " + m[-1]["content"]))
+"""
+        real_start(proc, executable, ["-I", "-c", code])
+
+    monkeypatch.setattr(QtCore.QProcess, "start", start)
+    page = chat.build(win)
+    picker, probe = page.findChildren(QtWidgets.QComboBox)
+    field = page.findChild(QtWidgets.QLineEdit)
+    log = page.findChild(QtWidgets.QPlainTextEdit)
+
+    def approve(parent, text, **kwargs):
+        assert kwargs["default"] == "no"
+        prompts.append(text)
+        if len(prompts) == 1:
+            assert "/usr/bin/uname -srm" in text
+            return case != "deny-run"
+        assert "Linux 6.1 aarch64" in text
+        if case == "low":
+            win.batt_guard.shed = True
+        if case == "draft":
+            field.setText("Changed")
+        if case == "expired":
+            monkeypatch.setattr(chat, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + 31))
+        return case != "deny-share"
+
+    def wait_for_idle():
+        end = time.monotonic() + 3
+        while not field.isEnabled() and time.monotonic() < end:
+            QTest.qWait(10)
+        assert field.isEnabled()
+
+    monkeypatch.setattr(dialogs, "confirm", approve)
+    try:
+        assert probe.currentData() is None
+        probe.setCurrentIndex(probe.findData("kernel"))
+        field.setText("Which kernel?")
+        field.returnPressed.emit()
+        wait_for_idle()
+        assert probe.currentData() is None
+        assert len(prompts) == (1 if case in ("deny-run", "failed") else 2)
+        if case == "ok":
+            assert len(scripts) == 2 and "2 Which kernel?\nLocal check: Linux 6.1 aarch64" in log.toPlainText()
+            field.setText("Next")
+            field.returnPressed.emit()
+            wait_for_idle()
+            assert "2 Next" in log.toPlainText() and len(scripts) == 3
+        else:
+            assert len(scripts) == int(case != "deny-run")
+            assert not log.toPlainText() and field.text()
+        picker.addItem("Remote", (chat.REMOTE, "fixture.json"))
+        picker.setCurrentIndex(picker.count() - 1)
+        assert not probe.isEnabled()
+    finally:
+        page.stop()
+        page.close()
+        app.processEvents()

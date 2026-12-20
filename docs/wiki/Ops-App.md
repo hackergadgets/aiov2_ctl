@@ -411,6 +411,17 @@ each attempt. No coordinates, device names or received messages are attached.
 A completed question with readings and its reply stay visible until cleared.
 Neither is included in later prompts. Choose the readings again for a follow-up.
 
+The menu beside the question starts at **No check**. Choose **Kernel** for the
+Linux release and processor architecture or **Cached network** for the last
+connection state reported by NetworkManager. Neither contacts a server or
+changes a device. A check and the reading boxes are separate choices.
+
+Press **Send** to review the exact command. **Run once** reads the result.
+Review it and choose **Include once** to attach it to this local question.
+If you cancel, the question stays in the draft. Approval expires after 30
+seconds. This exchange stays out of later prompts. Remote profiles have no
+access to these checks. The model can suggest a check but cannot run it.
+
 After a local reply, the time shown includes starting the worker and loading the
 model. To compare models use the same question with a cleared conversation.
 If the question and selected readings alone exceed the prompt budget, shorten
