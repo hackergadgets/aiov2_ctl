@@ -2502,7 +2502,7 @@ def build_window(plugin_registry=None):
                     not self.in_typing_zone(obj):
                 if event.button() == Qt.MouseButton.RightButton:
                     bar = self.tabs.tabBar()                 # a right-drag on the top tabs reorders them (#158)
-                    if hasattr(bar, "end_right_drag") and bar.end_right_drag():
+                    if hasattr(bar, "end_right_drag") and bar.end_right_drag(event.globalPosition().toPoint()):
                         return True
                     # Right-click interacts: the element under the cursor opens its own context menu. Only
                     # genuinely empty background, where nothing offers a menu, still falls back to "go back"

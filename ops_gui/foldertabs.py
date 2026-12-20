@@ -11,7 +11,7 @@ The tabs and the pane under them are one sheet of glass over the window's backgr
 """
 try:
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
-    from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPalette, QPixmap, QRegion
+    from PyQt6.QtGui import QColor, QGuiApplication, QMouseEvent, QPainter, QPalette, QPixmap, QRegion
     from PyQt6.QtWidgets import (QStyle, QStyleOptionTab, QStyleOptionTabWidgetFrame, QStylePainter, QTabBar,
                                  QTabWidget, QToolButton)
 except ImportError:                      # the geometry below is testable without Qt
@@ -114,17 +114,34 @@ class FolderTabBar(QTabBar):
     def enable_reorder(self, on=True):
         """Allow the tabs to be reordered by dragging them with the RIGHT button (the left-drag reorder from
         setMovable stays). Only the main window's top bar turns this on; the settings sub-tabs leave it off."""
+        if on and not self._reorder:
+            QGuiApplication.instance().screenRemoved.connect(self._cancel_screen_drag)
+        elif not on and self._reorder:
+            QGuiApplication.instance().screenRemoved.disconnect(self._cancel_screen_drag)
+            self._cancel_screen_drag()
         self._reorder = bool(on)
 
-    def end_right_drag(self):
+    def _cancel_screen_drag(self, *_):
+        # Keep ownership of the release so cancellation cannot turn into Back.
+        if self._rpress is not None:
+            self._rscreen = None
+            self._rdrop = None
+            self.update()
+
+    def end_right_drag(self, global_pos=None):
         """Finish a right-button gesture started on the bar. Commit a reorder and return True when the pointer
-        was dragged; otherwise clear the state and return False (a plain right-click, which the window turns into
+        was dragged or the screen changed; otherwise clear the state and return False (a plain right-click, which the window turns into
         'go back', or no gesture at all)."""
         if self._rpress is None:
             return False
         dragged, frm, drop = self._rdragging, self._rfrom, self._rdrop
+        cancelled = self._rscreen is None or (global_pos is not None and
+                                              QGuiApplication.screenAt(global_pos) is not self._rscreen)
+        self._rscreen = None
         self._rpress, self._rfrom, self._rdrop, self._rdragging = None, -1, -1, False
         self.update()
+        if cancelled or (dragged and drop is None):
+            return True
         if dragged and 0 <= frm < self.count() and drop is not None:
             dest = drop - 1 if drop > frm else drop       # insertion index -> index once the tab is lifted out
             if dest != frm and 0 <= dest < self.count():
@@ -202,7 +219,8 @@ class FolderTabBar(QTabBar):
     def mousePressEvent(self, event):
         if self._reorder and event.button() == Qt.MouseButton.RightButton and self.count() > 1:
             pt = (self.shifted(event) if self.inset() else event).position().toPoint()
-            self._rpress, self._rfrom, self._rdrop, self._rdragging = event.position().x(), \
+            self._rscreen = QGuiApplication.screenAt(event.globalPosition().toPoint()) or self.screen()
+            self._rpress, self._rfrom, self._rdrop, self._rdragging = event.position(), \
                 self.tabAt(pt), self.tabAt(pt), False
             event.accept()                               # the right release is handled by the window (go back / reorder)
             return
@@ -219,12 +237,16 @@ class FolderTabBar(QTabBar):
     def mouseMoveEvent(self, event):
         if self._rpress is not None:
             x = event.position().x()
-            if not self._rdragging and abs(x - self._rpress) >= DRAG_START:
+            delta = event.position() - self._rpress
+            if not self._rdragging and max(abs(delta.x()), abs(delta.y())) >= DRAG_START:
                 self._rdragging = True
             if self._rdragging:
                 inset = self.inset()
                 centers = [self.tabRect(i).center().x() + inset for i in range(self.count())]
-                self._rdrop = clicks.drop_index(centers, x)
+                # A vertical drag or a pointer on another screen has no local insertion point.
+                local = self._rscreen is not None and QGuiApplication.screenAt(
+                    event.globalPosition().toPoint()) is self._rscreen
+                self._rdrop = clicks.drop_index(centers, x) if local and abs(delta.x()) >= DRAG_START else None
                 self.update()
             event.accept()
             return
