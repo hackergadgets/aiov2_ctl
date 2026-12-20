@@ -137,3 +137,50 @@ def test_form_actions_and_caption_keys_are_compact(strip):
     assert action.height() == review.height() == ace_controls.COMPACT_HEIGHT
     panel.close()
     panel.deleteLater()
+
+
+@pytest.mark.parametrize("stretch", [False, True])
+def test_separate_strips_keep_their_own_shoulders(strip, stretch):
+    app, root, row, buttons = strip
+    if stretch:
+        row.addStretch()
+    else:
+        row.addSpacing(18)
+    pair = [QPushButton("Previous"), QPushButton("Next")]
+    for b in pair:
+        row.addWidget(b)
+    assert not ace_controls.cassette_group(row)
+    root.resize(900, 100)
+    style.set_depth_controls(True)
+    style.switch(app, None, save=False)
+    root.show()
+    app.processEvents()
+    assert [b._ace_shoulder for b in buttons + pair] == ["first", "middle", "last", "first", "last"]
+    assert buttons[-1].geometry().right() + 1 < pair[0].x()
+    assert pair[0].geometry().right() + 1 == pair[1].x()
+    buttons[-1].hide()
+    pair[0].hide()
+    app.processEvents()
+    assert buttons[1]._ace_shoulder == "last"
+    assert not hasattr(pair[1], "_ace_shoulder")
+    pair[0].show()
+    app.processEvents()
+    assert [b._ace_shoulder for b in pair] == ["first", "last"]
+    style.set_depth_controls(False)
+    style.switch(app, None, save=False)
+    app.processEvents()
+    assert row.spacing() == 9
+    assert all(not hasattr(b, "_ace_shoulder") and b.property("aceCompact") is None for b in buttons + pair)
+
+
+def test_spacer_does_not_turn_mixed_inputs_into_a_strip(strip):
+    from PyQt6.QtWidgets import QLineEdit
+    app, root, row, buttons = strip
+    row.addStretch()
+    row.addWidget(QLineEdit())
+    style.set_depth_controls(True)
+    style.switch(app, None, save=False)
+    root.show()
+    app.processEvents()
+    assert row.spacing() == 9
+    assert all(not hasattr(b, "_ace_shoulder") for b in buttons)
