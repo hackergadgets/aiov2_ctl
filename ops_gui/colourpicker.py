@@ -72,16 +72,18 @@ class SquareAndStrip(QWidget):
         self.moved.emit(self.hue, self.sat, self.val, finished)
 
     def mousePressEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
         self.setFocus()
         self.drag = "square" if e.position().x() <= self.side else "strip"
         self.pick(e.position(), False)
 
     def mouseMoveEvent(self, e):
-        if self.drag:
+        if self.drag and e.buttons() & Qt.MouseButton.LeftButton:
             self.pick(e.position(), False)
 
     def mouseReleaseEvent(self, e):
-        if self.drag:
+        if self.drag and e.button() == Qt.MouseButton.LeftButton:
             self.pick(e.position(), True)
             self.drag = None
 
