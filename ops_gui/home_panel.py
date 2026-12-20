@@ -987,6 +987,12 @@ def build_panel(win):
             return QPixmap(self.leds[key])
 
         # ---- the static layer: drawn once
+        def interface_frames(self):
+            # Cards fill from the top. Keep the first frame for the empty state.
+            if self.content.get(("link", 2)):
+                return 3
+            return 2 if self.content.get(("link", 1)) else 1
+
         def build_static(self):
             # Home has no background of its own: the pane it sits in (and the window's gradient behind that) is
             # the background, as on every other tab. Its panels are glass like the cards elsewhere: drawn solid
@@ -995,6 +1001,7 @@ def build_panel(win):
             from .skin import GLASS_ALPHA
             tokens = style.TOKENS[self.mode]
             pal, lay = self.pal, self.draw_lay
+            self.static_interfaces = self.interface_frames()
 
             def panels(q, part):
                 q.save()
@@ -1009,7 +1016,8 @@ def build_panel(win):
                     self.panel(q, lay["rack_panel"], title="RACK", part=part)
                     self.panel(q, lay["vitals_panel"], title="VITALS", part=part)
                     for i, rect in enumerate(lay["links"]):
-                        self.panel(q, rect, title="AIR" if i == 3 else None, part=part)
+                        if i == 3 or i < self.static_interfaces:
+                            self.panel(q, rect, title="AIR" if i == 3 else None, part=part)
                 q.restore()
                 if not style.DEPTH_CONTROLS:
                     for rect in self.lay["keys"]:
@@ -1073,6 +1081,7 @@ def build_panel(win):
         def paintEvent(self, event):
             if (self.static is None or self.static.size() != self.size()
                     or self.static_depth != style.DEPTH_CONTROLS
+                    or self.static_interfaces != self.interface_frames()
                     or getattr(self, "static_theme", None) != self.paint_theme()):
                 self.build_static()
             p = QPainter(self)
@@ -1257,7 +1266,8 @@ def build_panel(win):
                     card = dict(st)
                     tokens = style.TOKENS[self.mode]
                     if not card:
-                        self.text(p, x + 14, y + 28, "NO RADIO", 16, tokens["muted"])
+                        if key[1] == 0:
+                            self.text(p, x + 14, y + 28, "NO NETWORK DATA", 16, tokens["muted"])
                         return
                     left_w = w - 146
                     p.setFont(self.font(24))
