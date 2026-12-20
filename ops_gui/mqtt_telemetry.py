@@ -4,7 +4,7 @@ import time
 
 from ops_agent import cli_link, mqtt_bridge
 from ops_agent.mqtt_bridge import numeric_fields as _numbers
-from . import radio_snapshot
+from . import gps_track, radio_snapshot
 
 
 def _recent(stamp, now, limit=300):
@@ -54,7 +54,7 @@ def readings(win, settings, now=None):
             values.update(_numbers({"satellites": data.get("used")}))
         if fix and settings.get("position") is True:
             values.update(_numbers(dict(latitude=fix.get("lat"), longitude=fix.get("lon"),
-                                        altitude=fix.get("alt") if fix.get("mode") == 3 else None)))
+                                        altitude=gps_track.fix_height(fix) if fix.get("mode") == 3 else None)))
         yield "gps", (values,)
     if "mesh" in held and held["mesh"]["state"] == "active":
         for key, node in held["mesh"]["data"].get("node_info", {}).items():
