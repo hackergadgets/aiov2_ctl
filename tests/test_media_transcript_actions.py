@@ -122,3 +122,21 @@ def test_missing_player_still_allows_wav_search_and_explicit_transcription(recor
     finally:
         panel.close()
         panel.deleteLater()
+
+
+def test_search_recovers_valid_lines_around_invalid_utf8(recording):
+    wav, text, recognise = recording
+    first = text.read_bytes()
+    damaged = b"[00:00:02.000 --> 00:00:03.000] private words\xff\n"
+    last = b"[00:00:03.000 --> 00:00:04.000] other words\n"
+    text.write_bytes(first + damaged + last)
+    warnings = []
+    saved, rows = media.run_transcript_action(wav, "search", warn=warnings.append)
+    assert saved == str(text)
+    assert rows == [(1.0, 2.0, "fixture words"), (3.0, 4.0, "other words")]
+    assert warnings == ["Skipped 1 line with invalid UTF-8."]
+    assert transcribe.read_transcript(wav) == []  # no silent reuse as a complete cache
+    assert transcribe.search("words", wav.parent) == [
+        (str(wav), 1.0, "fixture words"), (str(wav), 3.0, "other words")]
+    recognise.assert_not_called()
+    assert text.read_bytes() == first + damaged + last

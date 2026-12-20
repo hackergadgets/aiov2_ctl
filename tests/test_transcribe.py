@@ -417,3 +417,21 @@ def test_wav_changed_while_staging_text_never_publishes(tmp_path, monkeypatch, f
                       run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, WHISPER_OUT, ""))
     assert (notes.read_text() if notes.exists() else None) == ("existing notes" if force else None)
     assert not list(tmp_path.glob(".transcript-*"))
+
+
+@pytest.mark.parametrize("change_on", [1, 2])
+def test_benchmark_checks_original_wav_after_each_model(tmp_path, change_on):
+    recording = _wav(tmp_path / "sample.wav")
+    _pair(tmp_path)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if len(calls) == change_on:
+            _wav(tmp_path / "sample.wav", seconds=1)
+        return subprocess.CompletedProcess(command, 0, WHISPER_OUT, "")
+
+    with pytest.raises(tr.TranscribeError, match="recording changed during benchmark"):
+        tr.benchmark(recording, [tmp_path], which=lambda _: "fixture", run=run)
+    assert len(calls) == change_on
+    assert not (tmp_path / "sample.txt").exists()
