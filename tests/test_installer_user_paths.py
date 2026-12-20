@@ -51,7 +51,7 @@ def test_denied_metadata_and_failed_write(tmp_path, monkeypatch):
         scoped.setattr(Path, "stat", denied)
         assert not install._user_marker_present(tmp_path)
         assert not install._autostart_exists(tmp_path)
-    monkeypatch.setattr(Path, "write_text", denied)
+    monkeypatch.setattr(install, "_atomic_write", denied)
     with pytest.raises(PermissionError):
         install.enable_autostart()
 
@@ -79,3 +79,52 @@ def test_install_state_uses_invoking_users_files(tmp_path, monkeypatch):
     (Path(install.media_home(who.pw_dir)) / "enabled").mkdir(parents=True)
     state = install.install_state(euid=1000, run=lambda *a, **kw: (1, "", ""))
     assert state["present"] == {"gui-shortcut", "browser-launcher", "wiki-on"}
+
+
+@pytest.mark.parametrize("kind", ["missing", "existing", "invalid", "directory", "fifo"])
+def test_enable_leaves_unsuitable_entries_alone(tmp_path, monkeypatch, kind):
+    entry = tmp_path / "entry"
+    target = tmp_path / "target"
+    monkeypatch.setattr(install, "autostart_path", lambda: str(entry))
+    monkeypatch.setattr(install.os, "geteuid", lambda: 1000)
+    if kind in ("existing", "missing"):
+        if kind == "existing":
+            target.write_text("Exec=/usr/local/bin/aiov2_ctl --gui\n")
+        entry.symlink_to(target)
+    elif kind == "invalid":
+        entry.write_bytes(b"\xff")
+    elif kind == "directory":
+        entry.mkdir()
+    else:
+        install.os.mkfifo(entry)
+    before = entry.lstat()
+    assert install.enable_autostart() == 1
+    assert entry.lstat().st_ino == before.st_ino
+    if kind == "existing":
+        assert target.read_text() == "Exec=/usr/local/bin/aiov2_ctl --gui\n"
+    else:
+        assert not target.exists()
+    if kind == "invalid":
+        assert entry.read_bytes() == b"\xff"
+
+
+def test_stale_tray_entry_survives_interrupted_refresh(tmp_path, monkeypatch):
+    entry = tmp_path / "entry"
+    old = "[Desktop Entry]\nExec=/usr/bin/python3 /usr/local/bin/aiov2_ctl --gui\nXDG_AUTOSTART_DELAY=5\n"
+    entry.write_text(old)
+    entry.chmod(0o640)
+    monkeypatch.setattr(install, "autostart_path", lambda: str(entry))
+    monkeypatch.setattr(install.os, "geteuid", lambda: 1000)
+
+    def interrupt(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(install.os, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            install.enable_autostart()
+    assert entry.read_text() == old
+    assert list(tmp_path.iterdir()) == [entry]
+    assert install.enable_autostart() == 0
+    assert entry.stat().st_mode & 0o777 == 0o640
+    assert entry.read_text() == install.AUTOSTART_DESKTOP

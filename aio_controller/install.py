@@ -91,23 +91,26 @@ def enable_autostart() -> int:
         return 1
 
     path = Path(autostart_path())
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    if _autostart_exists(path):
-        try:
-            current = path.read_text()
-        except OSError:
-            current = ""
-        if not autostart_is_stale(current):
-            print("Autostart already enabled.")
-            return 0
-        path.write_text(AUTOSTART_DESKTOP)
-        print(f"Autostart updated: {path}")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        _atomic_write(str(path), AUTOSTART_DESKTOP, mode=0o600)
+        print(f"Autostart enabled: {path}")
         return 0
 
-    path.write_text(AUTOSTART_DESKTOP)
-
-    print(f"Autostart enabled: {path}")
+    if not stat.S_ISREG(info.st_mode):
+        print(f"Autostart entry is not a regular file. Check {path} before retrying.")
+        return 1
+    try:
+        current = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        print(f"Could not read autostart entry {path}: {error}")
+        return 1
+    if not autostart_is_stale(current):
+        print("Autostart already enabled.")
+        return 0
+    _atomic_write(str(path), AUTOSTART_DESKTOP, mode=info.st_mode & 0o777)
+    print(f"Autostart updated: {path}")
     return 0
 
 
