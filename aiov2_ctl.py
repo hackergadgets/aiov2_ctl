@@ -10948,6 +10948,9 @@ FEATURES = (
     {"key": "dab", "title": "DAB and DAB+ radio",
      "summary": "Listen to digital radio stations with welle-cli, supplied by welle.io.",
      "required": False, "default": False, "apt": ("welle.io",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "aprs", "title": "APRS receiver",
+     "summary": "Receive amateur radio position reports on the map and in Decoders using Direwolf.",
+     "required": False, "default": False, "apt": ("direwolf",), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "sensors433", "title": "433 MHz sensors",
      "summary": "Receive local weather station and sensor readings with rtl_433.",
      "required": False, "default": False, "apt": ("rtl-433",), "hardware": "aio_board", "needs": ("sdr",)},
@@ -11431,6 +11434,7 @@ DECODER_TOOLS = {
     "wxsat": ("satdump", "nice", "timeout"),
     "dab": ("welle-cli",),
     "sensors433": ("rtl_433",),
+    "aprs": ("direwolf",),
 }
 
 

@@ -6,7 +6,8 @@ import pytest
 import aiov2_ctl as ctl
 
 
-@pytest.mark.parametrize("key,package,tool", [("dab", "welle.io", "welle-cli"), ("sensors433", "rtl-433", "rtl_433")])
+@pytest.mark.parametrize("key,package,tool", [("aprs", "direwolf", "direwolf"),
+                                             ("dab", "welle.io", "welle-cli"), ("sensors433", "rtl-433", "rtl_433")])
 def test_receiver_modules(key, package, tool):
     assert key not in ctl.default_features()
     assert ctl.select_features(["--only", key]) == ["core", "sdr", key]
@@ -25,7 +26,7 @@ def test_receiver_modules(key, package, tool):
     assert ctl.uninstall_selection([key]) == [key]
 
 
-@pytest.mark.parametrize("key", ["wxsat", "dab", "sensors433"])
+@pytest.mark.parametrize("key", ["wxsat", "dab", "sensors433", "aprs"])
 def test_missing_binary_repair_matches_preview_and_rechecks_tools(key):
     pkg, = ctl.feature_row(key)["apt"]
     policy = {pkg: {"installed": "1", "candidate": "1"}}
