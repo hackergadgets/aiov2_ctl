@@ -593,7 +593,7 @@ def rerun_with_sudo(extra_args: Sequence[str] | None = None, allow_untrusted: bo
     the one exception, and passes allow_untrusted after the user has
     reviewed and confirmed the incoming changes.
     """
-    python3 = shutil.which("python3") or "/usr/bin/python3"
+    python3 = "/usr/bin/python3"  # Ignore virtual environments on PATH.
 
     script = None
     if is_trusted_file(INSTALLED_PATH):
@@ -14810,7 +14810,7 @@ def update_install_command(run: Callable[[list[str]], int] = install_call, say: 
                 return 1
             source = staged_dir
 
-        python3 = shutil.which("python3") or "/usr/bin/python3"
+        python3 = "/usr/bin/python3"  # Ignore virtual environments on PATH.
         steps = update_install_steps(python3, INSTALLED_PATH, source)
         for i, cmd in enumerate(steps, 1):
             say(f"\nStep {i} of {len(steps)}: "
@@ -14842,7 +14842,7 @@ def finish_update(two_steps: bool, run: Callable[[list[str]], int] = install_cal
     if lead is None:
         say("\nThere is no way to get root from here. Run this in a terminal: aiov2_ctl --update")
         return 1
-    python3 = shutil.which("python3") or "/usr/bin/python3"
+    python3 = "/usr/bin/python3"  # Ignore virtual environments on PATH.
     sys.stdout.flush()
     for cmd in update_commands(python3, INSTALLED_PATH, two_steps, lead, commit):
         if run(cmd) != 0:

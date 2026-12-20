@@ -4,7 +4,6 @@ from typing import Any
 from typing import NoReturn
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -66,7 +65,7 @@ def rerun_with_sudo(extra_args: Sequence[str] | None = None, allow_untrusted: bo
     the one exception, and passes allow_untrusted after the user has
     reviewed and confirmed the incoming changes.
     """
-    python3 = shutil.which("python3") or "/usr/bin/python3"
+    python3 = "/usr/bin/python3"  # Ignore virtual environments on PATH.
 
     script = None
     if is_trusted_file(INSTALLED_PATH):
