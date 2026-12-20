@@ -5559,6 +5559,13 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
     return meta
 
 
+def _stage_ready(staged: str | None, say: InstallerSay) -> bool:
+    if staged and (not is_trusted_dir(staged) or not _checkout_file(Path(staged) / "aiov2_ctl.py", staged=True)):
+        say("The staged copy is missing, untrusted or lacks a regular controller file. Nothing was installed.")
+        return False
+    return True
+
+
 def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, state: dict[str, Any] | None = None,
                     execute: InstallExecutor = run_install, ask: Callable[[str], str] = input,
                     isatty: bool | None = None, euid: int | None = None, say: InstallerSay = print,
@@ -5588,6 +5595,10 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             "see the plan.")
         return 1
 
+    # Reject an unusable update before package checks can mask the source error.
+    staged = opts.get("source") if execute is run_install else None
+    if not _stage_ready(staged, say):
+        return 1
     facts = hardware_facts() if facts is None else facts
     state = install_state(euid=euid) if state is None else state
     meta = (load_install_meta() or {}) if known is None else {"features": known}
@@ -5643,15 +5654,9 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep],
            "requested": list(selected), "full_install": full_install}
-    staged = None
-    if execute is run_install:
-        staged = opts.get("source")
-        if staged:
-            # A staged tree is only ever used by an update installing exactly the reviewed commit. It must be
-            # one only root can change, with the controller in it, or we refuse before anything is installed.
-            if not is_trusted_dir(staged) or not _checkout_file(Path(staged) / "aiov2_ctl.py", staged=True):
-                say("The staged copy is missing, untrusted or lacks a regular controller file. Nothing was installed.")
-                return 1
+    # The operator may have spent some time reviewing the package preview.
+    if not _stage_ready(staged, say):
+        return 1
 
     # One lock across the privileged change. When this install is a step of an update, the supervisor already
     # holds it and marked the environment, so this shares it rather than deadlocking behind the supervisor.
@@ -5665,6 +5670,8 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     try:
         say("")
         if execute is run_install:
+            if not _stage_ready(staged, say):
+                return 1
             if preview["transactions"] or preview["unavailable"]:
                 if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
                     say("Package list refresh failed. Availability is unknown. Check the sources and retry.")
