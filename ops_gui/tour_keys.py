@@ -17,5 +17,9 @@ def size_tour_keys(*buttons):
         text = button.text()
         width = max(metrics.horizontalAdvance(text), metrics.boundingRect(text).width())
         button.setProperty("aceCompact", True)
+        # A global Qt skin can override setFont when the widget is polished.
+        sheet = f"font-size: {font.pixelSize()}px; padding: 0px 6px;"
+        if button.styleSheet() != sheet:
+            button.setStyleSheet(sheet)
         button.setFont(font)
         button.setFixedSize(width + 2 * SIDE_PADDING, height)
