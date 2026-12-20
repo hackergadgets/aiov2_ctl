@@ -2819,6 +2819,19 @@ def build_panel(win, Switch):
         bias = pyqtSignal(object)
 
     class TuningPicker(QComboBox):
+        def showPopup(self):
+            # Leave room for the scrollbar beside long channel labels.
+            view = self.view()
+            screen = self.screen()
+            limit = screen.availableGeometry().width() if screen else self.window().width()
+            view.setMinimumWidth(min(limit, max(self.width(), view.sizeHintForColumn(0) + 32)))
+            # Some Qt styles reserve scroll arrows inside the last row.
+            rows = min(self.count(), self.maxVisibleItems())
+            height = sum(view.sizeHintForRow(i) for i in range(rows))
+            available = screen.availableGeometry().height() if screen else self.window().height()
+            view.setMinimumHeight(min(available // 2, height + 2 * view.frameWidth()))
+            super().showPopup()
+
         def wheelEvent(self, event):
             # A closed combo emits activated on wheel input, even when the
             # frequency field has focus. Leave scrolling to the open list.
@@ -4462,7 +4475,7 @@ def build_panel(win, Switch):
             c = TuningPicker(self)
             c.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             c.setView(QListView())                  # a plain list, so the rows below can be made finger sized
-            c.setStyleSheet("QComboBox { min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
+            c.setStyleSheet("QComboBox { combobox-popup: 0; min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
                             "QComboBox QAbstractItemView::item { min-height: 36px; }")
             c.setMaxVisibleItems(8)
             if first:

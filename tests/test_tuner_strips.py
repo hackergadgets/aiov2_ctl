@@ -65,3 +65,33 @@ def test_handheld_tuner_has_compact_modes_and_matching_selectors(monkeypatch, tm
         page.close()
         page.deleteLater()
         style.set_depth_controls(previous)
+
+
+def test_tuning_menu_fits_complete_rows_and_long_channels(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication, QCheckBox
+
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(key, str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    panel, _, _ = sdr_panel.build_panel(SimpleNamespace(theme="dark"), QCheckBox)
+    panel.sched_timer.stop()
+    panel.resize(800, 480)
+    panel.show()
+    try:
+        panel.cb.addItems([f"CEPT{n} - 27.185000 - FM" for n in range(1, 41)])
+        for picker in (panel.upconv, panel.cb):
+            picker.setEnabled(True)
+            selected = picker.currentIndex()
+            picker.showPopup()
+            app.processEvents()
+            view = picker.view()
+            assert view.isVisible()
+            assert view.viewport().width() >= view.sizeHintForColumn(0)
+            rows = min(picker.count(), picker.maxVisibleItems())
+            assert view.viewport().height() >= rows * view.sizeHintForRow(0)
+            picker.hidePopup()
+            assert picker.currentIndex() == selected
+    finally:
+        panel.close()
+        panel.deleteLater()
