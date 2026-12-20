@@ -7,8 +7,30 @@ from ops_agent.mqtt_bridge import numeric_fields as _numbers
 from . import radio_snapshot
 
 
-def _recent(stamp, now):
-    return type(stamp) in (int, float) and now - 300 <= stamp <= now
+def _recent(stamp, now, limit=300):
+    return type(stamp) in (int, float) and now - limit <= stamp <= now
+
+
+def _sensor_values(device, now):
+    """Device.last merges packets. Require recent evidence for each individual measurement."""
+    history = getattr(device, "history", None)
+    if history is None:  # Single-packet sources without a merged history.
+        history = ((device.last_seen, device.last),)
+    fields = {}
+    for stamp, packet in reversed(history):
+        for key, value in packet.items():
+            if key in mqtt_bridge.SENSOR_UNITS and key not in fields:
+                fields[key] = value if _recent(stamp, now) else None
+    return _numbers(fields)
+
+
+def _sky_current(win, now):
+    panel = getattr(win, "gps_widget", None)
+    engine = getattr(getattr(panel, "live", None) or panel, "gps", None)
+    if not hasattr(engine, "last_sky_time"):
+        return True  # Legacy snapshots without separate sky timing.
+    from ops_agent.gps import STALL_AFTER
+    return _recent(engine.last_sky_time, now, STALL_AFTER)
 
 
 def readings(win, settings, now=None):
@@ -17,20 +39,22 @@ def readings(win, settings, now=None):
     allow = settings.get("allow", {})
     snap = win.snap or {}
     refreshed = getattr(getattr(win, "last_good_snapshot", None), "refreshed_at", None)
-    if refreshed is not None and not now - 15 <= refreshed <= now:
+    snapshot_current = refreshed is None or _recent(refreshed, now, 15)
+    if not snapshot_current:
         snap = {}
     yield from mqtt_bridge.power_readings(snap, allow)
     include = [key for key in ("gps", "mesh") if allow.get(key) is True]
     held = radio_snapshot.capture(win, include=include, wall_now=now) if include else {}
     if "gps" in held:
         data = held["gps"]["data"]
-        fix = data.get("fix") if held["gps"]["state"] == "active" else None
+        active = snapshot_current and held["gps"]["state"] == "active"
+        fix = data.get("fix") if active else None
         values = {"fix": bool(fix)}
-        if held["gps"]["state"] == "active":
+        if active and _sky_current(win, now):
             values.update(_numbers({"satellites": data.get("used")}))
         if fix and settings.get("position") is True:
             values.update(_numbers(dict(latitude=fix.get("lat"), longitude=fix.get("lon"),
-                                        altitude=fix.get("alt"))))
+                                        altitude=fix.get("alt") if fix.get("mode") == 3 else None)))
         yield "gps", (values,)
     if "mesh" in held and held["mesh"]["state"] == "active":
         for key, node in held["mesh"]["data"].get("node_info", {}).items():
@@ -52,7 +76,7 @@ def readings(win, settings, now=None):
         tracker = decoders_panel._SENSOR_TRACKER
         if tracker is not None:
             with tracker.lock:
-                rows = [(d.key, None, _numbers({k: v for k, v in d.last.items() if k in mqtt_bridge.SENSOR_UNITS}))
+                rows = [(d.key, None, _sensor_values(d, now))
                         for d in tracker.devices.values() if _recent(d.last_seen, now)]
             for row in rows:
                 if row[2]:
