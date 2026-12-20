@@ -38,15 +38,22 @@ def check(win, strong_card_present, rail_on, process_names=None, udp_ports=None,
         win._steamlink_offered = False
         notifier.withdraw(KEY)
         return False
+    can_open = open_rails is not None and "Home" in getattr(win, "names", ())
     if getattr(win, "_steamlink_offered", False):
+        # Home may have been hidden while the offer was showing. Retire
+        # the old action without repeating a dismissed offer this session.
+        if win._steamlink_has_rails and not can_open:
+            notifier.withdraw(KEY)
+            win._steamlink_has_rails = False
         return True
     actions = []
-    if open_rails is not None:
+    if can_open:
         actions.append(("Open rails", open_rails))
     actions.append(("Dismiss", lambda: None))
     shown = notifier.offer("steamlink", "Steam streaming client detected",
                            "Use Ethernet or power the stronger Wi-Fi card for smoother play. "
                            "Try 720p at 60 fps, or 30 fps if it stutters.",
                            tuple(actions), key=KEY)
+    win._steamlink_has_rails = can_open
     win._steamlink_offered = shown is not False
     return win._steamlink_offered

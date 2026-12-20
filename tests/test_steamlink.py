@@ -164,3 +164,35 @@ def test_muting_an_active_hint_withdraws_and_skips_detection(monkeypatch):
         win.settings["notifications"][key] = True
         assert h.check(win, True, False, ["steamlink"], [])
         assert win.notifier.offers == [h.KEY, h.KEY]
+
+
+def test_rails_action_requires_visible_home_and_never_opens_it_automatically():
+    from unittest.mock import Mock
+
+    w = W(True)
+    w.names = ["Apps", "Settings"]
+    w.notifier = Mock()
+    open_rails = Mock()
+
+    def check():
+        return h.check(w, True, False, ["steamlink"], [], open_rails)
+
+    assert check()
+    actions = w.notifier.offer.call_args.args[3]
+    assert [label for label, _ in actions] == ["Dismiss"]
+    actions[0][1]()
+    w.names.append("Home")
+    assert check()
+    w.notifier.offer.assert_called_once()  # changing tabs must not repeat a dismissed offer
+    assert not h.check(w, True, False, [], [], open_rails)
+    assert check()
+    actions = w.notifier.offer.call_args.args[3]
+    assert [label for label, _ in actions] == ["Open rails", "Dismiss"]
+    open_rails.assert_not_called()
+    actions[0][1]()
+    open_rails.assert_called_once_with()
+    w.notifier.reset_mock()
+    w.names.remove("Home")
+    check()
+    w.notifier.withdraw.assert_called_once_with(h.KEY)
+    w.notifier.offer.assert_not_called()
