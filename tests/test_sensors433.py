@@ -219,3 +219,65 @@ def test_runner_missing_binary(tmp_path, monkeypatch):
     r.popen = boom
     ok, msg = r.start()
     assert not ok and "apt install rtl-433" in msg and r.lock_fd is None
+
+
+def test_other_window_pin_does_not_erase_newer_name(tmp_path):
+    path = str(tmp_path / "store.json")
+    first, other = s.SensorStore(path), s.SensorStore(path)
+    key = "Nexus-TH|211|1"
+    assert first.set_name(key, "Garden")
+    assert other.set_pinned(key, True)
+    assert s.SensorStore(path).names == {key: "Garden"}
+    assert first.set_name(key, "Shed")
+    assert s.SensorStore(path).pinned == {key}
+    assert other.set_pinned(key, False)
+    assert s.SensorStore(path).names == {key: "Shed"}
+
+
+def test_store_keeps_damaged_file_and_session_edits(tmp_path):
+    path = tmp_path / "store.json"
+    damaged = b'{"names":{"B|2|":"Kitchen"},"pinned":['
+    path.write_bytes(damaged)
+    store = s.SensorStore(str(path))
+    assert not store.set_name("A|1|", "Garden")
+    assert not store.set_pinned("A|1|", True)
+    assert store.names == {"A|1|": "Garden"} and store.pinned == {"A|1|"}
+    assert path.read_bytes() == damaged
+
+
+def test_store_staging_is_private_and_failed_sync_keeps_saved_names(tmp_path, monkeypatch):
+    path = tmp_path / "store.json"
+    unrelated = tmp_path / "unrelated"
+    unrelated.write_text("untouched")
+    (tmp_path / "store.json.tmp").symlink_to(unrelated)
+    store = s.SensorStore(str(path))
+    assert store.set_name("A|1|", "Garden")
+    assert unrelated.read_text() == "untouched"
+    assert path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o777 == 0o600
+
+    def full(_fd):
+        raise OSError("storage full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", full)
+        assert not store.set_pinned("A|1|", True)
+    assert not s.SensorStore(path).pinned
+    assert store.set_name("B|2|", "Shed")
+    assert s.SensorStore(path).pinned == {"A|1|"}
+    assert s.SensorStore(path).names == {"A|1|": "Garden", "B|2|": "Shed"}
+
+
+def test_busy_store_leaves_pending_pin_for_retry(tmp_path):
+    import fcntl
+
+    path = tmp_path / "store.json"
+    store = s.SensorStore(path)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert not store.set_pinned("A|1|", True)
+        assert not path.exists()
+    finally:
+        os.close(fd)
+    assert store.save()
+    assert s.SensorStore(path).pinned == {"A|1|"}

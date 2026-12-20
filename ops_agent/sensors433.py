@@ -22,12 +22,15 @@ Everything above Rtl433Runner is pure (parsing, grouping, ageing, the store), so
 a screen or a dongle.
 """
 import collections
+import fcntl
+import stat
 import json
 import os
 import subprocess
 import threading
 import time
 
+from .persistence import atomic_write_text, ensure_directory
 from .preferences import PREFERENCES_DIR
 
 STORE_PATH = os.path.join(PREFERENCES_DIR, "sensors433.json")
@@ -174,36 +177,68 @@ class SensorStore:
         self.path = path
         self.names = {}
         self.pinned = set()
+        self._changed_names = set()
+        self._changed_pins = set()
         self.load()
+
+    def _read(self):
+        def regular(path, flags):
+            return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+        try:
+            with open(self.path, encoding="utf-8", opener=regular) as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError("Not a sensor settings file")
+                data = json.load(handle)
+        except FileNotFoundError:
+            return {}, set()
+        if not isinstance(data, dict):
+            raise ValueError("Invalid sensor settings")
+        names, pins = data.get("names", {}), data.get("pinned", [])
+        if (not isinstance(names, dict) or not all(isinstance(v, str) for v in names.values())
+                or not isinstance(pins, list) or not all(isinstance(k, str) for k in pins)):
+            raise ValueError("Invalid sensor names or pins")
+        return {k: v[:60] for k, v in names.items() if v.strip()}, set(pins)
 
     def load(self):
         try:
-            with open(self.path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, ValueError):
+            self.names, self.pinned = self._read()
+        except (OSError, ValueError, RecursionError):
             return
-        if not isinstance(data, dict):
-            return
-        names = data.get("names")
-        if isinstance(names, dict):
-            self.names = {str(k): str(v)[:60] for k, v in names.items() if str(v).strip()}
-        pinned = data.get("pinned")
-        if isinstance(pinned, list):
-            self.pinned = {str(k) for k in pinned}
+        self._changed_names.clear()
+        self._changed_pins.clear()
 
     def save(self):
+        """Merge only edited fields. Leave damaged stores untouched and retain edits for retry."""
         try:
-            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-            tmp = self.path + ".tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"names": self.names, "pinned": sorted(self.pinned)}, handle, indent=1)
-            os.replace(tmp, self.path)
+            folder = os.path.dirname(self.path) or "."
+            ensure_directory(folder)
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                # Another window can replace the file. Lock the stable parent
+                # without waiting on the UI thread.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                names, pins = self._read()
+                for key in self._changed_names:
+                    if key in self.names:
+                        names[key] = self.names[key]
+                    else:
+                        names.pop(key, None)
+                pins.difference_update(self._changed_pins)
+                pins.update(self.pinned & self._changed_pins)
+                text = json.dumps({"names": names, "pinned": sorted(pins)}, indent=1)
+                atomic_write_text(self.path, text, mode=0o600)
+                self.names, self.pinned = names, pins
+                self._changed_names.clear()
+                self._changed_pins.clear()
+            finally:
+                os.close(fd)
             return True
-        except OSError:
+        except (OSError, ValueError, RecursionError):
             return False
 
     def set_name(self, key, name):
+        self._changed_names.add(key)
         name = (name or "").strip()[:60]
         if name:
             self.names[key] = name
@@ -212,6 +247,7 @@ class SensorStore:
         return self.save()
 
     def set_pinned(self, key, pinned):
+        self._changed_pins.add(key)
         if pinned:
             self.pinned.add(key)
         else:
