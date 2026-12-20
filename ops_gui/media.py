@@ -628,7 +628,7 @@ def build(win):
     from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QStyle,
-                                 QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                                 QMenu, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import ace_controls, music, style, visualisers
 
@@ -1815,6 +1815,7 @@ def build(win):
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.setMouseTracking(True)
             self.active = False
+            self.menu_pressed = False
             self.surface = self.previous_focus = None
             self.window_return = None
             self.last_input = 0.0
@@ -1987,6 +1988,7 @@ def build(win):
             self.bar.setGeometry(14, max(0, self.height() - height - 14), width, height)
 
         def leave(self):
+            self.menu_pressed = False
             if not self.active:
                 return
             self.active = False
@@ -2074,13 +2076,37 @@ def build(win):
             self.bar.setVisible(show)
             self.setCursor(Qt.CursorShape.ArrowCursor if show else Qt.CursorShape.BlankCursor)
 
+        def playback_menu(self, point):
+            menu = QMenu(self)
+            playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            transport = menu.addAction("Pause" if playing else "Play")
+            exit_view = menu.addAction("Exit fullscreen")
+            choice = menu.exec(point)
+            menu.deleteLater()
+            if self.active and choice is transport:
+                # Honour the displayed choice even if playback ended while the menu was open.
+                if playing:
+                    player.pause()
+                else:
+                    player.play()
+            elif self.active and choice is exit_view:
+                self.leave()
+
         def input_event(self, obj, event):
+            # Let Qt own popup keys, particularly Escape, and dismissal clicks.
+            if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+                return False
             kind = event.type()
             if kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel,
                         QEvent.Type.TouchBegin, QEvent.Type.KeyPress):
                 self.reveal()
-            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
-                self.action("b")
+            if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease) and \
+                    event.button() == Qt.MouseButton.RightButton:
+                if kind == QEvent.Type.MouseButtonPress:
+                    self.menu_pressed = True
+                elif self.menu_pressed:
+                    self.menu_pressed = False
+                    self.playback_menu(event.globalPosition().toPoint())
                 return True
             if kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
                 return False

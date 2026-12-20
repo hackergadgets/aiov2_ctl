@@ -49,6 +49,47 @@ class FullscreenPolicyTests(unittest.TestCase):
         event.button = lambda: "middle"
         self.assertFalse(event_filter(full, video, event))
 
+    def test_right_click_opens_once_on_release_and_popup_owns_escape(self):
+        app = mock.Mock()
+        app.activePopupWidget.return_value = app.activeModalWidget.return_value = None
+        events = mock.Mock()
+        qt = mock.Mock()
+        route = production("input_event", owner="Fullscreen", QEvent=events, Qt=qt, QApplication=app)
+        full = mock.Mock(menu_pressed=False)
+        event = mock.Mock()
+        event.button.return_value = qt.MouseButton.RightButton
+        event.type.return_value = events.Type.MouseButtonPress
+        self.assertTrue(route(full, None, event))
+        full.playback_menu.assert_not_called()
+        event.type.return_value = events.Type.MouseButtonRelease
+        self.assertTrue(route(full, None, event))
+        self.assertTrue(route(full, None, event))
+        full.playback_menu.assert_called_once_with(event.globalPosition().toPoint())
+        app.activePopupWidget.return_value = object()
+        event.type.return_value = events.Type.KeyPress
+        event.key.return_value = qt.Key.Key_Escape
+        self.assertFalse(route(full, None, event))
+        full.action.assert_not_called()
+        full.leave.assert_not_called()
+
+    def test_menu_dismissal_and_explicit_playback_choices(self):
+        for playing, choice in [(True, None), (True, "Pause"), (False, "Play"), (True, "Exit fullscreen")]:
+            with self.subTest(playing=playing, choice=choice):
+                menu, player, full = mock.Mock(), mock.Mock(), mock.Mock(active=True)
+                actions = {"Pause" if playing else "Play": object(), "Exit fullscreen": object()}
+                menu.addAction.side_effect = actions.__getitem__
+                menu.exec.return_value = actions.get(choice)
+                player.playbackState.return_value = playing
+                media_type = SimpleNamespace(PlaybackState=SimpleNamespace(PlayingState=True))
+                show = production("playback_menu", owner="Fullscreen", QMenu=lambda _: menu,
+                                  QMediaPlayer=media_type, player=player)
+                show(full, "cursor")
+                menu.exec.assert_called_once_with("cursor")
+                menu.deleteLater.assert_called_once()
+                self.assertEqual(player.pause.call_count, int(choice == "Pause"))
+                self.assertEqual(player.play.call_count, int(choice == "Play"))
+                self.assertEqual(full.leave.call_count, int(choice == "Exit fullscreen"))
+
     def test_paused_controls_stay_available(self):
         self.assertTrue(media.fullscreen_controls_visible(60, False))
 
