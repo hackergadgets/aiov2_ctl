@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've switched tray autostart and the installer's per-user shortcut and feature checks to pathlib. Inaccessible folders still leave those markers unconfirmed (#18).
+
 - I've added type hints for the installer journal, result records and pending update checks without changing the saved format (#18).
 
 - I keep scheduled recordings tied to their saved path and stop time even when another panel edits the schedule during startup. I warn if the schedule disappears or the recording cannot be confirmed (#480).

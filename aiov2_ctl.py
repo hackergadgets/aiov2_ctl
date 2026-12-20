@@ -8949,45 +8949,53 @@ def check_tray_autostart(text, tray_running):
     return [("ok", "Tray: autostart is current and the tray is running.")]
 
 
-def autostart_path():
+def autostart_path() -> str:
     return os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")
 
-def enable_autostart():
+
+def _autostart_exists(path: Path) -> bool:
+    """Follow links and treat inaccessible entries as absent, as os.path.exists did."""
+    try:
+        path.stat()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def enable_autostart() -> int:
     if os.geteuid() == 0:
         print("Do not run --autostart as root.")
         return 1
 
-    path = autostart_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    path = Path(autostart_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
 
-    if os.path.exists(path):
+    if _autostart_exists(path):
         try:
-            with open(path) as f:
-                current = f.read()
+            current = path.read_text()
         except OSError:
             current = ""
         if not autostart_is_stale(current):
             print("Autostart already enabled.")
             return 0
-        with open(path, "w") as f:
-            f.write(AUTOSTART_DESKTOP)
+        path.write_text(AUTOSTART_DESKTOP)
         print(f"Autostart updated: {path}")
         return 0
 
-    with open(path, "w") as f:
-        f.write(AUTOSTART_DESKTOP)
+    path.write_text(AUTOSTART_DESKTOP)
 
     print(f"Autostart enabled: {path}")
     return 0
 
-def disable_autostart():
+
+def disable_autostart() -> int:
     if os.geteuid() == 0:
         print("Do not run --no-autostart as root.")
         return 1
 
-    path = autostart_path()
-    if os.path.exists(path):
-        os.remove(path)
+    path = Path(autostart_path())
+    if _autostart_exists(path):
+        path.unlink()
         print("Autostart disabled.")
     else:
         print("Autostart already disabled.")
@@ -10992,6 +11000,14 @@ def _file_is(path, text):
         return False
 
 
+def _user_marker_present(path: Path) -> bool:
+    """Keep unreadable directories from aborting feature discovery on Python 3.11."""
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def install_state(environ=None, euid=None, run=_run_text):
     """What is installed now, for the planner and for --features. Read only and safe without root; what cannot
     be read without root is left as 'not known' (None)."""
@@ -11018,31 +11034,31 @@ def install_state(environ=None, euid=None, run=_run_text):
     old_checkout = False
     if who:
         old_checkout = checkout_state(ops_checkout_path(who.pw_dir), who.pw_name, run, euid=euid) == "ours"
-        apps = os.path.join(who.pw_dir, ".local", "share", "applications")
+        apps = Path(who.pw_dir) / ".local" / "share" / "applications"
         for marker, (_, name, _) in zip(("gui-shortcut", "console-shortcut"), OPS_SHORTCUTS):
-            if os.path.isfile(os.path.join(apps, name)):
+            if _user_marker_present(apps / name):
                 present.add(marker)
-        if os.path.isfile(os.path.join(who.pw_dir, ".config", "autostart", "aiov2_ctl.desktop")):
+        if _user_marker_present(Path(who.pw_dir) / ".config" / "autostart" / "aiov2_ctl.desktop"):
             present.add("autostart")
     if source:
         present.add("app-files")
     pictures = load_wiki_pictures(source) if source else {}
     if who:
-        if os.path.isfile(os.path.join(wiki_home(who.pw_dir), "enabled")):
+        if _user_marker_present(Path(wiki_home(who.pw_dir)) / "enabled"):
             present.add("wiki-on")
         if pictures and _wiki_cache_ready(pictures, source, who, euid, run):
             present.add("wiki-pictures")
-        if os.path.isfile(os.path.join(ghost_home(who.pw_dir), "enabled")):
+        if _user_marker_present(Path(ghost_home(who.pw_dir)) / "enabled"):
             present.add("ghost-on")
-        if os.path.isfile(os.path.join(iga_home(who.pw_dir), "enabled")):
+        if _user_marker_present(Path(iga_home(who.pw_dir)) / "enabled"):
             present.add("browser-on")
-        if os.path.isfile(os.path.join(apps, IGA_LAUNCHER_FILE)):
+        if _user_marker_present(apps / IGA_LAUNCHER_FILE):
             present.add("browser-launcher")
-        if os.path.isfile(os.path.join(media_home(who.pw_dir), "enabled")):
+        if _user_marker_present(Path(media_home(who.pw_dir)) / "enabled"):
             present.add("media-on")
-        if os.path.isfile(os.path.join(terminal_home(who.pw_dir), "enabled")):
+        if _user_marker_present(Path(terminal_home(who.pw_dir)) / "enabled"):
             present.add("terminal-on")
-        if os.path.isfile(os.path.join(wifi_active_home(who.pw_dir), "enabled")):
+        if _user_marker_present(Path(wifi_active_home(who.pw_dir)) / "enabled"):
             present.add("wifi-active-on")
     # The rules file can only be read by root; anyone else asks sudo what they may run, which needs no password
     # once the rules are there.
