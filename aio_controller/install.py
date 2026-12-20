@@ -6347,8 +6347,29 @@ def process_table(proc: str | Path = "/proc") -> list[InstallerProcess]:
     return rows
 
 
+def _python_entry(argv: Sequence[str]) -> tuple[str, str] | None:
+    """Identify the interpreter's entry point without searching a script's arguments."""
+    if not argv or not re.fullmatch(r"python(?:3(?:\.\d+)?t?)?", Path(argv[0]).name):
+        return None
+    args = iter(argv[1:])
+    for arg in args:
+        if arg == "-m":
+            return "module", next(args, "")
+        if arg == "--":
+            return "file", next(args, "")
+        if arg in ("-X", "-W", "--check-hash-based-pycs"):
+            next(args, None)
+        elif not arg.startswith("-"):
+            return "file", arg
+        elif not re.fullmatch(r"-(?:[bBdEiIOPqsSuvx]+|[XW].+)", arg):
+            return None
+    return None
+
+
 def is_tray_process(argv: Sequence[str], cwd: str) -> bool:
-    return INSTALLED_PATH in argv[:2] and "--gui" in argv
+    if not argv or "--gui" not in argv:
+        return False
+    return argv[0] == INSTALLED_PATH or _python_entry(argv) == ("file", INSTALLED_PATH)
 
 
 def runs_ops_from(path: str, which: str | None = None) -> InstallerProcessTest:
@@ -6357,10 +6378,12 @@ def runs_ops_from(path: str, which: str | None = None) -> InstallerProcessTest:
     def test(argv: Sequence[str], cwd: str) -> bool:
         if cwd != path:
             return False
-        if not argv or not os.path.basename(argv[0]).startswith("python"):
+        entry = _python_entry(argv)
+        if not entry:
             return False
-        app = any(a == "-m" and b == "ops_gui" for a, b in zip(argv, argv[1:]))
-        console = any(os.path.basename(a) == "ops.py" for a in argv[1:])
+        kind, name = entry
+        app = entry == ("module", "ops_gui")
+        console = kind == "file" and Path(cwd) / name == Path(path) / "ops.py"
         return {"gui": app, "console": console}.get(which, app or console)
     return test
 
