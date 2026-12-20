@@ -1680,6 +1680,12 @@ def build_panel(win, Switch=None):
 
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
+            if self.btn is not None and str(self.message or "").startswith("Not installed:") and not self.running():
+                message = "Stopped" if self.ready else status_text(False, self.missing)
+                if self.adapter is not None and self.adapter.status == self.message:
+                    self.adapter.status = message
+                self.message = message
+                self.state.setText(message)
             if self.repair is not None:
                 self.local_ready = self.ready and not cached_which(SOURCE_SETUPS[self.spec.key][1])
                 self.repair.setVisible(self.local_ready and not self.setup_busy and not self.running())
@@ -1774,8 +1780,9 @@ def build_panel(win, Switch=None):
                 _, self.message = start_decoder(self.adapter, self.spec, arg,
                                                 request=lambda: request_radio(self))
                 if str(self.message or "").startswith("Not installed"):
-                    clear_tool_cache()               # the live check disagreed with the remembered one
-                    self.refresh()
+                    # Keep the next tick from replacing the failure with an old status.
+                    self.adapter.status = self.message
+                    rescan()  # refresh shared tools and the visible and accessible totals
                 if self.sensors is not None:
                     if self.running():
                         self.sensors.show()
