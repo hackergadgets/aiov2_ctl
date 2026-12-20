@@ -1527,17 +1527,16 @@ def show_companions(as_json: bool = False) -> int:
 
 def ensure_companion_udev_rules() -> None:
     """Install the udev rule so a logged in user can open the serial port."""
+    path = Path(COMPANION_UDEV_PATH)
     try:
-        with open(COMPANION_UDEV_PATH) as f:
-            if f.read() == COMPANION_UDEV_RULES:
-                return
+        if path.read_text() == COMPANION_UDEV_RULES:
+            return
     except OSError:
         pass
 
     print(f"Installing companion device udev rules → {COMPANION_UDEV_PATH}\n")
-    with open(COMPANION_UDEV_PATH, "w") as f:
-        f.write(COMPANION_UDEV_RULES)
-    os.chmod(COMPANION_UDEV_PATH, 0o644)
+    path.write_text(COMPANION_UDEV_RULES)
+    path.chmod(0o644)
     call_command(["udevadm", "control", "--reload-rules"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     call_command(["udevadm", "trigger", "--subsystem-match=tty"],
@@ -1562,15 +1561,24 @@ class DeviceBusy(Exception):
     """Another aiov2_ctl process held the device for the whole wait."""
 
 
+def _device_directory(path: Path) -> bool:
+    """Missing and inaccessible sysfs and runtime directories both count as absent."""
+    try:
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 def _lock_dir() -> str:
     base = os.environ.get("XDG_RUNTIME_DIR")
-    if not (base and os.path.isdir(base)):
-        base = os.path.join(tempfile.gettempdir(), f"aiov2_ctl-{os.getuid()}")
-        os.makedirs(base, mode=0o700, exist_ok=True)
-        st = os.lstat(base)
-        if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
-            raise DeviceBusy(f"Unsafe lock directory {base}")
-    return base
+    if base and _device_directory(Path(base)):
+        return base
+    fallback = Path(tempfile.gettempdir()) / f"aiov2_ctl-{os.getuid()}"
+    fallback.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = fallback.lstat()
+    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise DeviceBusy(f"Unsafe lock directory {fallback}")
+    return str(fallback)
 
 
 def acquire_device_lock(path: str | os.PathLike[str], wait: float = 15.0) -> int:
@@ -1581,7 +1589,7 @@ def acquire_device_lock(path: str | os.PathLike[str], wait: float = 15.0) -> int
     descriptor to pass to release_device_lock.
     """
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(path)) or "device"
-    lock_path = os.path.join(_lock_dir(), f"aiov2_ctl-{name}.lock")
+    lock_path = Path(_lock_dir()) / f"aiov2_ctl-{name}.lock"
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     deadline = time.monotonic() + wait
     while True:
@@ -2905,17 +2913,17 @@ class WifiRadioInfo(TypedDict):
 
 def _wifi_driver_info(iface: str, base: str | os.PathLike[str] = SYS_NET) -> tuple[str, str, tuple[str, str] | None]:
     """(driver, bus, usb_id) for a network interface, from sysfs only."""
-    dev = os.path.join(base, iface, "device")
+    dev = Path(base) / iface / "device"
     driver, bus = "", ""
     try:
-        driver = os.path.basename(os.readlink(os.path.join(dev, "driver")))
+        driver = (dev / "driver").readlink().name
     except OSError:
         pass
     try:
-        bus = os.path.basename(os.readlink(os.path.join(dev, "subsystem")))
+        bus = (dev / "subsystem").readlink().name
     except OSError:
         pass
-    uevent = read_sysfs(os.path.join(dev, "uevent")) or ""
+    uevent = read_sysfs(dev / "uevent") or ""
     fields = dict(line.split("=", 1) for line in uevent.splitlines() if "=" in line)
     driver = driver or fields.get("DRIVER", "")
     usb_id = None
@@ -2960,17 +2968,17 @@ def detect_wifi_radios(base: str | os.PathLike[str] = SYS_NET,
                        iw_names: Iterable[str] | None = None) -> list[WifiRadioInfo]:
     """Wi-Fi radios as [{name, kind, driver, up}], without touching the Flipper."""
     try:
-        names = [n for n in sorted(os.listdir(base))
-                 if os.path.isdir(os.path.join(base, n, "wireless"))]
+        names = [path.name for path in sorted(Path(base).iterdir())
+                 if _device_directory(path / "wireless")] if os.fspath(base) else []
     except OSError:
         names = []
     for n in (_iw_dev_names() if iw_names is None else iw_names):
-        if n not in names and os.path.isdir(os.path.join(base, n)):
+        if n not in names and _device_directory(Path(base) / n):
             names.append(n)
     radios = []
     for name in sorted(names):
         driver, bus, usb_id = _wifi_driver_info(name, base)
-        flags = read_sysfs(os.path.join(base, name, "flags")) or "0"
+        flags = read_sysfs(Path(base) / name / "flags") or "0"
         try:
             up = bool(int(flags, 16) & 1)  # IFF_UP
         except ValueError:
@@ -2980,7 +2988,7 @@ def detect_wifi_radios(base: str | os.PathLike[str] = SYS_NET,
     return radios
 
 
-def _nmcli_split(line):
+def _nmcli_split(line: str) -> list[str]:
     """Split one nmcli terse line on unescaped colons."""
     fields, cur, i = [], [], 0
     while i < len(line):
@@ -2999,7 +3007,7 @@ def _nmcli_split(line):
     return fields
 
 
-def wifi_security_label(raw):
+def wifi_security_label(raw: str | None) -> str:
     raw = (raw or "").strip()
     if raw in ("", "--"):
         return "Open"
@@ -3271,20 +3279,19 @@ def ethernet_interfaces(base: str | os.PathLike[str] = SYS_NET) -> list[str]:
     """Names of real wired interfaces: ethernet type, not wireless, not virtual (docker, bridges, tunnels)."""
     out = []
     try:
-        names = sorted(os.listdir(base))
+        paths = sorted(Path(base).iterdir()) if os.fspath(base) else []
     except OSError:
         return out
-    for name in names:
-        path = os.path.join(base, name)
-        if read_sysfs(os.path.join(path, "type")) != "1" or os.path.isdir(os.path.join(path, "wireless")):
+    for path in paths:
+        if read_sysfs(path / "type") != "1" or _device_directory(path / "wireless"):
             continue
         try:
-            target = os.path.realpath(path)
-        except OSError:
+            target = path.resolve()
+        except (OSError, RuntimeError):
             continue
-        if "/devices/virtual/" in target:
+        if "/devices/virtual/" in str(target):
             continue
-        out.append(name)
+        out.append(path.name)
     return out
 
 
@@ -3300,21 +3307,21 @@ class WiredLinkInfo(TypedDict):
 
 def link_info(name: str, base: str | os.PathLike[str] = SYS_NET) -> WiredLinkInfo:
     """Link facts for one interface from sysfs: up or down, carrier, speed, duplex, address and driver."""
-    path = os.path.join(base, name)
-    carrier = read_sysfs(os.path.join(path, "carrier")) == "1"
-    speed = read_sysfs(os.path.join(path, "speed"))
+    path = Path(base) / name
+    carrier = read_sysfs(path / "carrier") == "1"
+    raw_speed = read_sysfs(path / "speed")
     try:
-        speed = int(speed) if speed and int(speed) > 0 else None
+        speed = int(raw_speed) if raw_speed and int(raw_speed) > 0 else None
     except ValueError:
         speed = None
     driver = ""
     try:
-        driver = os.path.basename(os.readlink(os.path.join(path, "device", "driver")))
+        driver = (path / "device" / "driver").readlink().name
     except OSError:
         pass
-    return {"name": name, "state": read_sysfs(os.path.join(path, "operstate")) or "unknown", "carrier": carrier,
-            "speed_mbps": speed if carrier else None, "duplex": read_sysfs(os.path.join(path, "duplex")) if carrier else None,
-            "mac": read_sysfs(os.path.join(path, "address")) or "", "driver": driver}
+    return {"name": name, "state": read_sysfs(path / "operstate") or "unknown", "carrier": carrier,
+            "speed_mbps": speed if carrier else None, "duplex": read_sysfs(path / "duplex") if carrier else None,
+            "mac": read_sysfs(path / "address") or "", "driver": driver}
 
 
 def parse_ip_addr4(text: str | None) -> list[tuple[str, int]]:
@@ -4946,24 +4953,27 @@ class BtScanBusy:
     sees it and leaves the radio alone. Removed when the scan ends; a crash leaves a pid that is gone, which
     the keeper ignores, and a reboot clears it anyway."""
 
-    def __init__(self, path=BT_SCAN_BUSY_PATH):
+    def __init__(self, path: str | os.PathLike[str] = BT_SCAN_BUSY_PATH) -> None:
         self.path = path
         self.made = False
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            with open(self.path, "w") as f:
-                f.write(f"{os.getpid()}\n")
+            # A bare filename used to fail before creation. Never put a marker in the cwd by accident.
+            if not os.path.dirname(self.path) or os.fspath(self.path).endswith(os.sep):
+                return self
+            marker = Path(self.path)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{os.getpid()}\n")
             self.made = True
         except OSError:
             pass                                    # a scan still runs without the marker; the keeper just won't yield
         return self
 
-    def __exit__(self, *_exc):
+    def __exit__(self, *_exc: object) -> Literal[False]:
         if self.made:
             try:
-                os.remove(self.path)
+                Path(self.path).unlink()
             except OSError:
                 pass
         return False
