@@ -95,3 +95,88 @@ def test_invalid_saved_left_and_no_role_selected(editor, monkeypatch):
 
     run(720, action)
     assert errors and not saved
+
+
+def drag(strip, src, dst):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=src)
+    QTest.mouseMove(strip, dst)
+    QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=dst)
+
+
+def test_drag_left_centre_with_and_without_top_sockets(editor):
+    from PyQt6.QtCore import QPoint
+
+    win, saved, run = editor
+
+    def action(box):
+        click(box, "7 top + left SDR")
+        qt.QApplication.processEvents()
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
+        pos = box.findChildren(qt.QSpinBox)[-1]
+        start = strip.left_marker().center()
+        drag(strip, start, start + QPoint(0, 19))
+        assert pos.value() == 119
+        assert strip.left_marker().center() == start + QPoint(0, 19)
+        drag(strip, strip.left_marker().center(), QPoint(100, strip.height() - 1))
+        assert pos.value() == 136 and strip.rect().contains(strip.left_marker())
+        box.findChildren(qt.QComboBox)[0].setCurrentIndex(0)
+        drag(strip, strip.left_marker().center(), QPoint(100, 62))
+        assert pos.value() == 80 and strip.rect().contains(strip.left_marker())
+        assert not saved and win.settings["edge_glow_left"] == ["gps", 136]
+        click(box, "Save layout")
+
+    run(480, action)
+    assert saved["edge_glow_left"] == ["sdr", 80]
+    assert saved["edge_glow_top"] == []
+
+
+def test_drag_wide_marker_edges_and_swap_without_moving_centres(editor):
+    from PyQt6.QtCore import QPoint
+
+    _, saved, run = editor
+
+    def action(box):
+        click(box, "7 top + left SDR")
+        qt.QApplication.processEvents()
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
+        scale = strip.width() / 1280
+        start = QPoint(round(243 * scale) + 47, 28)
+        end = start + QPoint(40, 0)
+        drag(strip, start, end)
+        expected = 243 + round(end.x() / scale) - round(start.x() / scale)
+        assert box.findChildren(qt.QSpinBox)[1].value() == expected
+        drag(strip, strip.left_marker().center(), end)
+        assert box.findChildren(qt.QComboBox)[-1].currentData() == "gps"
+        drag(strip, end, QPoint(round(410 * scale) + 46, 28))
+        click(box, "Save layout")
+
+    run(720, action)
+    assert saved["edge_glow_left"] == ["gps", 100]
+    assert saved["edge_glow_top"][1:3] == [["lora", 283], ["sdr", 410]]
+
+
+def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+
+    win, saved, run = editor
+
+    def action(box):
+        click(box, "7 top + left SDR")
+        qt.QApplication.processEvents()
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
+        start = strip.left_marker().center()
+        radios = box.findChildren(qt.QComboBox)
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(strip, QPoint(243, 28))
+        assert radios[-1].currentData() == "gps"
+        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=start + QPoint(0, 10))
+        assert radios[-1].currentData() == "sdr" and radios[2].currentData() == "gps"
+        assert box.findChildren(qt.QSpinBox)[-1].value() == 110
+        click(box, "Cancel")
+
+    run(480, action)
+    assert not saved and win.settings == {"edge_glow_left": ["gps", 136]}

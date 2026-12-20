@@ -47,11 +47,11 @@ def suggest(snapshot, root=None):
     return proposal, [label for role, label in LABELS.items() if role in radios]
 
 
-def move(rows, index, centre):
+def move(rows, index, centre, *, swap=True):
     """Moving over another socket swaps roles. The fixed cable centres remain in order."""
     result = [r.copy() for r in rows]
     nearest = min(range(len(rows)), key=lambda i: abs(rows[i][1] - centre))
-    if nearest != index and abs(rows[nearest][1] - centre) < 32:
+    if swap and nearest != index and abs(rows[nearest][1] - centre) < 32:
         result[index][0], result[nearest][0] = rows[nearest][0], rows[index][0]
     else:
         low = rows[index - 1][1] + 64 if index else 32
@@ -73,7 +73,7 @@ def preview_strip(read, write, read_left=None, write_left=None):
         def __init__(self):
             super().__init__()
             self.setAccessibleName("Top and left sockets" if read_left else "Top sockets, left to right")
-            self.setFixedHeight(104 if read_left else 64)
+            self.setFixedHeight(160 if read_left else 64)
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             self.setToolTip("Drag to position. Drop onto another socket to swap.")
 
@@ -81,20 +81,38 @@ def preview_strip(read, write, read_left=None, write_left=None):
             return round(event.position().x() * 1280 / max(1, self.width()))
 
         def left_marker(self):
-            return QRect(4, 61, 204, 38)
+            # One preview pixel per unit of the 80..136 vertical adjustment.
+            centre = read_left()[1] if read_left else 80
+            return QRect(4, 61 + centre - 80, 204, 38)
+
+        def top_marker(self, rows, i):
+            centre = rows[i][1]
+            x = round(centre * self.width() / 1280)
+            gap = min((abs(r[1] - centre) for j, r in enumerate(rows) if i != j), default=1280)
+            wide = gap * self.width() >= 122 * 1280 and 59 <= x <= self.width() - 59
+            w = 114 if wide else min(46, int(self.width() / 22))
+            return QRect(x - w // 2, 14, w, 42)
+
+        def top_at(self, rows, point):
+            for i in range(len(rows)):
+                rect = self.top_marker(rows, i)
+                stem = QRect(rect.x() + rect.width() // 2 - 2, 0, 4, 17)
+                if rect.contains(point) or stem.contains(point):
+                    return i
+            return None
 
         def mousePressEvent(self, event):
             if event.button() != Qt.MouseButton.LeftButton:
                 return
             rows = read()
             left = read_left() if read_left else None
-            x = self.centre(event)
-            if left and self.left_marker().contains(event.position().toPoint()):
-                self.drag = (rows, left, None, 0)
-            elif rows and event.position().y() < 60:
-                i = min(range(len(rows)), key=lambda j: abs(rows[j][1] - x))
-                if abs(rows[i][1] - x) <= 40:
-                    self.drag = (rows, left, i, rows[i][1] - x)
+            point = event.position().toPoint()
+            if left and self.left_marker().contains(point):
+                self.drag = (rows, left, None, left[1] - point.y())
+            else:
+                i = self.top_at(rows, point)
+                if i is not None:
+                    self.drag = (rows, left, i, rows[i][1] - self.centre(event))
             if self.drag:
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
@@ -102,24 +120,25 @@ def preview_strip(read, write, read_left=None, write_left=None):
             if not self.drag:
                 return
             rows, left, i, delta = self.drag
-            x = self.centre(event)
+            point = event.position().toPoint()
             result = [row.copy() for row in rows]
-            if left:
-                side = left.copy()
-                target = None
-                if i is None and rows and 0 <= event.position().y() < 60:
-                    nearest = min(range(len(rows)), key=lambda j: abs(rows[j][1] - x))
-                    if abs(rows[nearest][1] - x) <= 40:
-                        target = nearest
-                elif i is not None and self.left_marker().contains(event.position().toPoint()):
-                    target = i
+            side = left.copy() if left else None
+            # Always preview from the press snapshot, including when crossing
+            # another marker on the way to the final drop.
+            target = self.top_at(rows, point)
+            if i is None:
                 if target is not None:
                     result[target][0], side[0] = side[0], result[target][0]
-                elif i is not None and event.position().y() < 60:
-                    result = move(rows, i, x + delta)
+                else:
+                    side[1] = max(80, min(136, point.y() + delta))
+            elif side and self.left_marker().contains(point):
+                result[i][0], side[0] = side[0], result[i][0]
+            elif target is not None and target != i:
+                result[i][0], result[target][0] = result[target][0], result[i][0]
+            elif not side or point.y() < 60:
+                result = move(rows, i, self.centre(event) + delta, swap=False)
+            if side:
                 write_left(side)
-            else:
-                result = move(rows, i, x + delta)
             write(result)
 
         def mouseReleaseEvent(self, event):
@@ -133,14 +152,12 @@ def preview_strip(read, write, read_left=None, write_left=None):
             tokens = style.TOKENS[style.theme()]
             q.fillRect(0, 2, self.width(), 2, QColor(tokens["accent"]))
             rows = read()
-            for i, (role, centre) in enumerate(rows):
-                x = round(centre * self.width() / 1280)
-                gap = min([abs(r[1] - centre) for j, r in enumerate(rows) if i != j] or [1280])
-                wide = gap * self.width() >= 122 * 1280 and 59 <= x <= self.width() - 59
-                text = f"{i + 1} {LABELS.get(role, 'Unused')}" if wide else str(i + 1)
-                w = 114 if wide else min(46, int(self.width() / 22))
+            for i, (role, _) in enumerate(rows):
+                rect = self.top_marker(rows, i)
+                w = rect.width()
+                text = f"{i + 1} {LABELS.get(role, 'Unused')}" if w == 114 else str(i + 1)
+                x = rect.x() + w // 2
                 q.fillRect(x - 2, 0, 4, 17, QColor(tokens["text"]))
-                rect = QRect(x - w // 2, 14, w, 42)
                 q.fillRect(rect, QColor(tokens["panel"]))
                 q.setPen(QColor(COLOURS.get(role, tokens["text"])))
                 q.drawRect(rect)
@@ -182,7 +199,7 @@ def edit(win):
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 4, 0, 6)
     layout.setSpacing(5)
-    note = QLabel("Drag a marker to position it or drop it on another to swap. "
+    note = QLabel("Drag top markers sideways or the left marker up and down. Drop on another to swap. "
                   "Cable order is a suggestion. Detected radios include " + (", ".join(detected) or "no confirmed devices"))
     note.setWordWrap(True)
     layout.addWidget(note)
