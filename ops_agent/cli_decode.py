@@ -732,7 +732,13 @@ _SETUP_FEATURE = {"sensors": "sensors433", "aprs": "aprs", "adsb": "adsb", "dab"
                   "navtex": "wxalerts", "same": "wxalerts"}
 
 
-def _setup_hint(kind):
+def _setup_hint(kind, missing=()):
+    if kind == "epirb":
+        # The GUI reads recordings with NumPy. Live CLI decoding also needs
+        # rtl_sdr, which belongs to a separate optional feature.
+        return "\n  ".join(f"Preview setup with aiov2_ctl --features preview add {feature}"
+                            for tool, feature in (("rtl_sdr", "sdr"), ("python3-numpy", "iqfiles"))
+                            if tool in missing)
     if kind == "ais":
         return "Run python3 -m ops_agent.ais_setup or choose Decoders > AIS > Set up."
     if kind == "hfdl":
@@ -802,8 +808,10 @@ def check_tools(argv):
             status = "missing" if row["missing"] else "found"
             names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")
             print(f"{row['kind']:<14} {status}: {names}")
-            if row["missing"] and _setup_hint(row["kind"]):
-                print("  " + _setup_hint(row["kind"]))
+            if row["missing"]:
+                hint = _setup_hint(row["kind"], row["missing"])
+                if hint:
+                    print("  " + hint)
     return EXIT_MISSING_TOOL if any(row["missing"] for row in rows) else EXIT_OK
 
 
@@ -845,8 +853,10 @@ def main(argv):
         readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)
-        if exc.code == EXIT_MISSING_TOOL and _setup_hint(kind):
-            print(_setup_hint(kind), file=sys.stderr)
+        if exc.code == EXIT_MISSING_TOOL:
+            hint = _setup_hint(kind, absent or KINDS[kind].tools)
+            if hint:
+                print(hint, file=sys.stderr)
         return exc.code
     except ImportError as exc:
         module = (exc.name or "").split(".")[0]
@@ -854,8 +864,9 @@ def main(argv):
             print(str(exc), file=sys.stderr)
             return EXIT_ERROR
         print(f"Cannot load python3-{module}.", file=sys.stderr)
-        if _setup_hint(kind):
-            print(_setup_hint(kind), file=sys.stderr)
+        hint = _setup_hint(kind, ("python3-" + module,))
+        if hint:
+            print(hint, file=sys.stderr)
         return EXIT_MISSING_TOOL
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
