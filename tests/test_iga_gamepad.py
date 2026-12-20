@@ -196,6 +196,8 @@ def test_selected_iga_never_hands_links_to_another_browser_on_failure(monkeypatc
 
     external = Mock(return_value=True)
     launch = Mock(return_value=(False, 0))
+    forward = Mock(return_value=False)
+    monkeypatch.setattr(iga_window.single_instance, "signal_existing", forward)
     monkeypatch.setattr(QDesktopServices, "openUrl", external)
     monkeypatch.setattr(QProcess, "startDetached", launch)
     monkeypatch.setattr(iga, "wanted", lambda: True)
@@ -209,11 +211,26 @@ def test_selected_iga_never_hands_links_to_another_browser_on_failure(monkeypatc
     assert iga.open_link(url)
     assert not iga.open_link(QUrl("https://user@example.invalid/"))
     assert launch.call_count == 2
+    # A running IGA already owns its profile. Reuse it without starting
+    # a new Python interpreter and Qt application per link.
+    forward.reset_mock()
+    forward.return_value = True
+    for _ in range(3):
+        assert iga.open_link(url)
+    assert launch.call_count == 2
+    assert forward.call_count == 3
+    assert forward.call_args.args == (iga_window.single_instance.server_name() + "_iga",)
+    assert forward.call_args.kwargs["message"] == b"url https://example.invalid/test%20page?q=a%20b\n"
+    assert 0 < forward.call_args.kwargs["timeout_ms"] <= 50
+    assert not iga.open_link(QUrl("file:///tmp/private"))
+    assert forward.call_count == 3
+    external.assert_not_called()
     external.assert_not_called()
 
     monkeypatch.setattr(data, "load_settings", lambda: {})
     assert iga.open_link(url)
     external.assert_called_once_with(url)
+    assert forward.call_count == 3
 
 
 def test_open_standalone_respects_revoked_history_and_search(tmp_path, monkeypatch):
@@ -249,3 +266,21 @@ def test_open_standalone_respects_revoked_history_and_search(tmp_path, monkeypat
     monkeypatch.setattr(iga, "build", simulate)
     app.exec.return_value = 0
     assert iga_window.main([]) == 0
+
+
+@pytest.mark.parametrize("buffered", [False, True])
+def test_existing_browser_handoff_bounds_the_local_wait(monkeypatch, buffered):
+    network = pytest.importorskip("PyQt6.QtNetwork")
+    socket = Mock()
+    socket.waitForConnected.return_value = True
+    socket.bytesToWrite.return_value = int(buffered)
+    monkeypatch.setattr(network, "QLocalSocket", lambda: socket)
+    name, message = iga_window.launcher_request("https://example.invalid/")
+    assert iga_window.single_instance.signal_existing(name, timeout_ms=25, message=message)
+    socket.waitForConnected.assert_called_once_with(25)
+    socket.write.assert_called_once_with(b"url https://example.invalid/\n")
+    if buffered:
+        socket.waitForBytesWritten.assert_called_once_with(25)
+    else:
+        socket.waitForBytesWritten.assert_not_called()
+    socket.disconnectFromServer.assert_called_once()

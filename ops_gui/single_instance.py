@@ -46,7 +46,8 @@ def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE):
             return False                                # nobody listening (or a stale name): we are the primary
         sock.write(message)
         sock.flush()
-        sock.waitForBytesWritten(WRITE_TIMEOUT_MS)
+        if sock.bytesToWrite():
+            sock.waitForBytesWritten(min(timeout_ms, WRITE_TIMEOUT_MS))
         return True
     except Exception as exc:
         print(f"single-instance: could not signal the running copy ({exc}); starting normally", file=sys.stderr)

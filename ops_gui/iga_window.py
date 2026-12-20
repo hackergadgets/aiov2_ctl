@@ -8,6 +8,12 @@ ADDRESS_PREFIX = b"url "
 MAX_MESSAGE = 4102
 
 
+def launcher_request(address):
+    """The same user-local handoff for links from Ops and second desktop launches."""
+    message = ADDRESS_PREFIX + address.encode("utf-8") + b"\n" if address else single_instance.RAISE_MESSAGE
+    return single_instance.server_name() + "_iga", message
+
+
 def serve_addresses(server, window, open_address):
     def connect():
         while server.hasPendingConnections():
@@ -103,8 +109,7 @@ def main(args):
     application = QApplication([sys.argv[0]])
     application.setApplicationName("IGA browser")
     application.setDesktopFileName("iga-browser")
-    name = single_instance.server_name() + "_iga"
-    message = ADDRESS_PREFIX + address.encode("utf-8") + b"\n" if address else single_instance.RAISE_MESSAGE
+    name, message = launcher_request(address)
     if single_instance.signal_existing(name, message=message):
         return 0
 
