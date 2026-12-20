@@ -21,7 +21,9 @@ from Stephen Paul's iqtrim.py and iqread.py in Spectral. They read our cu8 and s
 WAV conversion and no file name parsing are needed, and the envelope reads through a numpy memmap.
 """
 
+import io
 import json
+import math
 import os
 import queue
 import re
@@ -42,6 +44,7 @@ from .preferences import PREFERENCES_DIR
 RECORDINGS_DIR = os.path.join(PREFERENCES_DIR, "recordings")
 IQ_EXT = ".cu8"
 SIDECAR_EXT = ".json"
+MAX_SIDECAR_BYTES = 1024 * 1024
 WAV_EXT = ".wav"
 SIDECAR_FORMAT = "cu8"
 IQ_BYTES_PER_SAMPLE = 2  # one byte of I and one of Q
@@ -134,12 +137,46 @@ def _regular_reader(path, snapshot=None):
     return stream
 
 
+def _load_sidecar(stream):
+    """Use the same bounded, unambiguous metadata for listing and recovery."""
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate recording field")
+            result[key] = value
+        return result
+
+    def finite(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("non-finite recording field")
+        return value
+
+    # Writer metadata is normally a few hundred bytes. Do not read a capture
+    # accidentally renamed to .json into memory when opening Media.
+    raw = stream.read(MAX_SIDECAR_BYTES + 1)
+    if len(raw) > MAX_SIDECAR_BYTES:
+        raise ValueError("recording sidecar too large")
+    def check_depth(value, depth=0):
+        if depth > 32:
+            raise ValueError("recording sidecar too deeply nested")
+        if isinstance(value, (dict, list)):
+            for item in value.values() if isinstance(value, dict) else value:
+                check_depth(item, depth + 1)
+
+    data = json.load(io.StringIO(raw.decode("utf-8")), object_pairs_hook=unique,
+                     parse_float=finite, parse_constant=finite)
+    check_depth(data)
+    return data
+
+
 def read_sidecar(iq_path):
     """The sidecar dict for an I/Q file, or {} when it is missing or unreadable."""
     try:
         with _regular_reader(sidecar_path(iq_path)) as fh:
-            data = json.loads(fh.read().decode("utf-8"))
-    except (OSError, ValueError):
+            data = _load_sidecar(fh)
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -705,10 +742,10 @@ def recover(path):
         return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
     raw, header = snapshot(path), snapshot(side)
-    with open(side, encoding="utf-8", opener=opener) as source:
+    with open(side, "rb", opener=opener) as source:
         check(side, header, source)
         try:
-            meta = json.load(source)
+            meta = _load_sidecar(source)
         except (ValueError, RecursionError) as exc:
             raise Refused("invalid recording sidecar") from exc
         rate = meta.get("sample_rate") if isinstance(meta, dict) else None
@@ -725,14 +762,19 @@ def recover(path):
                 return meta
             if meta.get("complete", False) is not False:
                 raise Refused("invalid completion flag")
+            meta.update(bytes=size, duration_s=size / (IQ_BYTES_PER_SAMPLE * rate), complete=True,
+                        recovered=True)
+            # Check the final pretty-printed size before discarding a partial sample.
+            if len(json.dumps(meta, indent=2, sort_keys=True)) > MAX_SIDECAR_BYTES:
+                raise Refused("recovered sidecar would be too large")
+            check(side, header, source)
+            check(path, raw, samples)
             if size != raw.st_size:
                 samples.truncate(size)
                 raw = os.fstat(samples.fileno())
                 if raw.st_size != size:
                     raise Refused("recording size changed during recovery")
             os.fsync(samples.fileno())
-            meta.update(bytes=size, duration_s=size / (IQ_BYTES_PER_SAMPLE * rate), complete=True,
-                        recovered=True)
             # Stage privately so a replacement during either sync is detected before publication.
             with tempfile.TemporaryDirectory(dir=folder, prefix=".recover-") as work:
                 staged = os.path.join(work, "sidecar.json")
