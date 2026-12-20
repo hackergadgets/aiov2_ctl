@@ -1,9 +1,10 @@
 #!/bin/sh
-# Bootstrap for a fresh uConsole: fetch this tool and let it install everything.
+# Bootstrap for a fresh uConsole: fetch this tool and review the installation plan.
 #
-#   sh install.sh                      install every feature (asks once before changing anything)
-#   sh install.sh --yes                install every feature without asking
-#   sh install.sh --dry-run            show the plan for every feature and change nothing (no root needed)
+#   sh install.sh                      keep your selection, or start with public features except IGA
+#   sh install.sh --yes                accept that plan without asking
+#   sh install.sh --dry-run            show the plan and change nothing (no root needed)
+#   sh install.sh --all                install all public features, including IGA
 #   sh install.sh --only core,tray     any flags are passed on to: aiov2_ctl --install
 #   sh install.sh --pip                install the aiov2-ctl package from PyPI into a venv instead of a checkout
 #
@@ -84,7 +85,7 @@ if [ "$pip" -eq 1 ]; then
     exec "$venv/bin/aiov2-ctl-setup" "$@"
 fi
 
-# Everything, unless a flag says what to install: --yes or --dry-run alone do not change what is chosen. A dry
+# Use the bootstrap selection unless explicitly overridden: --yes or --dry-run alone do not change what is chosen. A dry
 # run changes nothing, so it makes no checkout either.
 dry=0
 chosen=0
@@ -94,7 +95,6 @@ for arg in "$@"; do
         --all|--only|--without|--pick|--repair) chosen=1 ;;
     esac
 done
-[ "$chosen" -eq 1 ] || set -- "$@" --all
 
 check_controller() {
     python3 -c 'import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' "$file" "$tmp/check.pyc" \
@@ -187,6 +187,16 @@ fi
 
 # 5. Check it is a whole Python file before anything runs it. The compiled copy goes in the private folder.
 check_controller
+
+# A dry run or a checkout with local changes can still have an older controller.
+# Its plain install keeps recorded choices and leaves IGA off on a fresh machine.
+if [ "$chosen" -eq 0 ]; then
+    if grep -Fq '"--bootstrap"' "$file"; then
+        set -- "$@" --bootstrap
+    else
+        note "Older controller detected. Using its usual installation selection."
+    fi
+fi
 
 # 6. Install.
 # Keep the fonts with the Ops app's own package transaction, including previews and feature selection.

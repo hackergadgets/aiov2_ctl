@@ -32,7 +32,7 @@ Before running the controller, the script checks that it compiles as Python. It 
 sh install.sh --dry-run
 ```
 
-On its own, `sh install.sh` selects all publicly installable features, including the optional ones. I use `--only` or `--pick` when I want a smaller installation.
+On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
 
 ## 2. Choose the features
 
@@ -104,7 +104,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Feature | Packages |
 |---|---|
 | Tray | `python3-pyqt6` |
-| App | `git`, `python3-pyqt6`, `fonts-spleen`; the bootstrap adds `fonts-terminus` and `fontconfig` |
+| App | `git`, `python3-pyqt6`, `fonts-spleen`, `python3-numpy`, `qt6-wayland`; the bootstrap adds `fonts-terminus` and `fontconfig` |
 | Console | `git`, `python3-textual`, `python3-numpy`, `python3-scipy` |
 | Wiki pictures | `qt6-image-formats-plugins` |
 | Browser | `python3-pyqt6.qtwebengine` |
