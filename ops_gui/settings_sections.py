@@ -425,8 +425,12 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     setting(v, "Long-press the trackball for right-click",
             "When a press acts as a left click, hold for a context menu where available. Holding over a blank area "
             "does nothing. Press Esc or B to go back. A quick press still selects. Off by default.", track_box)
-    track_row, track_buttons = choices(((300, "300 ms"), (500, "500 ms"), (800, "800 ms")),
-                                       lambda c: win.set_trackball_ms(c))
+
+    def choose_delay(ms):
+        win.set_trackball_ms(ms)
+        refresh_trackball()
+
+    track_row, track_buttons = choices(((300, "300 ms"), (500, "500 ms"), (800, "800 ms")), choose_delay)
     setting(v, "How long is a long press", "How long to hold before it counts as a right-click. Tune to the "
                                            "feel of your own trackball.", track_row)
     left.addStretch(1)
