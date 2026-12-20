@@ -10,7 +10,7 @@ also accepted. A ggml model file is looked for in the usual places; tiny.en and 
 sizes for a Pi.
 
 whisper.cpp wants 16 kHz mono 16 bit PCM. Our audio recordings are often at another rate, so the samples
-are resampled here with numpy into a temporary WAV before the tool sees them.
+are resampled here in one-second blocks into a temporary WAV before the tool sees them.
 
 The transcript file holds one line per whisper segment, "[HH:MM:SS.mmm --> HH:MM:SS.mmm] text", exactly
 as whisper prints it, so search results can point at a moment in the recording.
@@ -31,7 +31,6 @@ import tempfile
 import time
 import wave
 
-import numpy as np
 
 WHISPER_RATE = 16000
 TRANSCRIPT_EXT = ".txt"
@@ -97,6 +96,7 @@ def has_transcript(recording):
 
 def resample(samples, rate, target=WHISPER_RATE):
     """Linear resample of float samples from rate to target. Fine for speech going down to 16 kHz."""
+    import numpy as np
     samples = np.asarray(samples, dtype=np.float32)
     if int(rate) == int(target) or samples.size == 0:
         return samples
@@ -116,6 +116,7 @@ def read_audio(path):
         raise TranscribeError(f"not a WAV recording: {exc}") from exc
     if width != 2:
         raise TranscribeError("only 16 bit WAV recordings can be transcribed")
+    import numpy as np
     pcm = np.frombuffer(raw, dtype="<i2")
     if channels > 1:
         pcm = pcm.reshape(-1, channels)[:, 0]
@@ -124,6 +125,7 @@ def read_audio(path):
 
 def write_whisper_wav(samples, rate, out_path):
     """Write samples as the 16 kHz mono 16 bit WAV whisper.cpp wants."""
+    import numpy as np
     data = resample(samples, rate)
     pcm = (np.clip(data, -1.0, 1.0) * 32767.0).astype("<i2")
     with wave.open(out_path, "wb") as w:
@@ -132,6 +134,35 @@ def write_whisper_wav(samples, rate, out_path):
         w.setframerate(WHISPER_RATE)
         w.writeframes(pcm.tobytes())
     return out_path
+
+
+def _mono_pcm(raw, channels, rate):
+    """Convert one PCM block even when the optional visualiser libraries are absent."""
+    if channels == 1 and rate == WHISPER_RATE:
+        return raw
+    try:
+        import numpy as np
+    except (ImportError, OSError):
+        from array import array
+        pcm = array("h", raw)
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        values = ([(a + b) / 2 for a, b in zip(pcm[::2], pcm[1::2])] if channels == 2 else pcm)
+        count = max(1, round(len(values) * WHISPER_RATE / rate))
+        scale = (len(values) - 1) / max(1, count - 1)
+        output = array("h")
+        for index in range(count):
+            position = index * scale
+            left = min(int(position), len(values) - 1)
+            right = min(left + 1, len(values) - 1)
+            output.append(int(values[left] + (values[right] - values[left]) * (position - left)))
+        if sys.byteorder != "little":
+            output.byteswap()
+        return output.tobytes()
+    pcm = np.frombuffer(raw, dtype="<i2")
+    if channels == 2:
+        pcm = pcm.reshape(-1, 2).mean(axis=1)
+    return resample(pcm, rate).astype("<i2").tobytes()
 
 
 def prepare_wav(recording, destination):
@@ -151,10 +182,7 @@ def prepare_wav(recording, destination):
                     raw = src.readframes(count)
                     if len(raw) != count * channels * 2:
                         raise TranscribeError("incomplete recording")
-                    pcm = np.frombuffer(raw, dtype="<i2")
-                    if channels == 2:
-                        pcm = pcm.reshape(-1, 2).mean(axis=1)
-                    dst.writeframesraw(resample(pcm, rate).astype("<i2").tobytes())
+                    dst.writeframesraw(_mono_pcm(raw, channels, rate))
                     frames -= count
     except (wave.Error, EOFError) as exc:
         raise TranscribeError(f"not a WAV recording: {exc}") from exc
@@ -489,8 +517,8 @@ def main(argv=None, out=print, err=None):
             emit("--search needs words")
             return 2
         if folder is None:
-            from .recorder import recordings_dir
-            folder = recordings_dir(create=False)
+            from .preferences import PREFERENCES_DIR
+            folder = os.path.join(PREFERENCES_DIR, "recordings")
         warnings = []
         for rec, start, text in search(" ".join(argv[1:]), folder, warn=warnings.append):
             out(f"{os.path.basename(rec)} {format_stamp(start)} {text}")
