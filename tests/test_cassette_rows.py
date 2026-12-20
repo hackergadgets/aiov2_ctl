@@ -1,0 +1,78 @@
+"""Adjacent native keys keep their own keyboard, pointer and checked state."""
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QWidget
+
+from ops_gui import ace_controls, style
+
+
+@pytest.fixture
+def strip():
+    app = QApplication.instance()
+    style.set_depth_controls(False)
+    root = QWidget()
+    row = QHBoxLayout(root)
+    row.setSpacing(9)
+    buttons = [cls(title) for cls, title in zip((QPushButton, ace_controls.DepthButton, QPushButton),
+                                                 ("Economy", "Balanced", "Performance"))]
+    for b in buttons:
+        row.addWidget(b)
+    yield app, root, row, buttons
+    style.set_depth_controls(False)
+    style.switch(app, None, save=False)
+    root.close()
+    root.deleteLater()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("look", [None, "orbiter", "cyber", "terminal"])
+@pytest.mark.parametrize("visible", [True, False])
+def test_adjacent_keys_fit_and_restore(strip, look, visible):
+    app, root, row, buttons = strip
+    if visible:
+        root.show()
+    style.set_depth_controls(True)
+    style.switch(app, look, save=False)
+    root.show()
+    app.processEvents()
+    first, mid, last = buttons
+    assert row.spacing() == 0
+    assert [b._ace_shoulder for b in buttons] == ["first", "middle", "last"]
+    assert all(b.height() == ace_controls.COMPACT_HEIGHT for b in buttons)
+    assert first.geometry().right() + 1 == mid.x()
+    assert mid.geometry().right() + 1 == last.x()
+    calls = []
+    mid.clicked.connect(lambda: calls.append(True))
+    QTest.mouseClick(mid, Qt.MouseButton.LeftButton)
+    QTest.keyClick(mid, Qt.Key.Key_Space)
+    assert calls == [True, True]
+    first.hide()
+    app.processEvents()
+    assert mid._ace_shoulder == "first"
+    last.hide()
+    app.processEvents()
+    assert not hasattr(mid, "_ace_shoulder")
+    first.show()
+    last.show()
+    app.processEvents()
+    assert mid._ace_shoulder == "middle"
+    style.set_depth_controls(False)
+    style.switch(app, look, save=False)
+    app.processEvents()
+    assert row.spacing() == 9
+    assert all(not hasattr(b, "_ace_shoulder") and b.property("aceCompact") is None for b in buttons)
+
+
+def test_separate_actions_and_explicit_pair(strip):
+    app, root, row, buttons = strip
+    row.insertStretch(1)
+    assert not ace_controls.cassette_group(row)
+    row.takeAt(1)
+    row.removeWidget(buttons.pop())
+    row.setProperty("aceCassette", True)
+    style.set_depth_controls(True)
+    style.switch(app, None, save=False)
+    root.show()
+    app.processEvents()
+    assert all(b.height() == ace_controls.COMPACT_HEIGHT for b in buttons)
