@@ -1104,7 +1104,7 @@ def clean_sample(rec):
     not a real place on Earth is dropped from the reading rather than trusted; the rest of the reading stays."""
     if not isinstance(rec, dict) or rec.get("k") != "sample" or not _finite(rec.get("ts")):
         return None
-    if (rec.get("lat") is not None or rec.get("lon") is not None) and not _place(rec.get("lat"), rec.get("lon")):
+    if ("lat" in rec or "lon" in rec) and not _place(rec.get("lat"), rec.get("lon")):
         return {k: v for k, v in rec.items() if k not in ("lat", "lon")}
     return rec
 
@@ -1120,6 +1120,8 @@ def clean_record(rec):
     if kind in ("event", "start", "stop"):
         if not _finite(rec.get("ts")):
             return None
+        if kind == "event" and any(not isinstance(rec.get(key, ""), str) for key in ("text", "what")):
+            return None
         if kind == "event" and ("lat" in rec or "lon" in rec) and not _place(rec.get("lat"), rec.get("lon")):
             return {key: value for key, value in rec.items() if key not in ("lat", "lon")}
         return rec
@@ -1132,7 +1134,7 @@ def load_status(path, cap=LOAD_MAX_BYTES):
     is never mistaken for an empty session. The read is bounded: a file past `cap` is read only that far, and the
     part left unread is reported as truncated rather than loaded."""
     session = Session(path)
-    skipped = kept = 0
+    skipped = kept = positions_dropped = 0
     try:
         with open(path, "rb") as f:
             data = f.read(max(0, cap))
@@ -1172,9 +1174,14 @@ def load_status(path, cap=LOAD_MAX_BYTES):
             skipped += 1
         else:
             kept += 1
+            if ("lat" in rec or "lon" in rec) and "lat" not in clean and "lon" not in clean:
+                positions_dropped += 1
     session.samples.sort(key=lambda r: r["ts"])
     session.events.sort(key=lambda r: r["ts"])
-    return session, {"skipped": skipped, "kept": kept, "truncated": truncated}
+    report = {"skipped": skipped, "kept": kept, "truncated": truncated}
+    if positions_dropped:
+        report["positions_dropped"] = positions_dropped
+    return session, report
 
 
 def load(path):
@@ -2257,6 +2264,9 @@ def build_page(win):
                 self.show_review(f"{picker_label(session.path).split('  (')[0]}." + (f" Note: {note}" if note else ""))
             skipped = report.get("skipped", 0)
             damaged = f" Skipped {skipped} damaged line{'s' if skipped != 1 else ''}." if skipped else ""
+            dropped = report.get("positions_dropped", 0)
+            if dropped:
+                damaged += f" Omitted {dropped} invalid position{'s' if dropped != 1 else ''}. Other fields kept."
             if report.get("truncated") and note is not None:
                 damaged += ended
             self.say(f"{session.path} (private). Drag across the chart to read any moment; double click to let "

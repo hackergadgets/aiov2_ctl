@@ -267,7 +267,7 @@ class PageTests(unittest.TestCase):
     def test_failed_open_keeps_the_previous_review_and_marks_partial_reads(self):
         page = self.page()
         path = os.path.join(self.tmp.name, "session-20261219-120000.jsonl")
-        raw = b'{"k":"sample","ts":123,"gps":true}\ninvalid\n'
+        raw = b'{"k":"sample","ts":123,"gps":true,"lat":null}\ninvalid\n'
         with open(path, "wb") as stream:
             stream.write(raw + b"unread")
         partial, partial_report = ev.load_status(path, cap=len(raw))
@@ -277,6 +277,7 @@ class PageTests(unittest.TestCase):
         self.assertIn("size limit", page.state.text())
         self.assertNotIn("cut short", page.state.text())
         self.assertIn("Skipped 1 damaged line.", page.detail.text())
+        self.assertIn("Omitted 1 invalid position.", page.detail.text())
         failed = ev.Session("missing.jsonl")
         failed.load_report = {"unreadable": True}
         page.show_loaded(failed)
