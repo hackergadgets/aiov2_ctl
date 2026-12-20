@@ -112,6 +112,11 @@ def _unique_fields(pairs):
     return fields
 
 
+def _elapsed(now: float, start: float, tick: float) -> float:
+    """Never let a clock correction prolong a timeout or make a fix younger."""
+    return max(0.0, now - start, time.monotonic() - tick)
+
+
 class GPS:
     def __init__(self):
         self.sock = None
@@ -128,6 +133,8 @@ class GPS:
         self._fix_tick = None
         self.last_fix_time = None       # when the last valid (2D/3D) fix arrived, tracked apart from gpsd traffic
         self.connection_time = time.time()
+        self._stream_tick = time.monotonic()
+        self._retry_tick = 0.0
         self.reconnect_attempt = 0
         self.next_connect_time = 0.0
         self.disconnect_reason = None
@@ -151,24 +158,25 @@ class GPS:
             self.last_message_time = None
             self._connection_has_fix = False
             self.connection_time = time.time()
+            self._stream_tick = time.monotonic()
             try:
                 self.sock = socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=CONNECT_TIMEOUT)
                 self.sock.sendall(b'?WATCH={"enable":true,"json":true}\n')
                 self.sock.setblocking(False)
                 self.connected = True
-                self.next_connect_time = 0.0
+                self.next_connect_time = self._retry_tick = 0.0
                 self.disconnect_reason = None
                 debug("gpsd socket connected")
                 log(f"gpsd socket connected on {GPSD_HOST}:{GPSD_PORT}")
             except Exception as e:
                 self._close_socket()
-                self.reconnect_attempt += 1
-                self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
+                self._schedule_retry()
                 debug(f"gpsd connect failed: {e}")
                 log(f"gpsd connection failed: {e}")
 
     def _clear_sky(self):
         self.last_sky_time = None
+        self._sky_tick = None
         self.sky_sats = 0
         self.sky_data = []
         self.sky_quality = {}
@@ -193,8 +201,20 @@ class GPS:
         known position is kept so the panel can still show it, marked as such."""
         self._close_socket()
         self.disconnect_reason = reason
+        self._schedule_retry()
+
+    def _schedule_retry(self) -> None:
         self.reconnect_attempt += 1
-        self.next_connect_time = time.time() + reconnect_delay(self.reconnect_attempt)
+        delay = reconnect_delay(self.reconnect_attempt)
+        self.next_connect_time = time.time() + delay
+        self._retry_tick = time.monotonic() + delay
+
+    def _retry_remaining(self, now: float) -> float:
+        return max(0.0, min(self.next_connect_time - now, self._retry_tick - time.monotonic()))
+
+    def _stream_age(self, now: float) -> float:
+        start = self.last_message_time if self.last_message_time is not None else self.connection_time
+        return _elapsed(now, start, self._stream_tick)
 
     def _expire_idle(self):
         """Recycle a silent stream after giving queued messages a chance to arrive.
@@ -205,12 +225,13 @@ class GPS:
             return
         now = time.time()
         # A healthy position stream does not prove that the satellite list is current.
-        if self.last_sky_time is not None and not 0 <= now - self.last_sky_time <= STALL_AFTER:
+        if self.last_sky_time is not None and (
+                now < self.last_sky_time or _elapsed(now, self.last_sky_time, self._sky_tick) > STALL_AFTER):
             self._clear_sky()
         if self.last_message_time is None:
-            if now - self.connection_time > CONNECT_DEADLINE:
+            if self._stream_age(now) > CONNECT_DEADLINE:
                 self._on_disconnect("gpsd connected but no data (device not bound?)")
-        elif now - self.last_message_time > STALL_AFTER:
+        elif self._stream_age(now) > STALL_AFTER:
             self._on_disconnect("gpsd data stalled")
 
     def _ensure_connected(self, now):
@@ -218,7 +239,7 @@ class GPS:
         connection that later dropped, both come back this way."""
         if self.sock is not None:
             return
-        if now < self.next_connect_time:
+        if self._retry_remaining(now):
             return
         self._connect()
 
@@ -230,7 +251,7 @@ class GPS:
             return STATE_NO_GPSD
         if self.message_count == 0 or self.last_message_time is None:
             return STATE_NO_DATA
-        if now - self.last_message_time > STALL_AFTER:
+        if self._stream_age(now) > STALL_AFTER:
             return STATE_STALE
         if self.has_live_fix(now):
             return STATE_LIVE
@@ -241,7 +262,7 @@ class GPS:
         if self.last_fix_time is None:
             return None
         now = time.time() if now is None else now
-        return max(0.0, now - self.last_fix_time)
+        return _elapsed(now, self.last_fix_time, self._fix_tick)
 
     def has_live_fix(self, now=None):
         """True only with a current, valid 2D/3D fix: the condition for acting on the position (copy, save,
@@ -272,16 +293,17 @@ class GPS:
         st = self.state(now)
         if st == STATE_NO_GPSD:
             reason = self.disconnect_reason or "gpsd unavailable"
-            if self.next_connect_time > now:
-                return f"{reason}, retrying in {int(self.next_connect_time - now) + 1}s"
+            remaining = self._retry_remaining(now)
+            if remaining:
+                return f"{reason}, retrying in {math.ceil(remaining)}s"
             return self.disconnect_reason or "gpsd socket unavailable"
         if st == STATE_NO_DATA:
-            elapsed = now - self.connection_time
+            elapsed = self._stream_age(now)
             if elapsed > CONNECT_DEADLINE:
                 return f"gpsd connected but no data for {int(elapsed)}s (device not bound?)"
             return "gpsd connected, waiting for data..."
         if st == STATE_STALE:
-            since = int(now - self.last_message_time)
+            since = int(self._stream_age(now))
             return f"gpsd data stalled ({since}s ago, {self.message_count} msgs total)"
         sky = f"{self.sky_sats} sats" if self.sky_quality else "no current sky report"
         if st == STATE_NO_FIX:
@@ -365,11 +387,13 @@ class GPS:
             # Only a usable classified message proves that this connection is working.
             self.message_count += 1
             self.last_message_time = time.time()
+            self._stream_tick = time.monotonic()
             self.reconnect_attempt = 0
 
             # Track satellite visibility from SKY messages
             if msg_class == "SKY":
                 self.last_sky_time = self.last_message_time
+                self._sky_tick = self._stream_tick
                 self.sky_data = []
                 for sat in sats:
                     self.sky_data.append(
