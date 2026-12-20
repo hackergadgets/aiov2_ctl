@@ -1796,23 +1796,49 @@ def build_panel(win, Switch=None):
     grid.setSpacing(6)
 
     class Intro(QWidget):
-        def __init__(self, text, heading=False):
+        """Section marker and compact receiver summary, using the current skin."""
+        def __init__(self, text, number=0):
             super().__init__()
             self.text = text
-            self.heading = heading
-            self.setMinimumHeight(40)
+            self.number = number
+            self.setAccessibleName(text)
+            self.setFixedHeight(30 if number else 36)
 
         def paintEvent(self, _):
+            t = tok()
             p = QPainter(self)
-            p.setFont(QFont(self.font().family(), 11 if self.heading else 10,
-                            QFont.Weight.Bold if self.heading else QFont.Weight.Normal))
-            p.setPen(QColor(tok()["text"] if self.heading else tok()["muted"]))
-            p.drawText(QRectF(2, 0, self.width() - 4, self.height()),
-                       int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), self.text)
+            font = style.pixel_font(16)
+            font.setPixelSize(16)
+            p.setFont(font)
+            metrics = p.fontMetrics()
+            marker = f"{self.number:02d}" if self.number else "RX"
+            w = metrics.horizontalAdvance(marker) + 18
+            y = (self.height() - 22) // 2
+            if not self.number:
+                p.fillRect(self.rect(), QColor(t["panel"]))
+            p.fillRect(0, y, w, 22, QColor(t["accent"]))
+            p.setPen(QColor(style.readable_text(t["accent"])))
+            p.drawText(QRectF(0, y, w, 22), Qt.AlignmentFlag.AlignCenter, marker)
+            x = w + 10
+            right = self.width() - 8
+            if not self.number:
+                count = f"{sum(bool(c.ready) for c in cards)} / {len(cards)} READY"
+                size = metrics.horizontalAdvance(count)
+                p.setPen(QColor(t["text"]))
+                p.drawText(QRectF(right - size, 0, size, self.height()), Qt.AlignmentFlag.AlignCenter, count)
+                right -= size + 12
+            title = self.text.upper()
+            if not self.number and metrics.horizontalAdvance(title) > right - x:
+                title = "RECEIVE ONLY"
+            p.setPen(QColor(t["text"]))
+            p.drawText(QRectF(x, 0, right - x, self.height()), Qt.AlignmentFlag.AlignVCenter,
+                       metrics.elidedText(title, Qt.TextElideMode.ElideRight, max(0, right - x)))
+            line = x + metrics.horizontalAdvance(title) + 14
+            if line < right:
+                p.fillRect(line, self.height() // 2, right - line, 2, QColor(t["border"]))
             p.end()
 
-    intro = Intro("Receive only. One decoder can use the SDR dongle at a time. "
-                  "Missing tools are named on each card.")
+    intro = Intro("Receive only  /  One decoder per SDR")
     cards = [PoliceCard(spec) if spec.key == "p25dmr" else DabCard(spec) if spec.key == "dab"
              else Card(spec, spec.key in RUNNABLE)
              for spec in DECODERS + EXTRAS]
@@ -1825,8 +1851,7 @@ def build_panel(win, Switch=None):
     headings = []
     by_key = {card.spec.key: card for card in cards}
     for title, _ in groups:
-        heading = Intro(title, heading=True)
-        heading.setMinimumHeight(24)
+        heading = Intro(title, len(headings) + 1)
         headings.append(heading)
 
     class Catalogue(QScrollArea):
@@ -1885,6 +1910,7 @@ def build_panel(win, Switch=None):
     def refresh():
         for card in cards:
             card.refresh()
+        intro.update()
 
     def rescan():
         """Forget the remembered tool lookups and re-read every card, e.g. after a decoder is installed."""
@@ -1892,6 +1918,10 @@ def build_panel(win, Switch=None):
         refresh()
 
     def recolour():
+        palette = body.palette()
+        palette.setColor(body.backgroundRole(), QColor(tok()["bg"]))
+        body.setPalette(palette)
+        body.setAutoFillBackground(True)
         intro.update()
         for heading in headings:
             heading.update()
