@@ -156,3 +156,42 @@ def test_runner_lock_pipeline_and_events(monkeypatch, tmp_path):
     r.stop()
     assert r.lock_fd is None and other.start()[0]
     other.stop()
+
+
+@pytest.mark.parametrize("source", ["path", "local", "missing"])
+def test_rs41_runner_resolves_once_without_changing_commands(monkeypatch, tmp_path, source):
+    from ops_agent import rs41_setup
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    local = str(tmp_path / "local build" / "rs41mod")
+    lookups, started = [], []
+
+    def which(name):
+        return None if name == "rs41mod" and source != "path" else "/system/" + name
+
+    def lookup():
+        lookups.append(True)
+        return local if source == "local" else None
+
+    def popen(argv, **kw):
+        started.append(argv)
+        return ExitedProc()
+
+    monkeypatch.setattr(rs41_setup, "local_binary", lookup)
+    decoder = d.sonde(403.5)
+    assert decoder.missing(which) == (["rs41mod"] if source == "missing" else [])
+    lookups.clear()
+    runner = d.DecoderRunner(decoder, popen=popen, which=which, run=_run())
+    ok, message = runner.start()
+    assert lookups == ([] if source == "path" else [True])
+    assert decoder.pipeline == d.sonde_command(403.5)
+    if source == "missing":
+        assert not ok and message == "Not installed: rs41mod"
+        assert not started and runner.lock_fd is None
+    else:
+        assert ok
+        runner.thread.join(1)
+        expected = d.sonde_command(403.5)
+        if source == "local":
+            expected[-1][0] = local
+        assert started == expected
+        assert not runner.thread.is_alive() and runner.lock_fd is None

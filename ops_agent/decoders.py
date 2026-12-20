@@ -260,8 +260,25 @@ class Decoder:
     def needs(self):
         return [argv[0] for argv in self.pipeline]
 
+    def resolve_pipeline(self, which=shutil.which):
+        """Resolve a local RS41 build for this run only. Keep the original commands reusable."""
+        pipeline, missing = [], []
+        for argv in self.pipeline:
+            name = argv[0]
+            if not which(name):
+                local = None
+                if name == "rs41mod":
+                    from . import rs41_setup
+                    local = rs41_setup.local_binary()
+                if local:
+                    argv = [local, *argv[1:]]
+                else:
+                    missing.append(name)
+            pipeline.append(argv)
+        return pipeline, missing
+
     def missing(self, which=shutil.which):
-        return [p for p in self.needs() if not which(p)]
+        return self.resolve_pipeline(which)[1]
 
     def parse(self, line):
         parts = self.split(line) if self.split else [line]
@@ -343,7 +360,7 @@ class DecoderRunner:
     def start(self):
         if self.running():
             return True, self.status
-        missing = self.decoder.missing(self.which)
+        pipeline, missing = self.decoder.resolve_pipeline(self.which)
         if missing:
             self.status = "Not installed: %s" % ", ".join(missing)
             return False, self.status
@@ -356,8 +373,8 @@ class DecoderRunner:
             return False, self.status
         try:
             prev = None
-            for i, argv in enumerate(self.decoder.pipeline):
-                last = i == len(self.decoder.pipeline) - 1
+            for i, argv in enumerate(pipeline):
+                last = i == len(pipeline) - 1
                 p = self.popen(argv, stdin=prev.stdout if prev else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                text=last, bufsize=1 if last else -1)

@@ -39,8 +39,8 @@ def _url(name, revision):
     return f"https://codeload.github.com/szpajder/{name}/tar.gz/{revision}"
 
 
-def preview():
-    result = subprocess.run([CONTROLLER, "--features", "hfdl-build", "--preview"],
+def review_packages(kind, label):
+    result = subprocess.run([CONTROLLER, "--features", kind, "--preview"],
                             capture_output=True, text=True, timeout=180, check=False)
     try:
         report = json.loads(result.stdout)
@@ -50,7 +50,7 @@ def preview():
         details = list(report["notes"]) + list(report["errors"])
         changes = report["transactions"]
     except (KeyError, ValueError, TypeError) as exc:
-        raise RuntimeError("Update the installed controller to preview HFDL packages.") from exc
+        raise RuntimeError(f"Update the installed controller to preview {label} packages.") from exc
     if result.returncode or report["errors"]:
         raise RuntimeError("\n".join(details) or "Package preview failed.")
     command = []
@@ -58,9 +58,14 @@ def preview():
         prefix = {"sudo": ["/usr/bin/sudo", "-n"], "pkexec": ["/usr/bin/pkexec"]}.get(report.get("root"))
         if not prefix:
             raise RuntimeError("Package installation needs sudo or desktop authentication.")
-        command = [*prefix, CONTROLLER, "--features", "hfdl-build", "--approve-plan=" + token]
+        command = [*prefix, CONTROLLER, "--features", kind, "--approve-plan=" + token]
     else:
         details.append("No system package changes needed.")
+    return details, command
+
+
+def preview():
+    details, command = review_packages("hfdl-build", "HFDL")
     details.append(f"Build under {ROOT} as your desktop user. Downloads are checked against SHA-256.")
     for name, version, rev, size, digest in SOURCES:
         details.append(f"{name} {version} ({size:,} bytes)\n{_url(name, rev)}\n{digest}")
@@ -121,18 +126,22 @@ def _build(work, target):
           "--centerfreq", "133900", "--output", "decoded:json:file:path=-", "133894", "133912"], env, 45)
 
 
+def install_packages(command, kind):
+    if command:
+        if (command[:-1] not in ([*prefix, CONTROLLER, "--features", kind]
+                                for prefix in (["/usr/bin/sudo", "-n"], ["/usr/bin/pkexec"]))
+                or not re.fullmatch("--approve-plan=[0-9a-f]{64}", command[-1])):
+            raise ValueError("Review the package plan again.")
+        _run(command, os.environ.copy(), 3600)
+
+
 def install(command):
     if os.geteuid() == 0:
         raise PermissionError("Run HFDL setup as your desktop user.")
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if shutil.disk_usage(ROOT).free < 512 * 1024 ** 2:
         raise RuntimeError("Free at least 512 MiB for the HFDL build.")
-    if command:
-        if (command[:-1] not in ([*prefix, CONTROLLER, "--features", "hfdl-build"]
-                                for prefix in (["/usr/bin/sudo", "-n"], ["/usr/bin/pkexec"]))
-                or not re.fullmatch("--approve-plan=[0-9a-f]{64}", command[-1])):
-            raise ValueError("Review the HFDL package plan again.")
-        _run(command, os.environ.copy(), 3600)
+    install_packages(command, "hfdl-build")
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".build-") as folder:
         work = Path(folder)
         # Keep the final path stable for the dynamic linker's embedded search path.
