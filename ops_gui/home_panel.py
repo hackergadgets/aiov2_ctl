@@ -1412,15 +1412,23 @@ def build_panel(win):
 
         def menu_target_at(self, pos):
             """Right-click on the rack: a rail row offers the rail's own context menu (turn on/off, open, info);
-            the WIFI row offers Scan and Open Wi-Fi tab; the Flipper and Bluetooth rows offer Open tab. The soft
+            the WIFI row offers Scan and Open Wi-Fi tab; feature tiles and interface cards offer Open tab. The soft
             keys and empty slots do nothing, so they show no menu and the window does not jump Home either. What
             was picked is remembered for menu_do."""
             target = self.hit(pos.x(), pos.y())
-            if not (target and target[0] == "row"):
+            self._menu_rail = self._menu_tab = None
+            if not target:
                 return None
-            row = target[1]
+            kind, row = target
+            if kind != "row":
+                names = getattr(win, "names", ())
+                if kind == "tile" and self.tiles_view and row < len(self.tiles):
+                    self._menu_tab = self.tiles[row][0]
+                elif kind == "interface" and not self.tiles_view:
+                    self._menu_tab = interface_action(dict(self.content.get(("link", row), ())), names)
+                return ("home_app", {}) if self._menu_tab in names else None
             rail = pixel.rack_toggle(row)
-            self._menu_rail, self._menu_tab = rail, None
+            self._menu_rail = rail
             if rail:
                 return win.rail_menu_state(rail)
             # A non-rail row: WIFI scans and opens its tab; the Flipper or Bluetooth row opens its tab.
@@ -1464,6 +1472,8 @@ def build_panel(win):
                 self.anim.start()
 
         def mousePressEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             target = self.hit(event.position().x(), event.position().y())
             if target and target[0] == "interface":
                 self.pressed = target
@@ -1498,6 +1508,8 @@ def build_panel(win):
                 self.anim.stop()
 
         def mouseReleaseEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             if self.pressed is not None and self.pressed[0] == "interface":
                 self.update(self.rect_of(self.pressed))
             elif style.DEPTH_CONTROLS and self.pressed is not None:
