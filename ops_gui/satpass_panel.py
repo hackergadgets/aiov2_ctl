@@ -149,11 +149,15 @@ def tune_message(p, mhz, has_sdr, sdr_active):
     return True, "Tuned to %s on %.3f MHz." % (name, mhz)
 
 
+def _missing_meteor_tools():
+    """Mirror meteor_capture.Meteor without creating a pass folder or taking the receiver."""
+    return [tool for tool in ("timeout", "nice", "satdump") if not shutil.which(tool)]
+
+
 def schedule_pass(schedule, p, now, kind="iq", pad_s=capture_schedule.PASS_PAD_S):
     """Add a capture covering pass dict p to the schedule. Returns (ok, message) for the status line."""
     if kind == "meteor":
-        # Mirror meteor_capture.Meteor without creating a pass folder or taking the receiver.
-        missing = [tool for tool in ("timeout", "nice", "satdump") if not shutil.which(tool)]
+        missing = _missing_meteor_tools()
         if missing:
             return False, "Meteor-M needs " + ", ".join(missing) + ". Record I/Q instead or install the missing tools."
     try:
@@ -842,8 +846,25 @@ def build_panel(win, Switch=None):
             kind = "iq"
             if raw.get("norad") in (59051, 57166):
                 from . import dialogs
-                kind = dialogs.menu(self, [("Record I/Q", "iq"), ("Decode Meteor-M", "meteor")],
-                                    title="Schedule pass", text="SatDump requires an idle receiver and the SDR rail on.")
+                options = [("Record I/Q", "iq")]
+                missing = _missing_meteor_tools()
+                review = getattr(win, "show_decoder_feature", None)
+                if missing:
+                    text = "Scheduled Meteor-M decoding needs " + ", ".join(missing) + "."
+                    if callable(review):
+                        options.append(("Review setup", "setup"))
+                    else:
+                        text += " Check Weather satellite pictures in Settings > Features."
+                else:
+                    text = "SatDump requires an idle receiver and the SDR rail on."
+                    options.append(("Decode Meteor-M", "meteor"))
+                kind = dialogs.menu(self, options, title="Schedule pass", text=text)
+                if kind == "setup":
+                    if self._follow is not None:
+                        self.status.setText("Stop following before opening setup.")
+                    elif missing and callable(review):
+                        review("wxsat")
+                    return
                 if not kind:
                     return
             _ok, msg = schedule_pass(self.schedule, raw, time.time(), kind)
