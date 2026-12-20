@@ -114,7 +114,9 @@ def guidance(here, target, track, fix_age=None, stale_s=FIX_TTL):
     bearing = initial_bearing_deg(here, target)
     dist = haversine_m(here, target)
     stale = not _known_age(fix_age) or fix_age > stale_s
-    if dist == 0:
+    # Saved coordinates are rounded to six decimals. At the displayed zero
+    # distance a bearing to that rounding error is meaningless.
+    if round(dist) == 0:
         return {"arrow": None, "mode": None, "distance": distance_text(dist),
                 "caption": "Last known position at target." if stale else "At target."}
     course = None if stale else course_from_track(track)
@@ -134,7 +136,10 @@ def guidance(here, target, track, fix_age=None, stale_s=FIX_TTL):
 def add_place(doc, name, lat, lon):
     """Save a place into the shared favourites store (the 'fav' list), as favourites.change does for a
     frequency. Returns (ok, message); the caller saves the doc when ok."""
-    it = favourites.place(name, lat, lon)
+    return _add_place_item(doc, favourites.place(name, lat, lon))
+
+
+def _add_place_item(doc, it):
     if it is None:
         return False, "not a usable position"
     g = favourites.group(doc, "fav")
@@ -215,6 +220,10 @@ def build_page(win, live_page):
             self.mark = QPushButton("Mark start here")
             self.mark.clicked.connect(self.mark_start)
             col.addWidget(self.mark)
+            self.save_status = QLabel()
+            self.save_status.setTextFormat(Qt.TextFormat.PlainText)
+            self.save_status.setWordWrap(True)
+            col.addWidget(self.save_status)
             root.addLayout(col, 1)
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
@@ -225,17 +234,27 @@ def build_page(win, live_page):
             except OSError:
                 return []
 
-        def reload_targets(self):
+        def reload_targets(self, marked=None):
             track = getattr(getattr(win, "gps_track_page", None), "track", None) or []
-            self.entries = targets(track, self.places())
+            entries = targets(track, self.places())
+            if marked is not None:
+                # Match the exact stored item, not the original higher precision fix.
+                point = {"lat": marked["lat"], "lon": marked["lon"]}
+                idx = next((i for i, (_, label, pos) in enumerate(entries)
+                            if label == marked["n"] and pos == point), None)
+                if idx is None:
+                    return False
+            else:
+                idx = next((i for i, (key, _, _) in enumerate(entries) if key == self.key), 0)
+            self.entries = entries
             self.target.blockSignals(True)
             self.target.clear()
             for k, label, _ in self.entries:
                 self.target.addItem(label, k)
-            idx = max(0, self.target.findData(self.key))
             self.target.setCurrentIndex(idx)
             self.key = self.target.itemData(idx)
             self.target.blockSignals(False)
+            return True
 
         def picked(self, _=0):
             self.key = self.target.currentData() or START
@@ -270,27 +289,29 @@ def build_page(win, live_page):
         def mark_start(self):
             t, _, live = self.here()
             if not live:
-                self.caption.setText("A live GPS fix is needed to mark a start.")
+                self.save_status.setText("A live GPS fix is needed to mark a start.")
                 return
             name = start_name()
+            marked = favourites.place(name, t["lat"], t["lon"])
             try:
                 doc = favourites.load()
-                ok, msg = add_place(doc, name, t["lat"], t["lon"])
+                ok, msg = _add_place_item(doc, marked)
                 if ok:
                     favourites.save(doc)
             except OSError as e:
-                ok, msg = False, f"could not save: {e}"
+                ok, msg = False, f"could not confirm save: {e}"
             if ok:
-                self.reload_targets()
-                i = next((n for n, e in enumerate(self.entries) if e[1] == name and e[2] == {"lat": t["lat"], "lon": t["lon"]}), None)
-                if i is not None:
-                    self.target.setCurrentIndex(i)
+                if not self.reload_targets(marked):
+                    self.save_status.setText("Could not reload the marked start. Check Favourites. Target unchanged.")
+                    return
+                self.refresh()
                 tp = getattr(win, "gps_track_page", None)
                 if tp is not None and hasattr(tp, "load_waypoints"):
                     tp.load_waypoints()
-            self.caption.setText(f"{name}: {msg}")
+            self.save_status.setText(f"{name}: {msg}")
 
         def entering(self):
+            self.save_status.clear()
             self.reload_targets()
             self.refresh()
             self.timer.start(1000)
