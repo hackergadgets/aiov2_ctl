@@ -2918,6 +2918,7 @@ def build_panel(win, Switch):
             self.scan = None            # the scan strip (#277): a dict from scan_strip while a seek/scan runs
 
         def clear(self):
+            self._press = self.pending_mhz = self._bw_drag = None
             self.spectrum = []
             self.peaks = []
             self.filled = 0
@@ -2944,9 +2945,13 @@ def build_panel(win, Switch):
             """Ingest one accepted frame; control-only refreshes never call this."""
             if not sdr.spectrum:
                 return
-            self.spectrum = sdr.spectrum
             center = getattr(sdr, "spectrum_center_mhz", None)
-            self.center = sdr.freq_mhz if center is None else center
+            center = sdr.freq_mhz if center is None else center
+            # A held click or edge drag belongs to the frequency axis visible at press time.
+            if not self.spectrum or waterfall_retuned(self.center, self.sample_rate, center, sdr.sample_rate):
+                self._press = self.pending_mhz = self._bw_drag = None
+            self.spectrum = sdr.spectrum
+            self.center = center
             self.sample_rate = sdr.sample_rate
             self.sync_controls(sdr)
             self.peaks = list(getattr(sdr, "peaks", []) or [])

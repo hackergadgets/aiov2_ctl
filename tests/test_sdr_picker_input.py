@@ -71,3 +71,29 @@ def test_preset_popup_allows_review_and_explicit_selection(panel):
     QTest.keyClick(box.view(), Qt.Key.Key_Down)
     QTest.keyClick(box.view(), Qt.Key.Key_Return)
     assert activations == [1] and box.currentIndex() == 1
+
+
+@pytest.mark.parametrize("change", ["centre", "rate", "clear", "same"])
+def test_chart_click_belongs_to_the_pressed_axis(panel, change):
+    view = panel.view
+    tuned = []
+    view.on_click = tuned.append
+    view.on_bw_change = None
+    frame = SimpleNamespace(freq_mhz=98.0, sample_rate=2000000, spectrum=[-55.0] * 128)
+    view.push(frame)
+    point = QPoint(view.width() // 3, view.height() * 3 // 5)
+    left = Qt.MouseButton.LeftButton
+    QTest.mousePress(view, left, pos=point)
+    candidate = view.pending_mhz
+    assert candidate is not None
+    if change == "centre":
+        frame.freq_mhz += 5
+    elif change == "rate":
+        frame.sample_rate //= 2
+    elif change == "clear":
+        view.clear()
+    view.push(frame)
+    QTest.mouseRelease(view, left, pos=point)
+    assert tuned == ([candidate] if change == "same" else [])
+    QTest.mouseClick(view, left, pos=point)
+    assert tuned[-1] == sdr_panel.x_to_mhz(point.x() / view.width(), frame.freq_mhz, frame.sample_rate)
