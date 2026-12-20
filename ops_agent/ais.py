@@ -404,6 +404,7 @@ class SdrRunner:
         self.on_line = on_line
         self.popen = popen
         self.run = run
+        self._lifecycle = threading.RLock()
         self.procs = []
         self.lock_fd = None
         self.status = 'Stopped'
@@ -444,13 +445,18 @@ class SdrRunner:
         self.lock_fd = fd
         return True
 
-    def _drop_lock(self):
-        if self.lock_fd is not None:
+    @staticmethod
+    def _close_lock(fd):
+        if fd is not None:
             try:
-                os.close(self.lock_fd)
+                os.close(fd)
             except OSError:
                 pass
-            self.lock_fd = None
+
+    def _drop_lock(self):
+        with self._lifecycle:
+            fd, self.lock_fd = self.lock_fd, None
+        self._close_lock(fd)
 
     def commands(self):
         raise NotImplementedError
@@ -459,6 +465,10 @@ class SdrRunner:
         return 'Listening'
 
     def start(self):
+        with self._lifecycle:
+            return self._start()
+
+    def _start(self):
         if self.running():
             return True, self.status
         conflicts = self._conflicts()
@@ -504,26 +514,27 @@ class SdrRunner:
                 code = proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 return
-        if self.procs and self.procs[-1] is proc and code not in (0, None, -15):
-            from . import sdr
-            kind, message = sdr.classify_rtl_error('\n'.join(self._stderr_tail), sdr.dvb_driver_loaded())
-            self.error_kind = kind
-            self.status = message or '%s exited (code %s)' % (self.program, code)
-            self._teardown()
-        elif self.procs and self.procs[-1] is proc:
-            # A clean exit or a SIGTERM still owned the dongle; free it so the next decoder can take it (#11).
-            self._teardown()
+        self._teardown(proc, code)
 
-    def _teardown(self):
-        """Reap the whole pipeline, then release the dongle. The last stage exiting does not stop the
-        upstream programs (e.g. rtl_fm feeding Direwolf), so releasing the lock before reaping them would
-        hand another screen a dongle that is still in use."""
-        procs, self.procs = self.procs, []
+    def _teardown(self, owner=None, code=None):
+        """Claim the pipeline and its descriptor together. A concurrent stop must
+        not close the same fd twice or release it while upstream children exit."""
+        with self._lifecycle:
+            if owner is not None:
+                if not self.procs or self.procs[-1] is not owner:
+                    return  # a late reader must leave the replacement alone
+                if code not in (0, None, -15):
+                    from . import sdr
+                    kind, message = sdr.classify_rtl_error('\n'.join(self._stderr_tail), sdr.dvb_driver_loaded())
+                    self.error_kind = kind
+                    self.status = message or '%s exited (code %s)' % (self.program, code)
+            procs, self.procs = self.procs, []
+            fd, self.lock_fd = self.lock_fd, None
         if procs:
             from . import sdr
             for proc in reversed(procs):
                 sdr.terminate_process(proc)
-        self._drop_lock()
+        self._close_lock(fd)
 
     def _read_stderr(self, proc):
         try:
@@ -533,8 +544,9 @@ class SdrRunner:
             pass
 
     def stop(self):
-        self._teardown()
-        self.status = 'Stopped'
+        with self._lifecycle:
+            self._teardown()
+            self.status = 'Stopped'
 
 
 class AisRunner(SdrRunner):
