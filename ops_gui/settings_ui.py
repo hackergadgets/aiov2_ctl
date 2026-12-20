@@ -77,7 +77,7 @@ def follow_companion(win, bridge, tabs, panel):
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
-    from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, QUrl
     from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                  QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget,
                                  QVBoxLayout, QWidget)
@@ -230,8 +230,36 @@ def build_settings(win, Bridge_signals):
     font_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     font_own = button("App's own")
     font_own.setCheckable(True)
-    font_box.currentFontChanged.connect(lambda f: (win.set_font_family(f.family()), refresh_theme()))
-    font_own.clicked.connect(lambda: (win.set_font_family(""), refresh_theme()))
+
+    # QFontComboBox needs its own signals to synchronise its internal current font.
+    # Block only our writer so a rejected family can be selected again.
+    refreshing_font = False
+
+    def refresh_font(force=False):
+        nonlocal refreshing_font
+        family = win.flag("font") or ""
+        font_own.setChecked(not family)
+        if not force and (font_box.hasFocus() or font_box.view().isVisible()):
+            return
+        refreshing_font = True
+        try:
+            if family:
+                if font_box.currentFont().family() != QFont(family).family():
+                    font_box.setCurrentFont(QFont(family))
+            elif font_box.currentIndex() != -1:
+                # Clear a rejected choice so selecting the same family again emits a change.
+                font_box.setCurrentIndex(-1)
+        finally:
+            refreshing_font = False
+
+    def choose_font(family):
+        if refreshing_font:
+            return
+        win.set_font_family(family)
+        refresh_font(force=True)
+
+    font_box.currentFontChanged.connect(lambda f: choose_font(f.family()))
+    font_own.clicked.connect(lambda: choose_font(""))
     font_row.addWidget(font_box)
     font_row.addWidget(font_own)
     setting(v, "Font", "Any font on this computer in place of the app's own. Some screens pick it up the next "
@@ -277,12 +305,7 @@ def build_settings(win, Bridge_signals):
             b.setChecked(choice == style.SPECTRAL)
         for choice, b in ramp_buttons.items():
             b.setChecked(choice == sdr_panel.waterfall_ramp())
-        family = win.flag("font") or ""
-        font_own.setChecked(not family)
-        if family and font_box.currentFont().family() != QFont(family).family():
-            font_box.blockSignals(True)
-            font_box.setCurrentFont(QFont(family))
-            font_box.blockSignals(False)
+        refresh_font()
 
     v = card("Feature colour", left)
     v.addWidget(label("Used for borders, the open tab, buttons as you press them and highlights, on every screen. "
@@ -462,7 +485,25 @@ def build_settings(win, Bridge_signals):
 
     from . import desktop_saver, screensaver
     v = card("Screensaver", right)
-    saver_box = onoff(lambda on: win.set_saver("saver_on", bool(on)))
+
+    def refresh_saver():
+        saver_box.setChecked(bool(win.flag("saver_on")))
+        selected_saver = win.flag("saver_kind")
+        if saver_kind.findData(selected_saver) < 0:
+            selected_saver = screensaver.DEFAULT_KIND
+        for box, value in ((saver_kind, selected_saver),
+                           (saver_wait, screensaver.minutes_of(win.flag("saver_minutes"))),
+                           (lock_wait, win.flag("saver_lock_minutes") or 0)):
+            index = max(0, box.findData(value))
+            if box.currentIndex() != index:
+                with QSignalBlocker(box):
+                    box.setCurrentIndex(index)
+
+    def choose_saver(key, value):
+        if win.set_saver(key, value) is False:
+            refresh_saver()
+
+    saver_box = onoff(lambda on: choose_saver("saver_on", bool(on)))
     setting(v, "Screensaver", "Uses the desktop idle timer where supported, with an in-app fallback.", saver_box)
     saver_kind = QComboBox()
     saver_kind.setStyleSheet("font-size: 13pt;")
@@ -470,7 +511,7 @@ def build_settings(win, Bridge_signals):
         saver_kind.addItem(name, key)
     for key, (name, _) in desktop_saver.installed().items():
         saver_kind.addItem(name + " (installed)", key)
-    saver_kind.currentIndexChanged.connect(lambda i: win.set_saver("saver_kind", saver_kind.itemData(i)))
+    saver_kind.currentIndexChanged.connect(lambda i: choose_saver("saver_kind", saver_kind.itemData(i)))
     setting(v, "Which one", "", saver_kind)
     install_savers = button("Install launchers")
 
@@ -488,12 +529,12 @@ def build_settings(win, Bridge_signals):
     saver_wait.setStyleSheet("font-size: 13pt;")
     for m in screensaver.MINUTES:
         saver_wait.addItem(f"After {m} minute{'s' if m != 1 else ''}", m)
-    saver_wait.currentIndexChanged.connect(lambda i: win.set_saver("saver_minutes", saver_wait.itemData(i)))
+    saver_wait.currentIndexChanged.connect(lambda i: choose_saver("saver_minutes", saver_wait.itemData(i)))
     setting(v, "When", "How long with nothing touched.", saver_wait)
     lock_wait = QComboBox()
     for minutes in desktop_saver.LOCK_MINUTES:
         lock_wait.addItem(f"After {minutes} min" if minutes else "Off", minutes)
-    lock_wait.currentIndexChanged.connect(lambda i: win.set_saver("saver_lock_minutes", lock_wait.itemData(i)))
+    lock_wait.currentIndexChanged.connect(lambda i: choose_saver("saver_lock_minutes", lock_wait.itemData(i)))
     setting(v, "Desktop lock timeout", "Locks with swaylock after this much total desktop idle time. An earlier lock takes priority over the saver.", lock_wait)
     lock_wait.setEnabled(bool(os.getenv("WAYLAND_DISPLAY") and shutil.which("swayidle") and shutil.which("swaylock")))
 
@@ -1700,16 +1741,7 @@ def build_settings(win, Bridge_signals):
         combo.blockSignals(False)
         auto.setChecked(os.path.exists(os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")))
         refresh_startup()
-        saver_box.setChecked(bool(win.flag("saver_on")))
-        selected_saver = win.flag("saver_kind")
-        if saver_kind.findData(selected_saver) < 0:
-            selected_saver = screensaver.DEFAULT_KIND
-        for box, value in ((saver_kind, selected_saver),
-                           (saver_wait, screensaver.minutes_of(win.flag("saver_minutes"))),
-                           (lock_wait, win.flag("saver_lock_minutes") or 0)):
-            box.blockSignals(True)
-            box.setCurrentIndex(max(0, box.findData(value)))
-            box.blockSignals(False)
+        refresh_saver()
         log_box.setChecked(bool(win.flag("debug_log")))
         crash_box.setChecked(bool(win.flag("crash_reports")))
         from . import fieldlog
