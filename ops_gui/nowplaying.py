@@ -356,6 +356,16 @@ class NowPlayingDrawer(QWidget):
         elif pip_on:
             media_page.pip_reposition()
         self.video_path = path
+        self._update_sources(sources, current)
+        self.reposition()
+        visible = not getattr(media_page, "fullscreen_active", lambda: False)()
+        if visible and self.isHidden():
+            self.show()
+            self.raise_()
+        elif not visible:
+            self.hide()
+
+    def _update_sources(self, sources, current):
         self.sources = sources
         playing = [name for name, (_, snap) in sources.items() if snap.get("playing")]
         newly_playing = [name for name in playing if name not in self.playing_sources]
@@ -366,27 +376,27 @@ class NowPlayingDrawer(QWidget):
         self.playing_sources = set(playing)
         self.tab.sync_motion()
         self.refresh()
-        self.reposition()
-        visible = not getattr(media_page, "fullscreen_active", lambda: False)()
-        if visible and self.isHidden():
-            self.show()
-            self.raise_()
-        elif not visible:
-            self.hide()
 
     def switch_source(self):
         self.source = next((name for name in self.sources if name != self.source), self.source)
         self.refresh()
 
     def control(self, action):
-        page, _ = self.sources.get(self.source, (None, {}))
+        source = self.source
+        page, _ = self.sources.get(source, (None, {}))
         callback = getattr(page, action, None)
         if callback is not None:
             callback()
+            # A callback may already have replaced the playback owner.
+            if self.sources.get(source, (None,))[0] is not page:
+                return
             snap = page.now_playing_state()
+            sources = self.sources.copy()
             if snap:
-                self.sources[self.source] = (page, snap)
-            self.refresh()
+                sources[source] = (page, snap)
+            else:
+                sources.pop(source)
+            self._update_sources(sources, self.source)
 
     def refresh(self):
         page, snap = self.sources.get(self.source, (None, {}))

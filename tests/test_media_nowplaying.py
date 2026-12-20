@@ -430,3 +430,36 @@ def test_drawer_settles_at_resized_position_after_slide():
     finally:
         win.close()
         win.deleteLater()
+
+
+@pytest.mark.parametrize("with_radio", [False, True])
+def test_tucked_menu_updates_motion_and_source_before_next_poll(with_radio):
+    win = QWidget()
+    win.settings = {}
+    drawer = NowPlayingDrawer(win)
+    edge = drawer.tab
+    win.show()
+    track = {"path": "/one.mp3", "playing": True}
+    media = SimpleNamespace(now_playing_state=lambda: dict(track) or None,
+                            toggle=lambda: track.update(playing=not track["playing"]),
+                            stop_playback=track.clear)
+    station = {"frequency": 98.7, "station": "Test FM", "playing": False, "status": "Stopped"}
+    radio = SimpleNamespace(now_playing_state=lambda: station) if with_radio else None
+    try:
+        drawer.sync(media, radio, "Home")
+        assert edge.beat.isActive()
+        edge.menu_target()
+        edge.menu_do("toggle")
+        assert not edge.beat.isActive() and not drawer.playing_sources
+        edge.menu_target()
+        edge.menu_do("toggle")
+        assert edge.beat.isActive() and drawer.playing_sources == {"Media"}
+        edge.menu_target()
+        edge.menu_do("stop_playback")
+        assert not edge.beat.isActive() and "Media" not in drawer.sources
+        assert drawer.source == ("Radio" if with_radio else None)
+        assert drawer.title.text() == ("Test FM" if with_radio else "Nothing playing")
+        assert not drawer.expanded and not drawer.buttons["stop_playback"].isEnabled()
+    finally:
+        win.close()
+        win.deleteLater()
