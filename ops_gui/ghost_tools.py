@@ -62,6 +62,19 @@ HOLD_NEED = 2                       # consecutive qualifying reads before the bo
 HOLD_SECONDS = 3.0                  # the longest it holds on one station before sweeping on
 HOP_SECONDS = 0.3                   # the shortest gap between cheap within-span hops while sweeping
 VU_FULL_DB = 40.0                   # the VU/level meter reads full at this spectrum SNR
+# The sweep as a spirit box does it: a fixed time on each channel of the band's raster, up or down the dial,
+# the sound left running so every step is a short fragment of whatever is there (a station or the hiss between
+# stations), and at most a short linger where a real station was caught. All of it is chosen from the SPIRIT
+# BOX tile's menu and kept with the other Ghost hunt choices.
+SWEEP_RATES_MS = (100, 150, 200, 250, 300, 350)     # time on each channel while sweeping
+SWEEP_RATE_DEFAULT_MS = 200
+SWEEP_LINGERS_S = (0.0, 1.0, 3.0)                   # longest stay on a caught station; 0 never stops
+SWEEP_LINGER_DEFAULT_S = 1.0
+SWEEP_TICK_MS = 50                                  # how often the tab looks at the sweep; finer than any rate
+SWEEP_EARLY_S = 0.005               # a look this close to a step's time takes it, rather than wait a whole tick
+SWEEP_REACH_MHZ = 1.0              # a retune puts the hardware this far ahead, so the whole window is swept
+SWEEP_STATION_EVERY_S = 0.3         # the STATIONS measurement is taken no more often than this
+SWEEP_WAIT_SAYS = "waiting for the SDR"
 KEEP_AUDIO_ON = True                # de-risk switch: keep audio ON throughout and gate by squelch, rather than
 #                                     starting/stopping audio per hold (avoids paplay underruns). Flip to False
 #                                     to toggle audio per hold. The PARENT tunes this live on the device.
@@ -140,7 +153,7 @@ def offered_needs(active, rail_on, declined=()):
 # ---- which tools are on (kept in the ghost folder)
 def default_state():
     return {"active": list(FIRST_FOUR), "main": FIRST_FOUR[0], "explained": False, "sound": False,
-            "layout": LAYOUT_MODES[0]}
+            "layout": LAYOUT_MODES[0], "sweep": sweep_config(None)}
 
 
 def normalise(state):
@@ -156,7 +169,61 @@ def normalise(state):
     layout = state.get("layout")
     return {"active": active, "main": main if isinstance(main, str) and main in active else active[0],
             "explained": state.get("explained") is True, "sound": state.get("sound") is True,
-            "layout": layout if layout in LAYOUT_MODES else LAYOUT_MODES[0]}
+            "layout": layout if layout in LAYOUT_MODES else LAYOUT_MODES[0],
+            "sweep": sweep_config(state.get("sweep"))}
+
+
+def sweep_config(value):
+    """The SPIRIT BOX sweep settings, sound whatever a file held: `rate_ms` on each channel (one of
+    SWEEP_RATES_MS), `direction` 1 up the dial or -1 down it, and `linger_s`, the longest stay on a caught
+    station (one of SWEEP_LINGERS_S)."""
+    value = value if isinstance(value, dict) else {}
+    rate, linger = value.get("rate_ms"), value.get("linger_s")
+    return {"rate_ms": rate if type(rate) is int and rate in SWEEP_RATES_MS else SWEEP_RATE_DEFAULT_MS,
+            "direction": -1 if value.get("direction") == -1 else 1,
+            "linger_s": float(linger) if type(linger) in (int, float) and linger in SWEEP_LINGERS_S
+            else SWEEP_LINGER_DEFAULT_S}
+
+
+def sweep_adjust(config, item_id):
+    """The settings after one choice from the SPIRIT BOX menu: sweep_faster, sweep_slower (one step along
+    SWEEP_RATES_MS, stopping at either end), sweep_reverse, or sweep_linger (on to the next linger, wrapping)."""
+    c = sweep_config(config)
+    at = SWEEP_RATES_MS.index(c["rate_ms"])
+    if item_id == "sweep_faster":
+        c["rate_ms"] = SWEEP_RATES_MS[max(0, at - 1)]
+    elif item_id == "sweep_slower":
+        c["rate_ms"] = SWEEP_RATES_MS[min(len(SWEEP_RATES_MS) - 1, at + 1)]
+    elif item_id == "sweep_reverse":
+        c["direction"] = -c["direction"]
+    elif item_id == "sweep_linger":
+        c["linger_s"] = SWEEP_LINGERS_S[(SWEEP_LINGERS_S.index(c["linger_s"]) + 1) % len(SWEEP_LINGERS_S)]
+    return c
+
+
+def linger_text(seconds):
+    return "no linger" if seconds <= 0 else f"linger {seconds:g} s"
+
+
+def sweep_menu(config):
+    """The SPIRIT BOX tile's own menu lines, [(id, label)], each label saying what the choice would make it."""
+    c = sweep_config(config)
+    at = SWEEP_RATES_MS.index(c["rate_ms"])
+    items = []
+    if at > 0:
+        items.append(("sweep_faster", f"Sweep faster ({SWEEP_RATES_MS[at - 1]} ms a channel)"))
+    if at < len(SWEEP_RATES_MS) - 1:
+        items.append(("sweep_slower", f"Sweep slower ({SWEEP_RATES_MS[at + 1]} ms a channel)"))
+    items.append(("sweep_reverse", "Sweep down the dial" if c["direction"] > 0 else "Sweep up the dial"))
+    nxt = sweep_adjust(c, "sweep_linger")["linger_s"]
+    items.append(("sweep_linger", "On a station: " + linger_text(nxt)))
+    return items
+
+
+def sweep_text(config):
+    """The settings in a few words for the instrument's face: '200 MS/CH  UP  LINGER 1 S'."""
+    c = sweep_config(config)
+    return f"{c['rate_ms']} MS/CH  {'UP' if c['direction'] > 0 else 'DOWN'}  {linger_text(c['linger_s']).upper()}"
 
 
 def wants_tick(state, jumped_ids, replaying=False):
@@ -478,13 +545,43 @@ def sweep_window(center_mhz, sample_rate_hz=SWEEP_SAMPLE_RATE, margin=SWEEP_MARG
     return (round(center_mhz - half, 6), round(center_mhz + half, 6))
 
 
-def next_hop(freq_mhz, channels, window):
-    """The next channel to land on, sweeping upward and wrapping at the top: (next_mhz, needs_hardware_retune).
-    A hop inside `window` is cheap (audio-offset only); one outside it needs a hardware retune (recenter)."""
+def band_channels(profile):
+    """The channels to sweep, from a band profile's own raster (the engine's "FM BC" profile carries
+    `raster_mhz`), so the box lands where that band's stations sit. Without a usable raster it is the FM
+    broadcast raster this module has always used."""
+    p = profile if isinstance(profile, dict) else {}
+    low, high, step = p.get("range_low_mhz"), p.get("range_high_mhz"), p.get("raster_mhz")
+    if not (number(low) and number(high) and number(step) and step > 0 and high > low and (high - low) / step <= 4000):
+        return fm_channels()
+    return fm_channels(low, high, step)
+
+
+def next_hop(freq_mhz, channels, window, direction=1):
+    """The next channel to land on, sweeping up the dial (direction 1) or down it (-1) and wrapping at the end:
+    (next_mhz, needs_hardware_retune). A hop inside `window` is cheap (audio-offset only); one outside it needs
+    a hardware retune (recenter)."""
     low, high = window
-    nxt = next((c for c in channels if c > float(freq_mhz) + 1e-9), channels[0] if channels else float(freq_mhz))
+    here = float(freq_mhz)
+    if not channels:
+        nxt = here
+    elif direction < 0:
+        nxt = next((c for c in reversed(channels) if c < here - 1e-9), channels[-1])
+    else:
+        nxt = next((c for c in channels if c > here + 1e-9), channels[0])
     needs_hw = not (low <= nxt <= high)
     return round(float(nxt), 3), bool(needs_hw)
+
+
+def sweep_centre(next_mhz, channels, direction=1, reach=SWEEP_REACH_MHZ):
+    """Where to put the hardware when a hop leaves the window: `reach` ahead of the channel being landed on,
+    in the direction of travel, so the channels to come are all inside the new window and are reached without
+    another retune. A retune is the only gap in the sound, so the fewer the better: this halves them compared
+    with centring on the landed channel. Never beyond the end of the band."""
+    nxt = float(next_mhz)
+    if not channels:
+        return round(nxt, 3)
+    centre = nxt - reach if direction < 0 else nxt + reach
+    return round(max(channels[0], min(channels[-1], centre)), 3)
 
 
 def vu_level(snr_db, full_db=VU_FULL_DB):
@@ -526,25 +623,37 @@ def _remember_mhz(recent, mhz, most=RECENT_WORDS):
 
 def sweep_step(state, snr_db, channel_snr_db, squelch_open, now,
                channels=None, band=(FM_LOW, FM_HIGH), hop_s=HOP_SECONDS, hold_s=HOLD_SECONDS,
-               keep_audio=KEEP_AUDIO_ON):
+               keep_audio=KEEP_AUDIO_ON, direction=1, link_ok=True):
     """One tick of the sweep, cadence-agnostic through `now`: returns (new_state, command). `command` is None,
-    or {"tune": mhz, "recenter": bool} for a hop/retune, or {"audio": True|False} to start/stop audio. Pure: it
-    decides, the tab issues the engine's own methods. While hopping it paces by `hop_s`; it holds when
-    `voice_held` says a live station has landed, releasing after `hold_s` or once the station drops. With
-    `keep_audio` the audio is left on throughout and never toggled here (the de-risk path)."""
+    or {"tune": mhz, "recenter": bool} for a hop (with "center", the new hardware centre, when it is a retune),
+    or {"audio": True|False} to start/stop audio. Pure: it decides, the tab issues the engine's own methods.
+    While hopping it stays `hop_s` on each channel, going up the dial or, with `direction` -1, down it; it
+    holds when `voice_held` says a live station has landed, releasing after `hold_s` or once the station
+    drops, and with `hold_s` 0 it notes the station and never stops. With `keep_audio` the audio is left on
+    throughout and never toggled here (the de-risk path). While the receiver is away (`link_ok` false: a
+    drop-out) it waits where it is, and carries on from the same channel when the receiver is back."""
     channels = channels or fm_channels(band[0], band[1])
     s = dict(state)
+    if not link_ok:
+        s.update(phase="wait", vu=0.0, streak=0, held_since=None)
+        return s, None
+    if s.get("phase") == "wait":
+        s.update(phase="hop", last_hop=now)         # back: give this channel its full time, then move on
     s["vu"] = vu_level(snr_db)
     window = sweep_window(s["center"])
 
     def hop_on():
-        nxt, hw = next_hop(s["freq"], channels, window)
+        nxt, hw = next_hop(s["freq"], channels, window, direction)
         s["freq"] = nxt
-        if hw:
-            s["center"] = nxt
-        s["last_hop"] = now
+        # Keep to the timetable when this look came a little late, so a timer's jitter does not add up into
+        # a slower sweep than the one chosen; after a hold or a pause the clock simply starts again.
+        due = s["last_hop"] + hop_s if number(s.get("last_hop")) else now
+        s["last_hop"] = due if 0 <= now - due < hop_s else now
         s["streak"] = 0
-        return {"tune": nxt, "recenter": hw}
+        if hw:
+            s["center"] = sweep_centre(nxt, channels, direction)
+            return {"tune": nxt, "recenter": True, "center": s["center"]}
+        return {"tune": nxt, "recenter": False}
 
     if s.get("phase") == "hold":
         held, s["streak"] = voice_held(snr_db, channel_snr_db, squelch_open, s["streak"])
@@ -560,7 +669,9 @@ def sweep_step(state, snr_db, channel_snr_db, squelch_open, now,
 
     # phase "hop": a live station landing makes it hold; otherwise it paces on to the next channel.
     held, s["streak"] = voice_held(snr_db, channel_snr_db, squelch_open, s["streak"])
-    if held:
+    if held and hold_s <= 0:
+        s["recent"] = _remember_mhz(s.get("recent"), s["freq"])     # caught, and swept straight past
+    elif held:
         s["phase"] = "hold"
         s["held_since"] = now
         s["recent"] = _remember_mhz(s.get("recent"), s["freq"])
@@ -568,7 +679,7 @@ def sweep_step(state, snr_db, channel_snr_db, squelch_open, now,
             s["audio"] = True
             return s, {"audio": True}
         return s, None
-    if s.get("last_hop") is None or now - s["last_hop"] >= hop_s:
+    if s.get("last_hop") is None or now - s["last_hop"] >= hop_s - SWEEP_EARLY_S:
         return s, hop_on()
     return s, None
 
@@ -622,6 +733,18 @@ def capture_stations(engine, sweep, seen, pass_no, last_fft, now, remembered=Non
     return fft
 
 
+def sweep_snr(engine, mhz):
+    """How far the channel the sweep is on stands over the noise, in dB, read from the captured spectrum at
+    that channel. The engine's own meter reads the hardware centre, which a sweep that steps across the whole
+    window is rarely on. Falls back to that meter when the spectrum cannot be read at `mhz`."""
+    try:
+        from .sdr_panel import signal_db
+        snr = signal_db(engine.spectrum, engine.spectrum_center_mhz, engine.sample_rate, mhz, engine.if_bw_khz)
+    except Exception:
+        snr = None
+    return engine.snr_db() if snr is None else snr
+
+
 def station_rows(seen):
     return clean_stations([[mhz, rise, passes] for mhz, (rise, passes, _) in seen.items()])
 
@@ -644,9 +767,14 @@ def spiritbox_live(sdr, sweep, memory=None):
     The readout is the caught frequency while holding, or a sweeping dash; the data carries the frequency, the
     recently caught frequencies and the VU level. No word, no index, no transcript: it catches a real station,
     never a voice, and nobody is speaking to you. For fun; it cannot detect ghosts."""
+    sweep = sweep if isinstance(sweep, dict) else {}
+    # A sweep that was running and lost its radio says so: that is a drop-out, not a radio nobody switched on.
+    if sweep.get("phase") == "wait":
+        why = ("Really: the software radio dropped out (its power rail, its USB lead, or no samples). The sweep "
+               "carries on by itself when the radio is back. Ghost hunt never switches it on by itself.")
+        return make("spiritbox", 0.0, SWEEP_WAIT_SAYS, why, why, "WAITING", {}, why=why)
     if not sdr:
         return prompt("spiritbox")
-    sweep = sweep if isinstance(sweep, dict) else {}
     if sweep.get("phase") == "waiting_for_audio":
         why = "Your SDR audio is still playing. Switch SPIRIT BOX off and on to ask again."
         return make("spiritbox", 0.0, "waiting for SDR audio", why, why, "WAITING", {}, why=why)
@@ -668,9 +796,11 @@ def spiritbox_live(sdr, sweep, memory=None):
     short = ("Really: a real FM station caught at " + key + " MHz; a radio signal, not a voice. Nobody is "
              "speaking.") if holding else ("Really: sweeping the FM band for a real station; a radio signal, "
                                            "not a voice. Nobody is speaking.")
-    return make("spiritbox", vu, says, really, short, readout,
-                {"mhz": round(float(mhz), 3) if number(mhz) else None, "recent": recent, "vu": round(vu, 3),
-                 "held": bool(holding)},
+    data = {"mhz": round(float(mhz), 3) if number(mhz) else None, "recent": recent, "vu": round(vu, 3),
+            "held": bool(holding)}
+    if isinstance(sweep.get("config"), dict):
+        data["sweep"] = sweep_text(sweep["config"])     # for the live face only; a session does not keep it
+    return make("spiritbox", vu, says, really, short, readout, data,
                 why="It catches a station, never a voice. For fun; it cannot detect ghosts.")
 
 

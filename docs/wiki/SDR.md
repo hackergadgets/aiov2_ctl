@@ -119,6 +119,20 @@ sudo aiov2_ctl --fix-sdr
 
 The kernel's DVB-T television driver can claim the dongle before any radio program gets it. This frees it. Also check that the SDR rail is on and that no other program has the dongle.
 
+## If the sound goes off while listening
+
+The line under the frequency says which of these it is:
+
+| The line says | What happened | What the app does |
+| --- | --- | --- |
+| **SDR lost: rail or USB dropped, waiting for it to return** | The dongle left the USB bus: a sagging battery, a knocked lead, the rail switching off. | Keeps trying to reopen it, every few seconds for five minutes, and resumes the same frequency and mode with the sound still on. It never switches the rail on by itself. After five minutes it stops and asks you to retune. |
+| **SDR stalled: no samples from the dongle, restarting it** | The dongle is there but stopped sending. | Restarts the capture and resumes. |
+| **SDR read failed** or **SDR capture stopped unexpectedly** | The capture program failed. | Restarts it and resumes. |
+| **Squelched: signal below threshold** | Nothing is wrong: the signal fell under your squelch level, for example while you moved the antenna. | Nothing. Lower the squelch, or wait for the signal. |
+| **Audio output stalled** or **Audio output stopped** | The speaker, headphones or Bluetooth output stopped taking sound. | Restarts the sound output, up to five times, then stops and says so. |
+
+When the radio comes back the line says so once, for example *SDR back after 4 s (rail or USB had dropped)*. With **Settings > Debug logging** on, each of these is also counted in the field log under a fixed name (such as `sdr_device_lost`), with no frequency attached, so a drop-out can be matched against the battery readings afterwards.
+
 ## In the Ops console
 
 The console has an SDR panel with keys for tuning, bands, presets, scan, squelch, volume, Bias-T and the upconverter. See [Ops Console](Ops-Console).

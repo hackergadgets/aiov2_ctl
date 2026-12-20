@@ -174,6 +174,8 @@ def context_menu_items(kind, state):
         items.append(("stop", "Stop tool"))
         if not s.get("is_main"):
             items.append(("main", "Make main tile"))
+        # a tool's own settings (the SPIRIT BOX sweep's rate, direction and linger), worded by the tool
+        items.extend((str(i), str(label)) for i, label in s.get("extra") or ())
     elif kind == "wifi_net":
         if s.get("can_sense"):
             items.append(("sense", "Sense this network"))

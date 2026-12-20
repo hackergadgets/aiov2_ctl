@@ -2573,6 +2573,43 @@ class SDR:
             self.scale_ceil_db = self.capture_ceil_db
         self.dirty = True
 
+    def sweep_tune(self, freq_mhz, center_mhz=None):
+        """Step a sweep to `freq_mhz` now, without the settle delay request_tune gives a hand on the dial.
+
+        Inside the captured window only the audio offset moves, so the sound does not stop. `center_mhz`,
+        when it is not where the hardware is, restarts the capture there first (a short gap). Receive only.
+        Returns False, having changed nothing, while the capture is away in a drop-out: the sweep waits and
+        the reopen puts the receiver back where it was."""
+        if not self.active or self.link_state != "ok":
+            return False
+        freq = float(freq_mhz)
+        reach = (self.sample_rate / 2.0) * 0.90 / 1e6
+        centre = self.center_mhz if center_mhz is None else float(center_mhz)
+        if centre is None or abs(freq - centre) > reach:
+            centre = freq
+        running = self.panadapter_proc is not None and self.panadapter_proc.poll() is None
+        self.tune_sequence = getattr(self, "tune_sequence", 0) + 1
+        self.pending_freq = None
+        if self.center_mhz is None or abs(centre - self.center_mhz) > 1e-6 or not running:
+            self.on_retune_started()
+            if not self.start_scan(centre, bandwidth=self.bandwidth_mhz, recenter=True, force=True):
+                self.changing_freq = False
+                return False
+            self.on_retune_complete()
+        self.stop_recordings_on_retune(freq)
+        self._rds = None
+        self._morse = None
+        self._vor = None
+        self.freq_mhz = freq
+        self.tune_target_mhz = freq
+        self.audio_target_mhz = freq
+        self._update_audio_offset()
+        if self.follow_tune:
+            self.update_overview_window(freq)
+        self.changing_freq = False
+        self.dirty = True
+        return True
+
     def finish_startup_tune(self):
         """
         Ensure startup is not treated as an in-progress tune.

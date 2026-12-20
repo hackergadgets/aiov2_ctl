@@ -357,7 +357,8 @@ class NewToolTests(unittest.TestCase):
 class SwitchingTests(unittest.TestCase):
     def test_it_starts_with_the_four_original_meters_and_the_explainer_unseen(self):
         self.assertEqual(gt.default_state(), {"active": list(gt.FIRST_FOUR), "main": "energy", "explained": False,
-                                              "sound": False, "layout": "focus"})
+                                              "sound": False, "layout": "focus",
+                                              "sweep": {"rate_ms": 200, "direction": 1, "linger_s": 1.0}})
 
     def test_whatever_a_file_held_becomes_a_sound_state(self):
         for junk in (None, 7, [], {"active": "energy"}, {"active": [], "main": 3}, {"active": [None, "nope"]}):
@@ -365,7 +366,7 @@ class SwitchingTests(unittest.TestCase):
             self.assertTrue(s["active"] and s["main"] in s["active"], junk)
         s = gt.normalise({"active": ["static", "static", "bogus", "energy"], "main": "bogus", "explained": 1})
         self.assertEqual(s, {"active": ["static", "energy"], "main": "static", "explained": False, "sound": False,
-                             "layout": "focus"})
+                             "layout": "focus", "sweep": gt.sweep_config(None)})
         self.assertFalse(gt.normalise({"sound": "yes"})["sound"], "only a plain true switches the sound on")
         self.assertEqual(len(gt.normalise({"active": list(gt.IDS)})["active"]), gt.MOST_ACTIVE)
 
@@ -442,7 +443,7 @@ class SwitchingTests(unittest.TestCase):
             folder = os.path.join(tmp, "ghost")
             self.assertEqual(gt.load_state(folder), gt.default_state())
             state = {"active": ["static", "energy"], "main": "energy", "explained": True, "sound": True,
-                     "layout": "solo"}
+                     "layout": "solo", "sweep": {"rate_ms": 100, "direction": -1, "linger_s": 0.0}}
             self.assertTrue(gt.save_state(folder, state))
             path = os.path.join(folder, "state.json")
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
