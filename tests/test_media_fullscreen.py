@@ -274,6 +274,42 @@ class ArtworkTests(unittest.TestCase):
 
 
 class BrowsingTests(unittest.TestCase):
+    def test_recording_delete_feedback_and_cancellation(self):
+        from ops_agent.files_store import Denied
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        path = "/private/clip.cu8"
+        for result in (None, False, Denied("private"), OSError("private"), True):
+            with self.subTest(result=result):
+                box, stop, refresh = object(), mock.Mock(), mock.Mock()
+                delete = production("delete_recording", os=os, box=box, state={"path": path},
+                                    recording_at=lambda: path, _stop=stop, populate=refresh)
+                answer = QMessageBox.StandardButton.No if result is None else QMessageBox.StandardButton.Yes
+                with mock.patch.object(QMessageBox, "question", return_value=answer), mock.patch.object(
+                        QMessageBox, "warning") as warning, mock.patch("ops_agent.files_store.FilesStore") as store:
+                    remove = store.return_value.delete_recording
+                    if isinstance(result, Exception):
+                        remove.side_effect = result
+                    else:
+                        remove.return_value = result
+                    delete()
+                if result is None:
+                    stop.assert_not_called()
+                    remove.assert_not_called()
+                    refresh.assert_not_called()
+                else:
+                    stop.assert_called_once()
+                    remove.assert_called_once_with(path)
+                    refresh.assert_called_once()
+                if result is None or result is True:
+                    warning.assert_not_called()
+                else:
+                    warning.assert_called_once()
+                    self.assertIn("clip.cu8", warning.call_args.args[2])
+                    self.assertNotIn("private", warning.call_args.args[2])
+
     def test_loose_artist_and_album_headings_keep_distinct_refresh_identity(self):
         class Folder:
             def __init__(self, parent=None):

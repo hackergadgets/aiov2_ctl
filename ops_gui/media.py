@@ -1643,15 +1643,20 @@ def build(win):
         path = recording_at()
         if not path:
             return
+        name = os.path.basename(path)
+        answer = QMessageBox.question(box, "Delete recording", f"Delete {name}?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         if state["path"] == path:
             _stop()
-        answer = QMessageBox.question(box, "Delete recording", f"Delete {os.path.basename(path)}?")
-        if answer == QMessageBox.StandardButton.Yes:
-            try:
-                FilesStore().delete_recording(path)   # the shared delete, so the Files tab reflects it too
-            except Denied:
-                pass
-            populate()
+        try:
+            removed = FilesStore().delete_recording(path)
+        except (Denied, OSError):
+            removed = False
+        populate()
+        if not removed:
+            QMessageBox.warning(box, "Delete recording",
+                                f"Could not delete {name}. Check the recordings folder and try again.")
 
     def trim_recording():
         from PyQt6.QtWidgets import QInputDialog, QMessageBox
