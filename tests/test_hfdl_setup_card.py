@@ -8,6 +8,12 @@ from PyQt6 import sip
 from PyQt6.QtTest import QTest
 
 import ops_agent
+# Load the real setup modules before any test swaps one for a stand-in. The AIS, ACARS and VDL2 modules do
+# `from . import hfdl_setup as common` when first imported; if that first import happened while the `ui`
+# fixture had `ops_agent.hfdl_setup` replaced, the stand-in was bound as their `common` for the rest of the
+# process, and every later card refresh failed in `common.find_decoder`. That only showed when a worker's
+# first test here was an hfdl one (as under `-n 4`); a serial run starts with sonde, which imported them first.
+from ops_agent import acars_setup, ais_setup, hfdl_setup, rs41_setup, vdl2_setup  # noqa: F401
 from ops_gui import decoders_panel as dp, dialogs, media
 from tests._settle import close_widget
 
@@ -31,6 +37,16 @@ def ui(monkeypatch, request):
         if not sip.isdeleted(panel):
             close_widget(panel)
         dp.clear_tool_cache()
+
+
+def test_a_stand_in_setup_module_never_becomes_a_sibling_modules_helper(ui):
+    """Whichever test runs first in a process, the real decoder modules keep the real shared helpers."""
+    for module in (acars_setup, ais_setup, vdl2_setup):
+        assert module.common is hfdl_setup and callable(module.common.find_decoder), module.__name__
+    panel, card, backend, _ = ui
+    assert card.spec.key in ("sonde", "hfdl", "vdl2", "acars", "ais")
+    for other in panel.cards:                                     # every other card can still be refreshed
+        other.refresh()
 
 
 @pytest.mark.parametrize("command", [[], ["reviewed", "packages"]])
