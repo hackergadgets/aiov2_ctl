@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now close web access if I cannot confirm the adapter selection was saved. Retry save keeps access closed until you explicitly turn it back on (#479).
+
 - I now show how many damaged passes I skipped when reopening an occupancy recording and limit memory used by broken lines (#489).
 
 - I've switched tray autostart and the installer's per-user shortcut and feature checks to pathlib. Inaccessible folders still leave those markers unconfirmed (#18).

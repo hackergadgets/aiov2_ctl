@@ -108,6 +108,7 @@ if QWidget is not None:
             elif wa.on_code is None:
                 wa.on_code = lambda c, s: self.code_changed.emit()
             self.wa = wa
+            self._pending_adapters = None
             self._boxes = {}
             self._candidates = []
             self._qr_url = None
@@ -246,6 +247,9 @@ if QWidget is not None:
                                     "QR code appears when access is available")
 
         def _toggle(self):
+            if self._pending_adapters is not None:
+                self._adapters_changed()
+                return
             if self.wa.window.is_open():
                 stop(self.wa)
             else:
@@ -258,7 +262,14 @@ if QWidget is not None:
             self.refresh()
 
         def _adapters_changed(self):
-            self.wa.set_adapters([ifc for ifc, box in self._boxes.items() if box.isChecked()])
+            chosen = [ifc for ifc, box in self._boxes.items() if box.isChecked()]
+            try:
+                self.wa.set_adapters(chosen)
+            except (OSError, ValueError):
+                self._pending_adapters = chosen
+            else:
+                self._pending_adapters = None
+            self.refresh()
 
         def refresh(self, rescan=False):
             if rescan or not self._boxes:
@@ -275,7 +286,7 @@ if QWidget is not None:
                     if ifc in self._boxes:
                         continue
                     box = QCheckBox("%s  %s" % (label, addresses[ifc]))
-                    box.setChecked(on)
+                    box.setChecked(on if self._pending_adapters is None else ifc in self._pending_adapters)
                     box.toggled.connect(self._adapters_changed)
                     self.adapter_row.addWidget(box)
                     self._boxes[ifc] = box
@@ -300,6 +311,10 @@ if QWidget is not None:
             self.serving_lbl.setText("Serving on " + ", ".join("%s (%s)" % (ifc, addr)
                                      for addr, ifc in st["serving"]) if st["serving"] else
                                      "No network address is being served.")
+            if self._pending_adapters is not None:
+                self.toggle.setText("Retry save")
+                self.serving_lbl.setText("Access closed. Choose up to four adapters." if len(self._pending_adapters) > 4
+                                         else "Access closed. Could not confirm saving adapters. Retry before opening.")
             self.code_lbl.setText("Pairing code %s (%s left)" % (st["code"], st["code_left"])
                                   if st["code"] else "Pairing code: waiting for a browser request (valid for 2 minutes)")
             self.password_lbl.setText("Kit password: set" if st["password_set"] else

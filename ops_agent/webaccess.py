@@ -39,6 +39,7 @@ import tempfile
 import threading
 import time
 
+from .persistence import atomic_write_text
 from .preferences import PREFERENCES_DIR
 
 STATE_DIR = os.path.join(PREFERENCES_DIR, "webaccess")
@@ -812,10 +813,20 @@ class WebAccess:
                 pass
 
     def set_adapters(self, names):
-        self.adapters = [str(n) for n in names][:4]
-        _write_private(self.settings_path, {"adapters": self.adapters})
-        if self.window.is_open():
-            self.reconcile()
+        chosen = [str(n) for n in names]
+        try:
+            if len(chosen) > 4:
+                raise ValueError("Choose up to four adapters.")
+            atomic_write_text(self.settings_path, json.dumps({"adapters": chosen}), mode=0o600)
+            self.adapters = chosen
+            if self.window.is_open():
+                self.reconcile()
+        except (OSError, ValueError):
+            # The directory sync may have failed after replacement. Trust neither
+            # selection for this window and require a fresh, explicit start.
+            self.adapters = []
+            self.close()
+            raise
 
     def serving(self):
         """[(addr, ifc)] now served, for the app's settings to show."""
@@ -837,10 +848,13 @@ class WebAccess:
 
     def reconcile(self, want=None):
         """Serve exactly the wanted addresses: start new ones, stop ones that went away or the window closed."""
+        selection = self.adapters
         if want is None:
-            want = link_addrs(self.adapters) if self.window.is_open() else {}
+            want = link_addrs(selection) if self.window.is_open() else {}
         with self.lock:
-            # An adapter lookup may have overlapped Close. Never bring back a closed listener.
+            # Discard a watcher lookup that predates a newer adapter selection.
+            if selection is not self.adapters:
+                return
             if not self.window.is_open():
                 want = {}
             for addr in [a for a in self.servers if a not in want]:
