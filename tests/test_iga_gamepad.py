@@ -168,3 +168,22 @@ def test_launcher_distinguishes_profile_write_failure_from_busy_window(tmp_path,
         assert signal.call_count == 1
         assert "writable" in messages.warning.call_args.args[2]
         messages.information.assert_not_called()
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_engine_failure_names_the_right_window_to_restart(browser, monkeypatch, standalone):
+    window, _, _ = browser
+    monkeypatch.setattr(iga.browser, "load_engine", Mock(side_effect=ImportError("missing engine")))
+    page = iga.build(window, standalone=standalone)
+    window.layout().addWidget(page)
+    page.show()
+    widgets.QApplication.processEvents()
+    text = page.findChild(widgets.QLabel).text()
+    assert "missing engine" in text
+    assert iga.FIX_COMMAND in text
+    if standalone:
+        assert "reopen IGA" in text
+        assert "ops app" not in text.lower()
+        assert "open the link again" in text
+    else:
+        assert "restart the ops app" in text

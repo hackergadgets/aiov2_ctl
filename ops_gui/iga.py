@@ -85,11 +85,13 @@ def wanted(user=None, isfile=os.path.isfile):
     return enabled(user, isfile)
 
 
-def engine_missing_text(error):
-    """What the tab says when Qt WebEngine cannot be loaded."""
+def engine_missing_text(error, *, standalone=False):
+    """What the tab or standalone window says when Qt WebEngine cannot be loaded."""
     why = str(error).strip() or type(error).__name__
+    recovery = ("Close this window and reopen IGA. If you followed a link, open the link again."
+                if standalone else "Please restart the ops app. The rest of the app is not affected.")
     return (f"IGA cannot start: Qt WebEngine is not installed or does not work here ({why}).\n\n"
-            f"Install it with:\n{FIX_COMMAND}\n\nthen restart the ops app. The rest of the app is not affected.")
+            f"Install it with:\n{FIX_COMMAND}\n\n{recovery}")
 
 
 def open_link(url):
@@ -177,7 +179,7 @@ def build(win, standalone=False, initial_url=None):
         pixel_font=style.pixel_font,
         tab_bar=FolderTabBar,
         window_shortcuts=False,
-        engine_missing_text=engine_missing_text,
+        engine_missing_text=lambda error: engine_missing_text(error, standalone=standalone),
         lock_profile=lock_profile,
     )
     return browser.build(win, host, initial_url)
