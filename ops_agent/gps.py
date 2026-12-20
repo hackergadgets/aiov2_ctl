@@ -13,6 +13,7 @@ CONNECT_TIMEOUT = 1.0           # a bounded connect, so a dead gpsd cannot wedge
 CONNECT_DEADLINE = 10.0         # connected this long with nothing from gpsd means the device is probably not bound
 STALL_AFTER = 5.0               # data that stopped flowing this long ago has stalled
 FIX_TTL = 5.0                   # a position older than this is "last known", not something to act on
+CLOCK_RESET_S = 60.0           # match the late-report window in ops_gui.position.reading_step
 RECONNECT_BASE_SECONDS = 2.0    # the wait before the first reconnect attempt
 RECONNECT_CAP_SECONDS = 30.0    # the longest we ever wait between attempts
 
@@ -130,6 +131,7 @@ class GPS:
         self.last_valid_tpv = None      # retained even when the receiver reports that its fix was lost
         self._connection_has_fix = False
         self._receiver_stamp = None
+        self._reset_candidate = None
         self._fix_tick = None
         self.last_fix_time = None       # when the last valid (2D/3D) fix arrived, tracked apart from gpsd traffic
         self.connection_time = time.time()
@@ -185,6 +187,7 @@ class GPS:
         """Close the socket if there is one. Safe to call when there is none, and twice."""
         sock, self.sock = self.sock, None
         self.connected = False
+        self._reset_candidate = None
         self._clear_sky()
         if sock is not None:
             try:
@@ -371,6 +374,7 @@ class GPS:
                 # A rejected report (including loss of fix with NaN coordinates)
                 # cannot leave a previous position actionable, even in the same read.
                 self._connection_has_fix = False
+                self._reset_candidate = None
                 tpv_result = None
                 self.readings_rejected += 1
                 debug("gpsd: dropped a TPV with an out-of-range value")
@@ -421,6 +425,22 @@ class GPS:
             if msg_class == "TPV":
                 debug("GPS TPV update")
                 stamp = _fix_stamp(msg.get("time"))
+                # Keep the last accepted time across reconnects. A delayed fix
+                # must not move the compass, enter the track or renew either clock.
+                candidate, self._reset_candidate = self._reset_candidate, None
+                if (stamp is not None and self._receiver_stamp is not None
+                        and stamp < self._receiver_stamp and fix_is_valid(msg)):
+                    if (self._receiver_stamp - stamp).total_seconds() <= CLOCK_RESET_S:
+                        continue
+                    # A receiver can correct its clock by days. Withdraw the live
+                    # fix until two readings advance together on this connection.
+                    tick = time.monotonic()
+                    if (candidate is None or not 0 <= tick - candidate[1] <= FIX_TTL
+                            or not 0 < (stamp - candidate[0]).total_seconds() <= FIX_TTL):
+                        self._reset_candidate = stamp, tick
+                        self._connection_has_fix = False
+                        tpv_result = None
+                        continue
                 repeated = stamp is not None and stamp == self._receiver_stamp
                 if repeated and fix_is_valid(msg) and (not self.has_live_fix() or
                                                        msg.get("mode") <= self.last_tpv["mode"]):
