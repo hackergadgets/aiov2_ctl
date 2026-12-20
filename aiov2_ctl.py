@@ -11014,7 +11014,7 @@ class InstallError(ValueError):
 
 
 def feature_keys() -> list[str]:
-    return [f["key"] for f in FEATURES]
+    return list(_FEATURE_BY_KEY)
 
 def installable_keys(state: Mapping[str, Any] | None = None) -> list[str]:
     """feature_keys() with hidden features dropped unless they are already installed.
@@ -11042,10 +11042,15 @@ def _valid_feature_hint() -> str:
     return ', '.join(f['key'] for f in FEATURES if _offer_feature(f, None, None))
 
 
+# A plan visits each feature for dependency resolution, packages and
+# individual steps. Keep the registry order and the original row objects.
+_FEATURE_BY_KEY = {row["key"]: row for row in FEATURES}
+
+
 def feature_row(key: str) -> dict[str, Any]:
-    for f in FEATURES:
-        if f["key"] == key:
-            return f
+    row = _FEATURE_BY_KEY.get(key)
+    if row is not None:
+        return row
     raise InstallError(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
 
 
@@ -11146,8 +11151,8 @@ def resolve_features(keys: Iterable[str]) -> list[str]:
         key = todo.pop()
         if key not in wanted:
             wanted.add(key)
-            todo += list(feature_row(key)["needs"])
-    return [k for k in feature_keys() if k in wanted]
+            todo.extend(feature_row(key)["needs"])
+    return [k for k in _FEATURE_BY_KEY if k in wanted]
 
 
 def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] | None = None,
@@ -11710,7 +11715,8 @@ def _step(
         feature_key: str, name: str, kind: str, detail: str, root: bool, undo: str, **extra: PlanValue) -> PlanStep:
     step = {"id": f"{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root,
             "undo": undo}
-    step.update(extra)
+    if extra:
+        step.update(extra)
     return step
 
 
@@ -15559,7 +15565,8 @@ def uninstall_selection(only: Iterable[str] | None = None) -> list[str]:
 
 def _unstep(feature_key: str, name: str, kind: str, detail: str, root: bool, **extra: Any) -> dict[str, Any]:
     step = {"id": f"un.{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root}
-    step.update(extra)
+    if extra:
+        step.update(extra)
     return step
 
 

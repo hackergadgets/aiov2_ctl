@@ -204,23 +204,22 @@ def _selections(shard):
 
 
 def _check_plan_shard(shard):
-    case = unittest.TestCase()
+    forbidden = frozenset(("pip", "rail", "service-on", "enable", "start"))
     count = 0
     for chosen in _selections(shard):
-        try:
-            for facts in (ALL_THERE, NOTHING_THERE):
-                plan = a.install_plan(list(chosen), facts, state())
-                for step in plan:
-                    for unit in step.get("enables", ()):
-                        case.assertIn(unit, a.OWN_BOOT_UNITS)
-                    case.assertNotIn(step["kind"], ("pip", "rail", "service-on", "enable", "start"))
-                    if step.get("starts_at_login"):
-                        case.assertIn("autostart", chosen)
-                if "autostart" not in chosen:
-                    case.assertNotIn("autostart", [s["kind"] for s in plan])
-                count += 1
-        except AssertionError as exc:
-            raise AssertionError(f"{chosen=} {facts=}: {exc}") from exc
+        login = "autostart" in chosen
+        for facts in (ALL_THERE, NOTHING_THERE):
+            plan = a.install_plan(list(chosen), facts, state())
+            for step in plan:
+                for unit in step.get("enables", ()):
+                    if unit not in a.OWN_BOOT_UNITS:
+                        raise AssertionError(f"{chosen=} {facts=}: unexpected boot unit {unit!r}")
+                kind = step["kind"]
+                if kind in forbidden:
+                    raise AssertionError(f"{chosen=} {facts=}: forbidden step {kind!r}")
+                if not login and (kind == "autostart" or step.get("starts_at_login")):
+                    raise AssertionError(f"{chosen=} {facts=}: unexpected login action {step!r}")
+            count += 1
     return count
 
 
@@ -774,6 +773,12 @@ class RunTests(unittest.TestCase):
         with open(src, "w") as f:                               # core.copy now does a real atomic copy
             f.write("print('hi')\n")
         exe = os.path.join(tmp, "bin", "aiov2_ctl")
+        # core.copy preserves the existing system settings as well as the
+        # controller. Exercise both paths entirely inside the test directory.
+        config = os.path.join(tmp, "config.json")
+        with open(config, "w") as stream:
+            stream.write("{}")
+        self.enterContext(mock.patch.object(a, "CONFIG_PATH", config))
         ctx = {"user": "shane", "home": "/nonexistent/home", "source": (src, None, {}),
                "added": set()}
         with mock.patch.object(a, "command_status", side_effect=call), \
@@ -794,6 +799,8 @@ class RunTests(unittest.TestCase):
                 mock.patch.object(a.GpioController, "set_gpio") as set_gpio:
             outcomes = a.run_install(plan, ctx, say=lambda *_: None)
         self.assertEqual([s["id"] for s, status, _ in outcomes if status == "failed"], [])
+        with open(a._backup_path(config)) as saved:
+            self.assertEqual(saved.read(), "{}")
         set_feature.assert_not_called()
         set_gpio.assert_not_called()
         self.assertTrue(commands)
