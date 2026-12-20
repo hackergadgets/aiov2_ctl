@@ -417,6 +417,25 @@ def _publish_power(bridge, allow):
         getattr(bridge, "publish_" + source)(*args)
 
 
+def _mqtt_sensor_readings(tracker):
+    """Only refresh fields actually heard within the tracker’s freshness window."""
+    from .sensors433 import STALE_S
+    readings = []
+    with tracker.lock:
+        now = tracker.clock()
+        for device in tracker.devices.values():
+            # Device.last merges every packet, including old fields from quiet sensors.
+            if not now - STALE_S <= device.last_seen <= now:
+                continue
+            fields = {}
+            for stamp, values in device.history:
+                if now - STALE_S <= stamp <= now:
+                    fields.update(values)
+            if fields:
+                readings.append((device.key, device.model, fields))
+    return readings
+
+
 def _serve_mqtt(bridge, session):
     from .gps import GPS
     allow = bridge.settings["allow"]
@@ -433,7 +452,10 @@ def _serve_mqtt(bridge, session):
         due = 0
         while not session.stopping():
             if runner is not None and not runner.running():
-                raise CliError(runner.status)
+                status = runner.status
+                if not status or status.startswith("Listening"):
+                    status = "The 433 MHz receiver stopped."
+                raise CliError(status)
             if gps:
                 gps.read()
             if time.monotonic() >= due:
@@ -449,9 +471,7 @@ def _serve_mqtt(bridge, session):
                     bridge.publish_gps(data)
                 if tracker is not None:
                     tracker.age_out()
-                    with tracker.lock:
-                        readings = [(d.key, d.model, dict(d.last)) for d in tracker.devices.values()]
-                    for key, model, fields in readings:
+                    for key, model, fields in _mqtt_sensor_readings(tracker):
                         bridge.publish_sensor433(key, model, fields)
                 due = time.monotonic() + 5
             if bridge.client is None or not bridge.client.connected:
