@@ -512,6 +512,30 @@ def make_snapshot(battery=None, rails=None, gps=None, events=None, now=None):
     return out
 
 
+def _system_health(status):
+    """Allow only measured counts and named guard fields from this status sample."""
+    health = {}
+    gauge = status.get("gauge_ignored")
+    if isinstance(gauge, dict):
+        ignored, taken = gauge.get("ignored"), gauge.get("taken")
+        # The controller takes a burst of eight samples. Zero taken means no data.
+        if type(ignored) is int and type(taken) is int and 0 <= ignored <= taken <= 8 and taken:
+            health.update(gauge_ignored=ignored, gauge_taken=taken)
+    guard = status.get("battery_guard")
+    if isinstance(guard, dict) and guard.get("reading") is True:
+        uptime = guard.get("uptime")
+        if type(uptime) in (int, float) and 0 <= uptime <= 2**32 - 1:
+            health["uptime_seconds"] = int(uptime)
+        for key in ("volts_min", "predicted_min_volts", "cutout_floor"):
+            value = guard.get(key)
+            if type(value) in (int, float) and 0 < value <= 5:
+                health[key] = value
+        # This is the controller's cut-out decision, including predicted sag.
+        if type(guard.get("under_floor")) is bool:
+            health["under_floor"] = guard["under_floor"]
+    return health
+
+
 def default_snapshot():
     """Read battery and rails together. Never forward the full controller response."""
     try:
@@ -569,6 +593,9 @@ def default_snapshot():
             minutes = round(60 * wh * percent / (100 * watts))
             if minutes <= 7 * 24 * 60:
                 battery["runtime_minutes"] = minutes
+    health = _system_health(status)
+    if health:
+        snap["health"] = health
     firmware = status.get("firmware_power")
     if isinstance(firmware, dict):
         snap["supply"] = {key: firmware[key] for key in ("undervoltage_now", "undervoltage_since_boot")
