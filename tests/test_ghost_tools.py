@@ -300,9 +300,9 @@ class NewToolTests(unittest.TestCase):
     def test_the_spirit_box_reads_the_caught_frequency_vu_and_recent_list(self):
         # SDR off -> the calm prompt, no auto-start.
         self.assertEqual(gt.spiritbox_live(None, None)["state"], "prompt")
-        # SDR on, sweeping (no hold): a dash readout, the level from the VU.
+        # SDR on, sweeping (no hold): the channel it is passing, the level from the VU.
         hop = gt.spiritbox_live(SDR, {"phase": "hop", "freq": 98.0, "vu": 0.25, "recent": []})
-        self.assertEqual((hop["readout"], hop["value"], hop["data"]["held"]), ("-- -- --", 0.25, False))
+        self.assertEqual((hop["readout"], hop["value"], hop["data"]["held"]), ("98.0 MHz", 0.25, False))
         self.assertEqual(hop["data"]["mhz"], 98.0)
         self.assertIn("sweeping the FM band", hop["says"])
         # SDR on, holding a caught station: the frequency large, and it in the recent list.

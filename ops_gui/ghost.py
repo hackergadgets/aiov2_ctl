@@ -668,7 +668,7 @@ def build(win):
     from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                                 QPushButton, QVBoxLayout, QWidget)
+                                 QPushButton, QSizePolicy, QToolTip, QVBoxLayout, QWidget)
     from . import local_tx, pixel, style
 
     folder = sessions_folder()
@@ -678,7 +678,7 @@ def build(win):
           "error": "", "note": "", "memory": gt.new_memory(), "trace": {}, "peak": {}, "pairs": [], "trace_times": {}, "pair_times": [],
           "beat": 0, "radar": None, "scan": None, "vignette": None, "face_cache": {}, "step": 0,
           "intro_t": time.monotonic(),
-          "hover": None, "sources": {},
+          "hover": None, "sources": {}, "ink": None, "ink_at": (0, 0), "ink_tile": None, "compact": {},
           "sweep": None, "sweep_snap": None, "sweep_prompt": False, "sweep_declined": None,
           "stations": {}, "station_pass": 0, "station_fft": 0, "station_pending": {},
           "state": gt.load_state(user_folder()), "view_main": None,
@@ -731,7 +731,66 @@ def build(win):
             x = x + width - w
         elif align == "centre":
             x = x + (width - w) // 2
+        if st["ink"] is not None:                           # a test or a driver script is asking what was written
+            t, (ox, oy) = p.worldTransform(), st["ink_at"]
+            st["ink"].append({"text": text, "x": int(x + t.dx() + ox), "y": int(y + t.dy() + oy), "w": int(w),
+                              "px": int(px), "room": int(width), "tile": st["ink_tile"]})
         p.drawText(QPoint(int(x), int(y + px - max(2, px // 8))), text)
+
+    def wrapped(p, text, px, width, first=None):
+        """`text` word-wrapped (gd.flow: never cut, never ellipsised) into rows that really are no wider than
+        `width` pixels in this pixel font, the first row no wider than `first` (it may sit beside a chip).
+        Spleen is a fixed width, so the first try fits; a font chosen in Settings may not be, so the rows are
+        measured and narrowed until every one of them fits."""
+        first = width if first is None else first
+        chars, first_chars = fits(p, px, width), fits(p, px, first)
+        metrics = p.fontMetrics()
+        while True:
+            rows = gd.flow(text, first_chars, chars)
+            wide = [i for i, row_text in enumerate(rows)
+                    if metrics.horizontalAdvance(row_text) > (first if i == 0 else width)]
+            if not wide or (chars <= 4 and first_chars <= 4):
+                return rows
+            if wide != [0]:
+                chars = max(4, chars - 1)
+            if 0 in wide or first_chars > chars:
+                first_chars = max(4, min(first_chars - 1, chars))
+
+    def cut_rows(p, rows, lines, px, width):
+        """The first `lines` of `rows`, the last ended '...' inside `width`, for words that have to be cut."""
+        if lines <= 0:
+            return []
+        kept = list(rows[:lines])
+        last = kept[-1].rstrip(". ")
+        metrics = p.fontMetrics() if p.font().pixelSize() == px else None
+        if metrics is None:
+            p.setFont(style.pixel_font(px))
+            metrics = p.fontMetrics()
+        while len(last) > 1 and metrics.horizontalAdvance(last + "...") > width:
+            last = last[:-1].rstrip()
+        kept[-1] = last + "..."
+        return kept
+
+    def note_rows(p, text, width, lines=None):
+        """An instrument's note as rows of 16px words no wider than `width`: (rows, whether it was cut). All of
+        it when `lines` is None; otherwise at most `lines` rows, the last ended '...' when the note is longer
+        (the whole note is then in the tile's tooltip and accessible description)."""
+        if not text:
+            return [], False
+        rows = wrapped(p, text, 16, width)
+        if lines is None or len(rows) <= lines:
+            return rows, False
+        return cut_rows(p, rows, lines, 16, width), True
+
+    def fitted(p, text, px, width):
+        """`text`, or its start ended '...' when it is wider than `width` in this pixel font."""
+        p.setFont(style.pixel_font(px))
+        metrics = p.fontMetrics()
+        if metrics.horizontalAdvance(text) <= width:
+            return text
+        while len(text) > 1 and metrics.horizontalAdvance(text + "...") > width:
+            text = text[:-1]
+        return text.rstrip() + "..."
 
     def fits(p, px, width):
         """How many characters of a pixel font fit across `width`."""
@@ -846,7 +905,7 @@ def build(win):
     def draw_flux(p, r, x, y, w, h, c, small):
         """Flux lamps: five lamps from the feature colour's partner up to the feature colour. The newest lamp
         snaps to white when the reading jumps; lamps it has just fallen back from linger dimly."""
-        note = 20
+        note = 20 if small else 0                           # the small face writes its lamp count under the lamps
         tall = int(min(h - note - 4, 150 if not small else 200))
         top = int(y + (h - note - tall) / 2)
         for i, ((bx, by, bw, bh), state) in enumerate(zip(gd.lamp_boxes(int(x), top, int(w), tall, gd.FLUX,
@@ -865,18 +924,16 @@ def build(win):
         text = gd.flux_text(r["value"])                      # the lamps as words, so they read without colour
         if small:
             words(p, x, y + h - 17, text, 16, c["ink"], "centre", w)
-        else:
-            data = r["data"] if isinstance(r["data"], dict) else {}
-            db, full = data.get("db"), data.get("full") or ENERGY_FULL_DB
-            if db is not None:                               # the real dB each lamp stands for, labelled honestly
-                words(p, x, y + h - 36, gd.flux_db_label(db, full), 16, c["faint"], "centre", w)
-            words(p, x, y + h - 18, f"{gt.FACE_NOTES['flux']} {text}   PEAK {gd.flux_text(peak_of(r))}", 16,
-                  c["faint"], "centre", w)
+        # on a main tile the lamp count, the peak and the dB each lamp stands for are the tile's note (face_note)
 
     def draw_needle(p, r, x, y, w, h, c, small):
         """An arc needle with a peak mark that holds, then falls. The needle trembles by at most a degree, and
         only as much as the last few real readings were spread."""
-        note = 0 if small else 20
+        full = (r["data"] or {}).get("full") if isinstance(r["data"], dict) else None
+        ends = ("QUIET 0 dB", f"LOUD +{full:g} dB" if full else "LOUD")
+        p.setFont(style.pixel_font(16))
+        labelled = not small and sum(p.fontMetrics().horizontalAdvance(t) for t in ends) + 16 <= w
+        note = 20 if labelled else 0                        # a row under the arc for the words at its two ends
         radius = int(min(w / 2 - 4, (h - note - 6) / 1.5))
         if radius < 12:
             return
@@ -896,13 +953,11 @@ def build(win):
         line(p, cx, cy, tip[0], tip[1], c["ink"], 2 if small else 3)
         hub = 3 if small else 5
         p.fillRect(cx - hub, cy - hub, 2 * hub, 2 * hub, QColor(c["ink"]))
-        if not small:
-            full = (r["data"] or {}).get("full") if isinstance(r["data"], dict) else None
-            lo = gd.on_arc(cx, cy, radius + 4, 0.0)          # the ends of the arc, labelled honestly
-            hi = gd.on_arc(cx, cy, radius + 4, 1.0)
-            words(p, lo[0] - 60, lo[1], "QUIET 0 dB", 16, c["faint"], "right", 56)
-            words(p, hi[0] + 4, hi[1], f"LOUD +{full:g} dB" if full else "LOUD", 16, c["faint"], "left", 70)
-            words(p, x, y + h - 18, gt.FACE_NOTES["needle"], 16, c["faint"], "centre", w)
+        if labelled:                                         # the ends of the arc, labelled honestly, each under
+            lo = gd.on_arc(cx, cy, radius + 4, 0.0)          # its own end and always inside the face
+            ly = int(min(y + h - 18, max(lo[1], cy + hub) + 6))
+            words(p, x + 2, ly, ends[0], 16, c["faint"])
+            words(p, x, ly, ends[1], 16, c["faint"], "right", w - 2)
 
     def blip_mark(p, shape, bx, by, size, colour):
         """One blip in its source's shape: a square, a diamond, a triangle or a plus."""
@@ -923,9 +978,8 @@ def build(win):
         p.drawPolygon(QPolygon([QPoint(int(px), int(py)) for px, py in pts]))
 
     def radar_geom(x, y, w, h, small):
-        note = 0 if small else 20
-        radius = int(min(w, h - note) / 2 - 3)
-        cx, cy = int(x + w / 2), int(y + (h - note) / 2)
+        radius = int(min(w, h) / 2 - 3)
+        cx, cy = int(x + w / 2), int(y + h / 2)
         return radius, cx, cy
 
     def radar_static(p, x, y, w, h, c, small):
@@ -939,14 +993,17 @@ def build(win):
             ring(p, cx, cy, radius * k, c["grid"])
         line(p, cx - radius, cy, cx + radius, cy, c["grid"])
         line(p, cx, cy - radius, cx, cy + radius, c["grid"])
-        if not small:
-            lx, ly = int(x + 6), int(y + 6)                 # the source legend, inside the radar well
+        # The source legend, inside the radar well: at the top-left of a big face, and beside the rings (never
+        # over them) on a short wide one. A face with room for neither goes without; the caption names the sources.
+        legend_w, legend_h = 18 + 9 * 8 + 6, len(gd.SECTORS) * 18
+        beside = x + 6 + legend_w <= cx - radius - 4
+        if not small and h >= legend_h + 4 and (beside or radius >= 120):
+            lx, ly = int(x + 6), int(y + 6 if not beside else y + max(2, (h - legend_h) // 2))
             for i, key in enumerate(gd.SECTORS):
                 ey = ly + i * 18
                 blip_mark(p, gd.blip_shape(key), lx + 6, ey + 7, 10, c["faint"])
                 words(p, lx + 18, ey, {"wifi": "WI-FI", "bt": "BLUETOOTH", "mesh": "MESH", "gps": "GPS"}[key],
                       16, c["faint"], "left", 120)
-            words(p, x, y + h - 18, gt.FACE_NOTES["radar"], 16, c["faint"], "centre", w)
 
     def draw_radar(p, r, x, y, w, h, c, small):
         """Sweep: rings, a sweep line with a short fading wedge behind it, and a blip for each thing heard. The
@@ -962,7 +1019,7 @@ def build(win):
             for start, span, k in gd.sweep_trail(sweep):
                 p.setBrush(QColor(ss.mix(c["well"], c["accent"], 0.5 * k)))
                 p.drawPie(QRect(cx - radius, cy - radius, 2 * radius, 2 * radius), *gd.pie(start, span))
-        p.drawPixmap(int(x), int(y), face_static("radar", w, h, small, c))
+        p.drawPixmap(int(x), int(y), face_static("radar", w, h, small, c, (x, y)))
         if sweep is not None:
             ex, ey = gd.sweep_end(cx, cy, radius, sweep)
             line(p, cx, cy, ex, ey, c["accent"], 2)
@@ -989,7 +1046,7 @@ def build(win):
                 p.fillRect(bx, int(y + h - 18), half, 2, QColor(c["grid"]))
                 words(p, bx, y + h - 16, ("IN", "OUT")[i], 16, c["faint"], "centre", half)
             return
-        strip = 54 if h >= 150 else 0
+        strip = 54 if h >= 140 else 0                        # the tick timeline, on any face that is not compact
         half = int(w / 2)
         px = 64 if h - strip - 24 >= 100 else 32
 
@@ -1002,7 +1059,11 @@ def build(win):
                 words(p, cardx, cardy + (ch - px) // 2, ch_char, px, c["ink"] if lit else c["faint"], "centre", cw)
 
         card_h = min(h - strip - 30, px + 12)
-        for i, (title, n) in enumerate((("IN: NEWLY HEARD", came), ("OUT: NO LONGER HEARD", went))):
+        titles = ("IN: NEWLY HEARD", "OUT: NO LONGER HEARD")
+        p.setFont(style.pixel_font(16))
+        if max(p.fontMetrics().horizontalAdvance(t) for t in titles) > half - 8:
+            titles = ("IN", "OUT")                           # the small face's words; the caption says the rest
+        for i, (title, n) in enumerate(zip(titles, (came, went))):
             bx = int(x + i * half)
             words(p, bx, y + 6, title, 16, c["faint"], "centre", half)
             split_flap("--" if n is None else str(n), bx, card_h)
@@ -1012,7 +1073,6 @@ def build(win):
             line(p, x, ty + strip // 2, x + w, ty + strip // 2, c["grid"])
             for bx, by, bw, bh, way in gd.timeline(st["pairs"], int(x), ty, int(w), strip, ARRIVAL_FULL, times=st["pair_times"]):
                 p.fillRect(bx, by, bw, bh, QColor(c["accent2"] if way == "in" else c["faint"]))
-            words(p, x, y + h - 18, gt.FACE_NOTES["counters"], 16, c["faint"], "centre", w)
 
     def draw_clock(p, r, x, y, w, h, c, small):
         """A ring of twelve segments that light one by one while nothing changes, and empty when something does.
@@ -1034,10 +1094,17 @@ def build(win):
         if not small and radius >= 50:
             seconds = r["data"].get("seconds")
             geq = "≥ " if r["unsure"] else ""           # Spleen 16x32 carries U+2265; the readout is 32px
+            inner = 2 * (radius - thick) - 8                 # the words stay inside the ring
             label = gt.FACE_NOTES["clock"] + ("  (AT LEAST)" if r["unsure"] else "")
-            words(p, cx - radius, cy - 30, label, 16, c["faint"], "centre", 2 * radius)
-            words(p, cx - radius, cy - 10, "--" if seconds is None else geq + gd.clock_text(seconds), 32, c["ink"],
-                  "centre", 2 * radius)
+            p.setFont(style.pixel_font(16))
+            if p.fontMetrics().horizontalAdvance(label) > inner:
+                label = gt.FACE_NOTES["clock"]               # the >= sign and the AT LEAST badge still say it
+            if p.fontMetrics().horizontalAdvance(label) <= inner:
+                words(p, cx - inner // 2, cy - 30, label, 16, c["faint"], "centre", inner)
+            figure = "--" if seconds is None else geq + gd.clock_text(seconds)
+            p.setFont(style.pixel_font(32))
+            if p.fontMetrics().horizontalAdvance(figure) <= inner:   # else the tile's own readout carries it
+                words(p, cx - inner // 2, cy - 10, figure, 32, c["ink"], "centre", inner)
 
     def draw_visitors(p, r, x, y, w, h, c, small):
         """A first-heard log: one line for each device first heard in the last minute. No device is named."""
@@ -1053,14 +1120,18 @@ def build(win):
         window = (r["data"] or {}).get("window") if isinstance(r["data"], dict) else None
         window = float(window) if isinstance(window, (int, float)) and window else float(gt.VISITOR_WINDOW)
         words(p, x + 6, y + 6, gt.FACE_NOTES["visitors"] + (" _" if blink() else ""), 16, c["faint"])
+        room = int(h - 30 - 24)                              # between the heading and the axis words
         axis_h = min(80, max(40, (h - 40) // 3))             # the age axis fills the lower band of the face
+        log_rows = (room - axis_h) // 20
+        if log_rows < 2 and len(ages) > max(0, log_rows):    # a log too short to list them would say only
+            log_rows, axis_h = 0, max(8, room)               # 'AND 5 MORE': the age axis has the room instead
         axis_y = int(y + h - 24 - axis_h)
-        log_rows = max(1, int((axis_y - (y + 30)) // 20))
-        for i, (text, fresh) in enumerate(gd.log_rows(ages, log_rows)):
+        bar = max(0, min(160, int(w) - 16 - 22 * 8 - 12))    # the freshness bar never reaches back over the words
+        for i, (text, fresh) in enumerate(gd.log_rows(ages, log_rows) if log_rows > 0 else ()):
             ry = y + 30 + i * 20
             words(p, x + 6, ry, ("+ " if ages else "") + text, 16, c["ink"] if fresh > 0.5 else c["faint"])
-            if fresh > 0:
-                p.fillRect(int(x + w - 8 - 160 * fresh), int(ry + 4), int(160 * fresh), 8,
+            if fresh > 0 and bar:
+                p.fillRect(int(x + w - 8 - bar * fresh), int(ry + 4), int(bar * fresh), 8,
                            QColor(gd.heat(0.3 + 0.7 * fresh, c["ramp"])))
         base = axis_y + axis_h                               # plot each newcomer by how recently first heard
         line(p, x + 6, base, x + w - 6, base, c["grid"])
@@ -1074,22 +1145,22 @@ def build(win):
         """The DISTURBANCE face's fixed artwork: the three gridlines and (on a main tile) the dB each one
         stands for over the calm level. Drawn once into a cached picture; the trace and its fill are the moving
         marks, drawn live over it, as is the calm baseline line and the note at the foot."""
-        th = int(h - (0 if small else 20) - 4)
+        th = int(h - 4)
         full = gt.DISTURBANCE_FULL_DB
         for k in (0.0, 0.5, 1.0):
             gy = int(y + 2 + (th - 1) * (1 - k))
             line(p, x, gy, x + w, gy, c["grid"])
-            if not small:                                    # the dB each gridline stands for, over the calm level
-                words(p, x + 2, gy - 16, f"{k * full:g} dB", 16, c["faint"], "left", 80)
+            if not small and (k != 0.5 or th >= 80):         # the dB each gridline stands for, over the calm level:
+                # above its line, or just under it where 'above' would be outside the face (the top line)
+                words(p, x + 2, gy - 16 if gy - 16 >= y else gy + 2, f"{k * full:g} dB", 16, c["faint"], "left", 80)
 
     def draw_wobble(p, r, x, y, w, h, c, small):
         """A trace of the last minute, filled down to the baseline (the learned calm level), with the dB scale
         labelled. Flat and empty while the room is calm; hatched (by draw_face) only while Sense is calibrating.
         The gridlines and their dB labels come from a cached picture (face_static)."""
-        note = 0 if small else 20
-        th = int(h - note - 4)
+        th = int(h - 4)
         baseline = int(y + 2 + (th - 1))                     # the calm level: value 0 along the bottom
-        p.drawPixmap(int(x), int(y), face_static("wobble", w, h, small, c))
+        p.drawPixmap(int(x), int(y), face_static("wobble", w, h, small, c, (x, y)))
         points = gd.trace_points(st["trace"].get(r["id"]), int(x + 2), int(y + 2), int(w - 4), th,
                                  times=st["trace_times"].get(r["id"]))
         poly = gd.fill_to_baseline(points, baseline)
@@ -1104,7 +1175,6 @@ def build(win):
             p.fillRect(px_ - 3, py_ - 3, 6, 6, QColor(c["ink"]))
         if not small:
             line(p, x, baseline, x + w, baseline, c["faint"], 1)
-            words(p, x, y + h - 18, "CALM BASELINE 0 dB.  " + gt.FACE_NOTES["wobble"], 16, c["faint"], "centre", w)
 
     def draw_spiritbox(p, r, x, y, w, h, c, small):
         """The SPIRIT BOX face: the caught frequency large, a VU bar driven by the level, and a short list of
@@ -1117,26 +1187,38 @@ def build(win):
         if small:                                            # the tiny TOOLS-card face: a level bar and the readout
             for bx, by, bw, bh, k, lit in gd.vu_bar(vu, x, y + h - 10, w, 6, max(6, int(w // 10))):
                 p.fillRect(bx, by, bw, bh, QColor(gd.heat(k, c["ramp"]) if lit else c["unlit"]))
-            words(p, x, y, r["readout"], 16, c["ink"], "centre", w)
+            text = r["readout"]                              # the frequency; without its unit if the face is narrow
+            p.setFont(style.pixel_font(16))
+            if p.fontMetrics().horizontalAdvance(text) > w:
+                text = text.replace(" MHz", "")
+            words(p, x, y, fitted(p, text, 16, w), 16, c["ink"], "centre", w)
             return
-        big = 64 if (w >= 22 * 32 and "MHz" in r["readout"]) else 32
-        words(p, x, y + 8, r["readout"], big, c["ink"], "centre", w)
-        bar_y = int(y + 12 + big)
-        for bx, by, bw, bh, k, lit in gd.vu_bar(vu, x + 6, bar_y, w - 12, 22, 24):
+        tight = h < 130                                      # a compact tile: the same parts, closer together
+        big = 64 if (not tight and w >= 22 * 32 and "MHz" in r["readout"]) else 32
+        top = int(y + (2 if tight else 8))
+        words(p, x, top, r["readout"], big, c["ink"], "centre", w)
+        bar_h = 12 if tight else 22
+        bar_y = top + big + 4
+        for bx, by, bw, bh, k, lit in gd.vu_bar(vu, x + 6, bar_y, w - 12, bar_h, 24):
             p.fillRect(bx, by, bw, bh, QColor(gd.heat(k, c["ramp"]) if lit else c["unlit"]))
         how = data.get("sweep") if isinstance(data.get("sweep"), str) else ""
-        words(p, x + 6, bar_y + 28, f"LEVEL {int(round(max(0.0, min(1.0, vu)) * 100)):3d}%" + (f"   {how}" if how else ""),
-              16, c["faint"])
-        cy = bar_y + 54
-        if cy + 24 < y + h - 18:
+        level_y = bar_y + bar_h + (2 if tight else 6)
+        if level_y + 16 <= y + h:
+            words(p, x + 6, level_y, fitted(p, f"LEVEL {int(round(max(0.0, min(1.0, vu)) * 100)):3d}%"
+                                            + (f"   {how}" if how else ""), 16, w - 12), 16, c["faint"])
+        cy = level_y + 26
+        tops = gd.text_rows(cy + 22, y + h, 24)              # 24px rows with clear space between them
+        if tops:
             words(p, x + 6, cy, "RECENTLY CAUGHT" + (" _" if blink() else ""), 16, c["faint"])
-            rows = max(0, (y + h - 18 - (cy + 20)) // 20)
-            for i, m in enumerate(list(reversed(recent))[:rows]):
-                words(p, x + 6, cy + 20 + i * 20, f"{m:.3f} MHz", 24, c["accent2"])
-        words(p, x, y + h - 18, gt.FACE_NOTES["spiritbox"], 16, c["faint"], "centre", w)
+            for row_y, m in zip(tops, reversed(recent)):
+                words(p, x + 6, row_y, f"{m:.3f} MHz", 24, c["accent2"])
 
     def draw_stations(p, r, x, y, w, h, c, small):
         rows = r["data"].get("stations", ())
+        if small:                                            # a TOOLS card's face: the count alone, large
+            words(p, x, y + max(0, (h - 44) // 2), str(len(rows)), 24, c["ink"], "centre", w)
+            words(p, x, y + max(0, (h - 44) // 2) + 26, "FM", 16, c["faint"], "centre", w)
+            return
         words(p, x, y, r["readout"], 16 if small else 24, c["ink"], "centre", w)
         if not small:
             for i, (mhz, rise, passes) in enumerate(rows[:max(0, int((h - 28) // 21))]):
@@ -1158,39 +1240,44 @@ def build(win):
         """A sky dome: straight up in the middle, the horizon on the rim. Each satellite is coloured by its
         strength on the heat ramp, so a weak one is drawn cold; a weak one is also boxed. A replayed session
         keeps no sky positions, so it falls back to plain per-satellite strength bars."""
-        note = 0 if small else 20
         sats = r["data"].get("sats") if isinstance(r["data"], dict) else None
+        legend_w, legend_h = 136, 28                    # the WEAK .. STRONG swatch and its two words
+        # The legend has its own place: beside the dome on a short wide face, else in a band under it. It is
+        # never laid over the dome, its rings or the note (the note is the tile's, under the well).
+        beside = not small and w >= 2 * (legend_w + 12) + 60
+        under = not small and not beside and w >= legend_w + 12 and h >= 140
+        band = legend_h + 6 if under else 0
         if sats and not gd.sky_positions_known(sats):   # a replay (no positions): strength bars, not a dome
-            bars = gd.strength_bars(sats, int(x + 6), int(y + 6), int(w - 12), int(h - note - 30))
+            bx0 = int(x + 6 + (legend_w + 12 if beside else 0))
+            bars = gd.strength_bars(sats, bx0, int(y + 6), int(x + w - 6 - bx0), int(h - band - 12))
             for bx, by, bw, bh, k in bars:
                 p.fillRect(bx, by, bw, bh, QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
                 if k * 50.0 < gt.WEAK_DBHZ and not small:
                     box(p, bx, by, bw, bh, c["ink"], 1)
-            if not small:
-                strength_legend(p, c, int(x + 6), int(y + h - 30), min(220, int(w - 12)))
-                words(p, x, y + h - 18, "STRENGTH BARS: A REPLAY KEEPS NO SKY POSITIONS. SHORT = WEAK.", 16,
-                      c["faint"], "centre", w)
+            if beside:
+                strength_legend(p, c, int(x + 6), int(y + (h - legend_h) // 2), legend_w)
+            elif under:
+                strength_legend(p, c, int(x + 6), int(y + h - legend_h), legend_w)
             return
-        radius = int(min(w, h - note) / 2 - (3 if small else 12))
+        radius = int(min(w, h - band) / 2 - (3 if small else 12 if h - band >= 140 else 4))
         if radius < 12:
             return
-        cx, cy = int(x + w / 2), int(y + (h - note) / 2)
+        cx, cy = int(x + w / 2), int(y + (h - band) / 2)
         for k in (1.0, 0.66, 0.33):
             ring(p, cx, cy, radius * k, c["grid"])
-        if not small:
+        if not small and h - band >= 140:                # the compass letters, where there is room round the dome
             for text, dx, dy in (("N", -4, -radius - 14), ("S", -4, radius - 2), ("E", radius + 2, -8),
                                  ("W", -radius - 10, -8)):
                 words(p, cx + dx, cy + dy, text, 16, c["faint"])
-        placed, size = True, 3 if small else 5
-        for sx, sy, k, known in gd.sky_points(sats, cx, cy, radius - size - 2):
-            placed = placed and known
+        size = 3 if small else 5
+        for sx, sy, k, _known in gd.sky_points(sats, cx, cy, radius - size - 2):
             p.fillRect(sx - size, sy - size, 2 * size, 2 * size, QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
             if k * 50.0 < gt.WEAK_DBHZ and not small:   # a weak one is boxed, so it reads without colour
                 box(p, sx - size - 4, sy - size - 4, 2 * size + 8, 2 * size + 8, c["ink"])
-        if not small:
-            strength_legend(p, c, int(x + 6), int(y + h - 30), min(200, radius))
-            words(p, x, y + h - 18, gt.FACE_NOTES["sky" if placed else "sky-unplaced"], 16, c["faint"],
-                  "centre", w)
+        if beside:
+            strength_legend(p, c, int(x + 6), int(y + (h - legend_h) // 2), legend_w)
+        elif under:
+            strength_legend(p, c, int(x + 6), int(y + h - legend_h), legend_w)
 
     def draw_signals(p, r, x, y, w, h, c, small):
         heard = r["data"].get("heard", {})
@@ -1198,13 +1285,37 @@ def build(win):
         for key, _title, _one, _many, field, lo, hi, _unit in ss.SIGNAL_SOURCES:
             if key in heard:
                 sources[key] = [{field: lo + strength * (hi - lo)} for strength in heard[key]]
-        layout = ss.signal_layout(ss.signal_bands(sources), int(w), int(h), 0, margin=3, caption=16)
-        if not layout:
-            words(p, x, y, r["says"].upper(), 16, c["faint"], "centre", w)
+        bands = ss.signal_bands(sources)
+        layout = ss.signal_layout(bands, int(w), int(h), 0, margin=3, caption=16)
+        flares = {band for band, _rank in st["radar_lit"]}
+        if not layout:                                       # too short for the bars: a row for each source
+            rows = [(b["key"], title, b["bars"]) for b in bands for key, title, *_rest in ss.SIGNAL_SOURCES
+                    if key == b["key"] and b["state"] != "off"]
+            if not rows or not any(bars for _k, _t, bars in rows):
+                words(p, x, y, fitted(p, r["says"].upper(), 16, w), 16, c["faint"], "centre", w)
+                return
+            if small or h < len(rows) * 18:                  # no room for words either: the strengths alone
+                each = max(4, int(h) // max(1, len(rows)))
+                for i, (_key, _title, bars) in enumerate(rows):
+                    cell = max(2, min(8, (int(w) - 2) // max(1, len(bars))))
+                    for j, k in enumerate(bars[:max(1, int(w) // cell)]):
+                        p.fillRect(int(x + j * cell), int(y + i * each + 1), cell - 1, max(2, each - 3),
+                                   QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
+                return
+            top = int(y + (h - len(rows) * 18) // 2)
+            label_w = 9 * 8 + 8 + 3 * 8 + 8                  # 'BLUETOOTH', a gap, the count, a gap
+            for i, (key, title, bars) in enumerate(rows):
+                ry = top + i * 18
+                words(p, x + 2, ry, title, 16, c["accent"] if key in flares else c["label"])
+                words(p, x + 2 + 9 * 8 + 8, ry, str(len(bars)), 16, c["ink"], "right", 3 * 8)
+                room = int(w) - label_w - 4
+                cell = max(3, min(12, room // max(1, len(bars))))
+                for j, k in enumerate(bars[:max(0, room // cell)]):
+                    p.fillRect(int(x + 2 + label_w + j * cell), ry + 3, cell - 1, 10,
+                               QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
             return
         palette = dict(bg=c["well"], dim=c["faint"], label=c["label"], off=c["unlit"],
                        line=c["grid"], accent2=c["accent2"], accent=c["accent"])
-        flares = {band for band, _rank in st["radar_lit"]}
         p.save()
         p.translate(int(x), int(y))
         ss.paint_signal_layout(p, layout, words, palette, {}, title_px=16, flares=flares)
@@ -1215,10 +1326,11 @@ def build(win):
                 "wobble": draw_wobble, "stations": draw_stations, "signals": draw_signals}
     statics = {"radar": radar_static, "wobble": wobble_static}   # a kind's fixed artwork, cached by size/theme
 
-    def face_static(kind, w, h, small, c):
+    def face_static(kind, w, h, small, c, at=(0, 0)):
         """A kind's fixed artwork as a transparent picture, kept by size, layout and theme (face_cache_key) so
         it is built once and reused. The caller blits it where the marks are then drawn live over it. The well
-        and the scanlines stay with glass(); only the face's own fixed geometry is cached here."""
+        and the scanlines stay with glass(); only the face's own fixed geometry is cached here. `at` is where
+        the caller will blit it, used only to say where its words land when the page is asked (ghost_ink)."""
         w, h = max(1, int(w)), max(1, int(h))
         key = gd.face_cache_key(kind, w, h, small, gd.theme_token(c))
         cache = st["face_cache"]
@@ -1227,7 +1339,11 @@ def build(win):
             pix = QPixmap(w, h)
             pix.fill(QColor(0, 0, 0, 0))
             sp = QPainter(pix)
-            statics[kind](sp, 0, 0, w, h, c, small)
+            st["ink_at"] = (int(at[0]), int(at[1]))
+            try:
+                statics[kind](sp, 0, 0, w, h, c, small)
+            finally:
+                st["ink_at"] = (0, 0)
             sp.end()
             cache[key] = pix
             gd.prune_cache(cache)
@@ -1261,14 +1377,17 @@ def build(win):
             words(p, x + gd.BADGE_PAD, ty, text, 16, c["ink"])
         return w
 
-    def caption_block(p, x, y, w, short, why, lines, c):
+    def caption_block(p, x, y, w, short, why, lines, c, key=None):
         """The 'Really:' caption as a designed block: a REALLY chip (panel text on a `label` fill) on the first
         line, the concise COMPLETE caption flowed beside and under it, and a 4px `accent` left bar. The sentence
         stays in the `text` colour. The leading 'Really:' is dropped from the drawn text only; the stored text
         is never changed, and nothing is ever ellipsised: `gd.flow` wraps without cutting, and when even the
         short caption will not fit the rows reserved, a pointer to the main tile is drawn instead of '...'.
-        `why` (the main tile's optional extra sentence) is appended only when the whole block still fits."""
+        `why` (the main tile's optional extra sentence) is appended only when the whole block still fits.
+        `key` is a small tile's own number: its pointer then says which key brings its full caption up."""
         x, y = int(x), int(y)
+        if lines <= 0:
+            return
         p.fillRect(x, y, 4, lines * 18, QColor(c["accent"]))
         tx = x + 12
         tw = max(4, x + w - tx)
@@ -1276,16 +1395,17 @@ def build(win):
         chip_w = p.fontMetrics().horizontalAdvance("REALLY") + 10
         p.fillRect(tx, y, chip_w, 18, QColor(c["label"]))
         words(p, tx + 5, y, "REALLY", 16, c["panel"])
-        first_chars = max(4, fits(p, 16, tw - chip_w - 8))
-        chars = max(4, fits(p, 16, tw))
+        first_w = max(8, tw - chip_w - 8)
         sentence = strip_really(short)
-        rows = gd.flow(sentence, first_chars, chars)
+        rows = wrapped(p, sentence, 16, tw, first_w)
         if why:                                             # the main tile appends 'why' only when it still fits
-            full = gd.flow(sentence + "  " + str(why), first_chars, chars)
+            full = wrapped(p, sentence + "  " + str(why), 16, tw, first_w)
             if len(full) <= lines:
                 rows = full
-        if len(rows) > lines:                               # it will not fit here: point to the main tile, never cut
-            rows = gd.flow("Full caption on the main tile: press " + gd.chip_digit(0) + ".", first_chars, chars)
+        if len(rows) > lines and key:                       # it will not fit this small tile: say which key
+            rows = wrapped(p, f"Press {key} for the full caption.", 16, tw, first_w)[:lines]   # brings it up
+        elif len(rows) > lines:                             # a large tile has nowhere to point: its caption is cut
+            rows = cut_rows(p, rows, lines, 16, tw if lines > 1 else first_w)   # '...', and is whole in its tooltip
         if rows:
             words(p, tx + chip_w + 8, y, rows[0], 16, c["text"])
         for i, row_text in enumerate(rows[1:]):
@@ -1305,9 +1425,24 @@ def build(win):
         running, else its face. Used for a main tile's square face and for the radar's own partial repaint."""
         well(p, gx, gy, gw, gh, c)
         if r["state"] == "prompt":                          # calm: nothing drawn that looks like a reading
-            words(p, gx, gy + max(8, gh // 2 - 60), "NOT RUNNING", 24, c["faint"], "centre", gw)
-            paragraph(p, gx + 16, gy + max(8, gh // 2 - 60) + 36, gw - 32,
-                      gt.PROMPTS[gt.BY_ID[r["id"]]["needs"]], 24, c["ink"], 4, "centre")
+            text = gt.PROMPTS[gt.BY_ID[r["id"]]["needs"]]
+            head_px, body_px, rows = 0, 0, []
+            for hp, bp in ((24, 24), (24, 16), (16, 16)):    # the largest words in which the whole prompt fits
+                tried = wrapped(p, text, bp, gw - 32)
+                if hp + 12 + len(tried) * (bp + 2) <= gh - 12:
+                    head_px, body_px, rows = hp, bp, tried
+                    break
+            p.setFont(style.pixel_font(24))
+            if not rows and (gh < 32 or p.fontMetrics().horizontalAdvance("NOT RUNNING") > gw - 8):
+                st["radar"] = None
+                return                                      # no room in the glass: the caption under it says it all
+            head_px = head_px or 24                         # (with no rows: NOT RUNNING alone; the caption has the rest)
+            block = head_px + (12 + len(rows) * (body_px + 2) if rows else 0)
+            top = gy + max(4, (gh - block) // 2)
+            words(p, gx, top, "NOT RUNNING", head_px, c["faint"], "centre", gw)
+            for i, row_text in enumerate(rows):
+                words(p, gx + 16, top + head_px + 12 + i * (body_px + 2), row_text, body_px, c["ink"], "centre",
+                      gw - 32)
             st["radar"] = None
         else:
             draw_face(p, r, gx, gy, gw, gh, c)
@@ -1337,35 +1472,111 @@ def build(win):
         words(p, cx, cy + ch + 2, "60 S AGO", 16, c["faint"])
         words(p, cx, cy + ch + 2, "NOW", 16, c["faint"], "right", cw)
 
+    def face_note(r, compact=False):
+        """The note that goes with an instrument's face on a main tile: what the face shows and, where a face
+        could mislead, that it does not. It is drawn under the well across the whole tile (never inside the
+        face, where it used to be cut off or drawn over the scale), and is kept whole in the tile's tooltip.
+        `compact` is the short-well form of the tile, whose face may leave a part out (ARRIVALS' timeline)."""
+        if r["state"] == "prompt":
+            return ""
+        kind = gt.BY_ID[r["id"]]["kind"]
+        data = r["data"] if isinstance(r["data"], dict) else {}
+        if kind == "flux":
+            text = f"{gt.FACE_NOTES['flux']} {gd.flux_text(r['value'])}   PEAK {gd.flux_text(peak_of(r))}"
+            if data.get("db") is not None:                   # the real dB each lamp stands for, labelled honestly
+                text += ".   " + gd.flux_db_label(data["db"], data.get("full") or ENERGY_FULL_DB)
+            return text
+        if kind == "counters":
+            return "" if compact else gt.FACE_NOTES["counters"]
+        if kind == "wobble":
+            return "CALM BASELINE 0 dB.  " + gt.FACE_NOTES["wobble"]
+        if kind == "sky":
+            sats = data.get("sats")
+            if sats and not gd.sky_positions_known(sats):
+                return "STRENGTH BARS: A REPLAY KEEPS NO SKY POSITIONS. SHORT = WEAK."
+            placed = all(known for _sx, _sy, _k, known in gd.sky_points(sats, 0, 0, 10))
+            return gt.FACE_NOTES["sky" if placed else "sky-unplaced"]
+        if kind in ("clock", "visitors"):                    # their words are part of the face itself
+            return ""
+        return gt.FACE_NOTES.get(kind, "")
+
+    def main_parts(p, r, rect):
+        """(layout, the note's rows, whether the note was cut) for a main tile. The note is given the lines it
+        needs; only a tile too short to spare them (the EQUAL layout with five tools, or the 1280x480 screen)
+        gets fewer, ended '...'."""
+        x, y, w, h = rect
+        full = gt.full_face(r["id"])
+        lay, rows, cut = None, [], False
+        for compact in (False, True):
+            text = face_note(r, compact)
+            want, _cut = note_rows(p, text, w - 2 * gd.NOTE_PAD)
+            lay = gd.main_layout(x, y, w, h, len(r["readout"]), replaying(), full, note=len(want))
+            rows, cut = note_rows(p, text, lay["note"][2], lay["note"][3])
+            if lay["compact"] == compact:
+                break
+        return lay, rows, cut
+
+    def tile_tip(r):
+        """Everything a tile says, whole, for its tooltip and the board's accessible description: the name and
+        the real number, the full 'Really:' caption with its extra sentence, and the instrument's note."""
+        caption = strip_really(r["short"]) + (" " + str(r["why"]) if r.get("why") else "")
+        lines = [f"{r['name']}: {r['readout']}", "Really: " + caption]
+        note = face_note(r, st["compact"].get(r["id"], False))
+        if note:
+            lines.append(" ".join(note.split()))
+        return "\n".join(lines)
+
     def draw_main(p, r, rect, c):
         x, y, w, h = rect
         p.fillRect(x, y, w, h, QColor(c["panel"]))
         draw_frame(p, x, y, w, h, flared(r), c)
         if not c["solid"]:
             atmosphere_tile(p, x, y, w, h, c, screws=True)
-        full = gt.full_face(r["id"])
-        lay = gd.main_layout(x, y, w, h, len(r["readout"]), replaying(), full)
+        lay, note, _cut = main_parts(p, r, rect)
+        st["compact"][r["id"]] = lay["compact"]             # so the tile's tooltip gives the note of this form
+        full = lay["full_face"]                             # the face is the data, or the tile is compact
         hx, hy, hw = lay["head"]
         nhx = hx + gd.CHIP + 8                               # the name sits past the tile's number chip
         words(p, nhx, hy, r["name"], 24, c["label"])
+        name_end = nhx + p.fontMetrics().horizontalAdvance(r["name"])
         btext, bjump = tile_badge(r)                         # the state / JUMPED badge sits at the right of the head
-        bw = 0
-        if btext:
-            bw = badge_width(p, btext)
+        bw = badge_width(p, btext) if btext else 0
+        recording = st["rec"] is not None and not replaying()
+        p.setFont(style.pixel_font(16))
+        readout_w = p.fontMetrics().horizontalAdvance(r["readout"]) if full else 0
+        rec_w = 18 + p.fontMetrics().horizontalAdvance("REC") if recording else 0
+
+        def head_needs():
+            return (name_end + (16 + rec_w if rec_w else 0) + (8 + readout_w if readout_w else 0)
+                    + (8 + bw if bw else 0))
+        # A narrow head keeps, in order: the name, the real number, the REC mark (its dot alone if it must),
+        # then the badge. Nothing is ever drawn over anything else.
+        if head_needs() > hx + hw and recording:
+            rec_w = 12
+        if head_needs() > hx + hw:
+            bw = 0
+        if bw:
             badge_chip(p, hx + hw - bw, hy, btext, c, bjump)
-        if full:                                            # the face is the data: the readout rides the head (left of any badge)
-            words(p, hx, hy + 4, r["readout"], 16, c["ink"], "right", hw - (bw + 8 if bw else 0))
-        if st["rec"] is not None and not replaying():       # the one place the theme's hot colour is used
-            p.setFont(style.pixel_font(24))
-            nx = nhx + p.fontMetrics().horizontalAdvance(r["name"]) + 16
+        if full:                                            # the readout rides the head (left of any badge)
+            room = hx + hw - (bw + 8 if bw else 0) - (name_end + (16 + rec_w if rec_w else 0) + 8)
+            if room > 0:
+                words(p, hx + hw - (bw + 8 if bw else 0) - room, hy + 4, fitted(p, r["readout"], 16, room), 16,
+                      c["ink"], "right", room)
+        if recording:                                       # the one place the theme's hot colour is used
+            nx = name_end + 16
             if blink():
                 p.fillRect(int(nx), int(hy + 6), 12, 12, QColor(c["hot"]))
-            words(p, nx + 18, hy + 4, "REC", 16, c["hot"])
+            if rec_w > 12:
+                words(p, nx + 18, hy + 4, "REC", 16, c["hot"])
         if replaying():
-            words(p, lay["mark"][0], lay["mark"][1], replay_mark(st["head"], st["record"]), 16, c["accent"])
+            words(p, lay["mark"][0], lay["mark"][1], fitted(p, replay_mark(st["head"], st["record"]), 16, hw), 16,
+                  c["accent"])
         wx, wy, ww, wh = lay["well"]
         caption_block(p, lay["caption"][0], lay["caption"][1], lay["caption"][2], r["short"], r.get("why", ""),
                       lay["caption"][3], c)
+        nx, ny, nw, _lines = lay["note"]
+        for i, row_text in enumerate(note):                 # the instrument's note, under the well
+            words(p, nx, ny + i * gd.NOTE_PITCH, row_text, 16, c["faint"], "centre", nw)
         if full:
             if wh >= 40:
                 glass(p, r, wx, wy, ww, wh, c)
@@ -1375,12 +1586,12 @@ def build(win):
             glass(p, r, fx, fy, fw, fh, c)
         col = lay["column"]
         rx, ry, rw, big = col["readout"]
-        words(p, rx, ry, r["readout"], big, c["ink"], "right", rw)
+        words(p, rx, ry, fitted(p, r["readout"], big, rw), big, c["ink"], "right", rw)
         sx, sy, sw, _sh = col["says"]
-        words(p, sx, sy, r["says"].upper(), 16, c["faint"], "right", sw)
+        words(p, sx, sy, fitted(p, r["says"].upper(), 16, sw), 16, c["faint"], "right", sw)
         strip(p, r, *col["chart"][:4], c)
 
-    def draw_mini(p, r, rect, c):
+    def draw_mini(p, r, rect, c, key=None):
         x, y, w, h = rect
         p.fillRect(x, y, w, h, QColor(c["panel"]))
         draw_frame(p, x, y, w, h, flared(r), c)
@@ -1389,14 +1600,23 @@ def build(win):
         lay = gd.mini_layout(x, y, w, h)                    # the number chip is drawn over the tile by the Board
         nx, ny, nw = lay["name"]
         words(p, nx, ny, r["name"], 24, c["label"])
+        name_end = nx + p.fontMetrics().horizontalAdvance(r["name"])
         rx, ry, rw = lay["readout"]
+        big = lay["readout_px"]
         prompting = r["state"] == "prompt"                  # a waiting readout is '--' (the badge says what it waits for)
-        words(p, rx, ry, r["readout"], 32, c["faint"] if prompting else c["text"], "right", nw)
+        p.setFont(style.pixel_font(big))
+        readout_w = p.fontMetrics().horizontalAdvance(r["readout"])
+        words(p, rx, ry, r["readout"], big, c["faint"] if prompting else c["text"], "right", nw)
         cap = lay["caption"]
-        caption_block(p, cap[0], cap[1], cap[2], r["short"], "", cap[3], c)
+        caption_block(p, cap[0], cap[1], cap[2], r["short"], "", cap[3], c, key)
         sx, sy, sw, sh = lay["strip"]                       # the grown bottom row: a badge chip on the left, the strip filling the rest
         btext, bjump = tile_badge(r)
-        if btext:
+        # The badge sits after the name, in the top row, clear of the caption. (It used to sit in the bottom row,
+        # over the caption's last line whenever the tile was a few pixels shorter.) Only a top row too full for
+        # it sends it back to the bottom row, and a tight tile, which has no bottom row, then goes without.
+        if btext and name_end + 10 + badge_width(p, btext) + 10 <= rx + nw - readout_w:
+            badge_chip(p, name_end + 10, lay["chip"][1] + 2, btext, c, bjump)
+        elif btext and not lay["tight"]:
             bw = badge_chip(p, sx, sy + gd.HEAT_STRIP - gd.BADGE_ROW, btext, c, bjump, gd.BADGE_ROW)
             sx, sw = sx + bw + 8, max(0, sw - bw - 8)
         for hx, hy, hw2, hh, colour in gd.heat_cells(st["trace"].get(r["id"]), sx, sy, sw, sh, c["ramp"],
@@ -1410,9 +1630,22 @@ def build(win):
         main one; a tap on the main tile grows it to fill the dashboard, and again (or Esc) shrinks it back."""
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(420, 300)
+            self.setMinimumSize(420, 200)                   # the 1280x480 screen leaves the board about 250
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.setMouseTracking(True)                     # so the corner-bracket cursor follows the pointer
+
+        def event(self, e):
+            """A tile's tooltip: everything it says, whole (tile_tip), so words a short tile had to cut or
+            point elsewhere for can always be read."""
+            if e.type() == QEvent.Type.ToolTip:
+                tool_id = gd.placed_at(self.placements(), e.pos().x(), e.pos().y())
+                r = next((s for s in st["shown"] if s["id"] == tool_id), None)
+                if r is None:
+                    QToolTip.hideText()
+                else:
+                    QToolTip.showText(e.globalPos(), tile_tip(r), self)
+                return True
+            return super().event(e)
 
         def placements(self):
             """[(tool id, rect, big)] for the panels on screen now, in slot order (the main / big panel first).
@@ -1445,16 +1678,23 @@ def build(win):
             main_rect = next((rect for tid, rect, _b in placed if tid == state["main"]), None)
             if main_rect is None or QRect(*main_rect).intersects(ur):
                 st["radar"] = None                           # the main tile is being redrawn: it will re-set this
-            for tool_id, rect, big in placed:
+            for slot, (tool_id, rect, big) in enumerate(placed):
                 if not QRect(*rect).intersects(ur):          # skip a tile wholly outside the region asked for
                     continue
                 r = by_id.get(tool_id)
                 if r is None:
                     continue
-                (draw_main if big else draw_mini)(p, r, rect, c)
+                st["ink_tile"] = tool_id
+                if big:
+                    draw_main(p, r, rect, c)
+                else:
+                    draw_mini(p, r, rect, c, gd.chip_digit(slot))
             for slot, (tool_id, rect, big) in enumerate(placed):
                 if QRect(*rect).intersects(ur):
-                    number_chip(p, rect[0] + (12 if big else 8), rect[1] + (12 if big else 8), slot, c)
+                    st["ink_tile"] = tool_id
+                    cx, cy = (rect[0] + 12, rect[1] + 12) if big else gd.mini_layout(*rect)["chip"][:2]
+                    number_chip(p, cx, cy, slot, c)
+            st["ink_tile"] = None
             hov = st["hover"]
             for tool_id, rect, _big in placed:
                 if tool_id == hov and QRect(*rect).intersects(ur):
@@ -1541,7 +1781,7 @@ def build(win):
         each tool saying in a few words what it really reads."""
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(420, 300)
+            self.setMinimumSize(420, 200)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         def paintEvent(self, _event):
@@ -1578,7 +1818,7 @@ def build(win):
             words(p, 0, base + wy + wh + 22, gt.INTRO_FOOT, 16, c["dim"], "centre", w)
 
         def paint_groups(self, p, c, w, h, top):
-            """Step 2: the nine instruments as cards grouped by availability, one column a group. Each card is a
+            """Step 2: every instrument as a card, grouped by availability, one column a group. Each card is a
             name and the one-line 'what it really reads'."""
             words(p, 0, top, gt.INTRO_TITLE, 24, c["label"], "centre", w)
             k = gd.intro_stage(time.monotonic() - st["intro_t"], c["solid"])["cards"]   # a one-off entrance
@@ -1615,39 +1855,75 @@ def build(win):
 
     class Tools(QWidget):
         """The TOOLS board: a full-board grid, one card for each tool, replacing the old side drawer. Each card
-        has a number chip, the name, a live (or hatched) small face, the honest reads line, a read-only needs
-        chip, and a pixel on/off switch. The header shows TOOLS and a pip for each tool that is on."""
+        has a number chip, the name, a pixel on/off switch, a live (or hatched) small face, the honest reads
+        line and a read-only needs chip. The reads line and the needs chip are wrapped to the card's own text
+        column, so neither runs to the card's edge. The header shows TOOLS and a pip for each tool that is on."""
         def __init__(self):
             super().__init__()
-            self.setMinimumSize(420, 300)
+            self.setMinimumSize(420, 200)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         def grid(self):
+            if self.height() < gd.TOOLS_SHORT:              # the 1280x480 screen: a slim header and short cards
+                return gd.tools_grid(self.width(), self.height(), len(gt.TOOLS), cols=4, gap=4, pad=4, header=26,
+                                     least=64)
             return gd.tools_grid(self.width(), self.height(), len(gt.TOOLS), cols=4)
+
+        def card_text(self, p, tool_id, card):
+            """(rows, cut) for a card's text column: [(words, "reads" | "needs")] wrapped to the column."""
+            _tx, _ty, tw, lines = card["text"]
+            chip_text, _ready = gt.needs_chip(tool_id, st["sources"])
+            reads, needs = wrapped(p, gt.BY_ID[tool_id]["reads"].upper(), 16, tw), wrapped(p, chip_text, 16, tw)
+            rows, cut = gd.card_rows(reads, needs, lines)
+            if cut:                                         # measured, so '...' never pushes a row past the column
+                rows = [(cut_rows(p, [t[:-3]], 1, 16, tw)[0] if t.endswith("...") else t, what) for t, what in rows]
+            return rows, cut
+
+        def tip(self, tool_id):
+            """A card's tooltip: all of what the tool reads and needs, whole."""
+            t = gt.BY_ID[tool_id]
+            return "\n".join([t["name"] + ": " + t["reads"], t["about"], gt.needs_chip(tool_id, st["sources"])[0]])
+
+        def event(self, e):
+            if e.type() == QEvent.Type.ToolTip:
+                x, y = e.pos().x(), e.pos().y()
+                for t, (rx, ry, rw, rh) in zip(gt.TOOLS, self.grid()["cards"]):
+                    if rx <= x < rx + rw and ry <= y < ry + rh:
+                        QToolTip.showText(e.globalPos(), self.tip(t["id"]), self)
+                        return True
+                QToolTip.hideText()
+                return True
+            return super().event(e)
 
         def paintEvent(self, _event):
             p = QPainter(self)
             c = theme()
             p.fillRect(self.rect(), QColor(c["bg"]))
             lay = self.grid()
-            hx, hy, _hw, _hh = lay["header"]
-            words(p, hx, hy, "TOOLS", 32, c["label"])
+            hx, hy, hw, hh = lay["header"]
+            big = 32 if hh >= 40 else 24
+            words(p, hx, hy, "TOOLS", big, c["label"])
             count = len(st["state"]["active"])
-            for px, py, size, filled in gd.pips(count, gt.MOST_ACTIVE, hx + 6 * 32, hy + 10):
+            pip_x = hx + 6 * (big // 2) + 16
+            for px, py, size, filled in gd.pips(count, gt.MOST_ACTIVE, pip_x, hy + (big - 10) // 2):
                 if filled:
                     p.fillRect(px, py, size, size, QColor(c["accent"]))
                 else:
                     box(p, px, py, size, size, c["grid"], 1)
             full = count >= gt.MOST_ACTIVE
+            if st["note"]:                                  # why a tap changed nothing: beside the pips, off the cards
+                note_x = pip_x + gt.MOST_ACTIVE * 16 + 16
+                words(p, note_x, hy + (big - 16) // 2, fitted(p, st["note"], 16, hx + hw - note_x), 16, c["dim"])
             by_id = {r["id"]: r for r in st["shown"]}
             for i, (t, rect) in enumerate(zip(gt.TOOLS, lay["cards"])):
                 tool_id, on = t["id"], t["id"] in st["state"]["active"]
+                st["ink_tile"] = tool_id
                 rx, ry, rw, rh = rect
                 p.fillRect(rx, ry, rw, rh, QColor(c["panel"]))
                 box(p, rx, ry, rw, rh, c["accent"] if on else c["line"], 2 if on else 1)
                 card = gd.tool_card(rx, ry, rw, rh)
                 number_chip(p, card["chip"][0], card["chip"][1], i, c, "N" if tool_id == "stations" else None)
-                words(p, card["name"][0], card["name"][1], t["name"], 24, c["label"])
+                words(p, card["name"][0], card["name"][1], fitted(p, t["name"], 24, card["name"][2]), 24, c["label"])
                 fx, fy, fw, fh = card["face"]
                 if fw > 20:
                     well(p, fx, fy, fw, fh, c)
@@ -1656,19 +1932,19 @@ def build(win):
                         pictures[t["kind"]](p, r, fx + 4, fy + 4, fw - 8, fh - 8, c, True)
                     else:
                         hatched(p, fx + 2, fy + 2, fw - 4, fh - 4, c["grid"])
-                words(p, card["reads"][0], card["reads"][1], t["reads"].upper(), 16, c["text"], "left",
-                      card["reads"][2])
-                chip_text, ready = gt.needs_chip(tool_id, st["sources"])
-                words(p, card["needs"][0], card["needs"][1], chip_text, 16, c["faint"] if ready else c["dim"],
-                      "left", card["needs"][2])
+                tx, ty, tw, _lines = card["text"]
+                rows, _cut = self.card_text(p, tool_id, card)
+                _chip, ready = gt.needs_chip(tool_id, st["sources"])
+                for j, (row_text, what) in enumerate(rows):
+                    colour = c["text"] if what == "reads" else (c["faint"] if ready else c["dim"])
+                    words(p, tx, ty + j * 18, row_text, 16, colour, "left", tw)
                 sx, sy, sw, sh = card["switch"]
                 box(p, sx, sy, sw, sh, c["grid"], 2)
                 kx, ky, kw, kh = gd.switch_knob(sx, sy, sw, sh, on)
                 p.fillRect(kx, ky, kw, kh, QColor(c["accent"] if on else c["unlit"]))
                 if full and not on:                         # the five are full: the rest are hatched out
                     hatched(p, rx + 2, ry + 2, rw - 4, rh - 4, c["grid"])
-            if full and st["note"]:
-                words(p, lay["header"][0], self.height() - 22, st["note"], 16, c["dim"])
+            st["ink_tile"] = None
             p.end()
 
         def mousePressEvent(self, event):
@@ -1781,9 +2057,13 @@ def build(win):
     root.setContentsMargins(8, 6, 8, 6)
     root.setSpacing(6)
     top = QHBoxLayout()
-    fun = QLabel(FOR_FUN)                                   # always there, whatever else is on screen; one 44px row
-    fun.setWordWrap(False)
+    # Always there, whatever else is on screen, and always readable in full: it wraps onto a second line beside
+    # the buttons (two 16px lines sit inside their 44px row) instead of being cut off by them.
+    fun = QLabel(FOR_FUN)
+    fun.setWordWrap(True)
     fun.setFont(style.pixel_font(16))
+    fun.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    fun.setAccessibleName(FOR_FUN)
     top.addWidget(fun, 1)
     layout_b = QPushButton("LAYOUT")                       # the dedicated tap-through affordance; also the [L] key
     tools_b = QPushButton("TOOLS")
@@ -1819,11 +2099,14 @@ def build(win):
     middle.addWidget(explainer, 1)
     root.addLayout(middle, 1)
 
-    row = QHBoxLayout()                                     # one 44px bottom row: status left, buttons, legend right
+    # The status line has a row of its own, the whole width of the page, and wraps if it must: beside the six
+    # session buttons and the key hints it had room for about forty characters and was cut off mid-word.
     status = QLabel("")
-    status.setWordWrap(False)
+    status.setWordWrap(True)
     status.setFont(style.pixel_font(16))
-    row.addWidget(status, 1)
+    status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+    root.addWidget(status)
+    row = QHBoxLayout()                                     # one 44px bottom row: the session buttons, legend right
     buttons = {}
     for key, text in (("record", "Record"), ("open", "Open session"), ("play", "Play"), ("back", "Step back"),
                       ("next", "Step on"), ("live", "Live")):
@@ -1831,6 +2114,7 @@ def build(win):
         b.setMinimumHeight(44)
         row.addWidget(b)
         buttons[key] = b
+    row.addStretch(1)
     legend = QLabel(LEGEND)
     legend.setFont(style.pixel_font(16))
     legend.setStyleSheet("color: palette(mid);")
@@ -1919,6 +2203,9 @@ def build(win):
         quiet = all(r["state"] != "ok" or r["says"] == NOTHING_SAYS for r in st["shown"])
         status.setText(status_text(st["rec"] is not None, replay_mark(st["head"], st["record"]) if replaying() else "",
                                    quiet, st["error"], time.time() - st["rec_started"] if st["rec"] else 0))
+        said = "\n\n".join(tile_tip(r) for r in st["shown"])   # every tile's words, whole, for a screen reader
+        if board.accessibleDescription() != said:
+            board.setAccessibleDescription(said)
         if ui["explainer"]:
             intro.update()
         else:
@@ -2452,6 +2739,33 @@ def build(win):
     page.ghost_release_sweep = release_sweep
     page.ghost_tick = tick                  # take a reading now
     page.ghost_sound = set_sound            # (True/False): the tick sound, off by default
+
+    def inked(which="board"):
+        """Every string one part of the page draws, with where it lands: [{"text", "x", "y", "w", "px", "room",
+        "tile"}] in that part's own pixels, for "board", "tools" or "intro". `room` is the width its place
+        allows (0 when the place sets none) and `tile` the tool it belongs to. The part is drawn once, off
+        screen, to find out; nothing on screen changes."""
+        widget = page.ghost_parts[which]
+        st["face_cache"].clear()                # so the cached faces' own words are written again, and seen
+        st["ink"] = []
+        try:
+            widget.grab()
+        finally:
+            out, st["ink"], st["ink_tile"] = st["ink"], None, None
+        return out
+
+    def tips(which="board"):
+        """{tool id: its tooltip, everything it says whole} for the board's tiles or the TOOLS cards."""
+        if which == "tools":
+            return {t["id"]: tools_overlay.tip(t["id"]) for t in gt.TOOLS}
+        return {r["id"]: tile_tip(r) for r in st["shown"]}
+
+    page.ghost_parts = {"board": board, "tools": tools_overlay, "intro": intro}
+    page.ghost_ink = inked                  # ("board" | "tools" | "intro") -> every string drawn and where
+    page.ghost_tips = tips                  # ("board" | "tools") -> {tool id: the tooltip's whole text}
+    page.ghost_placed = lambda: [(tid, tuple(rect), big) for tid, rect, big in board.placements()]
+    page.ghost_cards = lambda: [(t["id"], tuple(rect)) for t, rect in zip(gt.TOOLS, tools_overlay.grid()["cards"])]
+    page.ghost_internal = st                # the page's own state, for a driver script or a test to look at
     tick()
     return page
 
