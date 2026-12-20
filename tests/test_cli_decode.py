@@ -356,6 +356,8 @@ def test_audio_receiver_never_opens_when_busy(monkeypatch):
 def test_every_mode_reports_a_missing_receiver_without_starting_it(kind, monkeypatch, capsys):
     from ops_agent import tetra
     monkeypatch.setattr(cd.shutil, "which", lambda *args: None)
+    if kind == "ais":
+        monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: None)
     if kind == "hfdl":
         monkeypatch.setattr("ops_agent.hfdl_setup.local_binary", lambda: None)
     monkeypatch.setattr(tetra, "have_decoder", lambda: False)
@@ -407,6 +409,7 @@ def test_check_tools_lists_all_without_starting_a_driver(monkeypatch, capsys):
     monkeypatch.setattr(cd, "_acquire_dongle", forbidden)
     monkeypatch.setattr(cd.subprocess, "Popen", forbidden)
     monkeypatch.setattr("ops_agent.hfdl_setup.local_binary", lambda: None)
+    monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: None)
     absent = {"AIS-catcher", "direwolf", "dumphfdl", "tetra-decoder"}
     monkeypatch.setattr(cd.shutil, "which", lambda name: None if name in absent else "/private/" + name)
     assert cd.main(["--json", "--check-tools"]) == cd.EXIT_MISSING_TOOL
@@ -466,3 +469,16 @@ def test_local_hfdl_check_and_missing_setup_hint(monkeypatch, capsys):
         result = capsys.readouterr()
         message = result.out if "--check-tools" in args else result.err
         assert "python3 -m ops_agent.hfdl_setup" in message and "Decoders > HFDL > Set up" in message
+
+
+def test_ais_local_binary_preflight_and_setup(monkeypatch, capsys):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None)
+    monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: "/private/AIS-catcher")
+    assert cd.main(["ais", "--check-tools", "--json"]) == cd.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == [{"kind": "ais", "tools": ["AIS-catcher"], "missing": []}]
+    monkeypatch.setattr("ops_agent.ais_setup.local_binary", lambda: None)
+    for args in (["ais", "--check-tools"], ["ais", "--json"]):
+        assert cd.main(args) == cd.EXIT_MISSING_TOOL
+        result = capsys.readouterr()
+        message = result.out if "--check-tools" in args else result.err
+        assert "python3 -m ops_agent.ais_setup" in message and "Decoders > AIS > Set up" in message

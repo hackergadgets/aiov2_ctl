@@ -27,12 +27,12 @@ def local_binary():
     return find_decoder(ROOT, "dumphfdl")
 
 
-def find_decoder(root, executable):
+def find_decoder(root, executable, *, needs_libacars=True):
     try:
         target = (root / "current").resolve(strict=True)
         binary = target / "bin" / executable
         if (target.parent == root.resolve() and binary.is_file() and os.access(binary, os.X_OK)
-                and (target / "lib/libacars-2.so.2").is_file()):
+                and (not needs_libacars or (target / "lib/libacars-2.so.2").is_file())):
             return str(binary)
     except (OSError, RuntimeError):
         pass
@@ -40,7 +40,8 @@ def find_decoder(root, executable):
 
 
 def _url(name, revision):
-    return f"https://codeload.github.com/{'TLeconte' if name == 'acarsdec' else 'szpajder'}/{name}/tar.gz/{revision}"
+    owner = {"acarsdec": "TLeconte", "AIS-catcher": "jvde-github"}.get(name, "szpajder")
+    return f"https://codeload.github.com/{owner}/{name}/tar.gz/{revision}"
 
 
 def review_packages(kind, label):
@@ -143,7 +144,7 @@ def install(command):
     return install_decoder(command, ROOT, "HFDL", "hfdl-build", SOURCES[-1], _build)
 
 
-def install_decoder(command, root, label, kind, spec, build):
+def install_decoder(command, root, label, kind, spec, build, *, needs_libacars=True):
     name, version = spec[:2]
     if os.geteuid() == 0:
         raise PermissionError(f"Run {label} setup as your desktop user.")
@@ -157,7 +158,10 @@ def install_decoder(command, root, label, kind, spec, build):
         target = Path(tempfile.mkdtemp(dir=root, prefix=f"{name}-{version}-"))
         try:
             build(work, target)
-            for path in (target / "bin" / name, target / "lib/libacars-2.so.2"):
+            files = [target / "bin" / name]
+            if needs_libacars:
+                files.append(target / "lib/libacars-2.so.2")
+            for path in files:
                 with path.open("rb") as f:
                     os.fsync(f.fileno())
                 sync_directory(path.parent)

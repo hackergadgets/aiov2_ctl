@@ -87,7 +87,7 @@ def usage_text():
         "--decode KIND [--seconds N] [--mhz MHz] [--json]",
         "Receive and classify radio readings. Kinds:\n" +
         "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
-        [("--check-tools [KIND]", "Check PATH and local HFDL setup without using the receiver."),
+        [("--check-tools [KIND]", "Check PATH and local AIS/HFDL setup without using the receiver."),
          ("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
          ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
 
@@ -137,6 +137,9 @@ def _acquire_dongle(run=subprocess.run):
 
 def _find_tool(name):
     path = shutil.which(name)
+    if not path and name == "AIS-catcher":
+        from . import ais_setup
+        return ais_setup.local_binary()
     if path or name != "dumphfdl":
         return path
     from . import hfdl_setup
@@ -192,7 +195,8 @@ def drive_sensors(seconds, as_json):
 
 def drive_ais(seconds, as_json):
     from . import ais
-    _require_tool("AIS-catcher", "install AIS-catcher from github.com/jvde-github/AIS-catcher")
+    if not _find_tool("AIS-catcher"):
+        raise DecodeError("AIS-catcher not found (run python3 -m ops_agent.ais_setup)", EXIT_MISSING_TOOL)
     store = ais.new_store()
     feed = ais.AisFeed(store)
     runner = ais.AisRunner(feed)
@@ -727,6 +731,8 @@ _SETUP_FEATURE = {"sensors": "sensors433", "aprs": "aprs", "adsb": "adsb", "dab"
 
 
 def _setup_hint(kind):
+    if kind == "ais":
+        return "Run python3 -m ops_agent.ais_setup or choose Decoders > AIS > Set up."
     if kind == "hfdl":
         return "Run python3 -m ops_agent.hfdl_setup or choose Decoders > HFDL > Set up."
     feature = _SETUP_FEATURE.get(kind)
@@ -750,7 +756,7 @@ def check_tools(argv):
     if as_json:
         print(json.dumps(rows, indent=2))
     else:
-        print("Checking PATH and local HFDL setup. No receiver or decoder was started.")
+        print("Checking PATH and local AIS/HFDL setup. No receiver or decoder was started.")
         for row in rows:
             status = "missing" if row["missing"] else "found"
             names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")
