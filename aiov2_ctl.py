@@ -19,7 +19,7 @@ from statistics import mean, median
 from types import ModuleType
 from typing import Any
 from typing import Any, Callable, Collection, Iterable, Literal, TypedDict
-from typing import Any, Callable, Collection, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping, TypedDict
 from typing import Any, Literal, TypedDict
 from typing import Any, NotRequired, Protocol
 from typing import Callable, Iterable, Iterator, Literal, Mapping, Self, Sequence, TypedDict
@@ -18119,8 +18119,11 @@ def fixes_needed_count(report: Iterable[Fix], cls: str = 'safe') -> int:
     return sum(1 for f in report if f.state == "needed" and f.cls == cls)
 
 
-def gather_fixes_env(doctor_cmd=_doctor_cmd, read_file=None, facts_fn=hardware_facts,
-                     battery=charger_on_battery, exists=os.path.exists):
+def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
+                     read_file: Callable[[str], str | None] | None = None,
+                     facts_fn: Callable[[], Mapping[str, Any]] = hardware_facts,
+                     battery: Callable[[], bool | None] = charger_on_battery,
+                     exists: Callable[[str], bool] = os.path.exists) -> dict[str, Any]:
     """Read every input the fixes need, changing nothing. Reads config.txt, the Pi model, the RTC probe, the
     relevant package states, the apt full-upgrade simulation, the Wi-Fi drop-in, the EEPROM config and the
     desktop/board facts."""
@@ -18221,11 +18224,18 @@ def _fixes_apt_run(argv: list[str]) -> int:
     return install_call(apt_install_argv(argv), env=apt_quiet_env(), stdin=subprocess.DEVNULL)
 
 
-def default_fixes_io():
+class FixesIO(TypedDict):
+    read: Callable[[str], str | None]
+    write: Callable[[str, str], None]
+    backup: Callable[[str], str | None]
+    apt: Callable[[list[str]], int]
+
+
+def default_fixes_io() -> FixesIO:
     return {"read": _fixes_read_root, "write": _fixes_write_root, "backup": _fixes_backup, "apt": _fixes_apt_run}
 
 
-def _apply_config_txt(env, io):
+def _apply_config_txt(env: Mapping[str, Any], io: FixesIO) -> tuple[str, str]:
     model, path = env.get("model"), DOCTOR_CONFIG_PATH
     if model is None:
         return ("skipped", "the Pi model could not be read, so the overlays are not known")
@@ -18240,7 +18250,7 @@ def _apply_config_txt(env, io):
     return ("done", f"wrote the managed AIO block to {path} (backup at {path}.pre-fix)")
 
 
-def _apply_wifi_powersave(env, io):
+def _apply_wifi_powersave(env: Mapping[str, Any], io: FixesIO) -> tuple[str, str]:
     path = WIFI_POWERSAVE_CONF_PATH
     current = io["read"](path)
     if current is not None and "wifi.powersave=2" in current.replace(" ", ""):
@@ -18250,21 +18260,21 @@ def _apply_wifi_powersave(env, io):
     return ("done", f"wrote {path}; delete it to restore the default")
 
 
-def _apply_cm5_backlight(env, io):
+def _apply_cm5_backlight(env: Mapping[str, Any], io: FixesIO) -> tuple[str, str]:
     if env.get("backlight_installed"):
         return ("already", "clockworkpi-backlight is already installed")
     code = io["apt"](["clockworkpi-backlight"])
     return ("done", "installed clockworkpi-backlight") if code == 0 else ("failed", f"apt exit {code}")
 
 
-def _apply_qt6_wayland(env, io):
+def _apply_qt6_wayland(env: Mapping[str, Any], io: FixesIO) -> tuple[str, str]:
     if env.get("qt6_wayland_installed"):
         return ("already", "qt6-wayland is already installed")
     code = io["apt"](["qt6-wayland"])
     return ("done", "installed qt6-wayland") if code == 0 else ("failed", f"apt exit {code}")
 
 
-def _apply_eeprom_poweroff(env, io):
+def _apply_eeprom_poweroff(env: Mapping[str, Any], io: FixesIO) -> tuple[str, str]:
     text = env.get("eeprom_config_text")
     if text and "POWER_OFF_ON_HALT=1" in text.replace(" ", ""):
         return ("already", "POWER_OFF_ON_HALT is already set")
@@ -18276,7 +18286,7 @@ def _apply_eeprom_poweroff(env, io):
                       "(back up first with: sudo rpi-eeprom-config > eeprom.pre-fix.conf)")
 
 
-def _apply_ant2(env, io):
+def _apply_ant2(env: Mapping[str, Any], io: FixesIO) -> tuple[str, str]:
     path = DOCTOR_CONFIG_PATH
     current = io["read"](path)
     if current is None:
@@ -18298,7 +18308,7 @@ _FIXES_APPLY = {
 }
 
 
-def choose_fixes_to_apply(report, only):
+def choose_fixes_to_apply(report: Collection[Fix], only: Collection[str] | None) -> tuple[list[str], list[str]]:
     """The names the apply path will act on. With no --only: every SAFE appliable fix that is needed. With
     --only: exactly those named, so a consent fix is applied only when named. Returns (names, errors)."""
     by_name = {f.name: f for f in report}
@@ -18317,7 +18327,10 @@ def choose_fixes_to_apply(report, only):
     return [f.name for f in report if f.state == "needed" and f.name in FIXES_SAFE_APPLIABLE], errors
 
 
-def fixes_apply_command(args, env=None, io=None, euid=None, ask=input, isatty=None, say=print):
+def fixes_apply_command(args: Iterable[str], env: Mapping[str, Any] | None = None,
+                        io: FixesIO | None = None, euid: int | None = None,
+                        ask: Callable[[str], str] = input, isatty: bool | None = None,
+                        say: Callable[[str], None] = print) -> int:
     """sudo aiov2_ctl --fixes apply [--only NAME...] [--yes] [--on-battery]."""
     only, yes, on_battery_ok = [], False, False
     i = 0
@@ -18390,7 +18403,8 @@ def fixes_apply_command(args, env=None, io=None, euid=None, ask=input, isatty=No
     return 1 if failed else 0
 
 
-def fixes_command(args, env=None, say=print):
+def fixes_command(args: Iterable[str], env: Mapping[str, Any] | None = None,
+                  say: Callable[[str], None] = print) -> int:
     """aiov2_ctl --fixes [--json] | --count | apply ... . Read only unless 'apply' is given."""
     args = list(args)
     if args and args[0] == "apply":

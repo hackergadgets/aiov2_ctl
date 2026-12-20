@@ -8,5 +8,5 @@ if sys.version_info < (3, 11):
 CONTROLLER_PATH = str(Path(__file__).resolve().parent.parent / "aiov2_ctl.py")
 
 
-def asset(name):
+def asset(name: str | Path) -> str:
     return (Path(__file__).parent / "assets" / name).read_text(encoding="utf-8")
