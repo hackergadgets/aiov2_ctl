@@ -1304,7 +1304,7 @@ def build_settings(win, Bridge_signals):
                 code = proc.wait()
             except Exception as e:
                 code, lines = None, [*lines, str(e)]
-            record = features.read_result_record(started=started)
+            record = features.read_result_record(started=started, feature=row["key"])
             Bridge_signals.text.emit("features_done",
                                      json.dumps({"code": code, "out": "".join(lines), "record": record}))
         threading.Thread(target=work, daemon=True).start()
