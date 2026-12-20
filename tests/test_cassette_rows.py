@@ -76,3 +76,26 @@ def test_separate_actions_and_explicit_pair(strip):
     root.show()
     app.processEvents()
     assert all(b.height() == ace_controls.COMPACT_HEIGHT for b in buttons)
+
+
+def test_stacked_actions_fit_their_panel(strip):
+    from PyQt6.QtWidgets import QVBoxLayout
+    app, _, _, _ = strip
+    panel = QWidget()
+    stack = QVBoxLayout(panel)
+    stack.setSpacing(4)
+    buttons = [QPushButton(f"Action {i}") for i in range(7)]
+    for b in buttons:
+        stack.addWidget(b)
+    panel.setFixedSize(380, 300)
+    style.set_depth_controls(True)
+    style.switch(app, None, save=False)
+    panel.show()
+    app.processEvents()
+    for b in buttons:
+        assert b.height() == ace_controls.COMPACT_HEIGHT
+        assert panel.rect().contains(b.geometry())
+    assert all(a.geometry().bottom() < b.y() for a, b in zip(buttons, buttons[1:]))
+    assert stack.spacing() == 4
+    panel.close()
+    panel.deleteLater()

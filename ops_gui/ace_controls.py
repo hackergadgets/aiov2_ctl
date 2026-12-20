@@ -9,7 +9,7 @@ from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, 
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion, QTransform)
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
-                             QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton)
+                             QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton, QVBoxLayout)
 
 from . import pixel, pixelicon, style
 
@@ -1044,6 +1044,20 @@ class SkinFilter(QObject):
                             button.style().polish(button)
                         self.register_button(button)
                     continue
+            if isinstance(layout, QVBoxLayout):
+                # A tall stack cannot reserve the full primary-action height for
+                # every key. Keep vertical gaps, unlike the horizontal cassette.
+                run = []
+                for index in range(layout.count() + 1):
+                    item = layout.itemAt(index)
+                    button = item.widget() if item is not None else None
+                    if (type(button) is QPushButton or isinstance(button, DepthButton)) and button.text():
+                        run.append(button)
+                    else:
+                        if len(run) >= 3:
+                            for key in run:
+                                self.register_button(key, layout)
+                        run.clear()
             if mixed_row(layout):
                 for index in range(layout.count()):
                     button = layout.itemAt(index).widget()
