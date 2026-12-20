@@ -155,10 +155,13 @@ _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
 SOURCE_SETUPS = {"hfdl": ("HFDL", "dumphfdl"), "sonde": ("RS41", "rs41mod"),
-                 "vdl2": ("VDL Mode 2", "dumpvdl2")}
+                 "vdl2": ("VDL Mode 2", "dumpvdl2"), "acars": ("ACARS", "acarsdec")}
 
 
 def _setup_backend(key):
+    if key == "acars":
+        from ops_agent import acars_setup
+        return acars_setup
     if key == "vdl2":
         from ops_agent import vdl2_setup
         return vdl2_setup
