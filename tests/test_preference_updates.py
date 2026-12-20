@@ -142,3 +142,32 @@ def test_parallel_full_saves_leave_matching_recovery_copy(store, monkeypatch):
         assert all(pool.map(prefs.save_preferences, values))
     assert json.loads(store.read_text()) in values
     assert store.read_bytes() == Path(str(store) + ".last-good").read_bytes()
+
+
+def test_full_save_preserves_damaged_bytes_even_without_a_preceding_read(store):
+    damaged = b'{"ui":{"theme":"dark"},"other":"\xff'
+    store.write_bytes(damaged)
+    assert prefs.save_preferences({"ui": {"theme": "light"}})
+    assert Path(str(store) + ".corrupt").read_bytes() == damaged
+    assert prefs.load_preferences() == {"ui": {"theme": "light"}}
+
+
+def test_full_save_cannot_discard_damage_when_archive_fails(store):
+    assert prefs.save_preferences({"ui": {"theme": "dark"}})
+    backup = Path(str(store) + ".last-good")
+    good = backup.read_bytes()
+    damaged = b'{"ui":null,"volume":7}'
+    store.write_bytes(damaged)
+    Path(str(store) + ".corrupt").mkdir()
+    assert not prefs.save_preferences({"volume": 8})
+    assert store.read_bytes() == damaged
+    assert backup.read_bytes() == good
+
+
+def test_full_save_cannot_replace_an_unreadable_primary(store, monkeypatch):
+    assert prefs.save_preferences({"ui": {"theme": "dark"}})
+    previous = store.read_bytes()
+    monkeypatch.setattr(prefs, "open", Mock(side_effect=PermissionError("unreadable")), raising=False)
+    assert not prefs.save_preferences({"volume": 8})
+    assert store.read_bytes() == previous
+    assert Path(str(store) + ".last-good").read_bytes() == previous
