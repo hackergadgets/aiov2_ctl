@@ -916,6 +916,29 @@ def _recover_settings(path):
         return {}
 
 
+def _recover_display_fields(path, values, clean):
+    """Only replace rejected fields that are still present. Missing keys can be deliberate resets."""
+    damaged = (values.keys() - clean.keys()) & {"font", "theme", "accent", "background"}
+    if not damaged:
+        return
+    from .colour import valid_hex
+
+    previous = _recover_settings(path)
+    for key in damaged:
+        value = previous.get(key)
+        if not isinstance(value, str):
+            continue
+        if key == "theme" and value not in ("light", "dark"):
+            continue
+        if key == "background" and value not in ("gradient", "plain", "black"):
+            continue
+        if key == "accent" and not valid_hex(value):
+            continue
+        if key == "font" and value and (not value.isprintable() or not value.strip()):
+            continue
+        clean[key] = value
+
+
 def load_settings(path=None):
     path = os.fspath(path or settings_path())
     try:
@@ -933,8 +956,12 @@ def load_settings(path=None):
         except OSError:
             pass
         return _recover_settings(path)
-    _keep_last_good(path, raw)
-    return coerce_settings(values)
+    clean = coerce_settings(values)
+    if len(clean) == len(values):
+        _keep_last_good(path, raw)
+    else:
+        _recover_display_fields(path, values, clean)
+    return clean
 
 
 def save_settings(values, path=None):
