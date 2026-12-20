@@ -105,6 +105,7 @@ class SensorsView(QWidget):
         self.tracker = tracker
         self.theme = theme
         self.ask_name = ask_name or self._ask_name
+        self.first_selection = True
         self.keys = []                       # device key for each table row
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -193,8 +194,14 @@ class SensorsView(QWidget):
                 item.setForeground(QColor(t["muted"] if r["stale"] else t["text"]))
         if keep in self.keys:
             self.table.selectRow(self.keys.index(keep))
-        elif self.keys and self.table.currentRow() < 0:
+        elif self.keys and self.first_selection:
             self.table.selectRow(0)
+            self.first_selection = False
+        else:
+            # An expired station's row can now belong to another device.
+            # Keep R and P inactive until the user chooses a replacement.
+            self.table.clearSelection()
+            self.table.setCurrentCell(-1, -1)
         self.table.blockSignals(False)
         self.show_detail()
 

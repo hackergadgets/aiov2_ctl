@@ -272,3 +272,32 @@ def test_pending_rename_does_not_hide_newer_name_on_pin(app, tracker, monkeypatc
     assert "newer" in view.hint.text()
     view.toggle_pin()
     assert view.hint.text() == "R rename  P pin"
+
+
+def test_expired_selection_does_not_redirect_pin_or_rename(app, tmp_path):
+    clock = Clock()
+    store = sensors433.SensorStore(str(tmp_path / "weather.json"))
+    tracker = sensors433.SensorTracker(store=store, clock=clock, age_out_s=10)
+    tracker.add_reading({"model": "Weather", "id": 1, "humidity": 50})
+    view = sv.SensorsView(tracker, ask_name=lambda current: "Garden")
+    assert view.selected_key() == "Weather|1|"
+    clock.now += 11
+    tracker.add_reading({"model": "Weather", "id": 2, "humidity": 30})
+    for _ in range(2):
+        view.tick()
+        assert view.keys == ["Weather|2|"]
+        assert view.selected_key() is None
+        assert view.history.count() == 0
+        assert not view.toggle_pin()
+        assert not view.rename()
+        assert not store.pinned and not store.names
+    view.show()
+    view.table.setFocus()
+    app.processEvents()
+    assert view.selected_key() is None
+    view.table.selectRow(0)
+    assert view.toggle_pin()
+    assert view.rename()
+    assert store.pinned == {"Weather|2|"}
+    assert store.names == {"Weather|2|": "Garden"}
+    view.close()
