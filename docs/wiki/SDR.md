@@ -145,7 +145,7 @@ The console has an SDR panel with keys for tuning, bands, presets, scan, squelch
 
 A new waterfall row means fresh input arrived. Revisiting the tab or refreshing the interface does not create extra rows from an old reading.
 
-With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. The selected name appears below the frequency. With no named channels available, these shortcuts leave the frequency alone. The plain arrows still tune by frequency.
+With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. FM presets are your saved stations first, then what the last FM scan found, each shown by its saved name or, with none, by its frequency. The selected name appears below the frequency. A name is only shown when it is true where you are: one you saved, or the station's own RDS name. The list the app first shipped with is kept as one optional set, **Built-in UK stations (London and South East England only)**, off by default; turn it on or off from the last entry of the FM station list. It is saved with your other settings. With no named channels available, these shortcuts leave the frequency alone. The plain arrows still tune by frequency.
 
 Press **H**, **?** or **F1** on the focused plot for the key guide. While it is open, clicks and tuning keys leave the frequency alone. Press **Esc** to close it. **L** locks the display range and **T** switches the fixed-time waterfall. **Tab** moves focus away from the plot so the arrows can navigate again.
 

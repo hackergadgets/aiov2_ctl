@@ -29,7 +29,7 @@ One thumb runs the lot, by the on-screen keys or the keyboard:
 
 ## Presets
 
-A row of preset keys sits under the dial, one per saved station. Tap one to tune straight to it. A fresh radio starts with a small set of UK stations so it is not empty. Presets are kept in your own preferences and use the same store as SDR stations and the Favourites list on the [Saved Items](Saved-Items) tab, so a broadcast FM station saved there appears here too.
+A row of preset keys sits under the dial, one per saved station. Tap one to tune straight to it. A fresh radio starts with no presets: a fixed list of station names is only right for one transmitter area, so the radio never shows a name it cannot vouch for. A station's name comes from its own RDS broadcast, or from the name you gave it when you saved it; a frequency with no known name shows as the frequency. Presets you saved before this change are kept as they were. Presets are kept in your own preferences and use the same store as SDR stations and the Favourites list on the [Saved Items](Saved-Items) tab, so a broadcast FM station saved there appears here too.
 
 ## The shared receiver
 
