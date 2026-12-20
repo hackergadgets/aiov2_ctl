@@ -10,7 +10,7 @@ from ops_gui import dialogs, media
 from tests._settle import close_widget
 
 
-@pytest.mark.parametrize("failure", [None, files_store.Denied, OSError, ValueError])
+@pytest.mark.parametrize("failure", [None, files_store.Denied, OSError, ValueError, "clip", "note", "queued"])
 def test_media_recovery(offline_layout, tmp_path, monkeypatch, failure):
     win = QWidget()
     monkeypatch.setattr(media, "_load_qt", lambda: (Mock(), Mock(), QWidget))
@@ -24,7 +24,12 @@ def test_media_recovery(offline_layout, tmp_path, monkeypatch, failure):
                for name, kind, interrupted, complete in [
                    ("complete.cu8", "iq", False, True), ("active.cu8", "iq", False, False),
                    ("audio.wav", "audio", True, False), ("broken.cu8", "iq", True, False)]]
+    clip = tmp_path / "broken.cu8"
+    note = clip.with_suffix(".json")
+    clip.write_bytes(b"abcde")
+    note.write_text("{}")
     store = Mock()
+    store.recording_path.side_effect = lambda path: path
     store.recordings.return_value = entries
     monkeypatch.setattr(files_store, "FilesStore", lambda: store)
     page = media.build(win)
@@ -39,12 +44,36 @@ def test_media_recovery(offline_layout, tmp_path, monkeypatch, failure):
         assert not pending
         assert dialogs.confirm.call_args.kwargs["default"] == "no"
         assert "final byte" in dialogs.confirm.call_args.args[1]
+        def replace(target):
+            other = tmp_path / "new"
+            other.write_bytes(target.read_bytes())
+            other.replace(target)
+            return True
+
+        if failure in ("clip", "note"):
+            dialogs.confirm.side_effect = lambda *a, **kw: replace(clip if failure == "clip" else note)
+            before = store.recordings.call_count
+            button.click()
+            assert not pending and store.recordings.call_count > before
+            store.recover_recording.assert_not_called()
+            assert "changed" in dialogs.info.call_args.args[1]
+            assert str(tmp_path) not in dialogs.info.call_args.args[1]
+            return
         dialogs.confirm.return_value = True
         button.click()
         button.click()
         assert not button.isEnabled()
         store.recover_recording.assert_not_called()
         (work, done), = pending
+        if failure == "queued":
+            replace(note)
+            with pytest.raises(files_store.Denied) as raised:
+                work()
+            done(raised.value)
+            store.recover_recording.assert_not_called()
+            assert "changed" in dialogs.info.call_args.args[1]
+            assert button.isEnabled() and side.isEnabled()
+            return
         if failure:
             store.recover_recording.side_effect = failure("fixture error")
             with pytest.raises(failure) as raised:

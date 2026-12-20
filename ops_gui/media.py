@@ -1653,7 +1653,7 @@ def build(win):
 
     def recover_recording():
         from PyQt6 import sip
-        from ops_agent.files_store import FilesStore
+        from ops_agent.files_store import Denied, FilesStore
         from . import dialogs
 
         path = interrupted_at()
@@ -1665,12 +1665,35 @@ def build(win):
         if not all(button.isEnabled() for button in buttons):
             dialogs.info(box, "Wait for the current recording task to finish and try again.", title)
             return
+        store = FilesStore()
+        changed = f"{name} changed or is unavailable. Check the refreshed list and try again."
+
+        def identity(filename):
+            info = os.lstat(filename)
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+        def snapshot():
+            try:
+                target = store.recording_path(path)
+                return target, identity(target), identity(os.path.splitext(target)[0] + ".json")
+            except (Denied, OSError):
+                return None
+
+        before = snapshot()
+        if before is None:
+            populate()
+            dialogs.info(box, changed, title)
+            return
         question = (f"Recover {name}? Only continue if recording has stopped. "
                     "This updates the original recording in place. It removes the final byte if it is "
                     "half a sample, recalculates the duration and marks the recording complete.")
         if dialogs.confirm(box, question, title, yes="Recover", default="no") is not True:
             return
         if sip.isdeleted(box) or interrupted_at() != path:
+            return
+        if snapshot() != before:
+            populate()
+            dialogs.info(box, changed, title)
             return
         for button in buttons:
             button.setEnabled(False)
@@ -1688,7 +1711,13 @@ def build(win):
             else:
                 dialogs.info(box, f"Recovered {name}. The recording is complete.", title)
 
-        in_background(lambda: FilesStore().recover_recording(path), done)
+        def recover():
+            # The worker may have queued behind another task after confirmation.
+            if snapshot() != before:
+                raise Denied(changed)
+            return store.recover_recording(before[0])
+
+        in_background(recover, done)
 
     def delete_recording():
         from PyQt6.QtWidgets import QMessageBox
