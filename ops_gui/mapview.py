@@ -465,6 +465,41 @@ def build(win):
     canvas = Canvas()
 
     class Tracks(QListWidget):
+        _menu_key = None
+
+        def mousePressEvent(self, event):
+            # QListWidget otherwise changes the current item before Qt requests a menu.
+            if event.button() == Qt.MouseButton.RightButton:
+                event.accept()
+                return
+            super().mousePressEvent(event)
+
+        def contextMenuEvent(self, event):
+            show_menu = getattr(win, "_show_context_menu", None)
+            item = self.itemAt(event.pos())
+            if item is None or not show_menu:
+                event.ignore()
+                return
+            event.accept()
+            self._menu_key = item.data(Qt.ItemDataRole.UserRole)
+            try:
+                show_menu(self, event.globalPos(), [("centre", "Centre map on track")])
+            finally:
+                self._menu_key = None
+
+        def menu_do(self, action):
+            # A refresh can rebuild the list while the menu is open. Never centre a replacement row.
+            key = self._menu_key
+            if action != "centre" or key is None or not any(rec["key"] == key for rec in store.records()):
+                return
+            for row in range(self.count()):
+                if self.item(row).data(Qt.ItemDataRole.UserRole) == key:
+                    if row == self.currentRow():
+                        self.nav_activate()
+                    else:
+                        self.setCurrentRow(row)
+                    return
+
         def nav_move(self, direction):
             if direction in ("left", "right"):
                 canvas.step(1 if direction == "right" else -1)
