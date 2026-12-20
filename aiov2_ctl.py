@@ -24,11 +24,11 @@ from typing import Any, Callable, Collection, Iterable, Mapping, TypedDict
 from typing import Any, Literal, TypeAlias
 from typing import Any, Literal, TypedDict
 from typing import Any, NotRequired, Protocol
+from typing import BinaryIO, NotRequired
 from typing import Callable, Iterable, Iterator, Literal, Mapping, Self, Sequence, TypedDict
 from typing import Literal
 from typing import Literal, TypedDict
 from typing import NoReturn
-from typing import NotRequired
 from typing import Protocol, TypeAlias
 from typing import TypedDict
 import argparse
@@ -2335,7 +2335,7 @@ def flipper_frame_bitmap(data: bytes | bytearray, orientation: int = 0) -> bytes
     return bytes(out)
 
 
-def flipper_screen_stream(cli: FlipperCli, seconds: float, out: typing.BinaryIO | None = None) -> int:
+def flipper_screen_stream(cli: FlipperCli, seconds: float, out: BinaryIO | None = None) -> int:
     """Write the Flipper's screen frames to `out` (standard output) for `seconds`. Returns how many were written.
 
     A frame the same as the one before is not written again. Ctrl+C or SIGTERM ends it early and cleanly: the
