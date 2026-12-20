@@ -196,6 +196,9 @@ def test_paho_does_not_report_ready_when_broker_refuses(monkeypatch):
     class Client:
         stopped = False
 
+        def will_set(self, topic, payload, qos, retain):
+            assert (topic, payload, qos, retain) == ("aiov2/status", "offline", 0, True)
+
         def connect(self, *args):
             pass
 
@@ -332,6 +335,9 @@ def test_paho_rejected_publish_does_not_count_or_leave_a_worker(monkeypatch, fai
     class Client:
         stopped = False
 
+        def will_set(self, topic, payload, qos, retain):
+            assert (topic, payload, qos, retain) == ("aiov2/status", "offline", 0, True)
+
         def connect(self, *args):
             pass
 
@@ -362,3 +368,63 @@ def test_paho_rejected_publish_does_not_count_or_leave_a_worker(monkeypatch, fai
     assert bridge.sent == 0
     assert client.stopped and bridge.client is None
     assert not bridge.logic.announced and bridge.last_error
+
+
+def test_mini_retained_will_precedes_credentials_and_clean_stop(monkeypatch):
+    from unittest.mock import Mock
+
+    sock = Mock()
+    sock.recv.return_value = b"\x20\x02\x00\x00"
+    monkeypatch.setattr(mb.socket, "create_connection", lambda *a, **kw: sock)
+    bridge = mb.MqttBridge(settings(client_id="id", username="u", password="p", base_topic="/kit/one/"),
+                           client_factory=lambda s: mb.make_client(s, force_mini=True))
+    assert bridge.start()
+    bridge.stop()
+    packets = mb.parse_packets(b"".join(call.args[0] for call in sock.sendall.call_args_list))
+    body = packets[0][2]
+    assert body[7] == 0xE6  # user, password, retained QoS 0 will, clean session
+    assert body[10:] == b"\x00\x02id\x00\x0ekit/one/status\x00\x07offline\x00\x01u\x00\x01p"
+    assert packets[1:] == [(3, 1, b"\x00\x0ekit/one/statusonline"),
+                           (3, 1, b"\x00\x0ekit/one/statusoffline"), (14, 0, b"")]
+
+
+@pytest.mark.parametrize("modern", [False, True])
+def test_paho_will_and_fresh_discovery_on_explicit_restart(monkeypatch, modern):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    clients = []
+
+    def factory(*args, **kw):
+        assert kw["reconnect_on_failure"] is False
+        c = Mock()
+        c.publish.return_value.rc = 0
+        c.is_connected.return_value = True
+        c.loop_start.side_effect = lambda: c.on_connect(c, None, {}, 0)
+        clients.append(c)
+        return c
+
+    paho = SimpleNamespace(Client=factory)
+    if modern:
+        paho.CallbackAPIVersion = SimpleNamespace(VERSION2=2)
+    monkeypatch.setattr(mb, "_paho", paho)
+    bridge = mb.MqttBridge(settings(base_topic="/kit/one/", allow={"battery": True}))
+    for _ in range(2):
+        assert bridge.start()
+        client = clients[-1]
+        client.will_set.assert_called_once_with("kit/one/status", "offline", qos=0, retain=True)
+        assert [c[0] for c in client.method_calls][:2] == ["will_set", "connect"]
+        client.publish.assert_called_once_with("kit/one/status", "online", qos=0, retain=True)
+        assert bridge.publish_battery({"percent": 72}) == 2
+        bridge.stop()
+        client.publish.assert_called_with("kit/one/status", "offline", qos=0, retain=True)
+        client.loop_stop.assert_called_once()
+
+
+def test_old_paho_without_reconnect_control_uses_mini(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(mb, "_paho", SimpleNamespace(Client=lambda client_id: None))
+    client = mb.make_client(settings(base_topic="kitchen"))
+    assert isinstance(client, mb.MiniClient)
+    assert client.status_topic == "kitchen/status"

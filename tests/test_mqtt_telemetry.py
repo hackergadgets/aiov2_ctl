@@ -247,3 +247,23 @@ def test_position_requires_a_current_fix_even_with_consent():
     good = logic.gps({"fix": True, "latitude": 52, "longitude": 1, "altitude": 5})
     assert len([topic for topic, _, retain in good if retain and topic.endswith("_latitude/config")]) == 1
     assert json.loads(good[-1][1])["latitude"] == 52
+
+
+def test_energy_discovery_uses_total_and_power_keeps_measurement():
+    logic = mb.BridgeLogic(settings(sensors433=True))
+    messages = logic.sensor433("lab", "Lab", {"energy_kWh": 1.25, "power_W": 10})
+    classes = {json.loads(data)["device_class"]: json.loads(data)["state_class"]
+               for _, data, retain in messages if retain}
+    assert classes == {"energy": "total", "power": "measurement"}
+
+
+def test_shared_topic_clears_absent_fields_without_replacing_zero_or_false():
+    logic = mb.BridgeLogic(dict(settings(gps=True), position=True))
+    good = logic.gps({"fix": True, "latitude": 52, "longitude": 1, "altitude": 5})
+    configs = [json.loads(data) for _, data, retain in good if retain]
+    assert len(configs) == 4
+    for cfg in configs:
+        key = cfg["unique_id"].rsplit("_", 1)[-1]
+        assert cfg["value_template"] == "{{ value_json.%s | default('None') }}" % key
+    lost = logic.gps({"fix": False, "satellites": 0})
+    assert json.loads(lost[-1][1]) == {"fix": False, "satellites": 0}

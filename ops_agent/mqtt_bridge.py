@@ -181,9 +181,12 @@ def _str(s):
     return struct.pack("!H", len(b)) + b
 
 
-def connect_packet(client_id, keepalive=60, username="", password=""):
+def connect_packet(client_id, keepalive=60, username="", password="", status_topic=None):
     flags = 0x02  # clean session
     payload = _str(client_id)
+    if status_topic:
+        flags |= 0x24  # Will Flag and Will Retain, QoS 0
+        payload += _str(status_topic) + _str("offline")
     if username:
         flags |= 0x80
         payload += _str(username)
@@ -229,10 +232,11 @@ class MiniClient:
     """Publish only MQTT 3.1.1 client over a plain TCP socket."""
 
     def __init__(self, host, port=1883, client_id="aiov2-ops", keepalive=60, username="", password="",
-                 timeout=5.0):
+                 timeout=5.0, status_topic=None):
         self.host, self.port, self.client_id = host, int(port), client_id
         self.keepalive, self.username, self.password = int(keepalive), username, password
         self.timeout = timeout
+        self.status_topic = status_topic
         self.sock = None
         self._last = 0.0
         self._lock = threading.Lock()
@@ -249,7 +253,8 @@ class MiniClient:
     def connect(self):
         s = socket.create_connection((self.host, self.port), timeout=self.timeout)
         try:
-            s.sendall(connect_packet(self.client_id, self.keepalive, self.username, self.password))
+            s.sendall(connect_packet(self.client_id, self.keepalive, self.username, self.password,
+                                     self.status_topic))
             # Clean session requires session-present to be zero.
             self._expect(s, b"\x20\x02\x00\x00")
         except (OSError, ValueError, struct.error):
@@ -298,11 +303,13 @@ class MiniClient:
 
 class PahoClient:  # pragma: no cover - only when paho is installed
     def __init__(self, host, port=1883, client_id="aiov2-ops", keepalive=60, username="", password="",
-                 timeout=5.0):
-        try:
-            self.c = _paho.Client(_paho.CallbackAPIVersion.VERSION2, client_id=client_id)
-        except AttributeError:
-            self.c = _paho.Client(client_id=client_id)
+                 timeout=5.0, status_topic=None):
+        # The CLI and desktop end the session on disconnect. Only an explicit
+        # restart should bring it online again and republish discovery.
+        version = (_paho.CallbackAPIVersion.VERSION2,) if hasattr(_paho, "CallbackAPIVersion") else ()
+        self.c = _paho.Client(*version, client_id=client_id, reconnect_on_failure=False)
+        if status_topic:
+            self.c.will_set(status_topic, "offline", qos=0, retain=True)
         if username:
             self.c.username_pw_set(username, password or None)
         self.host, self.port, self.keepalive = host, int(port), int(keepalive)
@@ -339,9 +346,17 @@ class PahoClient:  # pragma: no cover - only when paho is installed
 
 
 def make_client(settings, force_mini=False):
-    cls = MiniClient if (force_mini or _paho is None) else PahoClient
-    return cls(settings["host"], settings["port"], settings["client_id"], settings["keepalive"],
-               settings.get("username", ""), settings.get("password", ""))
+    args = (settings["host"], settings["port"], settings["client_id"], settings["keepalive"],
+            settings.get("username", ""), settings.get("password", ""))
+    topic = Discovery(settings).availability_topic
+    if not force_mini and _paho is not None:
+        try:
+            return PahoClient(*args, status_topic=topic)
+        except TypeError as exc:
+            # Older Paho versions cannot turn off automatic reconnection.
+            if "reconnect_on_failure" not in str(exc):
+                raise
+    return MiniClient(*args, status_topic=topic)
 
 
 # ---------------------------------------------------------------- Home Assistant discovery
@@ -401,7 +416,9 @@ class Discovery:
             "unique_id": uid,
             "object_id": uid,
             "state_topic": self.state_topic(group, obj),
-            "value_template": "{{ value_json.%s }}" % slug(key),
+            # A sibling update resets Home Assistant's expiry on this shared
+            # topic. Explicitly clear absent readings, preserving false and zero.
+            "value_template": "{{ value_json.%s | default('None') }}" % slug(key),
             "availability_topic": self.availability_topic,
             "expire_after": 30,
             "device": device or {"identifiers": [self.node], "name": "AIO v2 uConsole", "manufacturer": "AceMedia"},
@@ -518,7 +535,8 @@ class BridgeLogic:
         for k in fields_values:
             if k in SENSOR_UNITS:
                 unit, dc = SENSOR_UNITS[k]
-                fields.append((k, k.replace("_", " "), unit, dc, "measurement" if unit else None))
+                state_class = "total" if dc == "energy" else "measurement" if unit else None
+                fields.append((k, k.replace("_", " "), unit, dc, state_class))
         return self._emit("sensors433", device_key, fields_values, fields, dev)
 
     def mesh_node(self, node_id, name, values):
