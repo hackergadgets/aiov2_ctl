@@ -3907,7 +3907,7 @@ def build_panel(win, Switch):
         def combo(self, first):
             c = QComboBox(self)
             c.setView(QListView())                  # a plain list, so the rows below can be made finger sized
-            c.setStyleSheet("QComboBox { min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
+            c.setStyleSheet("QComboBox { combobox-popup: 0; min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
                             "QComboBox QAbstractItemView::item { min-height: 36px; }")
             c.setMaxVisibleItems(8)
             if first:
