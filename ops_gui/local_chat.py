@@ -868,7 +868,8 @@ def build(win):
         busy(True)
         started = time.monotonic()
         timer.start()
-        proc.start(sys.executable, args)
+        from . import model_check
+        proc.start(sys.executable if key == REMOTE else model_check.chat_python(), args)
         proc.write(request)
         proc.closeWriteChannel()
 
