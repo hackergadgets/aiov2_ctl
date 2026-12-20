@@ -11,9 +11,10 @@ with. A job whose start went by while nothing was running (the app was shut, the
 started late: once its start is more than MISSED_GRACE_S old, or its stop has passed, it is marked missed.
 """
 from dataclasses import asdict, dataclass, fields, replace
+import fcntl
 import json
 import math
-from .persistence import atomic_write_text
+from .persistence import atomic_write_text, ensure_directory
 import os
 import time
 import uuid
@@ -155,9 +156,14 @@ class Schedule:
                     raw = json.load(f)
                 if not isinstance(raw, dict) or not isinstance(raw.get("jobs"), list):
                     raise ScheduleError("Invalid schedule.")
+                seen = set()
                 for d in raw["jobs"]:
                     try:
-                        jobs.append(Job.from_dict(d))
+                        job = Job.from_dict(d)
+                        if job.id in seen:
+                            raise ScheduleError("Repeated capture ID.")
+                        seen.add(job.id)
+                        jobs.append(job)
                     except (TypeError, ValueError, OverflowError):
                         self.read_error = True
             except (OSError, ValueError, RecursionError):
@@ -169,13 +175,23 @@ class Schedule:
         try:
             if self.read_error:
                 raise OSError("Repair the damaged capture schedule before editing it.")
-            atomic_write_text(self.path, json.dumps({"jobs": [asdict(j) for j in self.jobs]},
-                                                    indent=1, allow_nan=False), mode=0o600)
+            # Lock a stable sibling: atomic replacement changes the schedule inode.
+            # Reject stale edits rather than dropping another panel's changes.
+            ensure_directory(os.path.dirname(self.path) or ".")
+            fd = os.open(os.fspath(self.path) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if self._signature() != self._sig:
+                    raise OSError("Capture schedule changed. Check the list and retry.")
+                text = json.dumps({"jobs": [asdict(j) for j in self.jobs]}, indent=1, allow_nan=False)
+                atomic_write_text(self.path, text, mode=0o600)
+                self._sig = self._signature()
+            finally:
+                os.close(fd)
         except OSError:
             self._sig = object()
             self.reload_if_changed()
             raise
-        self._sig = self._signature()
 
     # ---- editing
     def list(self):
@@ -226,12 +242,13 @@ class Schedule:
     def mark_running(self, job_id, path, *, expected=None):
         return self._set(job_id, expected=expected, state="running", path=path)
 
-    def mark_done(self, job_id, path=None, note=""):
+    def mark_done(self, job_id, path=None, note="", *, expected=None):
         job = self.get(job_id)
-        return self._set(job_id, state="done", path=path or (job.path if job else None), note=note)
+        return self._set(job_id, expected=expected, state="done",
+                         path=path or (job.path if job else None), note=note)
 
-    def mark_failed(self, job_id, note):
-        return self._set(job_id, state="failed", note=note)
+    def mark_failed(self, job_id, note, *, expected=None):
+        return self._set(job_id, expected=expected, state="failed", note=note)
 
     def prune(self, now, keep_s=KEEP_FINISHED_S):
         self.reload_if_changed()
@@ -333,7 +350,7 @@ class Runner:
         try:
             decoder = meteor_capture.Meteor(job.stop_ts - now)
         except (OSError, ValueError, RuntimeError) as err:
-            self.schedule.mark_failed(job.id, str(err))
+            self.schedule.mark_failed(job.id, str(err), expected=job)
             self.notify("Meteor capture failed", str(err), "warn")
             return
         try:
@@ -355,15 +372,15 @@ class Runner:
         decoder.stop()
         self.schedule.reload_if_changed()
         saved = self.schedule.get(job.id)
-        if saved and saved.kind == "meteor" and saved.path == decoder.path and saved.state == "running":
+        if saved == job and not self.schedule.read_error:
             if note:
-                self.schedule.mark_failed(job.id, note)
+                self.schedule.mark_failed(job.id, note, expected=job)
             else:
                 output = os.path.isdir(decoder.path)
                 result = "Check Files / Satellite passes for pictures." if output else "No output."
-                self.schedule.mark_done(job.id, decoder.path, result)
-                self.notify("Meteor capture finished", result, "good" if output else "warn")
-                return
+                if self.schedule.mark_done(job.id, decoder.path, result, expected=job):
+                    self.notify("Meteor capture finished", result, "good" if output else "warn")
+                    return
         self.notify("Meteor capture interrupted", note or "Schedule changed.", "warn")
 
     def begin(self, e, job, now):
@@ -375,7 +392,7 @@ class Runner:
                 self.wake()
             return
         if e.iq_recorder is not None or e.audio_recorder is not None:
-            self.schedule.mark_failed(job.id, "The receiver was already recording.")
+            self.schedule.mark_failed(job.id, "The receiver was already recording.", expected=job)
             self.notify("Capture not started", "%s: the receiver was already recording." % job.label, "warn")
             return
         pending = getattr(e, "pending_freq", None)
@@ -392,7 +409,7 @@ class Runner:
         try:
             path = e.start_iq_recording() if job.kind == "iq" else e.start_audio_recording()
         except OSError as err:
-            self.schedule.mark_failed(job.id, str(err))
+            self.schedule.mark_failed(job.id, str(err), expected=job)
             self.notify("Capture failed", "%s: %s" % (job.label, err), "warn")
             return
         if not path:
@@ -435,8 +452,10 @@ class Runner:
                         (job.label, note or "Recorder stopped.", path), "warn")
             return
         if note:
-            self.schedule.mark_failed(job.id, note)
+            self.schedule.mark_failed(job.id, note, expected=job)
             self.notify("Capture interrupted", "%s: %s" % (job.label, note), "warn")
             return
-        self.schedule.mark_done(job.id, path, note)
+        if self.schedule.mark_done(job.id, path, note, expected=job) is None:
+            self.notify("Capture status uncertain", "Schedule changed. Check Media for %s." % path, "warn")
+            return
         self.notify("Capture finished", "%s: %s%s" % (job.label, path, " (%s)" % note if note else ""), "good")
