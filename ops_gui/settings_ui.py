@@ -586,7 +586,15 @@ def build_settings(win, Bridge_signals):
     combo.setStyleSheet("font-size: 13pt;")
     for s_ in REFRESH_CHOICES:
         combo.addItem(f"Every {s_} seconds", s_)
-    combo.currentIndexChanged.connect(lambda i: win.set_refresh_seconds(combo.itemData(i)))
+
+    def choose_refresh(index):
+        seconds = combo.itemData(index)
+        if seconds is not None and win.set_refresh_seconds(seconds) is False:
+            from PyQt6.QtCore import QSignalBlocker
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(combo.findData(win.refresh_seconds))
+
+    combo.currentIndexChanged.connect(choose_refresh)
     setting(v, "Check the hardware", "How often the app looks at the rails and radios.", combo)
     right.addStretch(1)
     lay.addStretch(1)

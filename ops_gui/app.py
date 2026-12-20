@@ -3065,10 +3065,14 @@ def build_window(plugin_registry=None):
                 self.say("Setting changed, but save unconfirmed. Recheck after restart.", 12)
 
         def set_refresh_seconds(self, seconds):
-            self.refresh_seconds = int(seconds)
-            self.settings["refresh_s"] = self.refresh_seconds
-            data.save_settings(dict(data.load_settings(), refresh_s=self.refresh_seconds))
-            self.timer.start(self.refresh_seconds * 1000)
+            interval = int(seconds)
+            if data.save_settings(dict(data.load_settings(), refresh_s=interval)) is False:
+                self.say("Could not confirm the refresh interval. Keeping the current timer. Try again.", 10)
+                return False
+            self.refresh_seconds = interval
+            self.settings["refresh_s"] = interval
+            self.timer.start(interval * 1000)
+            return True
 
         def apply_feature(self, hex_colour):
             """Switch the feature colour in the tokens and on the Home screen. Returns the colour used."""
@@ -3086,7 +3090,10 @@ def build_window(plugin_registry=None):
             if save:
                 values = data.load_settings()
                 values["accent"] = self.feature
-                data.save_settings(values)
+                if data.save_settings(values) is False:
+                    self.say("Colour applied for this session. Save unconfirmed. Choose it again to retry.", 10)
+                else:
+                    self.settings["accent"] = self.feature
             timer = getattr(self, "feature_timer", None)
             if timer is None:
                 timer = self.feature_timer = QTimer(self)
