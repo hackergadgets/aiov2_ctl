@@ -322,9 +322,9 @@ def test_default_phone_status_filters_controller_output(monkeypatch):
             "location": "private", "events": ["private"]}
     def read(argv, **kwargs):
         assert argv == ["aiov2_ctl", "--status", "--json"]
-        assert 0 < kwargs["timeout"] < 5
-        return json.dumps(data)
-    monkeypatch.setattr(subprocess, "check_output", read)
+        assert kwargs == dict(check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(data))
+    monkeypatch.setattr(subprocess, "run", read)
     snap = wa.default_snapshot()
     assert snap["battery"] == {"percent": 64, "volts": 3.85, "charging": False}
     assert snap["rails"] == {"GPS": False, "USB": True}
@@ -338,8 +338,8 @@ def test_unavailable_controller_never_claims_the_rails_are_off(monkeypatch, raw)
     def read(*args, **kwargs):
         if raw is None:
             raise subprocess.TimeoutExpired("aiov2_ctl", 4)
-        return raw
-    monkeypatch.setattr(subprocess, "check_output", read)
+        return subprocess.CompletedProcess(args[0], 0, stdout=raw)
+    monkeypatch.setattr(subprocess, "run", read)
     snap = wa.default_snapshot()
     assert snap["rails"] == {} and snap["battery"]["charging"] is None
 
@@ -434,8 +434,22 @@ def test_missing_and_unreadable_adapter_choices_are_distinct(tmp_path):
 
 def test_phone_distinguishes_live_and_historical_power_warning(monkeypatch):
     firmware = {"undervoltage_now": False, "undervoltage_since_boot": True, "other": "private"}
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: json.dumps({"firmware_power": firmware}))
+    def read(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"firmware_power": firmware}))
+
+    monkeypatch.setattr(subprocess, "run", read)
     snap = wa.default_snapshot()
     assert snap["supply"] == {"undervoltage_now": False, "undervoltage_since_boot": True}
     firmware.update(undervoltage_now="no", undervoltage_since_boot=1)
     assert wa.default_snapshot()["supply"] == {}
+
+
+def test_failed_phone_status_ignores_partial_output(monkeypatch):
+    def read(argv, **kwargs):
+        assert kwargs["check"] is True
+        raise subprocess.CalledProcessError(1, argv, output='{"rails":{"USB":"on"},"power":{"capacity":99}}')
+
+    monkeypatch.setattr(subprocess, "run", read)
+    snap = wa.default_snapshot()
+    assert snap["rails"] == {}
+    assert snap["battery"]["percent"] is None

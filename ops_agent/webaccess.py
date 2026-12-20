@@ -513,9 +513,9 @@ def make_snapshot(battery=None, rails=None, gps=None, events=None, now=None):
 def default_snapshot():
     """Read battery and rails together. Never forward the full controller response."""
     try:
-        raw = subprocess.check_output(["aiov2_ctl", "--status", "--json"], text=True,
-                                      stderr=subprocess.DEVNULL, timeout=4)
-        status = json.loads(raw)
+        result = subprocess.run(["aiov2_ctl", "--status", "--json"], check=True, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4)
+        status = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         return make_snapshot()
     if not isinstance(status, dict):
