@@ -53,7 +53,7 @@ Ops looks for the system decoder first, then the copy built under your account. 
 
 ### Other tools
 
-Cards without a setup action name the missing program. One example is multimon-ng. Install the appropriate tool from your distribution or its upstream project, then reopen the tab.
+A decoder whose program is not installed is not listed. When some can be added, an **Add decoders** row at the foot of the tab says how many. Choose it to list them, each with its own **Set up** button, and choose it again to hide them. A decoder that this app cannot set up, such as TETRA or OP25, appears only once its program is installed. Install that tool from your distribution or its upstream project, then reopen the tab.
 
 ## The cards
 

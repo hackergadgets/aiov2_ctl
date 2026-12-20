@@ -11155,6 +11155,9 @@ FEATURES = (
     {"key": "sensors433", "title": "433 MHz sensors",
      "summary": "Receive local weather station and sensor readings with rtl_433.",
      "required": False, "default": False, "apt": ("rtl-433",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "pagers", "title": "Pager decoder",
+     "summary": "Decode POCSAG and FLEX pager messages in Decoders with multimon-ng.",
+     "required": False, "default": False, "apt": ("multimon-ng",), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "listening", "title": "Passive Wi-Fi and Bluetooth listening",
      "summary": "Listening only, on the internal card: --wifi-listen, --wifi-survey and --bt-scan without a password.",
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
@@ -11653,6 +11656,7 @@ DECODER_TOOLS = {
     "dab": ("welle-cli",),
     "sensors433": ("rtl_433",),
     "aprs": ("direwolf",),
+    "pagers": ("multimon-ng",),
 }
 
 
@@ -13689,7 +13693,7 @@ FEATURE_GROUPS: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("desktop", "Desktop", ("tray", "app", "console", "wiki", "wikipics", "terminal")),
     ("maps", "Maps & GPS", ("app", "gps")),
     ("media", "Media", ("app", "media")),
-    ("receivers", "Receiver tools", ("sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433")),
+    ("receivers", "Receiver tools", ("sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers")),
 )
 
 

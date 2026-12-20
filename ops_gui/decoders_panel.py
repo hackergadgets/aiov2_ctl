@@ -86,7 +86,8 @@ DECODERS = (
 
 # Decoder card keys and the optional features reviewed in Settings.
 SETUP_FEATURES = {"wxsat": "wxsat", "adsb": "adsb", "dab": "dab", "sensors": "sensors433",
-                  "aprs": "aprs", "epirb": "iqfiles", "navtex": "wxalerts", "same": "wxalerts"}
+                  "aprs": "aprs", "epirb": "iqfiles", "navtex": "wxalerts", "same": "wxalerts",
+                  "pager": "pagers"}
 
 DECODER_IMPORTS = {"epirb": ("numpy",), "same": ("numpy",), "navtex": ("numpy", "scipy.signal")}
 
