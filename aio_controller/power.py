@@ -435,12 +435,22 @@ def read_backlight(root: str | Path = "") -> BacklightReading | None:
 def wifi_iface(root: str | Path = "") -> str | None:
     """The first wireless interface (wlan0 on the uConsole), or None."""
     for name in _pt_listdir(root, PT_NET):
-        if os.path.isdir(_pt_path(root, f"{PT_NET}/{name}/wireless")):
-            return name
+        try:
+            if _pt_path(root, Path(PT_NET) / name / "wireless").is_dir():
+                return name
+        except (OSError, ValueError):
+            continue
     return None
 
 
-def iw_path(exists: Callable[[str], bool] = os.path.exists) -> str | None:
+def _pt_exists(path: str) -> bool:
+    try:
+        return bool(path) and Path(path).exists()
+    except (OSError, ValueError):
+        return False
+
+
+def iw_path(exists: Callable[[str], bool] = _pt_exists) -> str | None:
     found = shutil.which("iw")
     if found:
         return found
