@@ -831,8 +831,9 @@ PLATFORM_TOGGLES = (
      "Show GPS time and NTP setup in GPS. Turning this off hides the controls without undoing applied settings."),
     ("iphone_charge_control", "iPhone charge control",
      "Manage charging of a tethered iPhone through the USB port. Off leaves the port at its normal power."),
-    ("tether_keeper", "iPhone tether keeper",
-     "Keep the Bluetooth tether to the iPhone alive and rejoin it if it drops. Off never touches the link."),
+    ("tether_keeper", "Phone tether keeper",
+     "Keep the Bluetooth tether to your phone (iPhone or Android) alive and rejoin it if it drops. "
+     "Needs aiov2-phone-link.service running. Off never touches the link."),
     ("favourites_on", "Favourites",
      "Keep a list of favourite frequencies and tune to them quickly. Off hides the list."),
     ("files_notes_on", "Files and notes",

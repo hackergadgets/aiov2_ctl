@@ -1,10 +1,14 @@
 # Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
-"""Bluetooth tether keeper: keeps the kit joined to the operator's iPhone over Bluetooth.
+"""Bluetooth tether keeper: keeps the kit joined to the operator's phone over Bluetooth.
 
 Ported and adapted from Spectral's bin/digi-phone-link. Runs as a service. When the NetworkManager
 connection "iPhone Bluetooth" exists (the phone was paired earlier) and is not up, it tries to bring it
 up. Once linked it pings the phone every 30 s (iOS drops a third-party device after 90 s of silence) and,
 if the phone stops answering for a couple of minutes, takes the link down and joins again.
+
+An Android phone works the same way through a connection named "Android Bluetooth" (used only when there
+is no "iPhone Bluetooth" connection). It uses the same back-off logic with its own, gentler timings
+(ANDROID_TIMING): Android does not drop an idle Bluetooth tether the way iOS does.
 
 A join that fails is one of two quite different things, told apart by how long it took:
 
@@ -36,6 +40,7 @@ import subprocess
 import time
 
 CON = "iPhone Bluetooth"
+ANDROID_CON = "Android Bluetooth"
 STATE = "/run/digitalis/bt-link"
 WHY = "/run/digitalis/bt-link.why"
 JOIN = "/run/digitalis/bt-link.join"
@@ -85,6 +90,25 @@ GIVE_UP_RETRY = 6 * 3600                         # ...and try anyway this often,
 KEEPALIVE, MISSES = 30, 4
 ACTIVE_RETRY = 45                                # ops mode: retry the tether this often, and never give up
 
+# Android: the same ladders, its own timings. An Android phone keeps an idle tether, so the keepalive is
+# slower, and a phone that refuses (Bluetooth tethering off) is asked less often.
+ANDROID_BACKOFF = (30, 30, 60, 60, 120, 120, 180)
+ANDROID_REFUSED = (300, 600, 1200, 1800)
+ANDROID_KEEPALIVE = 60
+
+
+class Timing:
+    """One phone kind's waits: the not-there ladder, the refusal ladder and the keepalive."""
+
+    def __init__(self, backoff, refused, keepalive):
+        self.backoff, self.refused, self.keepalive = tuple(backoff), tuple(refused), keepalive
+
+
+IPHONE_TIMING = Timing(BACKOFF, REFUSED, KEEPALIVE)
+ANDROID_TIMING = Timing(ANDROID_BACKOFF, ANDROID_REFUSED, ANDROID_KEEPALIVE)
+TIMINGS = {"iphone": IPHONE_TIMING, "android": ANDROID_TIMING}
+LONGEST_KEEPALIVE = max(t.keepalive for t in TIMINGS.values())
+
 
 def run(argv, timeout=30, runner=subprocess.run):
     """Run an external command and return (return_code, combined_output). Never raises."""
@@ -132,9 +156,9 @@ def refused_join(elapsed, output):
     return elapsed < QUICK_SECS
 
 
-def backoff_wait(fails, ops_left=0):
+def backoff_wait(fails, ops_left=0, ladder=BACKOFF):
     """Seconds to wait after a phone-not-there failure. Ops mode caps it at the steady cadence."""
-    wait = BACKOFF[min(max(fails, 1) - 1, len(BACKOFF) - 1)]
+    wait = ladder[min(max(fails, 1) - 1, len(ladder) - 1)]
     return min(wait, ACTIVE_RETRY) if ops_left else wait
 
 
@@ -204,23 +228,29 @@ class Net:
 
     def __init__(self, runner=subprocess.run):
         self.runner = runner
+        self.con, self.kind = CON, "iphone"      # the iPhone's connection until exists() finds otherwise
 
     def _run(self, argv, timeout=30):
         return run(argv, timeout=timeout, runner=self.runner)
 
     def exists(self):
+        """Is there a paired phone's Bluetooth connection to keep? The iPhone's is used when both exist."""
         rc, out = self._run(["nmcli", "-t", "-f", "NAME", "connection", "show"])
-        if rc != 0 or CON not in out.splitlines():
-            return False
-        rc, kind = self._run(["nmcli", "-g", "connection.type", "connection", "show", CON])
-        return rc == 0 and kind.strip() == "bluetooth"
+        names = out.splitlines() if rc == 0 else []
+        for con, kind in ((CON, "iphone"), (ANDROID_CON, "android")):
+            if con in names:
+                self.con, self.kind = con, kind
+                rc, got = self._run(["nmcli", "-g", "connection.type", "connection", "show", con])
+                return rc == 0 and got.strip() == "bluetooth"
+        self.con, self.kind = CON, "iphone"
+        return False
 
     def link(self):
         """(interface, IPv4, gateway) when the connection is up, else None."""
-        rc, out = self._run(["nmcli", "-t", "-f", "GENERAL.STATE", "connection", "show", CON])
+        rc, out = self._run(["nmcli", "-t", "-f", "GENERAL.STATE", "connection", "show", self.con])
         if rc != 0 or not re.search(r"^GENERAL.STATE:activated$", out, re.M):
             return None
-        rc, device = self._run(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", CON])
+        rc, device = self._run(["nmcli", "-g", "GENERAL.DEVICES", "connection", "show", self.con])
         interface = device.strip()
         if rc != 0 or not re.fullmatch(r"bnep\d+", interface):
             return None
@@ -232,7 +262,7 @@ class Net:
         rc, r = self._run(["ip", "-4", "route", "show", "default", "dev", ifc])
         gateway = parse_gateway(r)
         if not gateway:
-            rc, r = self._run(["nmcli", "-g", "IP4.GATEWAY", "connection", "show", CON])
+            rc, r = self._run(["nmcli", "-g", "IP4.GATEWAY", "connection", "show", self.con])
             if rc == 0 and re.fullmatch(r"[0-9.]+", r.strip()):
                 gateway = r.strip()
         return ifc, ip, gateway
@@ -252,7 +282,7 @@ class Net:
 
         The address comes from the connection and is used here and nowhere else: never logged or printed.
         """
-        rc, out = self._run(["nmcli", "-e", "no", "-t", "-f", "bluetooth.bdaddr", "connection", "show", CON], timeout=10)
+        rc, out = self._run(["nmcli", "-e", "no", "-t", "-f", "bluetooth.bdaddr", "connection", "show", self.con], timeout=10)
         addr = parse_bdaddr(out)
         if not addr:
             return None
@@ -261,10 +291,10 @@ class Net:
 
     def up(self):
         """Try to bring the connection up. Returns (return_code, combined_output)."""
-        return self._run(["nmcli", "--wait", "20", "connection", "up", CON], timeout=35)
+        return self._run(["nmcli", "--wait", "20", "connection", "up", self.con], timeout=35)
 
     def down(self):
-        self._run(["nmcli", "connection", "down", CON], timeout=30)
+        self._run(["nmcli", "connection", "down", self.con], timeout=30)
 
     def ping(self, ifc, gw):
         rc, _ = self._run(["ping", "-n", "-q", "-c", "1", "-W", "3", "-I", ifc, gw], timeout=10)
@@ -292,7 +322,11 @@ class Keeper:
         if ts is not None and 0 <= self.now() - ts < GIVE_UP_RETRY and not self.ops_secs():
             # It stopped trying not long ago (a restart or reboot). Give this run ONE try, then stop again
             # at the first refusal, rather than the whole flurry. Not in ops mode, which is persistent.
-            self.refused = len(REFUSED)
+            self.refused = len(self.timing().refused)
+
+    def timing(self):
+        """The waits for the phone the connection belongs to (an iPhone unless the net says Android)."""
+        return TIMINGS.get(getattr(self.net, "kind", "iphone"), IPHONE_TIMING)
 
     # -- IO the keeper owns: tmpfs/state files and the log --
 
@@ -386,7 +420,7 @@ class Keeper:
             self.why("ops mode: retrying the tether every %d s (%d min of ops left)"
                      % (ACTIVE_RETRY, (left + 59) // 60))
             return ACTIVE_RETRY
-        if self.refused > len(REFUSED):
+        if self.refused > len(self.timing().refused):
             self.gave_up, self.stopped_at = True, self.now()
             self.seen = self.net.present()
             self.remember(self.stopped_at)
@@ -396,7 +430,7 @@ class Keeper:
             self.why("stopped trying: the phone would not share its hotspot. "
                      "\"digi-phone-link --join\" tries at once.")
             return GIVE_UP_LOOK
-        return REFUSED[self.refused - 1]
+        return self.timing().refused[self.refused - 1]
 
     def _yielding_now(self):
         held = yield_reason(self.paths)
@@ -427,10 +461,10 @@ class Keeper:
             if off and not self.off_said:
                 self.log("off switch present: not joining")
             self.off_said = off
-            self.note("idle", None if off else 'no "%s" connection: nothing to join' % CON)
+            self.note("idle", None if off else 'no "%s" or "%s" connection: nothing to join' % (CON, ANDROID_CON))
             self.fails, self.refused, self.gave_up = 0, 0, False
             self.why(("the off switch %s is on" % self.paths.off) if off
-                     else ('there is no "%s" connection to join' % CON))
+                     else ('there is no "%s" or "%s" connection to join' % (CON, ANDROID_CON)))
             return 30
         if self.off_said:
             self.log("off switch gone: joining again")
@@ -467,12 +501,12 @@ class Keeper:
                     return YIELD_LOOK
                 self.misses = 0 if rc == 0 else self.misses + 1
                 if self.misses >= MISSES and self.enabled() and not yield_reason(self.paths):
-                    self.log("the phone has not answered for %d s: joining again" % (MISSES * KEEPALIVE))
+                    self.log("the phone has not answered for %d s: joining again" % (MISSES * self.timing().keepalive))
                     self.net.down()
                     self.misses = 0
                     self.note("idle")
                     return 5
-            return KEEPALIVE
+            return self.timing().keepalive
         if self.gave_up:
             reason = self.resume_reason()
             if not reason:
@@ -494,7 +528,7 @@ class Keeper:
             self.misses, self.seen = 0, True
             self.remember(0)
             self.note("linked", "joined the phone's hotspot")
-            return KEEPALIVE
+            return self.timing().keepalive
         if quick:
             # Up and gone within a moment: the phone is there and will not tether. This shows on screen.
             return self.refusal()
@@ -503,7 +537,7 @@ class Keeper:
         if self.fails == 1:
             self.log("the phone is not there (away, or its Bluetooth off): trying again, less often")
         self.note("idle")
-        return backoff_wait(self.fails, self.ops_secs())
+        return backoff_wait(self.fails, self.ops_secs(), self.timing().backoff)
 
 
 def set_ops(minutes, paths=None):

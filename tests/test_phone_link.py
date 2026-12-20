@@ -348,12 +348,12 @@ def test_unit_file():
 
 def test_net_panel_tether_row():
     from ops_gui import net_panel
-    assert net_panel.tether_row(False, "linked").startswith("iPhone tether: Tether keeper off")
+    assert net_panel.tether_row(False, "linked").startswith("Phone tether: Tether keeper off")
     assert "paused" in net_panel.tether_row(True, "idle", paused=True)
-    assert net_panel.tether_row(True, "linked") == "iPhone tether: linked"
+    assert net_panel.tether_row(True, "linked") == "Phone tether: linked"
     assert (net_panel.tether_row(True, "yielding", "yielding: radio silence is on\n")
-            == "iPhone tether: yielding. Yielding: radio silence is on")
-    assert net_panel.tether_row(True, "") == "iPhone tether: keeper not running yet"
+            == "Phone tether: yielding. Yielding: radio silence is on")
+    assert net_panel.tether_row(True, "") == "Phone tether: no status from aiov2-phone-link.service (is it running?)"
 
 
 def test_settings_gate_and_scan_pause(tmp_path):

@@ -391,7 +391,65 @@ def bench_notes(entry):
 # ---- the phone: USB charging and the Bluetooth tether keeper (ops_agent.phone_charge and phone_link own the
 # work; this only words their status and flips the opt-in flags, both off by default)
 PHONE_FLAGS = (("iphone_charge_control", "Manage iPhone charging over USB"),
-               ("tether_keeper", "Keep the iPhone tether alive"))
+               ("tether_keeper", "Keep the phone tether alive"))
+# Each switch only saves a setting; the service that acts on it is a system unit the installer leaves disabled.
+# Switching on offers to enable it, once, and nothing is started unless the person says yes.
+PHONE_SERVICES = {"iphone_charge_control": "aiov2-phone-charge.service",
+                  "tether_keeper": "aiov2-phone-link.service"}
+PHONE_JOBS = {"iphone_charge_control": "manages the charging of an iPhone on the USB port",
+              "tether_keeper": "keeps the Bluetooth tether to your phone (iPhone or Android) alive"}
+SYSTEMCTL = "/usr/bin/systemctl"
+PKEXEC = "/usr/bin/pkexec"
+SERVICE_ARGS = [SYSTEMCTL, "show", *PHONE_SERVICES.values(), "-p", "Id", "-p", "LoadState", "-p", "ActiveState"]
+
+
+def enable_args(key):
+    """The one privileged command a yes runs: enable the unit at boot and start it now, through pkexec."""
+    return [PKEXEC, SYSTEMCTL, "enable", "--now", PHONE_SERVICES[key]]
+
+
+def enable_question(key):
+    unit = PHONE_SERVICES[key]
+    return (f"Enable {unit}?\n\nThis setting does nothing until that service runs. It {PHONE_JOBS[key]}. "
+            "Yes enables it at boot and starts it now, and your system may ask for your password. "
+            "No only saves the setting: nothing is started or enabled.")
+
+
+def parse_services(words):
+    """{unit: 'running' | 'stopped' | 'missing' | 'unknown'} from ``systemctl show`` output for the phone units."""
+    states = {}
+    for block in (words or "").strip().split("\n\n"):
+        props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        unit = props.get("Id")
+        if unit not in PHONE_SERVICES.values():
+            continue
+        if props.get("LoadState") == "not-found":
+            states[unit] = "missing"
+        elif props.get("ActiveState") == "active":
+            states[unit] = "running"
+        elif props.get("ActiveState") in ("inactive", "failed"):
+            states[unit] = "stopped"
+        else:
+            states[unit] = "unknown"
+    return states
+
+
+def service_text(key, state):
+    """A plain line when a switched-on feature's service is not running. '' when it is, or not yet known."""
+    unit = PHONE_SERVICES[key]
+    return {"stopped": f"{unit} is not running, so this does nothing yet. Switch it off and on to enable it.",
+            "missing": f"{unit} is not installed. Install the phone services from the controller installer.",
+            "unknown": f"Could not tell whether {unit} is running."}.get(state, "")
+
+
+def enable_result(key, code, words):
+    unit = PHONE_SERVICES[key]
+    if code == 0:
+        return f"{unit} enabled and started."
+    if code in (126, 127):
+        return f"{unit} was not enabled: authorisation was cancelled or refused."
+    last = (words or "").strip().splitlines()
+    return f"{unit} was not enabled" + (f": {last[-1][:200]}" if last else ".")
 
 
 def flag_on(win, key):
@@ -429,7 +487,7 @@ def tether_text(on, state, why="", paused=False):
         return "Tether keeper off: the Bluetooth link is never touched."
     if paused:
         return "Tether keeper on, but paused on this unit (the off file is present)."
-    words = f"Tether keeper on. Link: {state or 'not running yet'}."
+    words = f"Tether keeper on. Link: {state or 'no status from aiov2-phone-link.service (is it running?)'}."
     return f"{words} {why.strip()}" if why and why.strip() else words
 
 
@@ -454,7 +512,7 @@ def read_tether(paths=None):
     # The keeper rewrites transient states each step. Idle can legitimately
     # persist through a long refusal backoff or a clean service stop.
     if state in ("linked", "connecting", "paused", "yielding"):
-        if not 0 <= time.time() - changed <= phone_link.KEEPALIVE * phone_link.MISSES:
+        if not 0 <= time.time() - changed <= phone_link.LONGEST_KEEPALIVE * phone_link.MISSES:
             return "unknown", "No recent keeper update.", paused
     reason, _ = read(paths.why)
     return state, reason or "", paused
@@ -653,6 +711,11 @@ def build_panel(win, Switch=None):
             lay.addWidget(self.tether_label)
             self.usb_tether_label = text("", 11, muted=True)     # a phone's USB tether, Android or iPhone
             lay.addWidget(self.usb_tether_label)
+            self.service_states = {}                             # unit: state, from the last systemctl show
+            self.service_note = ""                               # the last enable answer, until the next read
+            self.service_label = text("", 11, muted=True)
+            self.service_label.setWordWrap(True)
+            lay.addWidget(self.service_label)
             right.addWidget(box)
             self.draw_phone()
 
@@ -702,6 +765,8 @@ def build_panel(win, Switch=None):
                     code, words = out.returncode, (out.stdout or "") + (out.stderr or "")
                     if (tag in ("report", "auto", "history") or tag.startswith("silence")) and out.stdout.strip().startswith(("{", "[")):
                         words = out.stdout
+                    elif tag == "phone-services":
+                        words = out.stdout
                 except Exception as e:
                     code, words = 1, f"Error: {e}"
                 self.signals.done.emit(tag, code, words)
@@ -741,7 +806,23 @@ def build_panel(win, Switch=None):
                 setter = getattr(win, "set_flag", None)
                 if callable(setter):
                     setter(key, on)
+            if on and flag_on(win, key):
+                self.offer_service(key)
             self.draw_phone()
+
+        def offer_service(self, key):
+            """Ask once to enable the switch's service. Nothing runs without a yes; a running or missing unit,
+            or a window that cannot ask, is never offered."""
+            unit = PHONE_SERVICES[key]
+            state = self.service_states.get(unit)
+            ask = getattr(win, "ask", None)
+            if state in ("running", "missing") or not callable(ask) or ("phone-enable:" + key) in self.busy:
+                return
+            if not ask(enable_question(key)):
+                self.service_note = f"{unit} left as it was."
+                return
+            self.service_note = f"Enabling {unit}..."
+            self.run("phone-enable:" + key, enable_args(key), 120)
 
         def set_below(self, value):
             from ops_agent import phone_charge
@@ -769,9 +850,18 @@ def build_panel(win, Switch=None):
             words = usb_tether.read_text()                       # read only; '' while no phone is on USB
             self.usb_tether_label.setText(words)
             self.usb_tether_label.setVisible(bool(words))
+            lines = [self.service_note] if self.service_note else []
+            for k, _ in PHONE_FLAGS:
+                if flag_on(win, k):
+                    line = service_text(k, self.service_states.get(PHONE_SERVICES[k]))
+                    if line:
+                        lines.append(line)
+            self.service_label.setText("\n".join(lines))
+            self.service_label.setVisible(bool(lines))
 
         def refresh(self):
             self.draw_phone()
+            self.run("phone-services", SERVICE_ARGS, 10)
             self.run("report", REPORT_ARGS, 20)
             self.run("auto", AUTO_ARGS, 15)
             self.run("silence", SILENCE_ARGS, 15)
@@ -884,6 +974,18 @@ def build_panel(win, Switch=None):
                     self.draw_auto()
                     if self.steady.feed(got.get("source")) and (got.get("rule") or {}).get("enabled"):
                         self.run("apply", APPLY_ARGS, 60)
+            elif tag == "phone-services":
+                # A failed read is 'unknown' for every unit, worded plainly, never a guess that it runs.
+                got = parse_services(words) if code == 0 else {}
+                self.service_states = {u: got.get(u, "unknown") for u in PHONE_SERVICES.values()}
+                self.draw_phone()
+            elif tag.startswith("phone-enable:"):
+                key = tag.split(":", 1)[1]
+                self.service_note = enable_result(key, code, words)
+                if code == 0 and hasattr(win, "activity"):
+                    win.activity.add("enabled " + PHONE_SERVICES[key])
+                self.run("phone-services", SERVICE_ARGS, 10)
+                self.draw_phone()
             elif tag.startswith("profile:"):
                 name = tag.split(":", 1)[1]
                 self.status.setText(result_text(name, code == 0, words))

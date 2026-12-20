@@ -35,11 +35,11 @@ def test_current_link_and_long_idle_backoff_remain_visible(status_files):
     win = SimpleNamespace(settings={"tether_keeper": True})
     paths.state.write_text("linked")
     os.utime(paths.state, (10000 - phone_link.KEEPALIVE,) * 2)
-    assert net_panel.tether_status(win) == "iPhone tether: linked"
+    assert net_panel.tether_status(win) == "Phone tether: linked"
     paths.state.write_text("idle")
     paths.why.write_text("service stopped")
     os.utime(paths.state, (9000,) * 2)
-    assert net_panel.tether_status(win) == "iPhone tether: idle. Service stopped"
+    assert net_panel.tether_status(win) == "Phone tether: idle. Service stopped"
 
 
 def test_bad_state_file_does_not_repeat_an_old_reason(status_files):

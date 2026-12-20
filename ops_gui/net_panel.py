@@ -303,12 +303,12 @@ def mqtt_text(flag, settings, bridge=None):
 
 
 def tether_row(on, state, why="", paused=False):
-    """The read-only iPhone tether line: the keeper's state and what it is waiting on. power_tools words the
+    """The read-only phone tether line: the keeper's state and what it is waiting on. power_tools words the
     off and paused cases; the switch itself lives on the Power tab and in Settings."""
     from ops_gui.power_tools import tether_text
     if not on or paused:
-        return "iPhone tether: " + tether_text(on, state, why, paused)
-    words = f"iPhone tether: {state or 'keeper not running yet'}"
+        return "Phone tether: " + tether_text(on, state, why, paused)
+    words = f"Phone tether: {state or 'no status from aiov2-phone-link.service (is it running?)'}"
     why = (why or "").strip()
     return f"{words}. {why[:1].upper()}{why[1:]}" if why else words
 
@@ -318,7 +318,7 @@ def tether_status(win):
     try:
         return tether_row(win_flag(win, "tether_keeper"), *read_tether())
     except Exception:
-        return "iPhone tether: unknown."
+        return "Phone tether: unknown."
 
 
 def usb_tether_status():
