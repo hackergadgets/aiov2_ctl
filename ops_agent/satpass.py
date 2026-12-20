@@ -475,12 +475,29 @@ def passes(sat, lat, lon, start=None, hours=24.0, min_el=0.0, alt_m=0.0, step=30
                 a = m
             else:
                 b = m
+        # Different refresh times bracket the same crossing differently. Settle
+        # which second it rounds to before deriving the pass ID from that second.
+        boundary = math.floor(a + 0.5) + 0.5
+        if a < boundary < b:
+            if (el(boundary) > 0) == (ea > 0):
+                a = boundary
+            else:
+                b = boundary
         return 0.5 * (a + b)
 
     out = []
     t = start
     prev = el(t)
-    aos = start if prev > 0 else None
+    aos = None
+    if prev > 0:
+        # Include the whole active pass, even when its peak has already passed.
+        # For long or continuously visible orbits retain the window start.
+        aos = start
+        for seconds in range(30, 1801, 30):
+            before = start - seconds
+            if el(before) <= 0:
+                aos = edge(before, before + 30)
+                break
     while t < end:
         t2 = min(t + step, end)
         cur = el(t2)
