@@ -13899,7 +13899,7 @@ def _act_launchers(step: InstallStep, ctx: InstallContext,
 
 PHONE_MODULES = {
     "link": "545c85daec544cef91d2b013878f19966fd6e55718fb6b9ac547efd9bb5f7a61",
-    "charge": "4a5fc81b3080f6a73702f5fa12c52cab02ff343d7e88a85cfb1ffcb9357ba0a3",
+    "charge": "c0aa4b5fd4f87c56a111dc9a91d69485807e06581b17746bb4f646ff292b0455",
 }
 
 
