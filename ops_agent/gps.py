@@ -93,10 +93,18 @@ def tpv_is_sane(msg):
     return True
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate gpsd field")
+    return fields
+
+
 class GPS:
     def __init__(self):
         self.sock = None
-        self.buffer = ""
+        self.buffer = b""
+        self._discard_line = False
         self.connected = False
         self.last_message_time = None
         self.message_count = 0
@@ -123,7 +131,8 @@ class GPS:
                 self.disconnect_reason = "GPS is reserved for the other app or console"
                 return
             self._close_socket()
-            self.buffer = ""
+            self.buffer = b""
+            self._discard_line = False
             self.message_count = 0
             self.last_message_time = None
             self._connection_has_fix = False
@@ -271,7 +280,7 @@ class GPS:
             return None
 
         try:
-            data = self.sock.recv(4096).decode(errors="ignore")
+            data = self.sock.recv(4096)
         except BlockingIOError:
             self._expire_idle()
             return None
@@ -286,30 +295,27 @@ class GPS:
             self._on_disconnect()
             return None
 
-        self.buffer += data
-        if "\n" not in self.buffer:
-            # a partial line that never completes must not grow without limit (issue #257): drop a runaway buffer
-            if len(self.buffer) > MAX_BUFFER_BYTES:
-                debug("gpsd: partial line past the buffer limit; dropping it")
-                self.buffer = ""
-                self.readings_rejected += 1
-            self._expire_idle()
-            return None
-
-        complete, self.buffer = self.buffer.rsplit("\n", 1)
-        # the leftover (the start of the next line) must not grow without limit either
+        # A read can split a UTF-8 character. Decode only complete lines, never
+        # deleting damaged bytes which could silently change a coordinate.
+        if self._discard_line:
+            _, newline, data = data.partition(b"\n")
+            if not newline:
+                self._expire_idle()
+                return None
+            self._discard_line = False
+        *complete, self.buffer = (self.buffer + data).split(b"\n")
         if len(self.buffer) > MAX_BUFFER_BYTES:
-            self.buffer = ""
+            self.buffer = b""
+            self._discard_line = True
             self.readings_rejected += 1
 
         tpv_result = None
-
-        for line in complete.splitlines():
+        for line in complete:
             if len(line) > MAX_LINE_BYTES:
-                self.readings_rejected += 1              # a single oversized line is malformed; drop it alone
+                self.readings_rejected += 1
                 continue
             try:
-                msg = json.loads(line)
+                msg = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_fields)
             except (ValueError, RecursionError):
                 self.readings_rejected += 1
                 continue
