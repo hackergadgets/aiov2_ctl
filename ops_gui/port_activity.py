@@ -17,13 +17,36 @@ def usb_sockets(root=Path("/sys")):
         return None
 
 
-def map_socket(routes, port, before, after):
+def _peer(route, root):
+    """Follow a reciprocal Linux USB 2 / SuperSpeed root port pairing only."""
+    match = re.fullmatch(r"([0-9]+)-([0-9]+)", route)
+    if not match:
+        return None
+    bus, number = match.groups()
+    devices = root / "bus/usb/devices"
+    source = devices / f"{bus}-0:1.0/usb{bus}-port{number}"
+    peer = _target(source / "peer")
+    if peer is None:
+        return None
+    match = re.fullmatch(r"usb([0-9]+)-port([0-9]+)", peer.name)
+    if not match:
+        return None
+    other, index = match.groups()
+    if other == bus or _target(devices / f"{other}-0:1.0" / peer.name) != peer:
+        return None
+    if _target(peer / "peer") != _target(source):
+        return None
+    return f"{other}-{index}"
+
+
+def map_socket(routes, port, before, after, root=Path("/sys")):
     if before is None or after is None or not before <= after or len(after - before) != 1:
         return None
     route, = after - before
     if not _SOCKET.fullmatch(route) or port not in USB:
         return None
-    updated = {key: value for key, value in routes.items() if key in USB and value != route}
+    paired = _peer(route, root)
+    updated = {key: value for key, value in routes.items() if key in USB and value not in (route, paired)}
     updated[port] = route
     return updated
 
@@ -126,11 +149,18 @@ def sample(routes, expansion, root=Path("/sys")):
             continue
         parent = _target(root / "bus/usb/devices" / route)
         if parent is None:
-            continue
+            paired = _peer(route, root)
+            if not paired or paired in routes.values():
+                continue
+            route = paired
+            parent = _target(root / "bus/usb/devices" / route)
+            if parent is None:
+                continue
         ports[port] = {}
         generation = _read(parent / "devnum")
         if not generation:
             continue
+        generation = f"{route}:{generation}"
         usb_pcm.sample(parent, root, ports[port], generation)
         # urbnum counts submitted requests, including polling. It neither
         # measures bytes nor distinguishes input from output.
