@@ -84,6 +84,10 @@ DECODERS = (
 )
 
 
+# Decoder card keys and the optional features reviewed in Settings.
+SETUP_FEATURES = {"wxsat": "wxsat", "adsb": "adsb", "dab": "dab", "sensors": "sensors433"}
+
+
 # --- tool lookups -----------------------------------------------------------------------------------------
 # Every lookup walks PATH, which is cheap on the Pi but costs tens of milliseconds a name on WSL (the Windows
 # directories are on PATH), and entering the tab asks about every tool on every card. So remember each answer
@@ -1499,7 +1503,7 @@ def build_panel(win, Switch=None):
             return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
 
         def setup_available(self):
-            return (self.spec.key in ("wxsat", "adsb") and not self.ready
+            return (self.spec.key in SETUP_FEATURES and not self.ready
                     and callable(getattr(win, "show_decoder_feature", None)))
 
         def action_caption(self):
@@ -1509,9 +1513,10 @@ def build_panel(win, Switch=None):
             self.ready, self.missing = decoder_status(self.spec)
             if self.btn is not None:
                 self.btn.setEnabled(self.ready or self.running() or self.setup_available())
-                if self.spec.key in ("wxsat", "adsb"):
+                if self.spec.key in SETUP_FEATURES:
                     self.btn.setText(self.action_caption())
-                    self.btn.setToolTip("Review this decoder in Settings > Features" if self.setup_available() else "")
+                    self.btn.setToolTip("Review this decoder in Settings > Features"
+                                        if self.setup_available() and not self.running() else "")
                 if self.freq_btn is not None and not self.running():
                     self.update_tuning_note()
             self.chip()
@@ -1563,7 +1568,7 @@ def build_panel(win, Switch=None):
                 if any(card.running() for card in cards):
                     win.say("Stop the running decoder before opening setup.", 6)
                     return
-                win.show_decoder_feature(self.spec.key)
+                win.show_decoder_feature(SETUP_FEATURES[self.spec.key])
                 return
             if self.running():
                 self.adapter.stop()
