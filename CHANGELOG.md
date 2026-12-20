@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now show how many damaged passes I skipped when reopening an occupancy recording and limit memory used by broken lines (#489).
+
 - I've switched tray autostart and the installer's per-user shortcut and feature checks to pathlib. Inaccessible folders still leave those markers unconfirmed (#18).
 
 - I've added type hints for the installer journal, result records and pending update checks without changing the saved format (#18).

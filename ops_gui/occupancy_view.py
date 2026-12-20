@@ -181,7 +181,10 @@ class OccupancyPanel(QWidget):
             self.busy.setText("Cannot open recording: %s" % exc)
             return
         self.chart.set_session(session)
-        self.busy.setText("%s • %d passes" % (session.name, len(session.rows)))
+        summary = "%s • %d passes" % (session.name, len(session.rows))
+        if session.skipped_rows:
+            summary += " • %d skipped (damaged)" % session.skipped_rows
+        self.busy.setText(summary)
         self.chart.setFocus()
 
     def _take_lock(self):
