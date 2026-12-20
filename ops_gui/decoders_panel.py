@@ -1194,14 +1194,15 @@ def hfdl_track_reports(rows, now):
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate), the shape every tab uses.
 
-    A scrolling column of decoder cards; each runnable card has a Start/Stop button and a live results box.
+    A responsive grid of decoder cards; each runnable card has a Start/Stop button and a live results box.
     activate() re-reads which tools are present and resumes the results timer; deactivate() stops the timer
     and every running decoder, so the dongle is released when the tab is left. Qt is imported here so the
     pure helpers above load on a dev box with no screen.
     """
     from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygonF
-    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+                                 QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
                                  QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
@@ -1286,8 +1287,9 @@ def build_panel(win, Switch=None):
             self.decoder_event.connect(self.check_watchlist, Qt.ConnectionType.QueuedConnection)
             self.message = ""
             lay = QVBoxLayout(self)
-            lay.setContentsMargins(14, 36, 14, 8)
-            lay.setSpacing(4)
+            lay.setContentsMargins(12, 30, 12, 6)
+            lay.setSpacing(3)
+            self.setAccessibleName(spec.title)
             self.details = []
             for text in (spec.purpose, spec.note):
                 if text:
@@ -1316,20 +1318,25 @@ def build_panel(win, Switch=None):
                     self.band.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                     self.band.addItems([label for label, _ in PRESETS])
                     lay.addWidget(self.band)
+                lay.addStretch(1)
                 row = QHBoxLayout()
+                actions = QHBoxLayout()
+                actions.setProperty("aceCassette", True)
+                row.addLayout(actions)
+                row.setAlignment(actions, Qt.AlignmentFlag.AlignVCenter)
                 self.btn = QPushButton("Start")
                 self.btn.setProperty("aceCompact", True)
-                self.btn.setMinimumWidth(112)
+                self.btn.setMinimumWidth(86)
                 self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
-                row.addWidget(self.btn)
+                actions.addWidget(self.btn)
                 if spec.key in ("sonde", "wxsat"):
                     self.save_weather = QPushButton("Save readings" if spec.key == "sonde" else "Save pass list")
                     self.save_weather.setProperty("aceCompact", True)
                     self.save_weather.setMaximumHeight(40)
                     self.save_weather.clicked.connect(self.save_results)
                     self.weather_saved.connect(self.saved_results, Qt.ConnectionType.QueuedConnection)
-                    row.addWidget(self.save_weather)
+                    actions.addWidget(self.save_weather)
                 self.freq_btn = None
                 self.navtex_freq = NAVTEX_FREQS[0]
                 if spec.key == "navtex":
@@ -1338,7 +1345,7 @@ def build_panel(win, Switch=None):
                     self.freq_btn.setProperty("aceCompact", True)
                     self.freq_btn.setMaximumHeight(40)
                     self.freq_btn.clicked.connect(self.next_freq)
-                    row.addWidget(self.freq_btn)
+                    actions.addWidget(self.freq_btn)
                     self.show_freq()
                 self.state = QLabel("Stopped")
                 self.state.setWordWrap(True)
@@ -1359,7 +1366,7 @@ def build_panel(win, Switch=None):
                 lay.addWidget(self.sensors)
             # A floor, not a fixed minimum: a fixed minimum would override the layout's own and let
             # taller (depth) buttons be squeezed on top of each other.
-            self.floor = 68
+            self.floor = 96
             self.chip_full = self.chip_shown = ""
 
         @property
@@ -1569,9 +1576,9 @@ def build_panel(win, Switch=None):
         def recolour(self):
             t = tok()
             for label in self.details:
-                label.setStyleSheet("color:%s;" % t["muted"])
+                label.setStyleSheet("color:%s; font-size:14px;" % t["muted"])
             if self.btn is not None:
-                self.state.setStyleSheet("color:%s;" % t["text"])
+                self.state.setStyleSheet("color:%s; font-size:14px;" % t["text"])
                 self.btn.setStyleSheet("" if style.DEPTH_CONTROLS else
                                        "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
@@ -1588,7 +1595,9 @@ def build_panel(win, Switch=None):
             t = tok()
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            p.setPen(QColor(t["border"]))
+            focus = QApplication.focusWidget()
+            focused = focus is not None and self.isAncestorOf(focus)
+            p.setPen(QPen(QColor(t["accent"]), 2) if focused else QColor(t["border"]))
             p.setBrush(QColor(t["card"]))
             frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)   # the app's cut-corner card, not a radius
             p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
@@ -1599,12 +1608,12 @@ def build_panel(win, Switch=None):
             title_room = max(0, right - x - width - 12)
             p.setFont(title_font)
             p.setPen(QColor(t["text"]))
-            p.drawText(QRectF(x, 10, title_room, 22), Qt.AlignmentFlag.AlignVCenter,
+            p.drawText(QRectF(x, 4, title_room, 22), Qt.AlignmentFlag.AlignVCenter,
                        QFontMetrics(title_font).elidedText(self.spec.title, Qt.TextElideMode.ElideRight,
                                                            int(title_room)))
             p.setFont(chip_font)
             p.setPen(QColor(colour))
-            p.drawText(QRectF(right - width - 2, 10, width + 2, 22),
+            p.drawText(QRectF(right - width - 2, 4, width + 2, 22),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
             p.end()
 
@@ -1782,9 +1791,9 @@ def build_panel(win, Switch=None):
                 button.update()
 
     body = QWidget()
-    col = QVBoxLayout(body)
-    col.setContentsMargins(12, 12, 12, 12)
-    col.setSpacing(6)
+    grid = QGridLayout(body)
+    grid.setContentsMargins(12, 12, 12, 12)
+    grid.setSpacing(6)
 
     class Intro(QWidget):
         def __init__(self, text, heading=False):
@@ -1804,7 +1813,6 @@ def build_panel(win, Switch=None):
 
     intro = Intro("Receive only. One decoder can use the SDR dongle at a time. "
                   "Missing tools are named on each card.")
-    col.addWidget(intro)
     cards = [PoliceCard(spec) if spec.key == "p25dmr" else DabCard(spec) if spec.key == "dab"
              else Card(spec, spec.key in RUNNABLE)
              for spec in DECODERS + EXTRAS]
@@ -1816,16 +1824,56 @@ def build_panel(win, Switch=None):
     )
     headings = []
     by_key = {card.spec.key: card for card in cards}
-    for title, keys in groups:
+    for title, _ in groups:
         heading = Intro(title, heading=True)
         heading.setMinimumHeight(24)
         headings.append(heading)
-        col.addWidget(heading)
-        for key in keys:
-            col.addWidget(by_key[key])
-    col.addStretch(1)
 
-    scroll = QScrollArea()
+    class Catalogue(QScrollArea):
+        columns = 0
+
+        def reflow(self):
+            # Use the viewport after the scrollbar has taken its share. Large
+            # fonts or wider controls can lower the number of columns.
+            minimum = max(390, max(card.minimumSizeHint().width() for card in cards))
+            gap = grid.horizontalSpacing()
+            margins = grid.contentsMargins()
+            width = self.viewport().width() - margins.left() - margins.right()
+            count = max(1, min(3, (width + gap) // (minimum + gap)))
+            if count == self.columns:
+                return
+            self.columns = count
+            while grid.count():
+                grid.takeAt(0)
+            for i in range(3):
+                grid.setColumnStretch(i, int(i < count))
+            grid.addWidget(intro, 0, 0, 1, count)
+            row = 1
+            for heading, (_, keys) in zip(headings, groups):
+                grid.addWidget(heading, row, 0, 1, count)
+                row += 1
+                for i, key in enumerate(keys):
+                    y, x = divmod(i, count)
+                    span = count - x if i == len(keys) - 1 else 1
+                    grid.addWidget(by_key[key], row + y, x, 1, span, Qt.AlignmentFlag.AlignTop)
+                row += (len(keys) + count - 1) // count
+            grid.invalidate()
+            body.updateGeometry()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.reflow()
+
+        def focus_changed(self, old, new):
+            for widget in (old, new):
+                if widget is not None and body.isAncestorOf(widget):
+                    while widget.parentWidget() is not body:
+                        widget = widget.parentWidget()
+                    widget.update()
+
+    scroll = Catalogue()
+    scroll.reflow()
+    QApplication.instance().focusChanged.connect(scroll.focus_changed)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QScrollArea.Shape.NoFrame)
     scroll.setWidget(body)
@@ -1849,6 +1897,7 @@ def build_panel(win, Switch=None):
             heading.update()
         for card in cards:
             card.recolour()
+        scroll.reflow()
 
     def activate():
         refresh()
