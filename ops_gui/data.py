@@ -5,6 +5,7 @@ Pure helpers turn that into the words and colours the window shows, so they
 can be tested without a screen. Nothing here changes hardware.
 """
 import json
+import math
 import os
 import subprocess
 import time
@@ -792,7 +793,7 @@ def _coerce_bool(value):
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return bool(value)
+        return _MISSING if isinstance(value, float) and not math.isfinite(value) else bool(value)
     if isinstance(value, str):
         token = value.strip().lower()
         if token in _TRUE_WORDS:
@@ -807,10 +808,10 @@ def _coerce_int(value, spec):
         return _MISSING
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         try:
             number = int(float(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return _MISSING
     low, high = spec.get("min"), spec.get("max")
     if low is not None:
@@ -861,13 +862,29 @@ def _corrupt_path(path):
     return path + ".corrupt"
 
 
+def _parse_settings(raw):
+    """Reject non-standard constants and finite-looking exponents that overflow a float."""
+    def finite(token):
+        number = float(token)
+        if not math.isfinite(number):
+            raise ValueError("non-finite setting")
+        return number
+
+    values = json.loads(raw, parse_constant=finite, parse_float=finite)
+    if not isinstance(values, dict):
+        raise ValueError("expected a settings object")
+    return values
+
+
 def _keep_last_good(path, raw=None):
     """Best effort: atomically retain this exact validated settings snapshot, never a partial copy."""
     try:
         if raw is None:
             with open(path, encoding="utf-8") as stream:
                 raw = stream.read()
-        if not isinstance(json.loads(raw), dict):
+        values = _parse_settings(raw)
+        # A partially usable primary must not displace a complete recovery copy.
+        if len(coerce_settings(values)) != len(values):
             return False
         if file_matches_text(_last_good_path(path), raw):
             return True
@@ -880,7 +897,7 @@ def _keep_last_good(path, raw=None):
 def _recover_settings(path):
     try:
         with open(_last_good_path(path), encoding="utf-8") as stream:
-            return coerce_settings(json.load(stream))
+            return coerce_settings(_parse_settings(stream.read()))
     except (OSError, ValueError, RecursionError):
         return {}
 
@@ -894,9 +911,7 @@ def load_settings(path=None):
         return _recover_settings(path)
     try:
         raw = raw_bytes.decode("utf-8")
-        values = json.loads(raw)
-        if not isinstance(values, dict):
-            raise ValueError("expected a settings object")
+        values = _parse_settings(raw)
     except (ValueError, RecursionError):
         # Keep damaged bytes aside without risking the validated recovery copy.
         try:
@@ -918,7 +933,7 @@ def save_settings(values, path=None):
         return False
     path = os.fspath(path or settings_path())
     try:
-        raw = json.dumps(values)
+        raw = json.dumps(values, allow_nan=False)
         atomic_write_text(path, raw)
     except (OSError, TypeError, ValueError, RecursionError):
         return False
