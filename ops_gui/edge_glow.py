@@ -139,9 +139,14 @@ class EdgeGlow(QWidget):
             return QRect(0 if edge == "left" else self.width() - _DEPTH, start, _DEPTH, end - start)
         return QRect(start, 0 if edge == "top" else self.height() - _DEPTH, end - start, _DEPTH)
 
+    def _traffic(self, name):
+        # AC is a steady power source. USB requests alone may be polling.
+        flags = (self.activity or {}).get(name, ())
+        return name != "charge" and ("in" in flags or "out" in flags)
+
     def _invalidate(self, active_only=False):
         for port in self._ports:
-            if not active_only or (self.activity or {}).get(port.get("id")):
+            if not active_only or self._traffic(port.get("id")):
                 self.update(self._geometry(port))
 
     def _sync_motion(self):
@@ -149,7 +154,7 @@ class EdgeGlow(QWidget):
         animate = (not self._reduced and self.isVisible()
                    and not getattr(parent, "presentation_suspended", False)
                    and not getattr(parent, "settings", {}).get("reduce_motion")
-                   and any((self.activity or {}).get(p.get("id")) for p in self._ports
+                   and any(self._traffic(p.get("id")) for p in self._ports
                            if self.expansion or p["edge"] != "left"))
         if animate and not self._pulse.isActive():
             self._pulse.start()
@@ -185,17 +190,19 @@ class EdgeGlow(QWidget):
             colour = tokens[_ROLE_TOKENS.get(port["role"], "accent")] if self._use_theme else port["colour"]
             vertical = edge in ("left", "right")
             length = rect.height() if vertical else rect.width()
-            key = (edge, length, colour)
-            if i not in self._tiles or self._tiles[i][0] != key:
-                self._tiles[i] = key, _halo(*key)
             linked = self.activity is None or name in self.activity
             directions = (self.activity or {}).get(name, ())
-            opacity = .64 if linked else .26
-            if directions:
-                opacity = .82 + .18 * math.cos(self._phase * math.pi / 10)
-            painter.setOpacity(opacity)
-            painter.drawPixmap(rect.topLeft(), self._tiles[i][1])
-            painter.setOpacity(1)
+            # top_activity only includes these receivers when their rails are on.
+            powered = self.activity is not None and linked and name in ("charge", "gps", "lora", "sdr")
+            traffic = self._traffic(name)
+            if powered or traffic:
+                key = (edge, length, colour)
+                if i not in self._tiles or self._tiles[i][0] != key:
+                    self._tiles[i] = key, _halo(*key)
+                opacity = .82 + .18 * math.cos(self._phase * math.pi / 10) if traffic else .82
+                painter.setOpacity(opacity)
+                painter.drawPixmap(rect.topLeft(), self._tiles[i][1])
+                painter.setOpacity(1)
             painter.save()
             # Local x runs from top to bottom on the sides, left to right on the caps.
             painter.translate(rect.topLeft())

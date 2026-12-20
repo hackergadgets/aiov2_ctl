@@ -53,7 +53,10 @@ def test_custom_geometry_and_colours(window, skin):
     ports = [dict(edge=edge, offset=30, length=40, role="data-in", colour=colour)
              for edge, colour in zip(("left", "right", "top", "bottom"),
                                      ("#ff0000", "#00ff00", "#0000ff", "#ffff00"))]
-    build(window, ports, use_theme=False)
+    for port in ports:
+        port["id"] = "gps"
+    overlay = build(window, ports, use_theme=False)
+    overlay.activity = {"gps": set()}
     image = window.grab().toImage()
     for x, y, colour in [(0, 30, "red"), (1279, 30, "lime"),
                          (30, 0, "blue"), (30, 479, "yellow")]:
@@ -102,6 +105,11 @@ def test_empty_and_clipped_map(window, skin):
     assert image.pixelColor(1279, 479) == QColor("black")
 
 
+@pytest.fixture(autouse=True)
+def offline_top(monkeypatch):
+    monkeypatch.setattr("ops_gui.top_activity.sample", lambda *args: {})
+
+
 def test_physical_layout_and_activity(window, skin, monkeypatch):
     monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {})
     overlay = build(window, use_theme=False)
@@ -116,6 +124,8 @@ def test_physical_layout_and_activity(window, skin, monkeypatch):
     image = window.grab().toImage()
     assert image.pixelColor(0, 450) != QColor("black")
     assert image.pixelColor(1279, 438) == QColor("#62e06b")
+    assert image.pixelColor(1265, 438) != QColor("black")
+    assert not overlay._pulse.isActive()
     assert image.pixelColor(1274, 415) == QColor(style.TOKENS[style.theme()]["toast_info"])
     overlay.refresh_ports({}, None)
     assert window.grab().toImage().pixelColor(1279, 438).green() < 100
@@ -130,6 +140,8 @@ def test_request_dash_is_distinct_from_usb_direction(window, skin, monkeypatch):
     overlay.refresh_ports({}, None)
     image = window.grab().toImage()
     assert image.pixelColor(1274, 412) == QColor("#e95420")
+    assert image.pixelColor(1265, 412) == QColor("black")
+    assert not overlay._pulse.isActive()
     assert image.pixelColor(1274, 390) == image.pixelColor(1274, 430) != QColor("#e95420")
     counters["9", "sda"] = (3, 4)
     overlay.refresh_ports({}, None)
@@ -178,3 +190,38 @@ def test_ethernet_twenty_pixels_higher_at_720(window):
     overlay = build(window)
     ethernet = next(p for p in overlay._ports if p["id"] == "ethernet")
     assert overlay._geometry(ethernet).top() == 606 - 20
+
+
+def test_connected_idle_is_a_line_not_a_halo(window, skin, monkeypatch):
+    readings = {"usb-a": {}, "ethernet": {}, "hdmi": {}}
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: readings.copy())
+    overlay = build(window, use_theme=False)
+    overlay.refresh_ports({}, None)
+    image = window.grab().toImage()
+    for x, y, colour in [(1279, 412, "#e95420"), (0, 428, "#6ab5ff"), (1279, 198, "#ffbc4c")]:
+        assert image.pixelColor(x, y) == QColor(colour)
+        assert image.pixelColor(1 if x == 0 else 1278, y) == QColor("black")
+    assert not overlay._tiles
+    assert not overlay._pulse.isActive()
+    readings.clear()
+    overlay.refresh_ports({}, None)
+    assert window.grab().toImage().pixelColor(1279, 412).red() < 100
+
+
+def test_top_power_without_traffic_is_steady(window, skin, monkeypatch):
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {})
+    rails = {"gps": {}, "lora": {}, "sdr": {}}
+    monkeypatch.setattr("ops_gui.top_activity.sample", lambda *args: rails.copy())
+    overlay = build(window, use_theme=False)
+    overlay.refresh_ports({}, {})
+    image = window.grab().toImage()
+    assert not overlay._pulse.isActive()
+    assert 0 < image.pixelColor(160, 0).green() < 100
+    assert image.pixelColor(160, 1) == QColor("black")
+    for x in (480, 800, 1120):
+        assert image.pixelColor(x, 12) != QColor("black")
+    rails.clear()
+    overlay.refresh_ports({}, {})
+    image = window.grab().toImage()
+    for x in (480, 800, 1120):
+        assert image.pixelColor(x, 12) == QColor("black")

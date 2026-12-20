@@ -2975,7 +2975,7 @@ def build_window(plugin_registry=None):
 
         def refresh_edge_ports(self):
             age = time.monotonic() - getattr(self, "_edge_snapshot_time", -float("inf"))
-            power = (self.snap or {}).get("power") if age <= self.refresh_seconds * 2 else None
+            power = ((self.snap or {}).get("power") or {}) if age <= self.refresh_seconds * 2 else None
             self.edge_overlay.refresh_ports(self.settings, power)
 
         def sync_edge_glow(self):
