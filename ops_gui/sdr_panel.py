@@ -1335,7 +1335,17 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
 
     def key(y, i, n=1):
         x, w = span(i, n)
+        if depth and y == y3 and n == 1:
+            from .ace_controls import COMPACT_HEIGHT
+            return (x, y + (kh - COMPACT_HEIGHT) // 2, w, COMPACT_HEIGHT)
         return (x, y, w, kh)
+
+    def strip(start, count):
+        if not depth:
+            return [key(y2, start + i) for i in range(count)]
+        x, width = span(start, count)
+        cuts = [x + i * width // count for i in range(count + 1)]
+        return [(left, y2, right - left, kh) for left, right in zip(cuts, cuts[1:])]
 
     def extra(i, n):
         x, w = span(i, n)
@@ -1359,8 +1369,8 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
         "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 3), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
         "upconv": key(y1, 9, 2), "ant": key(y1, 11),
-        "modes": [key(y2, i) for i in range(7)],
-        "steps": [key(y2, 7 + i) for i in range(4)],
+        "modes": strip(0, 7),
+        "steps": strip(7, 4),
         "scan": key(y2, 11),
         "listen": switched(y3, 0),
         "vol_down": volume_key(2), "vol_value": key(y3, 3), "vol_up": volume_key(4),
@@ -3909,10 +3919,13 @@ def build_panel(win, Switch):
                 getattr(self, name).setGeometry(*lay[rect])
             self.scan_btn.setGeometry(*lay["scan"])
             self.ant_btn.setGeometry(*lay["ant"])
-            for b, rect in zip(self.mode_buttons.values(), lay["modes"]):
-                b.setGeometry(*rect)
-            for b, rect in zip(self.step_buttons, lay["steps"]):
-                b.setGeometry(*rect)
+            for buttons, rects in ((self.mode_buttons.values(), lay["modes"]), (self.step_buttons, lay["steps"])):
+                for i, (button, rect) in enumerate(zip(buttons, rects)):
+                    if style.DEPTH_CONTROLS:
+                        button._ace_shoulder = "first" if i == 0 else "last" if i == len(rects) - 1 else "middle"
+                    elif hasattr(button, "_ace_shoulder"):
+                        del button._ace_shoulder
+                    button.setGeometry(*rect)
             for key, lab, switch in (("listen", self.listen_label, self.listen),
                                      ("squelch", self.sq_label, self.sq_switch),
                                      ("bias", self.bias_label, self.bias)):
