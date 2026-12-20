@@ -1496,6 +1496,8 @@ def build(win):
             """A tap on the board. FOCUS: a small tile becomes the main one, a tap on the main tile grows or
             shrinks it (unchanged). EQUAL: a tap makes that panel the main one (which SOLO / FOCUS then grow).
             SOLO: a tap steps on to the next panel, since only the one big panel is on screen."""
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             tool_id = self.hovered(event)
             mode = gt.layout_of(view())
             if mode == "solo":
@@ -1664,6 +1666,8 @@ def build(win):
             p.end()
 
         def mousePressEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             pos = event.position() if hasattr(event, "position") else event.pos()
             x, y = int(pos.x()), int(pos.y())
             for t, (rx, ry, rw, rh) in zip(gt.TOOLS, self.grid()["cards"]):
