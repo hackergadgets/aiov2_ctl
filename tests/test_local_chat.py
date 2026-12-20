@@ -396,3 +396,47 @@ def test_one_shot_rejects_changed_and_failed_previews(folder, win, monkeypatch, 
         page.stop()
         page.close()
         app.processEvents()
+
+
+def test_resource_summary_has_only_capacity_ranges(folder, monkeypatch):
+    info = folder.parent / "meminfo"
+    info.write_text("MemTotal: 4194304 kB\nMemAvailable: 1050000 kB\nUser: private\n")
+    monkeypatch.setattr(chat, "MEMINFO", info)
+    monkeypatch.setattr(chat.os, "statvfs", lambda path: SimpleNamespace(
+        f_bavail=100, f_frsize=4096, f_bfree=10000000))
+    assert chat.resource_summary(None) == (
+        "Available RAM: 1024 to under 1152 MiB. Model storage free: under 128 MiB.")
+    for bad in ("MemAvailable: -1 kB", "MemAvailable: 9999999 kB", "MemAvailable: 3 MB",
+                "MemAvailable: 123 kB\nMemAvailable: 345 kB"):
+        info.write_text("MemTotal: 4194304 kB\n" + bad)
+        assert chat.resource_summary(None) is None
+
+
+def test_resources_expire_and_are_disabled_for_remote_profiles(folder, win, monkeypatch):
+    from PyQt6 import QtCore, QtWidgets
+    from unittest.mock import Mock
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    start = Mock()
+    monkeypatch.setattr(QtCore.QProcess, "start", start)
+    reading = Mock(side_effect=["Available RAM: 128 MiB", "Available RAM: 256 MiB"])
+    monkeypatch.setattr(chat, "resource_summary", reading)
+    win.ask = Mock(return_value=True)
+    page = chat.build(win)
+    try:
+        field = page.findChild(QtWidgets.QLineEdit)
+        field.setText("Will the model fit?")
+        box = next(b for b in page.findChildren(QtWidgets.QCheckBox) if b.text() == "RAM and storage")
+        assert not box.isChecked() and box.isEnabled()
+        box.setChecked(True)
+        field.returnPressed.emit()
+        assert "128 MiB" in win.ask.call_args.args[0]
+        assert field.text() and not box.isChecked()
+        start.assert_not_called()
+        picker = page.findChild(QtWidgets.QComboBox)
+        picker.addItem("Remote", (chat.REMOTE, "fixture.json"))
+        picker.setCurrentIndex(picker.count() - 1)
+        assert not box.isEnabled() and not box.isChecked() and reading.call_count == 2
+    finally:
+        page.stop()
+        page.close()
+        app.processEvents()

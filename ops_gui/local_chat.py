@@ -8,6 +8,7 @@ import sys
 import time
 from typing import Callable
 
+MEMINFO = Path("/proc/meminfo")
 REMOTE = "HTTPS"
 TAB = "Local chat"
 PREFERENCE = "local_chat_default"
@@ -111,6 +112,33 @@ def power_summary(win):
     charger = last.get("charger")
     supply = "connected" if charger is True else "absent" if charger is False else "unknown"
     return f"Battery: {level}. Charger: {supply}."
+
+
+def resource_summary(win):
+    """Read local capacity for an explicitly requested preview, without paths or process details."""
+    rows = MEMINFO.read_text(encoding="ascii").splitlines()
+    memory = {}
+    for row in rows:
+        key, _, value = row.partition(":")
+        if key in ("MemAvailable", "MemTotal"):
+            match = re.fullmatch(r"\s*([0-9]{1,18})\s+kB\s*", value)
+            if key in memory or not match:
+                return None
+            memory[key] = int(match[1])
+    available = memory.get("MemAvailable")
+    total = memory.get("MemTotal")
+    if not total or available is None or available > total:
+        return None
+    disk = os.statvfs(MODEL_DIR)
+    if disk.f_bavail < 0 or disk.f_frsize <= 0:
+        return None
+
+    def band(size):
+        lower = size // (128 * 1024 * 1024) * 128
+        return f"{lower} to under {lower + 128} MiB" if lower else "under 128 MiB"
+
+    return (f"Available RAM: {band(available * 1024)}. "
+            f"Model storage free: {band(disk.f_bavail * disk.f_frsize)}.")
 
 
 def board_summary(win):
@@ -240,7 +268,10 @@ def build(win):
     attach = QCheckBox("Include radio states")
     power = QCheckBox("Battery and charger")
     board = QCheckBox("Board rails")
-    tools = ((attach, radio_summary), (power, power_summary), (board, board_summary))
+    resources = QCheckBox("RAM and storage")
+    tools = ((attach, radio_summary), (power, power_summary), (board, board_summary),
+             (resources, resource_summary))
+    readings = tuple(box for box, _ in tools)
     options = QHBoxLayout()
     layout.addLayout(options)
     for checkbox, _ in tools:
@@ -279,10 +310,10 @@ def build(win):
         return bool(picker.currentData() and picker.currentData()[0] == REMOTE)
 
     def busy(on):
-        for control in (picker, refresh, remember, attach, power, board, field, clear, send):
+        for control in (picker, refresh, remember, *readings, field, clear, send):
             control.setEnabled(not on)
         if remote():
-            for control in (remember, attach, power, board):
+            for control in (remember, *readings):
                 control.setEnabled(False)
         cancel.setEnabled(on)
 

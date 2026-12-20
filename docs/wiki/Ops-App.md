@@ -400,7 +400,10 @@ clears its previous conversation when you refresh. If a change is detected
 on Send, review the model and press **Refresh** before trying again.
 
 Choose **Battery and charger**, **Board rails** or **Include radio states**
-to use readings already held by Ops. Press **Send** and check each preview.
+to use readings already held by Ops. **RAM and storage** reads the available
+memory and the free space where the local models are stored. It shows ranges
+of 128 MiB without paths or process names. A model can need more memory
+than its file size suggests. Press **Send** and check each preview.
 Cancelling any preview cancels the whole question. If a reading changes,
 becomes unavailable or takes over 30 seconds to approve, nothing is sent.
 Your draft stays in the field for another attempt. The controls reset after
