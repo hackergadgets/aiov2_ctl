@@ -491,3 +491,70 @@ def test_hfdl_tracks_use_decoder_snapshot_and_existing_card_offscreen(tmp_path, 
         win.dec_widget.close()
         _dispose_page(page)
         app.processEvents()
+
+
+def test_sidebar_click_centres_only_on_primary_or_explicit_choice(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtGui import QContextMenuEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QListWidget, QPushButton
+    from ops_agent import tiles
+
+    app = QApplication.instance() or QApplication([])
+    saves, offers = [], []
+    monkeypatch.setattr(data, "load_settings", lambda: {})
+    monkeypatch.setattr(data, "save_settings", lambda values: saves.append(values) or True)
+    monkeypatch.setattr(aircraft, "read_file", lambda store: None)
+    monkeypatch.setattr(tiles.TileCache, "get", lambda *args: None)
+    win = SimpleNamespace(settings={"map_cache_dir": str(tmp_path)})
+    page = mapview.build(win)
+    page.findChild(QTimer).stop()
+    sidebar = page.findChild(QListWidget)
+    viewport = sidebar.viewport()
+
+    def context(choose=False, remove=False):
+        def offer(widget, point, items):
+            offers.append((items, sidebar.currentRow(), len(saves)))
+            if remove:
+                page.store.remove("adsb:b")
+            if choose:
+                widget.menu_do("centre")
+
+        win._show_context_menu = offer
+        point = sidebar.visualItemRect(sidebar.item(1)).center()
+        QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=point)
+        assert sidebar.currentRow() == 0 and not saves
+        app.sendEvent(viewport, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point,
+                                                  viewport.mapToGlobal(point)))
+
+    try:
+        for key, name, lat in (("adsb:a", "Alpha", 53.4), ("adsb:b", "Bravo", 53.2)):
+            page.store.update(key, {"source": "adsb", "label": name, "lat": lat, "lon": -1.5})
+        page.show()
+        next(b for b in page.findChildren(QPushButton) if b.text() == "Show contacts").click()
+        app.processEvents()
+        sidebar.setCurrentRow(0)
+        original = dict(page.canvas.view)
+        saves.clear()
+        context()
+        assert offers == [([("centre", "Centre map on track")], 0, 0)]
+        assert sidebar.currentRow() == 0 and page.canvas.view == original and not saves
+        context(choose=True)
+        assert page.canvas.selected_key == "adsb:b" and page.canvas.view["lat"] == 53.2
+        assert len(saves) == 1
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=sidebar.visualItemRect(sidebar.item(0)).center())
+        assert page.canvas.selected_key == "adsb:a" and page.canvas.view["lat"] == 53.4
+        QTest.keyClick(sidebar, Qt.Key.Key_Down)
+        assert page.canvas.view["lat"] == 53.4
+        QTest.keyClick(sidebar, Qt.Key.Key_Return)
+        assert page.canvas.view["lat"] == 53.2
+        sidebar.setCurrentRow(0)
+        saves.clear()
+        context(choose=True, remove=True)
+        assert sidebar.currentRow() == 0 and not saves
+    finally:
+        page.canvas.shutdown()
+        page.close()
+        _dispose_page(page)
+        app.processEvents()
