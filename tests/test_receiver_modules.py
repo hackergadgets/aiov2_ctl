@@ -29,7 +29,7 @@ def test_receiver_modules(key, package, tool):
 def test_missing_binary_repair_matches_preview_and_rechecks_tools(key):
     pkg, = ctl.feature_row(key)["apt"]
     policy = {pkg: {"installed": "1", "candidate": "1"}}
-    state = {"installed": {pkg}, "present": set()}
+    state = {"installed": {pkg}, "present": {"wxsat-nice", "wxsat-timeout"} if key == "wxsat" else set()}
     step, = ctl._apt_step(key, state)
     with patch.object(ctl, "package_preview", return_value={"notes": []}) as preview, \
             patch.object(ctl, "_missing_decoder_tools", return_value=["lost"]):

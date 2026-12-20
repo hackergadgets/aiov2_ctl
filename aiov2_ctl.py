@@ -11448,6 +11448,16 @@ def _missing_decoder_tools(key: str) -> list[str]:
     return [tool for tool in RADIO_TOOLS[key] if not shutil.which(tool)]
 
 
+def _radio_repairs(key: str, missing: Iterable[str], installing: bool = False) -> list[str]:
+    """Repair the owning package. Never adopt shared system tools for removal."""
+    missing = set(missing)
+    helpers = {"nice", "timeout"} if key == "wxsat" else set()
+    packages = list(feature_row(key)["apt"]) if missing - helpers and not installing else []
+    if missing & helpers:
+        packages.append("coreutils")
+    return packages
+
+
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
                   run: Callable[..., tuple[int, str, str]] = _run_text) -> dict[str, Any]:
     """What is installed now, for the planner and for --features. Read only and safe without root; what cannot
@@ -12580,8 +12590,10 @@ def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
     plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
-    if key in RADIO_TOOLS and not any(plan.values()) and _missing_decoder_tools(key):
-        plan["repair"] = list(feature_row(key)["apt"])
+    if key in RADIO_TOOLS and not plan["unavailable"]:
+        repairs = _radio_repairs(key, _missing_decoder_tools(key), installing=any(plan.values()))
+        if repairs:
+            plan["repair"] = repairs
     return plan
 
 
@@ -12719,9 +12731,15 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
         if step["kind"] == "apt":
             missing = [p for p in step["packages"] if p not in installed]
             key = step["feature"]
-            if not missing and (state.get("missing_radio_tools", {}).get(key)
-                                or (key in DECODER_TOOLS and feature_missing(key, state))):
-                commands.append(_decoder_repair_argv(step["packages"]))
+            if key in RADIO_TOOLS:
+                if key in DECODER_TOOLS:
+                    lost = ([t for t in RADIO_TOOLS[key] if f"{key}-{t}" not in state.get("present", ())]
+                            if not missing else _missing_decoder_tools(key))
+                else:
+                    lost = state.get("missing_radio_tools", {}).get(key, ())
+                repairs = _radio_repairs(key, lost, installing=bool(missing))
+                if repairs and not set(absent).intersection(missing):
+                    commands.append(_decoder_repair_argv(repairs))
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
             if wanted:
@@ -13699,13 +13717,13 @@ def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[
 
 def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     missing = [p for p in step["packages"] if not package_installed(p)]
-    if not missing:
-        status, detail = _apt_ready(step, "already", "")
-        if status != "failed":
-            return status, detail
-        # A package can remain in dpkg after a binary is lost. Repair only
-        # the selected decoder, using the same transaction as the preview.
-        argv = _decoder_repair_argv(step["packages"])
+    key = step.get("feature", "")
+    lost = _missing_decoder_tools(key) if key in RADIO_TOOLS else []
+    repairs = _radio_repairs(key, lost, installing=bool(missing)) if lost else []
+    if repairs:
+        if "coreutils" in repairs and "approved_transactions" not in ctx:
+            return "failed", "Review a coreutils repair for missing tools: " + ", ".join(lost)
+        argv = _decoder_repair_argv(repairs)
         if "approved_transactions" in ctx:
             repair = next((t for t in ctx["approved_transactions"] if t["argv"] == argv), None)
             if repair is None:
@@ -13715,8 +13733,9 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
             except InstallError as exc:
                 return "failed", str(exc)
         if install_call(argv, env=apt_quiet_env(), stdin=subprocess.DEVNULL):
-            return "failed", detail + ". Package repair failed."
-        return _apt_ready(step, "done", "")
+            return "failed", "Package repair failed for " + ", ".join(lost)
+    if not missing:
+        return _apt_ready(step, "done" if repairs else "already", "")
     if not ctx.get("apt_updated"):
         ctx["apt_updated"] = True
         if install_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):

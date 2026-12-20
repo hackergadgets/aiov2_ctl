@@ -66,3 +66,27 @@ def test_satdump_preserves_existing_radio_utilities():
     for packages in (["satdump"], ["rtl-sdr", "satdump"]):
         argv = ctl.apt_install_argv(iter(packages))
         assert argv == plain[:-1] + ["--no-install-recommends", "--no-remove", *packages]
+
+
+@pytest.mark.parametrize("lost", [{"nice"}, {"timeout"}, {"nice", "timeout"}, {"satdump", "nice"}])
+def test_weather_repair_targets_owners_and_requires_review(lost):
+    state = {"installed": {"satdump"}, "present": {f"wxsat-{t}" for t in ctl.DECODER_TOOLS["wxsat"] if t not in lost}}
+    step, = ctl._apt_step("wxsat", state)
+    owners = ["satdump", "coreutils"] if "satdump" in lost else ["coreutils"]
+    with patch.object(ctl.shutil, "which", side_effect=lambda t: None if t in lost else t), patch.object(
+            ctl, "package_preview", return_value={"notes": []}) as preview:
+        ctl.plan_package_preview([step], state)
+        args = ctl._decoder_repair_argv(owners)
+        assert preview.call_args.args[0] == [args]
+        assert "--no-remove" in args
+        plan = ctl.feature_update_plan("wxsat", {"satdump": {"installed": "1", "candidate": "1"}})
+        assert plan["repair"] == owners
+        with patch.object(ctl, "package_installed", return_value=True), patch.object(ctl, "install_call") as call:
+            assert ctl._act_apt(step, {})[0] == "failed"
+            call.assert_not_called()
+            ctx = {"approved_transactions": [{"argv": args, "changes": {}}]}
+            with patch.object(ctl, "recheck_transaction") as check:
+                call.side_effect = lambda *a, **kw: lost.clear()
+                assert ctl._act_apt(step, ctx)[0] == "done"
+                check.assert_called_once_with(args, {})
+                assert not ctx.get("added")
