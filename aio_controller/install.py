@@ -3300,6 +3300,10 @@ ACARS_BUILD_HEADERS = {"zlib1g-dev": "zlib.h", "librtlsdr-dev": "rtl-sdr.h", "li
 ACARS_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", *ACARS_BUILD_HEADERS)
 
 
+AIS_BUILD_HEADERS = {"librtlsdr-dev": "rtl-sdr.h"}
+AIS_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", *AIS_BUILD_HEADERS)
+
+
 def _missing_air_packages(packages: tuple[str, ...], headers: Mapping[str, str]) -> list[str]:
     """Check native build inputs without loading a plugin or opening the receiver."""
     installed = {pkg for pkg in packages if package_installed(pkg)}
@@ -3320,6 +3324,15 @@ def _missing_air_packages(packages: tuple[str, ...], headers: Mapping[str, str])
         else:
             missing.append("pkg-config")
     return missing
+
+
+def _missing_ais_packages() -> list[str]:
+    return _missing_air_packages(AIS_BUILD_PACKAGES, AIS_BUILD_HEADERS)
+
+
+def _ais_package_preview() -> PackagePreview:
+    missing = _missing_ais_packages()
+    return _build_package_preview(missing, missing)
 
 
 def _missing_acars_packages() -> list[str]:
@@ -3426,6 +3439,8 @@ def _build_packages_command(args: list[str], name: str, preview: Callable[[], Pa
 
 def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
+    if args[:1] == ["ais-build"]:
+        return _build_packages_command(args[1:], "ais", _ais_package_preview, _missing_ais_packages)
     if args[:1] == ["acars-build"]:
         return _build_packages_command(args[1:], "acars", _acars_package_preview, _missing_acars_packages)
     if args[:1] == ["vdl2-build"]:

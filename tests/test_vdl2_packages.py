@@ -1,4 +1,4 @@
-"""Local VDL2 and ACARS package review with fake headers and a mocked package manager."""
+"""Local VDL2, ACARS and AIS package review with fake headers and a mocked package manager."""
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -20,7 +20,7 @@ def inventory(monkeypatch):
     return inv
 
 
-@pytest.fixture(params=["vdl2-build", "acars-build"])
+@pytest.fixture(params=["vdl2-build", "acars-build", "ais-build"])
 def command_name(request):
     return request.param
 
@@ -29,25 +29,30 @@ def test_air_package_set_and_empty_preview(inventory, command_name):
     assert command_name not in ctl.feature_keys()
     assert ctl.features_command([command_name, "--preview"]) == 0
     inventory.preview.assert_called_once_with([])
-    packages = ctl.ACARS_BUILD_PACKAGES if command_name == "acars-build" else ctl.VDL2_BUILD_PACKAGES
-    inventory.absent.update(packages)
-    extra = "libsndfile1-dev" if command_name == "acars-build" else "libglib2.0-dev"
+    expected = {"build-essential", "cmake", "pkg-config", "librtlsdr-dev"}
+    if command_name == "acars-build":
+        expected.update(("zlib1g-dev", "libsndfile1-dev"))
+    elif command_name == "vdl2-build":
+        expected.update(("zlib1g-dev", "libglib2.0-dev"))
+    inventory.absent.update(ctl.ACARS_BUILD_PACKAGES + ctl.VDL2_BUILD_PACKAGES + ctl.AIS_BUILD_PACKAGES)
     assert ctl.features_command([command_name, "--preview"]) == 0
     argv, = inventory.preview.call_args.args[0]
-    assert set(inventory.absent) == {"build-essential", "cmake", "pkg-config", extra,
-                                     "librtlsdr-dev", "zlib1g-dev"}
-    assert set(argv[-6:]) == inventory.absent
+    assert set(argv).intersection(inventory.absent) == expected
     assert "--no-remove" in argv and "--no-install-recommends" in argv and "--reinstall" not in argv
     inventory.apt.assert_not_called()
 
 
 def test_air_repairs_only_missing_headers_and_tools(inventory, command_name):
-    header, owner = (("sndfile.h", "libsndfile1-dev") if command_name == "acars-build"
-                     else ("glib-2.0/glib.h", "libglib2.0-dev"))
-    inventory.broken.update(("/usr/include/rtl-sdr.h", "/usr/include/" + header, "/usr/bin/gcc"))
+    inventory.broken.update(("/usr/include/rtl-sdr.h", "/usr/include/glib-2.0/glib.h",
+                             "/usr/include/sndfile.h", "/usr/bin/gcc", "/usr/bin/g++"))
+    expected = {"librtlsdr-dev", "gcc", "g++"}
+    if command_name == "acars-build":
+        expected.add("libsndfile1-dev")
+    elif command_name == "vdl2-build":
+        expected.add("libglib2.0-dev")
     assert ctl.features_command([command_name, "--preview"]) == 0
     argv, = inventory.preview.call_args.args[0]
-    assert set(argv[-3:]) == {"librtlsdr-dev", owner, "gcc"}
+    assert set(argv[-len(expected):]) == expected
     assert "--reinstall" in argv
     inventory.apt.assert_not_called()
 
@@ -75,3 +80,12 @@ def test_air_approval_and_recheck(inventory, monkeypatch, case, command_name):
     else:
         check.assert_called_once_with(command, {})
         inventory.apt.assert_called_once_with(command)
+
+
+def test_ais_repairs_missing_cpp_compiler_without_reinstalling_build_essential(inventory):
+    inventory.broken.add("/usr/bin/g++")
+    assert ctl.features_command(["ais-build", "--preview"]) == 0
+    argv, = inventory.preview.call_args.args[0]
+    assert argv[-1] == "g++" and "--reinstall" in argv
+    assert not set(argv).intersection(ctl.AIS_BUILD_PACKAGES)
+    inventory.apt.assert_not_called()
