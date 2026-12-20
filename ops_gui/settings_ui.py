@@ -446,7 +446,7 @@ def build_settings(win, Bridge_signals):
     section_tour.clicked.connect(lambda: win.start_section_tour())
     for key in (guided_tour, section_tour):
         key.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        tour_row.addWidget(key)
+        tour_row.addWidget(key, 0, Qt.AlignmentFlag.AlignTop)
     setting(v, "Guided tours", "Explore the general controls or replay the Settings tour. Open Home for the full "
             "Home introduction. Use ? on any enabled section to tour it.", tours)
     size_tour_keys(guided_tour, section_tour)
