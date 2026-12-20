@@ -1199,7 +1199,7 @@ def build_panel(win, Switch=None):
     and every running decoder, so the dongle is released when the tab is left. Qt is imported here so the
     pure helpers above load on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                                  QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
@@ -1274,6 +1274,65 @@ def build_panel(win, Switch=None):
         finally:
             confirming = False
 
+    class CardHeader(QWidget):
+        """Give the status a line of its own when it would displace the title."""
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere)
+
+        def __init__(self, title):
+            super().__init__()
+            self.title = title
+            self.status = ""
+            self.colour = tok()["muted"]
+            policy = self.sizePolicy()
+            policy.setHeightForWidth(True)
+            self.setSizePolicy(policy)
+
+        def set_status(self, text, colour):
+            if (text, colour) == (self.status, self.colour):
+                return
+            self.status, self.colour = text, colour
+            self.setAccessibleName(f"{self.title}: {text}")
+            self.updateGeometry()
+            self.update()
+
+        def parts(self, width):
+            title_font = QFont(self.font().family(), 13, QFont.Weight.Bold)
+            status_font = QFont(self.font().family(), 10, QFont.Weight.Bold)
+            tm, sm = QFontMetrics(title_font), QFontMetrics(status_font)
+            # Use the same wrapping flags here and in paintEvent, including for long tool names.
+            title_width = tm.horizontalAdvance(self.title) + 2
+            status_width = sm.horizontalAdvance(self.status) + 2
+            stacked = title_width + 12 + 14 + status_width > width
+            title = QRect(0, 0, width if stacked else title_width, tm.height())
+            title.setHeight(tm.boundingRect(title, self.flags, self.title).height())
+            x = 14 if stacked else width - status_width
+            y = title.height() + 2 if stacked else max(0, (title.height() - sm.height()) // 2)
+            status = QRect(x, y, max(1, width - x), sm.height())
+            status.setHeight(sm.boundingRect(status, self.flags, self.status).height())
+            led = QRect(x - 14, y + (sm.height() - 8) // 2, 8, 8)
+            return title, status, led, title_font, status_font
+
+        def heightForWidth(self, width):
+            title, status, *_ = self.parts(width)
+            return max(title.bottom(), status.bottom()) + 1
+
+        def sizeHint(self):
+            return self.fontMetrics().size(0, self.title)
+
+        def paintEvent(self, _):
+            title, status, led, title_font, status_font = self.parts(self.width())
+            p = QPainter(self)
+            p.setFont(title_font)
+            p.setPen(QColor(tok()["text"]))
+            p.drawText(title, self.flags, self.title)
+            p.setFont(status_font)
+            p.setPen(QColor(self.colour))
+            p.drawText(status, self.flags, self.status)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.colour))
+            p.drawRect(led)
+            p.end()
+
     class Card(QWidget):
         decoder_event = pyqtSignal(dict)
         weather_saved = pyqtSignal(str)
@@ -1287,9 +1346,11 @@ def build_panel(win, Switch=None):
             self.decoder_event.connect(self.check_watchlist, Qt.ConnectionType.QueuedConnection)
             self.message = ""
             lay = QVBoxLayout(self)
-            lay.setContentsMargins(12, 30, 12, 6)
+            lay.setContentsMargins(12, 6, 12, 6)
             lay.setSpacing(3)
             self.setAccessibleName(spec.title)
+            self.header = CardHeader(spec.title)
+            lay.addWidget(self.header)
             self.details = []
             for text in (spec.purpose, spec.note):
                 if text:
@@ -1356,6 +1417,8 @@ def build_panel(win, Switch=None):
                 self.box.setMaximumHeight(120)
                 self.box.hide()
                 lay.addWidget(self.box)
+            if not runnable:
+                lay.addStretch(1)
             self.sensors = None
             if runnable and spec.key == "sensors":
                 from .sensors_view import SensorsView   # the device table replaces the text log here
@@ -1422,32 +1485,18 @@ def build_panel(win, Switch=None):
             size.setHeight(max(size.height(), self.minimumSizeHint().height()))
             return size
 
-        def chip_layout(self, chip, metrics):
-            """(shown text, chip width) for the right-aligned state words: elided on the right, never clipped."""
-            x, right = 14, self.width() - 14
-            room = max(0, int((right - x) * 0.45))
-            full = metrics.horizontalAdvance(chip)
-            if full <= room:
-                return chip, full
-            shown = metrics.elidedText(chip, Qt.TextElideMode.ElideRight, room)
-            return shown, metrics.horizontalAdvance(shown)
-
         def chip(self):
-            """(full, shown, width, colour, font) of the state words; the full text is the tooltip when elided."""
-            t = tok()
+            """Keep the complete status text available to the header and accessibility tools."""
             if self.running():
-                chip, colour = "Running", style.good_colour(theme())
+                chip, colour = "Running", tok()["toast_info"]
             else:
                 chip = ("Tool ready" if self.ready and self.btn is None
                         else status_text(self.ready, self.missing))
-                colour = style.good_colour(theme()) if self.ready else t["accent2"]
+                colour = style.good_colour(theme()) if self.ready else tok()["toast_warn"]
+            self.header.set_status(chip, colour)
+            self.chip_full = self.chip_shown = chip
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
-            shown, width = self.chip_layout(chip, QFontMetrics(font))
-            self.chip_full, self.chip_shown = chip, shown
-            tip = chip if shown != chip else ""
-            if self.toolTip() != tip:
-                self.setToolTip(tip)
-            return chip, shown, width, colour, font
+            return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
 
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
@@ -1455,6 +1504,7 @@ def build_panel(win, Switch=None):
                 self.btn.setEnabled(self.ready or self.running())
                 if self.freq_btn is not None and not self.running():
                     self.update_tuning_note()
+            self.chip()
             self.update()
 
         def running(self):
@@ -1564,6 +1614,7 @@ def build_panel(win, Switch=None):
             if self.btn is not None:
                 self.btn.setText("Stop" if self.running() else "Start")
                 self.state.setText(self.message)
+            self.chip()
             self.update()
 
         def stop(self):
@@ -1589,6 +1640,7 @@ def build_panel(win, Switch=None):
                                        % (t["field"], t["text"], t["border"]))
             if self.sensors is not None:
                 self.sensors.recolour()
+            self.chip()
             self.update()
 
         def paintEvent(self, _):
@@ -1601,20 +1653,6 @@ def build_panel(win, Switch=None):
             p.setBrush(QColor(t["card"]))
             frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)   # the app's cut-corner card, not a radius
             p.drawPolygon(QPolygonF([QPointF(px, py) for px, py in frame]))
-            fam = self.font().family()
-            x, right = 14, self.width() - 14
-            chip, shown, width, colour, chip_font = self.chip()
-            title_font = QFont(fam, 13, QFont.Weight.Bold)
-            title_room = max(0, right - x - width - 12)
-            p.setFont(title_font)
-            p.setPen(QColor(t["text"]))
-            p.drawText(QRectF(x, 4, title_room, 22), Qt.AlignmentFlag.AlignVCenter,
-                       QFontMetrics(title_font).elidedText(self.spec.title, Qt.TextElideMode.ElideRight,
-                                                           int(title_room)))
-            p.setFont(chip_font)
-            p.setPen(QColor(colour))
-            p.drawText(QRectF(right - width - 2, 4, width + 2, 22),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
             p.end()
 
     class DabCard(Card):
@@ -1881,7 +1919,7 @@ def build_panel(win, Switch=None):
                 for i, key in enumerate(keys):
                     y, x = divmod(i, count)
                     span = count - x if i == len(keys) - 1 else 1
-                    grid.addWidget(by_key[key], row + y, x, 1, span, Qt.AlignmentFlag.AlignTop)
+                    grid.addWidget(by_key[key], row + y, x, 1, span)
                 row += (len(keys) + count - 1) // count
             grid.invalidate()
             body.updateGeometry()

@@ -66,3 +66,55 @@ def test_grid_reflows_in_place_with_full_controls(monkeypatch, look, depth):
         close_widget(page)
         style.set_depth_controls(previous[2])
         style.switch(app, previous[0], previous[1], save=False)
+
+
+@pytest.mark.parametrize("look,theme", [(None, "dark"), (None, "light"), ("orbiter", "dark")])
+def test_decoder_headers_keep_complete_titles_and_statuses(monkeypatch, look, theme):
+    from PyQt6.QtGui import QColor, QFontMetrics
+
+    app = QApplication.instance()
+    previous = style.SPECTRAL, style.theme(), style.DEPTH_CONTROLS
+    missing = ["rtl_433"]
+    monkeypatch.setattr(decoders_panel, "decoder_status", lambda spec: (not missing, missing.copy()))
+    adapter = Mock(lines=lambda: [], running=lambda: False)
+    monkeypatch.setattr(decoders_panel, "make_adapter", lambda *args: adapter)
+    style.set_depth_controls(True)
+    style.switch(app, look, theme, save=False)
+    page, _, _ = decoders_panel.build_panel(SimpleNamespace(theme=theme))
+    try:
+        page.resize(1280, 720)
+        page.show()
+        card = next(c for c in page.cards if c.spec.key == "sensors")
+        header = card.header
+        for tools in (["rtl_433"], ["long_tool_" * 8, "more_tools"], []):
+            missing[:] = tools
+            page.rescan()
+            for _ in range(5):
+                app.processEvents()
+            assert header.title == card.spec.title
+            assert header.status == decoders_panel.status_text(not tools, tools)
+            title, status, led, title_font, status_font = header.parts(header.width())
+            assert all(header.rect().contains(r) for r in (title, status, led))
+            assert not title.intersects(status) and not title.intersects(led)
+            assert not led.intersects(status)
+            if tools:
+                if len(tools) > 1:
+                    assert status.top() > title.bottom()
+                assert header.colour == style.TOKENS[theme]["toast_warn"]
+            else:
+                assert header.colour == style.good_colour(theme)
+            for rect, font, text in ((title, title_font, header.title), (status, status_font, header.status)):
+                bounds = QFontMetrics(font).boundingRect(rect, header.flags, text)
+                assert bounds.width() <= rect.width() and bounds.height() <= rect.height()
+            image = header.grab().toImage()
+            point = led.center() * image.devicePixelRatio()
+            assert image.pixelColor(point).name() == QColor(header.colour).name()
+            assert len({c.height() for c in page.cards if c.y() == card.y()}) == 1
+            assert all(c.header.height() >= c.header.heightForWidth(c.header.width()) for c in page.cards)
+        monkeypatch.setattr(card, "running", lambda: True)
+        card.refresh()
+        assert header.status == "Running" and header.colour == style.TOKENS[theme]["toast_info"]
+    finally:
+        close_widget(page)
+        style.set_depth_controls(previous[2])
+        style.switch(app, previous[0], previous[1], save=False)
