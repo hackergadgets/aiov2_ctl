@@ -296,7 +296,7 @@ def drive_adsb(seconds, as_json):
 
 def drive_dab(seconds, as_json):
     from . import dab
-    _require_tool("welle-cli", "build welle.io's welle-cli (github.com/AlbrechtL/welle.io)")
+    _require_tool("welle-cli", "provided by welle.io")
     runner = dab.DabRunner()  # the runner takes and releases its own copy of the shared dongle lock
     try:
         channels = _dab_channels(dab, seconds)
@@ -712,6 +712,16 @@ KINDS = {
 # entry point
 # ---------------------------------------------------------------------------
 
+# Keep tool checks read-only. The controller resolves prerequisites at preview time.
+_SETUP_FEATURE = {"sensors": "sensors433", "aprs": "aprs", "adsb": "adsb", "dab": "dab",
+                  "navtex": "wxalerts", "same": "wxalerts"}
+
+
+def _setup_hint(kind):
+    feature = _SETUP_FEATURE.get(kind)
+    return f"Preview setup with aiov2_ctl --features preview add {feature}" if feature else ""
+
+
 def check_tools(argv):
     """Report PATH presence only. No drivers, subprocesses, imports of backends or device locks."""
     as_json, args = cli_common.take_flag(argv, "--json")
@@ -734,6 +744,8 @@ def check_tools(argv):
             status = "missing" if row["missing"] else "found"
             names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")
             print(f"{row['kind']:<14} {status}: {names}")
+            if row["missing"] and _setup_hint(row["kind"]):
+                print("  " + _setup_hint(row["kind"]))
     return EXIT_MISSING_TOOL if any(row["missing"] for row in rows) else EXIT_OK
 
 
@@ -772,8 +784,19 @@ def main(argv):
         readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)
+        if exc.code == EXIT_MISSING_TOOL and _setup_hint(kind):
+            print(_setup_hint(kind), file=sys.stderr)
         return exc.code
-    except (OSError, subprocess.SubprocessError, ImportError, ValueError) as exc:
+    except ImportError as exc:
+        module = (exc.name or "").split(".")[0]
+        if module not in ("numpy", "scipy"):
+            print(str(exc), file=sys.stderr)
+            return EXIT_ERROR
+        print(f"Cannot load python3-{module}.", file=sys.stderr)
+        if _setup_hint(kind):
+            print(_setup_hint(kind), file=sys.stderr)
+        return EXIT_MISSING_TOOL
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_ERROR
     except KeyboardInterrupt:

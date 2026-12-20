@@ -427,3 +427,26 @@ def test_check_tools_rejects_mixed_or_invalid_arguments(monkeypatch, capsys, arg
     monkeypatch.setattr(cd.shutil, "which", lambda name: pytest.fail("unexpected tool check"))
     assert cd.main(["--check-tools", *args]) == 2
     assert "Error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["numpy", "scipy.signal", "ops_agent.navtex"])
+def test_missing_library_error_distinguishes_internal_failures(monkeypatch, capsys, name):
+    def fail(*args):
+        raise ModuleNotFoundError("missing", name=name)
+
+    monkeypatch.setattr(cd.KINDS["navtex"], "driver", fail)
+    external = name != "ops_agent.navtex"
+    expected = cd.EXIT_MISSING_TOOL if external else cd.EXIT_ERROR
+    assert cd.main(["navtex", "--json"]) == expected
+    result = capsys.readouterr()
+    assert not result.out
+    assert ("aiov2_ctl --features preview add wxalerts" in result.err) == external
+
+
+def test_dab_setup_hint_is_read_only_and_keeps_json_schema(monkeypatch, capsys):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None)
+    assert cd.main(["--check-tools", "dab"]) == cd.EXIT_MISSING_TOOL
+    assert "aiov2_ctl --features preview add dab" in capsys.readouterr().out
+    assert cd.main(["--check-tools", "dab", "--json"]) == cd.EXIT_MISSING_TOOL
+    assert json.loads(capsys.readouterr().out) == [
+        {"kind": "dab", "tools": ["welle-cli"], "missing": ["welle-cli"]}]
