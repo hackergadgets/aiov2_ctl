@@ -73,6 +73,46 @@ def test_no_tray_window_shows_desktop_help_and_keeps_actions(monkeypatch, deskto
     assert controller.run_tray_fallback_window(session, lock, [("ops", "/fake", "Open Ops")], launch) == 0
 
 
+def test_gnome_guidance_and_shortcut_failure_fit_large_fonts(monkeypatch):
+    from unittest.mock import Mock
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+    session = Mock()
+    launch = Mock(side_effect=["failed", "already", "opened"])
+    original = widgets.QWidget
+
+    class LargeFontWindow(original):
+        def __init__(self):
+            super().__init__()
+            self.setStyleSheet("QLabel, QPushButton { font-size: 14pt; }")
+
+    monkeypatch.setattr(widgets, "QWidget", LargeFontWindow)
+
+    def inspect_window():
+        window = next(w for w in app.topLevelWidgets() if isinstance(w, LargeFontWindow))
+        try:
+            label = window.findChild(widgets.QLabel)
+            buttons = {b.text(): b for b in window.findChildren(widgets.QPushButton)}
+            for expected in (None, "Could not open", "already open", ""):
+                if expected is not None:
+                    buttons["Open uConsole Ops"].click()
+                window.layout().activate()
+                assert "gnome-shell-extension-appindicator" in label.text()
+                assert ("Could not open" in label.text()) == (expected == "Could not open")
+                assert ("already open" in label.text()) == (expected == "already open")
+                assert label.heightForWidth(label.width()) <= label.height()
+                assert window.height() <= 480
+            assert launch.call_count == 3
+        finally:
+            window.close()
+            window.deleteLater()
+        return 0
+
+    session.exec.side_effect = inspect_window
+    assert controller.run_tray_fallback_window(session, object(), controller.OPS_SHORTCUTS, launch) == 0
+
+
 def test_no_tray_window_opens_both_shortcuts_and_quits():
     """Use a separate event loop so Quit cannot interrupt another GUI test."""
     import subprocess
