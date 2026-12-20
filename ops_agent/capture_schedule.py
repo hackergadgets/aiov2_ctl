@@ -376,8 +376,13 @@ class Runner:
             if note:
                 self.schedule.mark_failed(job.id, note, expected=job)
             else:
-                output = os.path.isdir(decoder.path)
-                result = "Check Files / Satellite passes for pictures." if output else "No output."
+                output = meteor_capture.has_picture(decoder.path)
+                if output:
+                    result = "Check Files / Satellite passes for pictures."
+                elif os.path.isdir(decoder.path):
+                    result = "No pictures found in the saved pass."
+                else:
+                    result = "No output."
                 if self.schedule.mark_done(job.id, decoder.path, result, expected=job):
                     self.notify("Meteor capture finished", result, "good" if output else "warn")
                     return

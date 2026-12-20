@@ -187,3 +187,37 @@ def test_replaced_job_during_decoder_start_is_left_alone(setup):
     decoder.stop.assert_called_once()
     assert runner.meteor is None
     assert other.list() == [replacement]
+
+
+@pytest.mark.parametrize("kind", ["metadata", "empty", "hidden", "deep", "link", "folder", "picture"])
+def test_pass_notification_requires_a_picture(setup, kind):
+    from ops_gui import files_panel
+
+    runner, job, decoder = setup
+    root = Path(decoder.path)
+    root.mkdir()
+    (root / "dataset.json").write_text("{}")
+    channel = root / "MSU-MR" / "channel" / "composites"
+    channel.mkdir(parents=True)
+    picture = channel / "weather.PNG"
+    if kind == "link":
+        picture.symlink_to(root / "dataset.json")
+    elif kind == "folder":
+        picture.mkdir()
+    elif kind == "empty":
+        picture.touch()
+    elif kind in ("hidden", "deep"):
+        folder = (root / ".hidden" if kind == "hidden" else channel / "extra")
+        folder.mkdir()
+        (folder / picture.name).write_bytes(b"data")
+    elif kind == "picture":
+        picture.write_bytes(b"data")
+        assert files_panel._pictures_under(str(root))[0] == [str(picture)]
+    runner.step(None, NOW)
+    decoder.exited.return_value = 124
+    runner.step(None, job.stop_ts)
+    assert job.state == "done"
+    assert (root / "dataset.json").is_file()
+    expected = "good" if kind == "picture" else "warn"
+    runner.notify.assert_called_once_with("Meteor capture finished", job.note, expected)
+    assert ("Check Files" if kind == "picture" else "No pictures") in job.note

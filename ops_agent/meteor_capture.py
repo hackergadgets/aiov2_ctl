@@ -1,7 +1,9 @@
 """One time-limited Meteor-M LRPT pass. No command or path comes from a saved job."""
 import math
+import os
 from pathlib import Path
 import signal
+import stat
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +13,29 @@ from .files_store import default_roots
 
 FREQUENCY = 137.9
 MAX_SECONDS = 30 * 60
+
+
+def has_picture(folder):
+    """Match the Satellites browser's formats and depth without loading images on the GUI thread."""
+    root = Path(folder)
+    if root.is_symlink():
+        return False
+    for here, dirs, files in os.walk(root):
+        parent = Path(here)
+        if len(parent.relative_to(root).parts) >= 3:
+            dirs.clear()
+        else:
+            dirs[:] = [name for name in dirs if not name.startswith(".")]
+        for name in files:
+            if name.startswith(".") or Path(name).suffix.lower() not in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+                continue
+            try:
+                info = (parent / name).lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                return True
+    return False
 
 
 class Meteor:
