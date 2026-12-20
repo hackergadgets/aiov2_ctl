@@ -107,6 +107,7 @@ def context_menu_items(kind, state):
     target with nothing to offer gives an empty list and no menu shows.
 
     Kinds:
+      "main_tab"   open the pointed tab or move it in the normal layout.
       "rail"       a power-rail / antenna card (the Home rack): turn on or off, open its tab when it
                    has one and is on, measure its draw when that is offered (on battery), and read its info.
       "finding"    a Wi-Fi defensive finding card: look closer (the passive drill-down), show the subject
@@ -150,7 +151,11 @@ def context_menu_items(kind, state):
     """
     s = state if isinstance(state, dict) else {}
     items = []
-    if kind == "rail":
+    if kind == "main_tab":
+        for key, label in (("open", "Open tab"), ("left", "Move left"), ("right", "Move right")):
+            if s.get(key):
+                items.append((key, label))
+    elif kind == "rail":
         on = bool(s.get("on"))
         items.append(("toggle", "Turn off" if on else "Turn on"))
         if on and s.get("has_tab"):

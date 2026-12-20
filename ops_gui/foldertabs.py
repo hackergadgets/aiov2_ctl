@@ -10,7 +10,7 @@ The tabs and the pane under them are one sheet of glass over the window's backgr
     open tab and the pane are the same colour and opacity right through the join, with no line between them.
 """
 try:
-    from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
     from PyQt6.QtGui import QColor, QGuiApplication, QMouseEvent, QPainter, QPalette, QPixmap, QRegion
     from PyQt6.QtWidgets import (QStyle, QStyleOptionTab, QStyleOptionTabWidgetFrame, QStylePainter, QTabBar,
                                  QTabWidget, QToolButton)
@@ -122,21 +122,19 @@ class FolderTabBar(QTabBar):
         self._reorder = bool(on)
 
     def _cancel_screen_drag(self, *_):
-        # Keep ownership of the release so cancellation cannot turn into Back.
+        # A cancelled drag must not turn into a context click.
         if self._rpress is not None:
             self._rscreen = None
             self._rdrop = None
             self.update()
 
     def end_right_drag(self, global_pos=None):
-        """Finish a right-button gesture started on the bar. Commit a reorder and return True when the pointer
-        was dragged or the screen changed; otherwise clear the state and return False (a plain right-click, which the window turns into
-        'go back', or no gesture at all)."""
+        """Consume a reorder or cancellation. Leave an ordinary click available for the tab menu."""
         if self._rpress is None:
             return False
         dragged, frm, drop = self._rdragging, self._rfrom, self._rdrop
-        cancelled = self._rscreen is None or (global_pos is not None and
-                                              QGuiApplication.screenAt(global_pos) is not self._rscreen)
+        screen = QGuiApplication.screenAt(global_pos) if global_pos is not None else self._rscreen
+        cancelled = self._rscreen is None or (screen is not self._rscreen and (dragged or screen is not None))
         self._rscreen = None
         self._rpress, self._rfrom, self._rdrop, self._rdragging = None, -1, -1, False
         self.update()
@@ -148,6 +146,43 @@ class FolderTabBar(QTabBar):
                 self.moveTab(frm, dest)                    # emits tabMoved -> the window saves the order (#158)
             return True
         return False
+
+    def _menu_order(self):
+        return tuple(self.tabText(i) for i in range(self.count()))
+
+    def _can_move(self):
+        # The active kit layout has its own editor. Ordinary moves there are immediately reverted.
+        return self._reorder and getattr(self.window(), "kit_mode", "off") == "off"
+
+    def menu_target_at(self, pos):
+        """Target the painted tab under the pointer, without selecting it when the menu opens."""
+        self._menu_tab = None
+        lo, hi = self.zone()
+        if not self._reorder or not lo <= pos.x() <= hi:
+            return None
+        index = self.tabAt(pos - QPoint(self.inset(), 0))
+        if index < 0 or not self.isTabEnabled(index) or not self.isTabVisible(index):
+            return None
+        move = self._can_move()
+        self._menu_tab = index, self._menu_order()
+        return "main_tab", {"open": index != self.currentIndex(),
+                            "left": move and index > 0, "right": move and index + 1 < self.count()}
+
+    def menu_do(self, item_id):
+        target = getattr(self, "_menu_tab", None)
+        self._menu_tab = None
+        if not target or not self._reorder:
+            return
+        index, order = target
+        # A rail or mode change can rebuild the strip while the menu is open.
+        if self._menu_order() != order or not self.isTabEnabled(index) or not self.isTabVisible(index):
+            return
+        if item_id == "open":
+            self.setCurrentIndex(index)
+        elif self._can_move() and item_id in ("left", "right"):
+            dest = index + (-1 if item_id == "left" else 1)
+            if 0 <= dest < self.count():
+                self.moveTab(index, dest)
 
     def inset(self):
         """How far right of Qt's own positions the tabs are drawn: the left arrow's width, or 0 if they all fit."""
@@ -222,7 +257,7 @@ class FolderTabBar(QTabBar):
             self._rscreen = QGuiApplication.screenAt(event.globalPosition().toPoint()) or self.screen()
             self._rpress, self._rfrom, self._rdrop, self._rdragging = event.position(), \
                 self.tabAt(pt), self.tabAt(pt), False
-            event.accept()                               # the right release is handled by the window (go back / reorder)
+            event.accept()                               # the window distinguishes a menu from a reorder
             return
         if event.button() == Qt.MouseButton.LeftButton and self.overflowing():
             self._press, self._dragging, self._done = event.position().x(), False, 0
