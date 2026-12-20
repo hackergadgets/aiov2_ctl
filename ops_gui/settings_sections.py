@@ -102,8 +102,13 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
     left, right = columns(lay)
     v = card("What to tell me about", left)
     note_boxes = {}
+
+    def change(key, on):
+        if win.set_notification(key, on) is False:
+            note_boxes[key].setChecked(bool(win.notifier.cfg.get(key)))
+
     for key, name in notify.SOURCES:
-        box = onoff(lambda on, k=key: win.set_notification(k, on))
+        box = onoff(lambda on, k=key: change(k, on))
         setting(v, name, "", box)
         note_boxes[key] = box
     left.addStretch(1)
@@ -111,7 +116,7 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
     for key, name, hint in (("toasts", "Pop-up notices inside the app", "A notice over the corner of the window."),
                             ("system", "Desktop notifications too", "The desktop's own, which show when the app "
                                                                     "is behind another window.")):
-        box = onoff(lambda on, k=key: win.set_notification(k, on))
+        box = onoff(lambda on, k=key: change(k, on))
         setting(v, name, hint, box)
         note_boxes[key] = box
     daemon_note = label("", True)

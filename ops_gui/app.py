@@ -1685,10 +1685,17 @@ def build_window(plugin_registry=None):
                           governor=lambda: ctl.set_cpu_governor("powersave"))
 
         def set_notification(self, key, value):
+            # Merge only this switch into the latest saved preferences. Do not
+            # activate other switches read back after an unconfirmed write.
+            values = data.load_settings()
+            values["notifications"] = dict(values.get("notifications") or {}, **{key: bool(value)})
+            if data.save_settings(values) is False:
+                self.say("Could not confirm the notification setting. Keeping the previous choice. Try again.", 10)
+                return False
             self.settings["notifications"] = dict(self.settings.get("notifications") or {}, **{key: bool(value)})
-            data.save_settings(dict(data.load_settings(), notifications=self.settings["notifications"]))
             self.notifier.cfg = notify.config(self.settings)
             self.mesh_hub.sync()
+            return True
 
         def watch_gps(self):
             """Every ten seconds, while the GPS rail is on and you want to hear about it, ask gpsd for the fix."""
