@@ -12551,6 +12551,22 @@ def _hfdl_package_preview() -> PackagePreview:
     return _build_package_preview(missing, missing)
 
 
+# The existing weather pipeline uses rtl_fm and SoX for raw audio to WAV.
+# Check the distribution tools without opening a receiver or running a build.
+RS41_BUILD_PACKAGES = ("build-essential", "make", "gcc", "rtl-sdr", "sox", "libsox-fmt-base")
+RS41_BUILD_TOOLS = {"make": "make", "gcc": "gcc", "rtl-sdr": "rtl_fm", "sox": "sox"}
+
+
+def _missing_rs41_packages() -> list[str]:
+    return [pkg for pkg in RS41_BUILD_PACKAGES if not package_installed(pkg)
+            or (pkg in RS41_BUILD_TOOLS and not shutil.which("/usr/bin/" + RS41_BUILD_TOOLS[pkg]))]
+
+
+def _rs41_package_preview() -> PackagePreview:
+    missing = _missing_rs41_packages()
+    return _build_package_preview(missing, missing)
+
+
 def _build_package_preview(packages: list[str], missing: list[str]) -> PackagePreview:
     commands = []
     if missing:
@@ -12604,6 +12620,8 @@ def _build_packages_command(args: list[str], name: str, preview: Callable[[], Pa
 
 def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
+    if args[:1] == ["rs41-build"]:
+        return _build_packages_command(args[1:], "rs41", _rs41_package_preview, _missing_rs41_packages)
     if args[:1] == ["hfdl-build"]:
         return _build_packages_command(args[1:], "hfdl", _hfdl_package_preview, _missing_hfdl_packages)
     if args[:1] == ["speech-build"]:
