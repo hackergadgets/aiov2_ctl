@@ -19,7 +19,8 @@ def root(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("root_kind", ["sudo", "pkexec", None])
 def test_review(monkeypatch, root_kind):
-    report = dict(version=1, token="f"*64, transactions=[{}] if root_kind else [],
+    report = dict(version=1, token="f"*64, transactions=[{"argv": ["apt-get", "install", "cmake"],
+                                                          "changes": {"install": [{"name": "cmake"}]}}] if root_kind else [],
                   root=root_kind, notes=["library changes"], errors=[])
     def run(argv, **kwargs):
         assert argv == [setup.CONTROLLER, "--features", "hfdl-build", "--preview"]

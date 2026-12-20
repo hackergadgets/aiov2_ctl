@@ -45,19 +45,37 @@ def _url(name, revision):
 
 
 def review_packages(kind, label):
-    result = subprocess.run([CONTROLLER, "--features", kind, "--preview"],
-                            capture_output=True, text=True, timeout=180, check=False)
+    try:
+        result = subprocess.run([CONTROLLER, "--features", kind, "--preview"],
+                                capture_output=True, text=True, timeout=180, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Package preview timed out. Check APT and try again.") from exc
+    except OSError as exc:
+        raise RuntimeError("Cannot start the installed controller. Check the Ops installation and try again.") from exc
     try:
         report = json.loads(result.stdout)
         token = report["token"]
-        if report["version"] != 1 or not re.fullmatch("[a-f0-9]{64}", token):
+        if type(report["version"]) is not int or report["version"] != 1 or not re.fullmatch("[a-f0-9]{64}", token):
             raise ValueError()
-        details = list(report["notes"]) + list(report["errors"])
+        details, errors = report["notes"], report["errors"]
+        unavailable = report.get("unavailable", [])
+        for lines in (details, errors, unavailable):
+            if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+                raise ValueError()
         changes = report["transactions"]
-    except (KeyError, ValueError, TypeError) as exc:
+        if not isinstance(changes, list):
+            raise ValueError()
+        for transaction in changes:
+            argv = transaction["argv"]
+            if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
+                    or not isinstance(transaction["changes"], dict) or not any(line.strip() for line in details)):
+                raise ValueError()
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
         raise RuntimeError(f"Update the installed controller to preview {label} packages.") from exc
-    if result.returncode or report["errors"]:
-        raise RuntimeError("\n".join(details) or "Package preview failed.")
+    if unavailable:
+        raise RuntimeError("Unavailable packages: " + ", ".join(unavailable) + ". Refresh APT and try again.")
+    if result.returncode or errors:
+        raise RuntimeError("\n".join(errors or details) or "Package preview failed. Check APT and try again.")
     command = []
     if changes:
         prefix = {"sudo": ["/usr/bin/sudo", "-n"], "pkexec": ["/usr/bin/pkexec"]}.get(report.get("root"))
