@@ -16879,6 +16879,9 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
     install = install_command if install is None else install
     try:
         opts = parse_apply_args(args)
+        if not opts["dry_run"] and (install is install_command or remove is uninstall_command) and os.geteuid() != 0:
+            say("Applying a feature selection requires sudo. Use --dry-run to preview the changes.")
+            return 1
         state = install_state() if state is None else state
         meta = (load_install_meta() or {}) if meta is None else meta
         changes = apply_changes(opts["keep"], recorded_features(meta, state))
