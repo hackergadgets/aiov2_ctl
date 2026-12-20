@@ -1596,23 +1596,34 @@ def ensure_sudo_path_link(dst: str | Path) -> None:
     except (subprocess.SubprocessError, OSError):
         return
 
-    bin_dir = os.path.dirname(dst)
-    if bin_dir in sudo_path:
+    target = Path(dst)
+    search = {Path(entry) for entry in sudo_path if entry}
+    if target.parent in search:
         return
 
-    for candidate in ("/usr/bin", "/usr/sbin"):
-        if candidate not in sudo_path:
+    for folder in SUDO_LINK_DIRS:
+        candidate = Path(folder)
+        if candidate not in search:
             continue
-        link = os.path.join(candidate, os.path.basename(dst))
-        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(dst):
+        link = candidate / target.name
+        # Create exclusively. A package or a local administrator may own an
+        # existing shortcut, including a temporarily dangling one.
+        try:
+            link.symlink_to(target)
+        except FileExistsError:
+            if not _controller_link(link, target):
+                print(f"Keeping existing {link}. Use sudo {target} to run this controller.")
             return
-        if os.path.exists(link) and not os.path.islink(link):
-            return
-        print(f"sudo does not search {bin_dir}; linking {link} → {dst}\n")
-        if os.path.islink(link):
-            os.remove(link)
-        os.symlink(dst, link)
+        print(f"sudo does not search {target.parent}; linked {link} → {target}\n")
         return
+
+
+def _controller_link(link: Path, target: Path) -> bool:
+    """Match the direct link written by the installer, even after target removal."""
+    try:
+        return link.readlink() == target
+    except (OSError, ValueError):
+        return False
 
 
 # ==============================
@@ -6703,16 +6714,33 @@ def _un_firmware_gpio(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
 
 def _un_exe(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     removed = False
+    target = Path(INSTALLED_PATH)
     for folder in SUDO_LINK_DIRS:
-        link = os.path.join(folder, os.path.basename(INSTALLED_PATH))
-        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(INSTALLED_PATH):
-            os.remove(link)
+        link = Path(folder) / target.name
+        if _controller_link(link, target):
+            link.unlink(missing_ok=True)
             removed = True
-    removed = _remove_paths(compiled_copies(INSTALLED_PATH)) or removed
+    # List and unlink relative to the same real directory. Never follow
+    # __pycache__ into a different installation, even if replaced mid-cleanup.
+    cache = target.parent / "__pycache__"
     try:
-        os.rmdir(Path(INSTALLED_PATH).parent / "__pycache__")     # only when it is empty
-    except OSError:
+        fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
         pass
+    else:
+        try:
+            for entry in compiled_copies(INSTALLED_PATH, listdir=lambda _: os.listdir(fd)):
+                try:
+                    os.unlink(Path(entry).name, dir_fd=fd)
+                    removed = True
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(fd)
+        try:
+            cache.rmdir()
+        except OSError:
+            pass
     # Take the one kept previous copy with it: an uninstall removes what this tool wrote, backup included.
     removed = _remove_paths((_backup_path(INSTALLED_PATH),)) or removed
     return ("done" if _remove_paths((INSTALLED_PATH,)) or removed else "already"), ""
