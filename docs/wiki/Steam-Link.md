@@ -25,7 +25,7 @@ From the checkout in a terminal in your desktop session, run `python3 -B -m ops_
 
 ### Native Raspberry Pi client
 
-The native Steam Link package can install a downloader first. The check distinguishes that launcher from a local client with executable start and shell files. It also flags a matching Steam Link controller file and any differing face buttons. A saved layout can differ from the Apps mapping. The check cannot tell who created it or which layout a running client will use.
+The native Steam Link package can install a downloader first. The check distinguishes that launcher from a local client with executable start and shell files. It also flags a matching Steam Link controller file and any differing face buttons. For a single matching Linux layout it lists missing controls and pairs of reversed D-pad directions on the standard axes or first hat. Check those directions in the client’s controller settings. A saved layout can differ from the Apps mapping. The check cannot tell who created it or which layout a running client will use.
 
 If B and X are swapped, a saved controller layout specific to your firmware can take priority over the standard Apps layout. With **uConsole gamepad for Steam** enabled, you can separately turn on **Settings > Platform > Prefer uConsole buttons in Steam Link**. Quit Steam Link and reopen it from Apps. This switch starts off. It only targets the native `/usr/bin/steamlink` launcher and a single conflicting Linux layout for the detected controller model, firmware and name checksum. Apps supplies the D-pad and face buttons to that launch. Steam, Proton, Flatpaks and the saved controller file stay unchanged. Switch it off and reopen the client to go back.
 

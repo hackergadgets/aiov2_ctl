@@ -102,6 +102,14 @@ def test_native_bootstrap_reports_payload_and_conflicting_file_without_writes(tm
     assert "face button" not in inspect_saved(windows + "\n" + complete)
     assert "Missing face buttons" not in inspect_saved(exact + "\n" + exact)
     assert "Different face buttons: X." in inspect_saved(complete.replace("x:b0", "x:b2"))
+    axes = complete + "dpleft:-a0,dpright:+a0,dpup:-a1,dpdown:+a1,"
+    swapped = axes.replace("dpleft:-a0,dpright:+a0", "dpleft:+a0,dpright:-a0")
+    assert "Reversed D-pad directions: left, right." in inspect_saved(swapped)
+    hats = complete + "dpup:h0.4,dpdown:h0.1,dpleft:h0.8,dpright:h0.2,"
+    assert "Reversed D-pad directions: up, down." in inspect_saved(hats)
+    for text in (axes, swapped + "\n" + axes, swapped.replace("Linux", "Windows"),
+                 swapped.replace(check.pad._name_crc(name), "ffff"), complete + "dpup:b12,"):
+        assert "Reversed D-pad" not in inspect_saved(text)
     launcher.write_text("other wrapper")
     assert check.native_link_status(launcher, tmp_path, guid) == []
 
