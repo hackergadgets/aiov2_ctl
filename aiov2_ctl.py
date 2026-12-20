@@ -17877,12 +17877,19 @@ def run_tray_fallback_window(app: FallbackApplication, instance_lock: object,
     diagnostics console and Quit, reusing the same launch handling the tray uses. The single-instance lock the
     caller already holds is kept alive on the window, so a second GUI still cannot start while it is open.
     Changes no hardware state."""
+    window = _show_tray_fallback(app, shortcuts, open_ops)
+    window._instance_lock = instance_lock
+    return app.exec()
+
+
+def _show_tray_fallback(app: FallbackApplication,
+                        shortcuts: Iterable[TrayShortcut] | None = None,
+                        open_ops: Callable[[str, str], str | None] = ops_open) -> typing.Any:
     from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QPushButton
     shortcuts = ops_shortcuts() if shortcuts is None else shortcuts
     app.setQuitOnLastWindowClosed(True)         # with no tray, closing the window is how you quit
     window = QWidget()
     window.setWindowTitle("AIOv2 Tools")
-    window._instance_lock = instance_lock       # hold the single-instance lock for the window's lifetime
     layout = QVBoxLayout(window)
     message = "No system tray is available, so this window stands in for it."
     desktops = (os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("XDG_SESSION_DESKTOP")
@@ -17919,7 +17926,31 @@ def run_tray_fallback_window(app: FallbackApplication, instance_lock: object,
     window.ensurePolished()
     fit_guidance()
     window.show()
-    return app.exec()
+    return window
+
+
+def _tray_watch(app: FallbackApplication, instance_lock: object,
+                available: Callable[[], bool]) -> Callable[[], None]:
+    """Allow short panel restarts, then expose the controls in the existing event loop."""
+    missing = 0
+    fallback = None
+
+    def tick() -> None:
+        nonlocal missing, fallback
+        if available():
+            missing = 0
+            if fallback is not None:
+                app.setQuitOnLastWindowClosed(False)
+                fallback.hide()
+                fallback.deleteLater()
+                fallback = None
+        elif fallback is None:
+            missing += 1
+            if missing >= 3:
+                fallback = _show_tray_fallback(app)
+                fallback._instance_lock = instance_lock
+
+    return tick
 
 
 def run_gui() -> None:
@@ -18370,6 +18401,7 @@ def run_gui() -> None:
 
     timer = QTimer()
     timer.timeout.connect(refresh)
+    timer.timeout.connect(_tray_watch(app, instance_lock, QSystemTrayIcon.isSystemTrayAvailable))
     timer.start(1000)
 
     # The automatic power profile: applied here while the tray runs (and by the ops app's Power tab), never by
