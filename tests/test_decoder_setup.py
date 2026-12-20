@@ -15,7 +15,7 @@ def test_decoder_setup_respects_running_receivers_and_rescan(monkeypatch):
     try:
         cards = {card.spec.key: card for card in page.cards}
         for key, feature in (("wxsat", "wxsat"), ("adsb", "adsb"), ("dab", "dab"),
-                             ("sensors", "sensors433")):
+                             ("sensors", "sensors433"), ("aprs", "aprs")):
             card = cards[key]
             assert card.btn.isEnabled() and card.btn.text() == "Set up"
             card.btn.click()
@@ -29,7 +29,7 @@ def test_decoder_setup_respects_running_receivers_and_rescan(monkeypatch):
             win.say.assert_called_once()
         monkeypatch.setattr(dp, "decoder_status", lambda spec: (True, []))
         page.rescan()
-        for key in ("wxsat", "adsb", "dab", "sensors"):
+        for key in ("wxsat", "adsb", "dab", "sensors", "aprs"):
             assert cards[key].btn.text() == "Start"
             assert not cards[key].btn.toolTip()
         adapter.start.assert_not_called()

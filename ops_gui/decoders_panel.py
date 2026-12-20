@@ -85,7 +85,8 @@ DECODERS = (
 
 
 # Decoder card keys and the optional features reviewed in Settings.
-SETUP_FEATURES = {"wxsat": "wxsat", "adsb": "adsb", "dab": "dab", "sensors": "sensors433"}
+SETUP_FEATURES = {"wxsat": "wxsat", "adsb": "adsb", "dab": "dab", "sensors": "sensors433",
+                  "aprs": "aprs"}
 
 
 # --- tool lookups -----------------------------------------------------------------------------------------
