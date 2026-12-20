@@ -372,3 +372,61 @@ def test_right_click_router_offers_radio_actions_without_opening_drawer(monkeypa
     finally:
         win.close()
         win.deleteLater()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_edge_states_progress_and_audio_fallback(theme):
+    win = QWidget()
+    win.theme = theme
+    win.settings = {"reduce_motion": True}
+    win.resize(1280, 720)
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    try:
+        edge = drawer.tab
+        idle = edge.grab().toImage()
+        state = dict(path="/song.mp3", kind="audio", playing=True, position=1250, duration=5000)
+        page = SimpleNamespace(now_playing_state=lambda: state)
+        drawer.sync(page, None, "Home")
+        active = edge.grab().toImage()
+        assert active != idle and not edge.beat.isActive()
+        assert "song" in edge.accessibleDescription()
+        edge.peek(True)
+        assert edge.width() == drawer.PEEK + 2
+        state.update(playing=False, status="Paused")
+        drawer.sync(page, None, "Home")
+        edge.peek(False)
+        paused = edge.grab().toImage()
+        assert paused != idle and paused != active
+        state.update(status="Stopped")
+        drawer.sync(page, None, "Home")
+        assert edge.grab().toImage() != paused
+        edge.click()
+        QApplication.processEvents()
+        assert drawer.art.isVisible() and drawer.art.pixmap().isNull()
+        assert drawer.progress == 0.25
+        state.update(duration=0)
+        drawer.sync(page, None, "Home")
+        assert drawer.progress is None
+        drawer.sync(None, None, "Home")
+        assert drawer.art.isHidden()
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+def test_drawer_settles_at_resized_position_after_slide():
+    win = QWidget()
+    win.resize(1280, 720)
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    try:
+        drawer.toggle()
+        win.resize(1280, 480)
+        drawer.reposition()
+        drawer.animation.setCurrentTime(drawer.animation.duration())
+        assert drawer.pos() == drawer.target()
+        assert drawer.geometry().bottom() < win.height()
+    finally:
+        win.close()
+        win.deleteLater()
