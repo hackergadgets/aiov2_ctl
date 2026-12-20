@@ -12457,8 +12457,68 @@ def features_report(
     return {"version": 2, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
 
 
+# These are build prerequisites only. Downloading the model and compiling the
+# recogniser run separately under the desktop account, never in this root process.
+SPEECH_BUILD_TOOLS = {"cmake": "cmake", "make": "make", "gcc": "gcc", "g++": "g++"}
+
+
+def _missing_speech_packages() -> list[str]:
+    return [pkg for tool, pkg in SPEECH_BUILD_TOOLS.items() if not shutil.which("/usr/bin/" + tool)]
+
+
+def _speech_package_preview() -> PackagePreview:
+    missing = _missing_speech_packages()
+    commands = []
+    if missing:
+        # Include headers, linker and the standard C/C++ development libraries.
+        packages = missing + (["build-essential"] if any(p != "cmake" for p in missing) else [])
+        args = apt_install_argv(packages)
+        flags = ["--no-remove", "--no-install-recommends"]
+        if any(package_installed(pkg) for pkg in missing):
+            flags.append("--reinstall")
+        commands.append([*args[:2], *flags, *args[2:]])
+    return package_preview(commands)
+
+
+def speech_packages_command(args: list[str]) -> int:
+    if args == ["--preview"]:
+        report = _speech_package_preview()
+        how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+        print(json.dumps(dict(report, root=how)))
+        return int(bool(report["errors"]))
+    if len(args) != 1 or not re.fullmatch(r"--approve-plan=[0-9a-f]{64}", args[0]):
+        print("Preview the speech build packages first with --features speech-build --preview")
+        return 2
+    if os.geteuid() != 0:
+        print("Installing the reviewed build packages requires root.")
+        return 1
+    lock = None
+    try:
+        lock = acquire_privileged_lock()
+        report = _speech_package_preview()
+        if not approve_preview(report, args[0][15:], False, input, print):
+            return 1
+        for transaction in report["transactions"]:
+            recheck_transaction(transaction["argv"], transaction["changes"])
+            if _apt_call(transaction["argv"]):
+                print("Build package installation failed. Review a fresh preview.")
+                return 1
+        missing = _missing_speech_packages()
+        if missing:
+            print("Build tools still missing: " + ", ".join(missing))
+            return 1
+        return 0
+    except (AlreadyRunning, InstallError, OSError) as exc:
+        print(str(exc))
+        return 1
+    finally:
+        release_lock(lock)
+
+
 def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
+    if args[:1] == ["speech-build"]:
+        return speech_packages_command(args[1:])
     if args[:1] == ["bootstrap-git"]:
         return bootstrap_git(args[1:])
     if args[:1] == ["preview"]:
