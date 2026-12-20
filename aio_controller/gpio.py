@@ -221,9 +221,15 @@ class GpioController:
             if GpioController.gpiod_major() < 2:
                 return False, "unknown"
             out = GpioController.run(["gpioget", "--as-is", "-c", GPIOD_CHIP, str(pin)]) or ""
-            if "=active" in out or out.strip().endswith("1"):
+            # A partial response or another line's level cannot confirm this rail.
+            value = out.strip()
+            for prefix in (f'"{pin}"=', f'{pin}='):
+                if value.startswith(prefix):
+                    value = value[len(prefix):]
+                    break
+            if value in ("active", "1"):
                 return True, "gpiod"
-            if "=inactive" in out or out.strip().endswith("0"):
+            if value in ("inactive", "0"):
                 return False, "gpiod"
             return False, "unknown"
         out = GpioController.run(["pinctrl", "get", str(pin)])
