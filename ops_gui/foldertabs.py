@@ -87,6 +87,7 @@ class FolderTabBar(QTabBar):
         super().__init__(*args)
         self._press, self._dragging, self._done = None, False, 0
         self._hover = -1
+        self._main_strip = False
         self._reorder = False                            # right-drag reordering, off unless a bar turns it on
         self._rpress, self._rfrom, self._rdrop, self._rdragging = None, -1, -1, False
         self.currentChanged.connect(lambda _=0: self.update())
@@ -114,6 +115,8 @@ class FolderTabBar(QTabBar):
     def enable_reorder(self, on=True):
         """Allow the tabs to be reordered by dragging them with the RIGHT button (the left-drag reorder from
         setMovable stays). Only the main window's top bar turns this on; the settings sub-tabs leave it off."""
+        # Only the main strip calls this. Kit layouts disable reordering but can still open a tab.
+        self._main_strip = True
         if on and not self._reorder:
             QGuiApplication.instance().screenRemoved.connect(self._cancel_screen_drag)
         elif not on and self._reorder:
@@ -158,12 +161,14 @@ class FolderTabBar(QTabBar):
         """Target the painted tab under the pointer, without selecting it when the menu opens."""
         self._menu_tab = None
         lo, hi = self.zone()
-        if not self._reorder or not lo <= pos.x() <= hi:
+        if not self._main_strip or not lo <= pos.x() <= hi:
             return None
         index = self.tabAt(pos - QPoint(self.inset(), 0))
         if index < 0 or not self.isTabEnabled(index) or not self.isTabVisible(index):
             return None
         move = self._can_move()
+        if index == self.currentIndex() and (not move or self.count() < 2):
+            return None
         self._menu_tab = index, self._menu_order()
         return "main_tab", {"open": index != self.currentIndex(),
                             "left": move and index > 0, "right": move and index + 1 < self.count()}
@@ -171,7 +176,7 @@ class FolderTabBar(QTabBar):
     def menu_do(self, item_id):
         target = getattr(self, "_menu_tab", None)
         self._menu_tab = None
-        if not target or not self._reorder:
+        if not target or not self._main_strip:
             return
         index, order = target
         # A rail or mode change can rebuild the strip while the menu is open.

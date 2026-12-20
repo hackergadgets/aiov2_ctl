@@ -116,3 +116,18 @@ def test_menu_uses_painted_inset_and_avoids_arrows(bar, monkeypatch):
     assert bar.currentIndex() == 1
     bar.enable_reorder(False)
     assert bar.menu_target_at(point) is None
+
+
+def test_fixed_layout_still_opens_a_tab_and_subtabs_offer_no_rename_or_move(bar):
+    bar.enable_reorder(False)
+    assert menu(bar, 1) == [("open", "Open tab")]
+    bar.menu_do("left")
+    assert bar.tabText(0) == "Home"
+    menu(bar, 1)
+    bar.menu_do("open")
+    assert bar.currentIndex() == 1
+    nested = FolderTabBar()
+    nested.addTab("General")
+    nested.addTab("Display")
+    assert not menu(nested, 1)
+    nested.deleteLater()
