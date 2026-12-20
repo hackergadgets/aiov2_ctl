@@ -6,6 +6,9 @@ backend and the same serial lock. The Flipper only answers these in its normal C
 the USB-UART Bridge app is running (for Marauder) the controls are switched off and the tab says
 how to get the CLI back. Files are only read from the SD card and copied to the private captures
 folder, never overwritten. Launching an app asks first.
+The tools row at the top has the everyday jobs as plain buttons: send a file (or drop files on the page),
+browse the SD card, a device report, a check for a Wi-Fi dev board, and listening on a sub-GHz frequency.
+Listening is receive only, and a tool this Flipper cannot use is left out.
 The helpers at the top are pure so they can be tested without a Flipper.
 """
 import posixpath
@@ -165,12 +168,133 @@ def gpio_warning(pin, value):
 
 
 def sd_send_warning(name, folder):
-    return f"Send {name} to {folder} on the Flipper's SD card? An existing file with that name is not replaced."
+    """The question asked before sending: `name` is one file name, or a list of them."""
+    names = [name] if isinstance(name, str) else list(name)
+    if len(names) == 1:
+        return (f"Send {names[0]} to {folder} on the Flipper's SD card? "
+                "An existing file with that name is not replaced.")
+    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    return (f"Send {len(names)} files ({shown}) to {folder} on the Flipper's SD card? "
+            "Existing files with those names are not replaced.")
+
+
+MAX_SEND_FILES = 20
+SEND_TOOL, BROWSE_TOOL, INFO_TOOL, WIFI_TOOL = ("Send a file to the Flipper", "Browse its files",
+                                                "Device report", "Wi-Fi board check")
+DROP_HINT = "Or drop files anywhere on this page to send them to the folder open under Files."
+
+
+def pick_sendable(paths):
+    """(files to send, names left out) from a picked or dropped list of local paths.
+
+    Only real files whose names the Flipper can take are kept, once each by name, at most MAX_SEND_FILES."""
+    import os
+    good, left_out, seen = [], [], set()
+    for path in paths or []:
+        name = os.path.basename(path or "")
+        if not name:
+            continue
+        if os.path.isfile(path) and valid_name(name) and name not in seen and len(good) < MAX_SEND_FILES:
+            good.append(path)
+            seen.add(name)
+        else:
+            left_out.append(name)
+    return good, left_out
+
+
+def left_out_text(left_out):
+    if not left_out:
+        return ""
+    shown = ", ".join(left_out[:3]) + (f" and {len(left_out) - 3} more" if len(left_out) > 3 else "")
+    return (f"Left out: {shown}. Only files can be sent, up to {MAX_SEND_FILES} at once, with plain names "
+            "(letters, numbers, spaces, dots, dashes and brackets).")
+
+
+def tools_shown(ok, caps):
+    """Which tools-row buttons are shown. A tool this Flipper cannot use now is left out, not greyed.
+    The Wi-Fi board check always shows: when it cannot tell yet, pressing it says what to do first."""
+    return {"send": bool(ok and fs.available(caps, "send")),
+            "browse": bool(ok and fs.available(caps, "files")),
+            "report": bool(ok),
+            "wifi": True,
+            "listen": bool(ok and fs.available(caps, "listen"))}
+
+
+class LiveStream:
+    """The live display's feed: one `aiov2_ctl --flipper screen --stream` run at a time.
+
+    The old way asked for one PNG a second, and every one of those started a new process, opened the port,
+    started an RPC session and ended it again. A run keeps one session open and hands over each changed frame
+    as the Flipper sends it. Watch only: it never sends a button press."""
+
+    def __init__(self, popen=None):
+        self.popen = popen              # None: subprocess.Popen, looked up when a run starts
+        self.proc = None
+        self.unsupported = False        # set when aiov2_ctl answers --stream with its usage text
+        self.stopped = False            # the last run was ended from here, not by the Flipper
+
+    def run(self, on_frame):
+        """One run, in the caller's thread: on_frame(bits) for each frame. Returns how many came."""
+        self.stopped = False
+        try:
+            proc = (self.popen or subprocess.Popen)(fs.stream_args(), stdout=subprocess.PIPE,
+                                                    stderr=subprocess.DEVNULL)
+        except OSError:
+            return 0
+        self.proc = proc
+        count = 0
+        try:
+            while True:
+                bits, stray = fs.next_stream_frame(proc.stdout.read)
+                if bits is None:
+                    if not count and fs.stream_unsupported(stray):
+                        self.unsupported = True
+                    break
+                count += 1
+                on_frame(bits)
+        finally:
+            self.proc = None
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+        return count
+
+    def stop(self):
+        """End the run now. aiov2_ctl stops the stream and the session on SIGTERM, so the port comes back."""
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            self.stopped = True
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+
+STATUS_EVERY_S = 60
+
+
+def probe_now(streaming, last_probe, now):
+    """Whether the window's regular refresh should ask the Flipper for its status this time. Always, unless
+    the live display is streaming: then only every STATUS_EVERY_S seconds, because asking means pausing it."""
+    return not streaming or now - last_probe >= STATUS_EVERY_S
+
+
+def frame_image(bits):
+    """A stream frame as a 128 x 64 image, black on white like the PNG it replaces. The window scales it."""
+    from PyQt6.QtGui import QImage
+    image = QImage(bits, fs.STREAM_W, fs.STREAM_H, fs.STREAM_W // 8, QImage.Format.Format_Mono)
+    image.setColorTable([0xFFFFFFFF, 0xFF000000])
+    return image.copy()                     # its own pixels, so it outlives the bytes it was made from
 
 
 def build_panel(win, Switch):
     from .panel_widgets import no_focus_button as button
-    from PyQt6.QtCore import QObject, Qt, pyqtSignal
+    from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
                                  QInputDialog, QLabel, QListWidget, QTabWidget, QTableWidget,
                                  QTableWidgetItem, QVBoxLayout, QWidget)
@@ -241,6 +365,44 @@ def build_panel(win, Switch):
             abl.addWidget(self.clock_b)
             left.addWidget(about)
             root.addLayout(left, 0)
+
+            side = QVBoxLayout()
+            tools, tl = card("Tools")
+            trow = QHBoxLayout()
+            self.send_tool_b = button(SEND_TOOL, self.send_file)
+            self.browse_tool_b = button(BROWSE_TOOL, self.browse_files)
+            self.report_tool_b = button(INFO_TOOL, self.device_report)
+            self.wifi_tool_b = button(WIFI_TOOL, self.wifi_check)
+            for b in (self.send_tool_b, self.browse_tool_b, self.report_tool_b, self.wifi_tool_b):
+                trow.addWidget(b)
+            trow.addStretch(1)
+            tl.addLayout(trow)
+            lrow = QHBoxLayout()
+            self.listen_l = QLabel("Sub-GHz antenna, receive only")
+            self.freq = QComboBox()
+            self.freq.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.freq.setAccessibleName("Frequency to listen on")
+            for label, hz in fs.LISTEN_FREQUENCIES:
+                self.freq.addItem(label, hz)
+            self.listen_b = button(f"Listen for {fs.LISTEN_SECONDS} s", self.listen)
+            for w in (self.listen_l, self.freq, self.listen_b):
+                lrow.addWidget(w)
+            lrow.addStretch(1)
+            tl.addLayout(lrow)
+            self.drop_l = QLabel(DROP_HINT)
+            self.drop_l.setWordWrap(True)
+            self.drop_l.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
+            tl.addWidget(self.drop_l)
+            self.tool_out = QLabel("")
+            self.tool_out.setTextFormat(Qt.TextFormat.RichText)
+            self.tool_out.setWordWrap(True)
+            self.tool_out.setStyleSheet("font-size: 11pt;")
+            self.tool_out.hide()
+            tl.addWidget(self.tool_out)
+            side.addWidget(tools)
+            self.send_queue = []
+            self.sent = 0
+            self.setAcceptDrops(True)
 
             right, rl = card("On the Flipper")
             self.note = QLabel("")
@@ -356,7 +518,8 @@ def build_panel(win, Switch):
             rl.addWidget(self.subs, 1)
             self.refresh_b = button("Refresh", self.refresh)
             rl.addWidget(self.refresh_b)
-            root.addWidget(right, 1)
+            side.addWidget(right, 1)
+            root.addLayout(side, 1)
             self.sync()
 
         # ---- called by the window
@@ -411,12 +574,28 @@ def build_panel(win, Switch):
                                     (self.install_b, "send"), (self.apps, "apps"), (self.read_b, "pins"),
                                     (self.read_all_b, "pins"), (self.clock_b, "clock")):
                 widget.setToolTip(self.caps.get(feature, (True, ""))[1])
+            shown = tools_shown(self.ok, self.caps)
+            for key, widgets in (("send", (self.send_tool_b, self.drop_l)), ("browse", (self.browse_tool_b,)),
+                                 ("report", (self.report_tool_b,)), ("wifi", (self.wifi_tool_b,)),
+                                 ("listen", (self.listen_l, self.freq, self.listen_b))):
+                for widget in widgets:
+                    widget.setVisible(shown[key])
+                    widget.setEnabled(not self.busy)
+
+        def say(self, text, rich=False):
+            """Show a tool's answer under the tools row."""
+            import html
+            self.tool_out.setText(text if rich else html.escape(text))
+            self.tool_out.setVisible(bool(text))
 
         def run(self, tag, args, timeout=60):
             if self.busy:
                 return
             self.busy = True
             self.sync()
+            free_port = getattr(win, "pause_stream", None)      # the live display gives the port up at once
+            if free_port:
+                free_port()
 
             def work():
                 try:
@@ -462,16 +641,56 @@ def build_panel(win, Switch):
 
         def send_file(self):
             local, _ = QFileDialog.getOpenFileName(self, "Send a file to the Flipper's SD card")
-            if not local:
-                return
+            if local:
+                self.send_paths([local])
+
+        def send_paths(self, paths):
+            """Send picked or dropped files to the open folder, one after another, after one question."""
             import os
-            name = os.path.basename(local)
-            if not valid_name(name):
-                self.note.setText("That file name has characters the Flipper cannot take. Rename it first.")
+            if self.busy or not tools_shown(self.ok, self.caps)["send"]:
                 return
-            if win.ask(sd_send_warning(name, self.path)):
-                self.note.setText(f"Sending {name}...")
-                self.run("put", put_args(local, self.path), timeout=300)
+            good, left_out = pick_sendable(paths)
+            if not good:
+                self.note.setText(left_out_text(left_out) or "Nothing to send.")
+                return
+            if win.ask(sd_send_warning([os.path.basename(p) for p in good], self.path)):
+                self.send_queue, self.sent, self.left_out = good, 0, left_out
+                self.send_next()
+
+        def send_next(self):
+            import os
+            local = self.send_queue.pop(0)
+            self.note.setText(f"Sending {os.path.basename(local)}...")
+            self.run("put", put_args(local, self.path), timeout=300)
+
+        def dragEnterEvent(self, event):
+            urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+            if not self.busy and tools_shown(self.ok, self.caps)["send"] and any(u.isLocalFile() for u in urls):
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+
+        def dropEvent(self, event):
+            paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+            event.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.send_paths(paths))     # ask once the drop itself has finished
+
+        def browse_files(self):
+            self.subs.setCurrentIndex(0)
+            self.list_dir(self.path)
+
+        def device_report(self):
+            self.say("Asking the Flipper...")
+            self.run("report", fs.status_args())
+
+        def wifi_check(self):
+            self.say("Checking for a Wi-Fi dev board...")
+            self.run("wifi", fs.status_args())
+
+        def listen(self):
+            label, hz = self.freq.currentText(), self.freq.currentData()
+            self.say(f"Listening on {label} for {fs.LISTEN_SECONDS} s. Receive only: nothing is sent.")
+            self.run("listen", fs.listen_args(hz), timeout=fs.LISTEN_SECONDS + 30)
 
         def new_folder(self):
             name, ok = QInputDialog.getText(self, "New folder", f"Folder name inside {self.path}:")
@@ -621,10 +840,39 @@ def build_panel(win, Switch):
                         self.next_pin()
                         return
                     self.note.setText("Pins read.")
-            elif tag in ("put", "mkdir", "install"):
-                self.note.setText(why or {"put": "Sent. Checksum verified.", "mkdir": "Folder made.",
+            elif tag in ("report", "wifi"):
+                status = fs.parse_status(text)
+                if not status:
+                    self.say(why or "No answer from the Flipper.")
+                else:
+                    win.show_flipper(status)             # the rest of the tab follows what was just read
+                    from . import data
+                    if tag == "wifi":
+                        self.say(fs.wifi_board_text(status))
+                    else:
+                        rows = fs.info_rows(fs.parse_device_info(status.get("device")), status)
+                        self.say(data.facts_html(rows), rich=True)
+            elif tag == "listen":
+                self.say(why or fs.listen_summary(text))
+            elif tag == "put":
+                if why:
+                    done = f" {self.sent} sent before that." if self.sent else ""
+                    self.send_queue = []
+                    self.note.setText(why + done)
+                else:
+                    self.sent += 1
+                    if self.send_queue:
+                        self.send_next()
+                        return
+                    said = "Sent. Checksum verified." if self.sent == 1 else \
+                        f"Sent {self.sent} files. Checksums verified."
+                    self.note.setText(" ".join(x for x in (said, left_out_text(getattr(self, "left_out", []))) if x))
+                    self.list_dir(self.path)
+                    return
+            elif tag in ("mkdir", "install"):
+                self.note.setText(why or {"mkdir": "Folder made.",
                                           "install": "Installed. Open it on the Flipper under Apps."}[tag])
-                if not why and tag in ("put", "mkdir"):
+                if not why and tag == "mkdir":
                     self.busy = False
                     self.list_dir(self.path)
                     return

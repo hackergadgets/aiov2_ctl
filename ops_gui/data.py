@@ -241,13 +241,15 @@ def flipper_plugged(ids=None):
     return FLIPPER_USB in (usb_ids() if ids is None else ids)
 
 
-def companion_status(companions):
-    """Reuse the current device list and never probe a missing serial port."""
+def companion_status(companions, probe=True):
+    """Reuse the current device list and never probe a missing serial port.
+    With probe False the Flipper is not asked anything (the live display has its port): the answer only
+    says whether it is still plugged in, so what is on screen stays or goes."""
     devices = companions.get("devices") if isinstance(companions, dict) else None
     plugged = isinstance(devices, list) and any(
         isinstance(d, dict) and d.get("kind") == "flipper" and d.get("tty") for d in devices
     )
-    return flipper_report(fetch_flipper_status() if plugged else {}, plugged)
+    return flipper_report(fetch_flipper_status() if plugged and probe else {}, plugged)
 
 
 def flipper_report(status, plugged):

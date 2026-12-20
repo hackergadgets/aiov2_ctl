@@ -491,6 +491,7 @@ aiov2_ctl --companions [--json]
 aiov2_ctl --flipper info | ls [/ext] | apps | open <APP>
 aiov2_ctl --flipper put LOCAL REMOTE [--force] | get REMOTE [LOCAL] | mkdir REMOTE
 aiov2_ctl --flipper clock [set --yes]
+aiov2_ctl --flipper screen [--live] [--seconds N] [--png FILE] | listen subghz HZ [--seconds N]
 aiov2_ctl --marauder info | scan [all|beacon] [--seconds N] | list [aps|stations] | channel [N] | stop
 ```
 

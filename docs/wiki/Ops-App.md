@@ -303,7 +303,22 @@ Each has its own page, with pictures: [GPS](GPS), [LoRa Mesh](LoRa-Mesh), [SDR](
 
 ### Flipper and Marauder
 
-The Flipper tab has the status, the live screen, the SD card (Files), the apps it can launch (Apps, Get apps) and GPIO.
+The Flipper tab has the status, the live screen, a row of tools, the SD card (Files), the apps it can launch (Apps, Get apps) and GPIO.
+
+The **Tools** row at the top right has the everyday jobs as plain buttons:
+
+| Button | What it does |
+|---|---|
+| **Send a file to the Flipper** | Pick a file and it is sent to the folder open under Files, after one question. An existing file with that name is not replaced, and the checksum is checked afterwards. |
+| (drag and drop) | Drop one or more files anywhere on the page to send them the same way, one after another, after one question that names them. Folders, and files with names the Flipper cannot take, are left out and listed. At most 20 at once. |
+| **Browse its files** | Opens Files and lists the folder again. |
+| **Device report** | Asks the Flipper again and shows its hardware, firmware, origin, battery, SD card, the Bluetooth LE radio stack it reports, and what is known about Wi-Fi. |
+| **Wi-Fi board check** | A Flipper Zero has no Wi-Fi of its own and cannot say what is on its header, so the only check is through its USB-UART Bridge app. With the bridge running, this says whether a Marauder board answers. Otherwise it says what to do first: open GPIO > USB-UART Bridge on the Flipper, then press it again. |
+| **Listen for 10 s** | Listens on the chosen sub-GHz frequency (433.92, 868.35, 315 or 915 MHz) with the Flipper's own radio and says how many packets the Flipper decoded and which protocols it named. Receive only: the one command sent is the Flipper's `subghz rx`, followed by Ctrl+C. Keys, serials and button codes are not shown. The Flipper must be on its home screen with no app open. |
+
+A tool the plugged-in Flipper cannot use now is left out of the row and not shown greyed: in USB-UART Bridge mode only the Wi-Fi board check is there, and with no SD card there is no sending or browsing. Nothing in the row transmits, pairs or switches power.
+
+The live display is fed by one stream from the Flipper and draws each changed frame as it arrives. It used to ask for one picture a second, and each of those started a new program and a new session with the Flipper. The stream has been checked against a simulated Flipper only, and still needs a check on a real one. While the tab runs another command (a listing, a transfer, a listen) the display pauses and gives up the port, then carries on. While the display is on, the Status card is read again about once a minute, not at every refresh, because each read has to pause the display; Refresh and the tools read it straight away.
 
 - **About this Flipper** shows what the Flipper reports about itself: hardware, firmware version and build date, branch, origin (stock or a fork, as the Flipper states it, never guessed) and radio stack.
 - A feature the plugged-in Flipper cannot do is greyed, with the reason in its tooltip and under the About block: everything while it is in USB-UART Bridge mode, the file browser and transfers when it reports no SD card, and the live display and transfers when its firmware reports no RPC version. If the Flipper has not described itself, nothing is greyed.

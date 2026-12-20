@@ -111,6 +111,7 @@ FEATURES = {
     "apps": "App list",
     "pins": "Reading the header pins",
     "clock": "Clock check",
+    "listen": "Sub-GHz listen (receive only)",
 }
 _NEEDS_RPC = ("live_screen", "copy", "send")       # these go over the protobuf RPC session
 _NEEDS_SD = ("files", "copy", "send")
@@ -429,3 +430,131 @@ def home_lines(info, chars=36):
     if len(detail) > chars:
         detail = detail[:chars - 1] + "~"
     return head, state, detail
+
+
+
+# ---- 6. The tools row: device report, Wi-Fi board check, listening, and the live display stream ----------
+# Still nothing here talks to the Flipper. These build the `aiov2_ctl --flipper` commands the tab runs and
+# turn their answers into the short text the tools row shows.
+import json as _json
+
+LISTEN_SECONDS = 10
+# Common licence-free frequencies, offered as places to listen. Listening is receive only on every one.
+LISTEN_FREQUENCIES = (("433.92 MHz", 433_920_000), ("868.35 MHz", 868_350_000),
+                      ("315 MHz", 315_000_000), ("915 MHz", 915_000_000))
+_PACKETS_RE = re.compile(r"Packets received\s*:?\s*(\d+)", re.IGNORECASE)
+_PROTOCOL_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 _+/\-]{0,30}?) (\d{1,3}) ?bit$")
+_LISTENED_RE = re.compile(r"^Listened on (\d+) Hz for ([0-9.]+) s")
+WIFI_HOW = ("A Flipper Zero has no Wi-Fi of its own, and it cannot say what is plugged into its header. To check "
+            "for a Wi-Fi dev board: on the Flipper open GPIO > USB-UART Bridge, then press Wi-Fi board check again.")
+
+
+def status_args():
+    return ["aiov2_ctl", "--flipper", "status", "--json"]
+
+
+def parse_status(text):
+    """The status dictionary from `aiov2_ctl --flipper status --json` output, or {}."""
+    text = text or ""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        status = _json.loads(text[start:end + 1])
+    except ValueError:
+        return {}
+    return status if isinstance(status, dict) else {}
+
+
+def wifi_board_text(status):
+    """What is known about a Wi-Fi dev board, and the step that finds out when it is not known yet."""
+    state = (status or {}).get("wifi_board")
+    if state == "present":
+        return "Wi-Fi dev board: answering (Marauder) through the USB-UART Bridge. The Marauder tab uses it."
+    if state == "not-detected":
+        return ("Wi-Fi dev board: no answer through the USB-UART Bridge. Check the board is seated on the header "
+                "and has Marauder on it, then press Wi-Fi board check again.")
+    return WIFI_HOW
+
+
+def info_rows(record, status):
+    """[(label, value)] for the Device report tool: what this Flipper says about itself and its radios.
+
+    Only what was reported is stated. The Bluetooth row comes from the device's own radio stack fields; the
+    Wi-Fi row is the dev board check, because a Flipper has no Wi-Fi of its own."""
+    status = status or {}
+    rows = [(label, value) for label, value in about_rows(record) if label in ("Hardware", "Firmware", "Origin")]
+    level = _battery_level(status.get("battery"))
+    if level is not None:
+        rows.append(("Battery", f"{level}%"))
+    sd = {"present": "present", "missing": "none found"}.get(status.get("sd_card"))
+    if sd:
+        rows.append(("SD card", sd))
+    ble = (record or {}).get("radio_stack") or "not reported"
+    core = dict((record or {}).get("modules") or []).get("Bluetooth radio core")
+    rows.append(("Bluetooth LE", ble + (f", core {core}" if core else "")))
+    board = {"present": "dev board answering", "not-detected": "no dev board answering"}.get(
+        status.get("wifi_board"), "none built in; dev board not checked")
+    rows.append(("Wi-Fi", board))
+    return rows
+
+
+def listen_args(hz, seconds=LISTEN_SECONDS):
+    return ["aiov2_ctl", "--flipper", "listen", "subghz", str(int(hz)), "--seconds", str(int(seconds))]
+
+
+def listen_summary(text):
+    """One line for what a listen heard: the Flipper's own packet count and the protocol names it printed.
+    Keys, serials and button codes in the Flipper's output are never shown."""
+    count = where = None
+    protocols = []
+    for line in (text or "").splitlines():
+        line = _clean(line)
+        m = _PACKETS_RE.search(line)
+        if m:
+            count = int(m.group(1))
+        m = _LISTENED_RE.match(line)
+        if m:
+            where = f"on {_mhz(m.group(1))} in {m.group(2)} s"
+        m = _PROTOCOL_RE.match(line)
+        if m and f"{m.group(1)} {m.group(2)} bit" not in protocols:
+            protocols.append(f"{m.group(1)} {m.group(2)} bit")
+    if where is None:
+        return "The Flipper did not report a finished listen."
+    seen = f" ({', '.join(protocols[:4])}{' and more' if len(protocols) > 4 else ''})" if protocols else ""
+    if count is None:
+        heard = "Decoded signals" if protocols else "Nothing decoded"
+    else:
+        heard = "Nothing decoded" if count == 0 else f"{count} packet{'s' if count != 1 else ''} decoded"
+    tail = " Key data is not shown." if protocols or count else ""
+    return f"{heard} {where}{seen}. Receive only: nothing was sent.{tail}"
+
+
+# The live display. `aiov2_ctl --flipper screen --stream` keeps one stream open and writes a record per changed
+# frame: STREAM_MAGIC then STREAM_FRAME_BYTES bytes, 128 x 64, one bit a pixel, row by row, 16 bytes a row,
+# leftmost pixel in the top bit, a set bit meaning the pixel is on.
+STREAM_MAGIC = b"FZS1"
+STREAM_W, STREAM_H = 128, 64
+STREAM_FRAME_BYTES = STREAM_W * STREAM_H // 8
+STREAM_SECONDS = 6       # one run; shorter than the 15 s other commands wait for the port, so they get a turn
+
+
+def stream_args(seconds=STREAM_SECONDS):
+    return ["aiov2_ctl", "--flipper", "screen", "--stream", "--seconds", str(int(seconds))]
+
+
+def next_stream_frame(read):
+    """(frame, stray) from a stream: the next frame's bytes, or None with whatever arrived in its place.
+
+    `read(n)` must return exactly n bytes unless the stream has ended. None means stop reading: the stream
+    ended, or what came was not a frame (an error line, or the usage text of an aiov2_ctl too old to stream)."""
+    head = read(len(STREAM_MAGIC)) or b""
+    if head != STREAM_MAGIC:
+        return None, head
+    body = read(STREAM_FRAME_BYTES) or b""
+    return (body, b"") if len(body) == STREAM_FRAME_BYTES else (None, b"")
+
+
+def stream_unsupported(stray):
+    """True when what came back in place of a frame is aiov2_ctl's usage text: it does not know --stream."""
+    return bytes(stray or b"").startswith(b"Usag")
