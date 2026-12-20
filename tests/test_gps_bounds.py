@@ -68,3 +68,34 @@ class StreamTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_invalid_coordinates_withdraw_actions_and_the_next_fix_recovers():
+    for bad in ("true", "9" * 400):
+        g, _ = make_gps([TPV3D, TPV3D.replace("51.5", bad), TPV3D])
+        g.read()
+        assert g.read() is None
+        assert g.current_fix() is None
+        assert g.last_valid_tpv["lat"] == 51.5
+        g.read()
+        assert g.current_fix()["lat"] == 51.5
+
+
+def test_bad_auxiliary_fields_cannot_break_a_live_update():
+    g, _ = make_gps(['{"class":"TPV","mode":3,"lat":2,"lon":1,"track":NaN,"speed":"bad","time":{},"epx":[]}' + "\n"
+                     '{"class":"SKY","satellites":[{"PRN":1,"used":"false","az":[],"ss":"x","el":13}],"hdop":Infinity}\n'])
+    fix = g.read()
+    assert fix["track"] is fix["speed"] is fix["time"] is fix["epx"] is None
+    assert g.current_fix()["lat"] == 2
+    assert g.sky_data[0]["ss"] is g.sky_data[0]["az"] is g.sky_quality["hdop"] is None
+    assert g.sky_data[0]["el"] == 13
+    assert g.sky_sats == 0
+
+
+def test_unreadable_json_and_broken_sky_do_not_prevent_recovery():
+    g, _ = make_gps(["[" * 7500 + "]" * 7500 + "\n" + TPV3D,
+                     '{"class":"SKY","satellites":[false,null]}\n', TPV3D])
+    assert g.read()["lat"] == 51.5
+    g.read()
+    assert not g.sky_quality
+    assert g.read()["mode"] == 3

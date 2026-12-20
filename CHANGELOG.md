@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've stopped invalid GPS coordinates enabling position actions. The panel now drops malformed readings without losing a usable fix and distinguishes a broken satellite list from a report of zero satellites (#245).
+
 - I've kept links with encoded spaces in IGA when selected. If IGA rejects a link or fails to launch, the app reports the failure without passing the address to another browser (#109).
 
 - I've stopped the Steam Link log check reporting a decoder fallback across separate attempts after a cancellation, connection failure or client exit (#519).
