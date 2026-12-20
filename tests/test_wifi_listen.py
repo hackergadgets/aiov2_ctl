@@ -186,7 +186,8 @@ class InstallTests(unittest.TestCase):
         self.assertNotIn("--wifi-listen *", text)
 
     def test_install_adds_missing_packages(self):
-        with mock.patch.object(a.os.path, "exists", return_value=False), \
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(a, "SYSTEM_PACKAGES", {"iw": os.path.join(directory, "iw")}), \
                 mock.patch.object(a, "checked_command") as run:
             self.assertTrue(a.ensure_system_packages(say=lambda *_: None))
         run.assert_called_once()
@@ -196,7 +197,8 @@ class InstallTests(unittest.TestCase):
         self.assertIs(kwargs["stdin"], a.subprocess.DEVNULL)
 
     def test_nothing_to_do_when_present(self):
-        with mock.patch.object(a.os.path, "exists", return_value=True), \
+        with tempfile.NamedTemporaryFile() as target, \
+                mock.patch.object(a, "SYSTEM_PACKAGES", {"iw": target.name}), \
                 mock.patch.object(a, "checked_command") as run:
             self.assertTrue(a.ensure_system_packages())
         run.assert_not_called()
@@ -204,7 +206,8 @@ class InstallTests(unittest.TestCase):
     def test_a_failed_install_is_not_fatal(self):
         import subprocess
         said = []
-        with mock.patch.object(a.os.path, "exists", return_value=False), \
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(a, "SYSTEM_PACKAGES", {"iw": os.path.join(directory, "iw")}), \
                 mock.patch.object(a, "checked_command", side_effect=subprocess.CalledProcessError(100, "apt")):
             self.assertFalse(a.ensure_system_packages(say=said.append))
         self.assertIn("sudo apt install iw", " ".join(said))
