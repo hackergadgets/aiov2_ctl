@@ -6,7 +6,7 @@ from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import QWidget
 
-from . import bt_indicator, port_activity, style, top_activity, top_ports
+from . import bt_indicator, port_activity, port_tab, style, top_activity, top_ports, usb_kind
 
 # Approximate centres projected onto the visible LCD, in 480ths of its height.
 # ClockworkPi side view (GIGAZINE 2022/10/26, image 04) and HackerGadgets
@@ -27,6 +27,9 @@ UCONSOLE_PORT_MAP = STOCK_PORT_MAP + [
 
 _ROLE_TOKENS = {"power-in": "toast_good", "data-out": "accent2", "data-in": "toast_info"}
 _DEPTH = 36
+_ICON_UNIT = 2                          # screen pixels per icon pixel
+_PLATE = usb_kind.SIZE * _ICON_UNIT + 4
+_INSET = 9                              # clear of the edge line and the direction stripes
 
 
 def left_mount(value):
@@ -97,6 +100,7 @@ class EdgeGlow(QWidget):
                 raise ValueError(f"Invalid port colour: {port['colour']}")
         self._scaled = ports is None
         self.activity = None
+        self.kinds = {}
         self.previous = {}
         self._tiles = {}
         self._phase = 0
@@ -109,8 +113,7 @@ class EdgeGlow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setGeometry(parent.rect())
-        from .port_tab import PortTab
-        self._tab = PortTab(self)
+        self._tab = port_tab.PortTab(self)
         self._bt = bt_indicator.Monitor(self)
         self._bt.changed.connect(self._bt_changed)
         self._cursor = None
@@ -133,7 +136,7 @@ class EdgeGlow(QWidget):
                 if distance < 12:
                     tokens = style.TOKENS[style.theme()]
                     colour = tokens[_ROLE_TOKENS.get(port["role"], "accent")] if self._use_theme else port["colour"]
-                    self._tab.display(port, rect, colour, self.activity, self._settings)
+                    self._tab.display(port, rect, colour, self.activity, self._settings, self.kinds)
                     return
         self._tab.hide()
 
@@ -190,6 +193,13 @@ class EdgeGlow(QWidget):
         if isinstance(power, dict) and power.get("source") == "AC":
             states["charge"] = {"in"}
         reduced = bool(settings.get("reduce_motion"))
+        kinds = {key: kind for key, kind in getattr(current, "kinds", {}).items()
+                 if key in port_activity.USB and key in states and kind in usb_kind.ICONS}
+        if kinds != self.kinds:
+            self._invalidate()
+            self.kinds = kinds
+            self.setAccessibleDescription(port_tab.spoken(kinds))
+            self._invalidate()
         if states != self.activity or expansion != self.expansion or reduced != self._reduced:
             self.activity = states
             self.expansion = expansion
@@ -208,6 +218,37 @@ class EdgeGlow(QWidget):
         if vertical:
             return QRect(0 if edge == "left" else self.width() - _DEPTH, start, _DEPTH, end - start)
         return QRect(start, 0 if edge == "top" else self.height() - _DEPTH, end - start, _DEPTH)
+
+    def _plate(self, port, rect):
+        """Where the device icon sits: upright, centred on the socket, just inside its stripes."""
+        edge = port["edge"]
+        if min(rect.width(), rect.height()) < _PLATE + _INSET or max(rect.width(), rect.height()) < _PLATE:
+            return QRect()
+        x, y = rect.center().x() - _PLATE // 2, rect.center().y() - _PLATE // 2
+        if edge == "left":
+            x = rect.left() + _INSET
+        elif edge == "right":
+            x = rect.right() + 1 - _INSET - _PLATE
+        elif edge == "top":
+            y = rect.top() + _INSET
+        else:
+            y = rect.bottom() + 1 - _INSET - _PLATE
+        return QRect(x, y, _PLATE, _PLATE)
+
+    def _icon(self, painter, port, rect, colour, tokens):
+        """A small plate in the theme's panel and text colours, so the shape reads over any page."""
+        kind = self.kinds.get(port.get("id"))
+        plate = self._plate(port, rect)
+        if kind not in usb_kind.ICONS or plate.isEmpty():
+            return
+        painter.fillRect(plate, QColor(colour))
+        painter.fillRect(plate.adjusted(1, 1, -1, -1), QColor(tokens["panel"]))
+        ink = QColor(tokens["text"])
+        for row, line in enumerate(usb_kind.ICONS[kind]):
+            for column, mark in enumerate(line):
+                if mark == "#":
+                    painter.fillRect(plate.x() + 2 + column * _ICON_UNIT, plate.y() + 2 + row * _ICON_UNIT,
+                                     _ICON_UNIT, _ICON_UNIT, ink)
 
     def _traffic(self, name):
         # AC is a steady power source. USB requests alone may be polling.
@@ -290,6 +331,8 @@ class EdgeGlow(QWidget):
                 if name != "charge" and direction in directions:
                     painter.fillRect(x, 3, width, 4, QColor(tokens[_ROLE_TOKENS["data-" + direction]]))
             painter.restore()
+            if linked and self.activity is not None:
+                self._icon(painter, port, rect, colour, tokens)
         painter.end()
 
 

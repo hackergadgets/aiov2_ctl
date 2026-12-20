@@ -252,3 +252,58 @@ def test_edge_power_only_uses_current_snapshots(monkeypatch):
     for stamp in (90, 100):
         win._edge_snapshot_time = stamp
         assert app.edge_power(win) == {"charging": True}
+
+
+@pytest.mark.parametrize("height", (480, 720))
+@pytest.mark.parametrize("mode,contrast", [("dark", False), ("light", False), ("dark", True), ("light", True)])
+def test_device_icon_on_each_usb_socket(window, monkeypatch, height, mode, contrast):
+    from ops_gui import port_activity, usb_kind
+    from ops_gui.edge_glow import _ICON_UNIT, _PLATE
+
+    kinds = {"usb-a": "flipper", "usb-c": "iphone", "internal-usb-c": "storage"}
+
+    def sample(*args):
+        ports = port_activity._PortSample({"usb-a": {}, "usb-c": {}, "internal-usb-c": {}, "hdmi": {}}, {})
+        ports.kinds = dict(kinds, hdmi="camera", m2="storage")        # only named USB sockets may show one
+        return ports
+
+    monkeypatch.setattr("ops_gui.port_activity.sample", sample)
+    monkeypatch.setattr(style, "_MODE", mode)
+    original = style.HIGH_CONTRAST
+    style.set_contrast(contrast)
+    try:
+        window.resize(1280, height)
+        QApplication.processEvents()
+        overlay = build(window, use_theme=False)
+        overlay.refresh_ports({}, None)
+        assert overlay.kinds == kinds
+        assert overlay.accessibleDescription() == "USB-A: Flipper. AIO USB-C: iPhone or iPad. Internal USB-C: storage drive"
+        image = window.grab().toImage()
+        tokens = style.TOKENS[style.theme()]
+        ink, panel = QColor(tokens["text"]), QColor(tokens["panel"])
+        assert ink != panel
+        for port in UCONSOLE_PORT_MAP:
+            rect = overlay._geometry(port)
+            plate = overlay._plate(port, rect)
+            if port["id"] not in kinds:
+                continue
+            assert rect.contains(plate) and plate.width() == plate.height() == _PLATE
+            assert window.rect().contains(plate)
+            # The plate keeps clear of the edge line and the direction stripes.
+            gap = {"left": plate.left(), "right": 1279 - plate.right(),
+                   "bottom": height - 1 - plate.bottom()}[port["edge"]]
+            assert gap >= 8
+            assert image.pixelColor(plate.topLeft()) == QColor(port["colour"])
+            for row, line in enumerate(usb_kind.ICONS[kinds[port["id"]]]):
+                for column, mark in enumerate(line):
+                    got = image.pixelColor(plate.x() + 2 + column * _ICON_UNIT, plate.y() + 2 + row * _ICON_UNIT)
+                    assert got == (ink if mark == "#" else panel), (port["id"], row, column)
+        # Unplugging removes the icon and the words.
+        kinds.clear()
+        overlay.refresh_ports({}, None)
+        assert overlay.kinds == {} and overlay.accessibleDescription() == ""
+        usb = next(port for port in UCONSOLE_PORT_MAP if port["id"] == "usb-a")
+        centre = overlay._plate(usb, overlay._geometry(usb)).center()
+        assert window.grab().toImage().pixelColor(centre) == QColor("black")
+    finally:
+        style.set_contrast(original)
