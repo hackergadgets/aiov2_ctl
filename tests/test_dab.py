@@ -590,3 +590,56 @@ def test_cancelled_scan_does_not_publish_partial_mux():
     ok, msg = r.scan(["12B"], dwell_s=3)
     assert not ok and "cancel" in msg.lower()
     assert not r.stations.rows() and r.lock_fd is None
+
+
+def metadata_runner():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.web = True
+    runner.proc = FakeProc()
+    runner.playing = "12B|0xC224"
+    runner._ensure_audio = lambda *_: False
+    return runner, runner.stations.get(runner.playing)
+
+
+def test_reused_service_id_rejects_foreign_text_and_slides_until_identity_recovers():
+    runner, st = metadata_runner()
+    foreign = dict(MUX["services"][0], label="Local FM", dls={"label": "Different programme"})
+    runner.fetch = lambda _: {"ensemble": {"id": "0x1234"}, "services": [foreign]}
+    runner._watch(runner.proc, st.key, "mock")
+    assert st.label == "BBC Radio 4"
+    assert not st.dls and not st.dls_history and not st.has_slide and not st.slide_changed
+    assert runner.fetch_slide(st.key) is None
+
+    runner.fetch = lambda _: {"services": [foreign]}
+    runner._watch(runner.proc, st.key, "mock")
+    runner._take_log("DLS: Unidentified programme")
+    assert not st.dls and not st.dls_history and not st.has_slide
+    runner.fetch = lambda _: MUX
+    runner._watch(runner.proc, st.key, "mock")
+    assert list(st.dls_history) == ["Now: The Archers"] and st.has_slide
+
+
+@pytest.mark.parametrize("identity", [None, 0xCE15, "0xce15"])
+def test_playback_accepts_partial_or_matching_ensemble_before_any_conflict(identity):
+    runner, st = metadata_runner()
+    fresh = dict(MUX["services"][0], dls={"label": "Fresh text"}, mot={"time": 17})
+    runner.fetch = lambda _: {"ensemble": {"id": identity}, "services": [fresh]}
+    runner._watch(runner.proc, st.key, "mock")
+    assert st.dls == "Fresh text" and st.slide_changed == 17
+
+
+def test_inflight_slide_cannot_cross_an_ensemble_change_even_with_same_stamp():
+    runner, st = metadata_runner()
+
+    def fetch(_):
+        for identity in (0x1234, 0xCE15):
+            runner.fetch = lambda _, eid=identity: dict(MUX, ensemble={"id": eid})
+            runner._watch(runner.proc, st.key, "mock")
+        return b"foreign picture"
+
+    runner.fetch = fetch
+    assert runner.fetch_slide(st.key) is None
+    assert st.has_slide
+    runner.fetch = lambda _: b"current picture"
+    assert runner.fetch_slide(st.key) == b"current picture"
