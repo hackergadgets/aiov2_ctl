@@ -28,8 +28,17 @@ def test_sockets_match_the_glow_map():
         port = glow["charge" if name == "charge" else name]
         assert edge == port["edge"]
         assert along == port["offset"] + port["length"] // 2
-    assert dw.ANTENNAS == [tuple(row) for row in top_ports.DEFAULT]
-    assert dw.ANTENNA_CENTRES[7] == top_ports.CENTRES[7]
+    assert dw.ANTENNAS == list(zip(top_ports.SEVEN, top_ports.CENTRES[7]))
+    assert dw.ANTENNA_CENTRES[4] == top_ports.CENTRES[4]
+    assert dw.SIDE_ANTENNA[0] in top_ports.LABELS and 80 <= dw.SIDE_ANTENNA[1] <= 136
+
+
+def test_the_tracing_keeps_the_photograph_in_proportion():
+    left, top, right, bottom = dw.P_BODY
+    assert (dw.BODY_R - dw.BODY_L, dw.BODY_B - dw.BODY_T) == ((right - left) * dw.PHOTO, (bottom - top) * dw.PHOTO)
+    assert dw.BODY_B - dw.BODY_T > dw.BODY_R - dw.BODY_L
+    assert dw.SX - dw.BODY_L == (dw.PX - left) * dw.PHOTO and dw.SY - dw.BODY_T == (dw.PY - top) * dw.PHOTO
+    assert dw.SCREEN_W == 640 * dw.PHOTO
 
 
 def test_everything_fits_and_lines_up():

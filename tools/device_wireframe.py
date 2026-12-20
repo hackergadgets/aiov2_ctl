@@ -50,18 +50,32 @@ ALIASES = {"power": "charge", "charger": "charge", "usb-c-power": "charge", "pwr
            "headphone": "audio", "headphones": "audio", "aux": "audio", "micro-hdmi": "hdmi", "rj45": "ethernet",
            "eth": "ethernet", "lan": "ethernet", "left-usb-c": "usb-c", "usb_a": "usb-a", "usb_c": "usb-c",
            "internal": "internal-usb-c"}
-# ANTENNAS: (role, centre in 1280ths from the left of the screen), as ops_gui/top_ports.py DEFAULT.
-ANTENNAS = [("wifi", 160), ("gps", 480), ("lora", 800), ("sdr", 1120)]
+# ANTENNAS: (role, centre in 1280ths from the left of the screen), the app's seven-socket top rail
+# (ops_gui/top_ports.py SEVEN and CENTRES[7]). Each antenna stands directly above its glow on the screen.
+ANTENNAS = [("bt", 32), ("bt", 208), ("wifi", 384), ("wifi", 560), ("wifi", 736), ("lora", 992), ("gps", 1248)]
 ANTENNA_CENTRES = {4: (160, 480, 800, 1120), 7: (32, 208, 384, 560, 736, 992, 1248)}
 ANTENNA_LABELS = {"": "", "wifi": "Wi-Fi", "gps": "GPS", "lora": "LoRa", "sdr": "SDR", "bt": "BT"}
+# SIDE_ANTENNA: the long whip on the left edge, (role, centre in 480ths down the screen), as the app's
+# edge_glow_left mount. None leaves it off.
+SIDE_ANTENNA = ("sdr", 100)
+
+# The device is traced from a front photograph of the unit, measured in that photograph's pixels: PHOTO
+# drawing pixels to each one, with the screen opening's top left corner at (PX, PY) in the photograph.
+# The case is about 170 mm wide, so a millimetre is about 4.4 photograph pixels (MM drawing pixels).
+PHOTO, PX, PY = 2.0, 735, 965
+MM = 8.8
+P_BODY = (672, 868, 1430, 1905)          # left, top, right, bottom of the case
+P_RAIL = (686, 838, 1420, 882)           # the antenna rail along the top
+P_SCREWS = ((712, 905), (1392, 910), (712, 1388), (1392, 1392), (712, 1860), (1392, 1862))
 
 # The drawing, in screen pixels at full size. The screen opening is SCREEN_W x SCREEN_H at (SX, SY).
 SCREEN_W, SCREEN_H = 1280, 720
-SX, SY = 330, 236
-BEZEL_SIDE, BEZEL_TOP, CHIN, KEYS_H = 90, 64, 58, 376
-BODY_L, BODY_T = SX - BEZEL_SIDE, SY - BEZEL_TOP
-BODY_R, BODY_B = SX + SCREEN_W + BEZEL_SIDE, SY + SCREEN_H + CHIN + KEYS_H
-CANVAS_W, CANVAS_H = BODY_R + 262, BODY_B + 30
+MARGIN = 420                             # room each side for plugs and the whip
+SX, SY = MARGIN + round((PX - P_BODY[0]) * PHOTO), 994
+CHIN = 80                                # internal sockets are marked half this far under the screen
+BODY_L, BODY_T = MARGIN, SY - round((PY - P_BODY[1]) * PHOTO)
+BODY_R, BODY_B = SX + round((P_BODY[2] - PX) * PHOTO), SY + round((P_BODY[3] - PY) * PHOTO)
+CANVAS_W, CANVAS_H = BODY_R + MARGIN, BODY_B + 30
 # ---------------------------------------------------------------------------------------------------------
 
 SLIDE_FRAMES = 4      # a plug slides in or out over this many frames
@@ -243,33 +257,81 @@ class _Ink:
 
 # Plug tips, by the shape of the socket. Each returns where the tip ends and the plug body starts.
 def _tip(c, shape):
-    if shape == "usb-a":
-        c.box(0, -13, 22, 26, 1)
-        c.line(7, -6, 15, -6, "dim")
-        c.line(7, 6, 15, 6, "dim")
+    """The metal end of a plug seen from the side, at the connector's real size against the case."""
+    if shape == "usb-a":                         # 4.5 mm thick shell with its two square holes
+        c.box(0, -20, 32, 40, 2)
+        c.box(11, -13, 9, 9, 0, "dim")
+        c.box(11, 4, 9, 9, 0, "dim")
+        return 32
+    if shape == "jack":                          # 3.5 mm barrel with tip, ring and sleeve bands
+        c.box(0, -7, 36, 14, 5)
+        c.line(12, -7, 12, 7)
+        c.line(22, -7, 22, 7)
+        return 36
+    if shape == "rj45":                          # clear plug body with contacts and the sprung latch
+        c.line(8, -40, 52, -58)
+        c.box(0, -48, 40, 96, 3)
+        for i in range(8):
+            c.line(4, -35 + i * 10, 16, -35 + i * 10, "dim")
+        return 40
+    if shape == "hdmi":                          # micro-HDMI, 2.8 mm thick, chamfered
+        path = QPainterPath(QPointF(0, -9))
+        for px, py in ((22, -12), (22, 12), (0, 9)):
+            path.lineTo(px, py)
+        path.closeSubpath()
+        c.pen()
+        c.p.setBrush(QColor(c.t["bg"]))
+        c.p.drawPath(path)
         return 22
+    c.box(0, -11, 22, 22, 10)                    # USB-C, 2.6 mm thick with the centre tongue
+    c.line(5, 0, 18, 0, "dim")
+    return 22
+
+
+def _face(c, shape, x, y):
+    """A small end-on view of the socket, at half the real size, so the kind is plain. Returns its height."""
+    if shape == "usb-a":
+        c.box(x - 26, y, 52, 20, 2)
+        c.box(x - 21, y + 9, 42, 7, 0, "dim")
+        return 20
     if shape == "jack":
-        c.box(0, -3.5, 18, 7, 3)
-        c.line(7, -3.5, 7, 3.5)
-        c.line(12, -3.5, 12, 3.5)
-        return 18
+        c.ring(x, y + 10, 10)
+        c.ring(x, y + 10, 4, "dim")
+        return 20
     if shape == "rj45":
-        c.box(0, -14, 16, 28, 1)
-        return 16
+        c.box(x - 35, y, 70, 58, 3)
+        c.box(x - 14, y + 44, 28, 14, 0, "dim")
+        for i in range(8):
+            c.line(x - 21 + i * 6, y + 5, x - 21 + i * 6, y + 17, "dim")
+        return 58
     if shape == "hdmi":
-        c.box(0, -9, 14, 18, 3)
-        return 14
-    c.box(0, -7, 14, 14, 6)
-    return 14
+        path = QPainterPath(QPointF(x - 14, y))
+        for px, py in ((x + 14, y), (x + 14, y + 7), (x + 9, y + 13), (x - 9, y + 13), (x - 14, y + 7)):
+            path.lineTo(px, py)
+        path.closeSubpath()
+        c.pen()
+        c.p.setBrush(QColor(c.t["bg"]))
+        c.p.drawPath(path)
+        return 13
+    c.box(x - 18, y, 36, 12, 6)
+    c.line(x - 11, y + 6, x + 11, y + 6, "dim")
+    return 12
 
 
 def _generic(c, x, watts):
-    c.cable(x + 44, 0, 330, 70)
-    c.box(x, -14, 46, 28, 5)
+    c.cable(x + 50, 0, 330, 70)
+    c.box(x, -22, 52, 44, 7)
 
 
 def _charger(c, x, watts):
-    c.cable(x + 124, 0, 330, 170)
+    path = QPainterPath(QPointF(x + 124, 0))
+    path.cubicTo(QPointF(250, 0), QPointF(318, 10), QPointF(318, 74))
+    c.pen()
+    c.p.setBrush(Qt.BrushStyle.NoBrush)
+    c.p.drawPath(path)
+    c.box(374, 96, 22, 9, 2)
+    c.box(374, 140, 22, 9, 2)
+    c.box(262, 72, 112, 100, 14)
     c.box(x, -29, 128, 58, 11)
     c.box(x + 10, -20, 108, 40, 5, "accent")
     words = f"{watts:.1f}W" if isinstance(watts, (int, float)) and not isinstance(watts, bool) else "--.-W"
@@ -277,116 +339,220 @@ def _charger(c, x, watts):
 
 
 def _flipper(c, x, watts):
-    c.box(x, -11, 26, 22, 4)
-    c.cable(x + 26, 0, 74, 0)
-    c.box(72, -43, 160, 86, 15)
-    c.box(86, -28, 72, 50, 4)
-    c.ring(193, -5, 22)
-    c.ring(193, -5, 7)
+    c.box(x, -24, 38, 48, 7)
+    c.cable(x + 38, 0, 90, 0)
+    c.box(88, -43, 160, 86, 15)
+    c.box(102, -28, 72, 50, 4)
+    c.ring(209, -5, 22)
+    c.ring(209, -5, 7)
     for dx, dy in ((0, -15), (0, 15), (-15, 0), (15, 0)):
-        c.line(193 + dx * 0.75, -5 + dy * 0.75, 193 + dx, -5 + dy, "dim")
-    c.ring(217, 26, 6)
+        c.line(209 + dx * 0.75, -5 + dy * 0.75, 209 + dx, -5 + dy, "dim")
+    c.ring(233, 26, 6)
 
 
 def _phone(c, x, corner, inner):
-    c.box(x, -10, 24, 20, 4)
-    c.cable(x + 24, 0, 64, 0)
-    c.box(62, -43, 172, 86, corner)
-    c.box(70, -35, 156, 70, inner, "dim")
+    c.box(x, -16, 32, 32, 7)
+    c.cable(x + 32, 0, 66, 0)
+    c.box(64, -43, 172, 86, corner)
+    c.box(72, -35, 156, 70, inner, "dim")
 
 
 def _iphone(c, x, watts):
     _phone(c, x, 20, 13)
-    c.box(206, -15, 9, 30, 4.5)
+    c.box(208, -15, 9, 30, 4.5)
 
 
 def _android(c, x, watts):
     _phone(c, x, 8, 3)
-    c.ring(213, 0, 5)
+    c.ring(215, 0, 5)
 
 
 def _microphone(c, x, watts):
-    c.box(x, -13, 40, 26, 5)
-    c.line(x + 40, -5, x + 52, -5)
-    c.line(x + 40, 5, x + 52, 5)
-    c.box(x + 52, -21, 62, 42, 21)
-    for dx in (72, 83, 94):
-        c.line(x + dx, -12, x + dx, 12, "dim")
+    c.box(x, -24, 46, 48, 7)
+    c.line(x + 46, -6, x + 58, -6)
+    c.line(x + 46, 6, x + 58, 6)
+    c.box(x + 58, -24, 70, 48, 24)
+    for dx in (80, 93, 106):
+        c.line(x + dx, -14, x + dx, 14, "dim")
 
 
 def _storage(c, x, watts):
-    c.box(x, -18, 92, 36, 7)
-    c.line(x + 16, -18, x + 16, 18)
-    c.ring(x + 76, 0, 6)
+    c.box(x, -26, 104, 52, 8)
+    c.line(x + 18, -26, x + 18, 26)
+    c.ring(x + 86, 0, 7)
 
 
 def _camera(c, x, watts):
-    c.box(x, -10, 24, 20, 4)
-    c.cable(x + 24, 0, 98, 0)
-    c.box(96, -38, 108, 76, 22)
-    c.ring(150, 0, 25)
-    c.ring(150, 0, 11)
-    c.ring(189, -22, 3)
+    c.box(x, -24, 38, 48, 7)
+    c.cable(x + 38, 0, 100, 0)
+    c.box(98, -40, 112, 80, 24)
+    c.ring(154, 0, 26)
+    c.ring(154, 0, 11)
+    c.ring(194, -24, 3)
 
 
 def _headphones(c, x, watts):
-    c.box(x, -7, 30, 14, 4)
-    c.cable(x + 30, 0, 110, 30)
+    c.box(x, -13, 38, 26, 7)
+    c.cable(x + 38, 0, 126, 34)
     c.pen()
     c.p.setBrush(Qt.BrushStyle.NoBrush)
-    c.p.drawArc(QRectF(104, -52, 96, 96), 0, 180 * 16)
-    c.box(94, -8, 22, 46, 9)
-    c.box(188, -8, 22, 46, 9)
+    c.p.drawArc(QRectF(120, -56, 104, 104), 0, 180 * 16)
+    c.box(109, -10, 24, 50, 10)
+    c.box(211, -10, 24, 50, 10)
 
 
 def _hdmi(c, x, watts):
-    c.cable(x + 60, 0, 330, 40, thick=True)
-    c.box(x, -18, 64, 36, 5)
-    c.line(x + 50, -18, x + 50, 18, "dim")
+    c.cable(x + 70, 0, 440, 50, thick=True)
+    c.box(x, -27, 74, 54, 8)
+    c.line(x + 58, -27, x + 58, 27, "dim")
 
 
 def _ethernet(c, x, watts):
-    c.cable(x + 54, 0, 330, 60, thick=True)
-    c.box(x + 6, -21, 22, 8, 2)
-    c.box(x, -15, 58, 30, 4)
+    c.cable(x + 44, 0, 172, 70)
+    c.box(170, 44, 110, 52, 7)
+    for i in range(4):
+        c.box(182 + i * 23, 66, 15, 14, 2, "dim")
+    c.ring(266, 55, 3)
+    c.box(x, -34, 46, 68, 12)
 
 
 PLUGS = {"charger": _charger, "flipper": _flipper, "iphone": _iphone, "android": _android,
          "microphone": _microphone, "storage": _storage, "camera": _camera, "headphones": _headphones,
          "hdmi": _hdmi, "ethernet": _ethernet}
-_OPENINGS = {"jack": 16, "hdmi": 24, "usb-c": 20, "usb-a": 38, "rj45": 42}
+_OPENINGS = {"jack": 30, "hdmi": 28, "usb-c": 26, "usb-a": 44, "rj45": 104}
 
 
 def _antenna(c, role):
-    """Drawn standing on the top edge: the socket is at the origin and up is negative y."""
-    c.box(-11, -12, 22, 12, 2)
+    """In photograph pixels, standing on the rail: the socket is at the origin and up is negative y."""
+    if role == "gps":                                    # the fat can
+        c.box(-9, -40, 18, 40, 1)
+        c.box(-72, -102, 144, 64, 8)
+        c.box(-75, -348, 150, 250, 16)
+        return
+    c.box(-8, -68, 16, 68, 1)                            # threaded base with its nut
+    c.box(-13, -52, 26, 16, 2)
+    c.line(-8, -22, 8, -22, "dim")
+    c.line(-8, -12, 8, -12, "dim")
     if not role:
         return
-    if role == "gps":
-        c.box(-5, -34, 10, 22, 2)
-        c.box(-25, -84, 50, 50, 6)
-        c.box(-13, -72, 26, 26, 2, "dim")
-    elif role == "sdr":
-        c.box(-6, -66, 12, 54, 2)
-        c.box(-4, -116, 8, 50, 1)
-        c.box(-2, -156, 4, 40, 1)
-        c.ring(0, -160, 5)
-    elif role == "lora":
-        c.box(-8, -40, 16, 28, 3)
-        c.box(-6, -164, 12, 124, 6)
-    elif role == "bt":
-        c.box(-8, -72, 16, 60, 8)
-    else:
-        c.box(-9, -34, 18, 22, 3)
-        c.line(-9, -30, 9, -30, "dim")
-        c.box(-10, -132, 20, 98, 10)
+    if role in ("lora", "sdr"):                          # thin and straight
+        c.box(-12, -298, 24, 232, 11)
+        c.line(-12, -272, 12, -272, "dim")
+        return
+    path = QPainterPath(QPointF(-12, -66))               # stubby tapered bullet
+    path.lineTo(-13, -104)
+    path.lineTo(-27, -118)
+    path.cubicTo(QPointF(-26, -220), QPointF(-15, -312), QPointF(0, -316))
+    path.cubicTo(QPointF(15, -312), QPointF(26, -220), QPointF(27, -118))
+    path.lineTo(13, -104)
+    path.lineTo(12, -66)
+    path.closeSubpath()
+    c.pen()
+    c.p.setBrush(QColor(c.t["bg"]))
+    c.p.drawPath(path)
+
+
+def _whip(c, y):
+    """The side antenna: a knurled right-angle connector on the left edge and a long whip, shown broken."""
+    left = P_BODY[0]
+    c.box(left - 22, y - 9, 24, 18, 2)
+    c.box(left - 112, y - 16, 90, 32, 5)
+    for x in range(left - 102, left - 28, 8):
+        c.line(x, y - 11, x, y + 11, "dim")
+    c.box(left - 144, y - 11, 32, 22, 3)
+    c.box(left - 175, y - 14, 31, 28, 7)
+    c.box(left - 173, 548, 22, y - 14 - 548, 3)
+    c.box(left - 173, 478, 22, 48, 10)
+    for dy in (0, 12):
+        for i in range(3):
+            c.line(left - 180 + i * 12, 546 - dy - (i % 2) * 8, left - 168 + i * 12, 538 - dy + (i % 2) * 8)
+
+
+def _key(c, x0, x1, y, words=""):
+    c.box(x0, y - 20, x1 - x0, 40, 6, "dim")
+    if words:
+        c.text((x0 + x1) / 2, y, words, 16 if len(words) == 1 else 11, "dim")
+
+
+def _device(c, antennas, side, thin):
+    """The case, rail, antennas, controls and keyboard, all in photograph pixels."""
+    p = c.p
+    for role, centre in antennas:
+        p.save()
+        p.translate(PX + centre / PHOTO, P_RAIL[1])
+        _antenna(c, role)
+        p.restore()
+    c.box(P_RAIL[0], P_RAIL[1], P_RAIL[2] - P_RAIL[0], P_RAIL[3] - P_RAIL[1], 5)
+    side_y = PY + side[1] * SCREEN_H / 480 / PHOTO if side else 0
+    if side:
+        _whip(c, side_y)
+    c.box(P_BODY[0] - 12, 957, 14, 22, 3)
+    c.box(P_BODY[2] - 2, 957, 14, 22, 3)
+    c.box(P_BODY[0], P_BODY[1], P_BODY[2] - P_BODY[0], P_BODY[3] - P_BODY[1], 42)
+    for x, y in P_SCREWS:
+        c.ring(x, y, 15, "dim")
+        c.ring(x, y, 6, "dim")
+    c.box(772, 889, 128, 32, 16, "dim")
+    c.text(1190, 886, "TF", 11, "dim")
+    c.text(1300, 886, "ON/OFF", 11, "dim")
+    for role, centre in antennas:
+        x = PX + centre / PHOTO
+        c.line(x, P_RAIL[1] + 4, x, PY - 5, "accent", True, thin)
+        words = ANTENNA_LABELS.get(role)
+        if words:
+            c.text(x + 9 + 4 * len(words), 946, words, 12, "dim")
+    if side:
+        c.line(P_BODY[0] + 4, side_y, PX - 5, side_y, "accent", True, thin)
+        c.text(P_BODY[0] + 32, side_y - 13, ANTENNA_LABELS.get(side[0], ""), 12, "dim")
+    # Controls.
+    c.box(770, 1370, 100, 100, 24)
+    c.line(786, 1386, 854, 1454, "dim")
+    c.line(854, 1386, 786, 1454, "dim")
+    for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+        tri = QPainterPath(QPointF(820 + dx * 38, 1420 + dy * 38))
+        tri.lineTo(820 + dx * 29 + dy * 6, 1420 + dy * 29 + dx * 6)
+        tri.lineTo(820 + dx * 29 - dy * 6, 1420 + dy * 29 - dx * 6)
+        tri.closeSubpath()
+        c.pen("dim")
+        p.drawPath(tri)
+    for x, y, words in ((925, 1400, "L"), (955, 1448, "R"), (1242, 1402, "Y"), (1300, 1402, "X"),
+                        (1271, 1449, "B"), (1329, 1449, "A")):
+        c.ring(x, y, 26)
+        c.text(x, y, words, 20, "dim")
+    c.box(1122, 1391, 62, 62, 12, "dim")
+    c.ring(1153, 1422, 15)
+    # Keyboard: six rows.
+    _key(c, 712, 795, 1525, "Esc")
+    _key(c, 810, 882, 1525)
+    _key(c, 888, 960, 1525)
+    for i in range(6):
+        _key(c, 1020 + i * 62.6, 1072 + i * 62.6, 1525)
+    _key(c, 730, 776, 1580)
+    for i, words in enumerate("1234567890"):
+        _key(c, 782 + i * 53.5, 828 + i * 53.5, 1580, words)
+    _key(c, 1318, 1390, 1580)
+    _key(c, 712, 782, 1628, "Tab")
+    for i, words in enumerate("QWERTYUIOP"):
+        _key(c, 789 + i * 53.5, 835 + i * 53.5, 1628, words)
+    _key(c, 722, 768, 1677)
+    for i, words in enumerate("ASDFGHJKL "):
+        _key(c, 775 + i * 53.5, 821 + i * 53.5, 1677, words.strip())
+    _key(c, 1318, 1390, 1677, "Enter")
+    _key(c, 712, 782, 1727, "Shift")
+    for i, words in enumerate("ZXCVBNM  "):
+        _key(c, 789 + i * 53.5, 835 + i * 53.5, 1727, words.strip())
+    _key(c, 1278, 1358, 1727, "Shift")
+    for x0, x1, words in ((742, 794, "Fn"), (816, 870, "Ctrl"), (882, 940, "Alt"), (952, 1150, ""),
+                          (1156, 1206, "Alt"), (1224, 1278, "Ctrl"), (1288, 1340, "Fn")):
+        _key(c, x0, x1, 1778, words)
 
 
 class Wireframe:
     """The drawing at one scale. `frame(screen, states)` gives the finished picture for one screen image."""
 
-    def __init__(self, antennas=None, theme="dark", scale=1.0):
+    def __init__(self, antennas=None, theme="dark", scale=1.0, side=SIDE_ANTENNA):
         _app()
+        self.side = side
         self.theme = THEMES[theme] if isinstance(theme, str) else theme
         self.scale = float(scale)
         self.antennas = antenna_list(antennas)
@@ -410,62 +576,31 @@ class Wireframe:
         image = QImage(self.width, self.height, QImage.Format.Format_RGB32)
         image.fill(QColor(self.theme["bg"]))
         p = self._painter(image)
+        thin = max(2.0, 1.2 / self.scale)
+        p.save()
+        p.translate(SX, SY)
+        p.scale(PHOTO, PHOTO)
+        p.translate(-PX, -PY)
+        _device(_Ink(p, self.theme, self.stroke / PHOTO), self.antennas, self.side, thin / PHOTO)
+        p.restore()
         c = _Ink(p, self.theme, self.stroke)
-        for role, centre in self.antennas:
-            p.save()
-            p.translate(SX + centre, BODY_T)
-            _antenna(c, role)
-            p.restore()
-        c.box(BODY_L, BODY_T, BODY_R - BODY_L, BODY_B - BODY_T, 34)
         c.box(SX - 4, SY - 4, SCREEN_W + 8, SCREEN_H + 8, 3, "dim")
         p.fillRect(QRectF(SX, SY, SCREEN_W, SCREEN_H), QColor("#000000"))
-        thin = max(2.0, 1.2 / self.scale)
-        for role, centre in self.antennas:
-            x = SX + centre
-            c.line(x, SY - 8, x, BODY_T + 4, "accent", True, thin)
-            if ANTENNA_LABELS.get(role):
-                c.text(x + 44, SY - BEZEL_TOP / 2 - 4, ANTENNA_LABELS[role], 18, "dim")
         for name, (edge, _along, shape, label, _source) in SOCKETS.items():
             x, y = socket_point(name)
             if edge == "bottom":
-                c.box(x - 62, y - 16, 124, 32, 5, "dim", dash=True)
-                c.text(x, y, label, 15, "dim")
+                c.box(x - 66, y - 17, 132, 34, 5, "dim", dash=True)
+                c.text(x, y, label, 17, "dim")
                 continue
             inward = -1 if edge == "right" else 1
             tall = _OPENINGS[shape]
             c.line(x + inward * 24, y, (SX + SCREEN_W + 8) if edge == "right" else SX - 8, y, "accent", True, thin)
             c.box(x - (22 if edge == "right" else 0), y - tall / 2, 22, tall,
-                  2 if shape in ("usb-a", "rj45") else min(8, tall / 2))
-            c.text(x + inward * 58, y - tall / 2 - 13, label, 17, "dim")
-        self._keys(c)
+                  2 if shape in ("usb-a", "rj45") else min(10, tall / 2))
+            c.text(x + inward * 74, y - tall / 2 - 15, label, 20, "dim")
+            _face(c, shape, x + inward * 74, y + 14)
         p.end()
         return image
-
-    def _keys(self, c):
-        left, right, top = BODY_L + 42, BODY_R - 42, SY + SCREEN_H + CHIN
-        c.line(BODY_L + 20, top - 2, BODY_R - 20, top - 2, "dim")
-        mid, row = (left + right) / 2, top + 62
-        c.box(left + 62, row - 17, 108, 34, 8, "dim")           # d-pad
-        c.box(left + 99, row - 54, 34, 108, 8, "dim")
-        c.box(left + 101, row - 15, 30, 30, 0, "bg")
-        c.box(mid - 38, row - 38, 76, 76, 16, "dim")            # trackball
-        c.ring(mid, row, 25)
-        for dx, dy in ((0, -36), (0, 36), (-36, 0), (36, 0)):   # four buttons
-            c.ring(right - 116 + dx, row + dy, 18, "dim")
-        for side in (-1, 1):
-            for i in range(3):
-                c.box(mid + side * (150 + i * 96) - 40, row - 14, 80, 28, 8, "dim")
-        gap, high, count = 8, 38, 14
-        wide = (right - left - gap * (count - 1)) / count
-        for r in range(5):
-            y = top + 128 + r * (high + gap)
-            if r == 4:
-                for i in list(range(4)) + list(range(10, 14)):
-                    c.box(left + i * (wide + gap), y, wide, high, 7, "dim")
-                c.box(left + 4 * (wide + gap), y, wide * 6 + gap * 5, high, 7, "dim")
-                continue
-            for i in range(count):
-                c.box(left + i * (wide + gap), y, wide, high, 7, "dim")
 
     def _plug(self, p, socket, device, watts, shown):
         edge, _along, shape = SOCKETS[socket][:3]
@@ -474,8 +609,8 @@ class Wireframe:
         p.setOpacity(max(0.0, min(1.0, shown)))
         c = _Ink(p, self.theme, self.stroke, mirrored=edge == "left")
         if edge == "bottom":
-            c.box(x - 62, y - 16 + (1 - shown) * 20, 124, 32, 5, "accent")
-            c.text(x, y + (1 - shown) * 20, str(device)[:12], 15, "accent")
+            c.box(x - 66, y - 17 + (1 - shown) * 20, 132, 34, 5, "accent")
+            c.text(x, y + (1 - shown) * 20, str(device)[:12], 17, "accent")
         else:
             p.translate(x, y)
             if edge == "left":
