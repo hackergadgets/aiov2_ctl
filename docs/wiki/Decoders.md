@@ -26,17 +26,19 @@ It does not verify Python dependencies, tool versions or reception.
 
 Use **Set up** on the card to open the relevant entry in **Settings > Features**. This route covers sensors, APRS, ADS-B, weather satellites, DAB, saved EPIRB recordings, NAVTEX and SAME. Review the packages before applying changes. Reopen Decoders to refresh the status.
 
-### From the HFDL and Radiosondes cards
+### From the HFDL, VDL Mode 2 and Radiosondes cards
 
 Choose **Set up** and review the system packages, source addresses and checksums. Approval covers the changes shown. The build runs under your desktop account. Keep Ops open until the check finishes. Setup uses a blank recording and leaves reception off.
 
 - **HFDL** builds libacars and dumphfdl with SoapySDR support.
+- **VDL Mode 2** builds libacars and dumpvdl2 with RTL-SDR support.
 - **Radiosondes** checks RTL-SDR and SoX. If rs41mod is missing, setup builds it from pinned source files and tests the audio pipeline with silence.
 
 For the same review in a terminal, run the corresponding command from the app directory as your desktop user.
 
 ```sh
 python3 -m ops_agent.hfdl_setup
+python3 -m ops_agent.vdl2_setup
 python3 -m ops_agent.rs41_setup
 ```
 
@@ -44,7 +46,7 @@ Ops looks for the system decoder first, then the copy built under your account. 
 
 ### Other tools
 
-Cards without a setup action name the missing program. These include AIS-catcher, acarsdec, dumpvdl2 and multimon-ng. Install the appropriate tool from your distribution or its upstream project, then reopen the tab.
+Cards without a setup action name the missing program. These include AIS-catcher, acarsdec and multimon-ng. Install the appropriate tool from your distribution or its upstream project, then reopen the tab.
 
 ## The cards
 

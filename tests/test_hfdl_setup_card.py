@@ -12,12 +12,12 @@ from ops_gui import decoders_panel as dp, dialogs, media
 from tests._settle import close_widget
 
 
-@pytest.fixture(params=["sonde", "hfdl"])
+@pytest.fixture(params=["sonde", "hfdl", "vdl2"])
 def ui(monkeypatch, request):
     key = request.param
     backend = SimpleNamespace(local_binary=Mock(return_value=None),
                               preview=Mock(return_value=("Sources and packages", [])), install=Mock())
-    monkeypatch.setattr(ops_agent, "rs41_setup" if key == "sonde" else "hfdl_setup", backend, raising=False)
+    monkeypatch.setattr(ops_agent, "rs41_setup" if key == "sonde" else f"{key}_setup", backend, raising=False)
     monkeypatch.setattr(dp, "cached_which", lambda name: name if name in ("sox", "rtl_fm") else None)
     monkeypatch.setattr(dialogs, "confirm", Mock(return_value=True))
     dp.clear_tool_cache()
@@ -68,6 +68,9 @@ def test_setup_reviews_even_without_packages_and_never_starts(ui, command):
     assert dialogs.confirm.call_args.kwargs["default"] == "no"
     if card.spec.key == "sonde":
         assert "Set up Radiosondes?" in dialogs.confirm.call_args.args[1]
+    if card.spec.key == "vdl2":
+        assert dialogs.confirm.call_args.args[2] == "Review VDL Mode 2 setup"
+        assert "Download and build dumpvdl2?" in dialogs.confirm.call_args.args[1]
     backend.install.assert_called_once_with(command)
     assert backend.install.call_args.args[0] is command
     assert card.ready and card.btn.isEnabled() and card.btn.text() == "Start"
