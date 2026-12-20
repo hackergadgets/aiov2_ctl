@@ -88,3 +88,22 @@ def test_deep_check_loads_filters_only_when_requested(monkeypatch, capsys):
     assert cd.main(["--check-tools", "--verify-imports", "--verify-imports"]) == cd.EXIT_USAGE
     assert cd.main(["rds", "--verify-imports"]) == cd.EXIT_USAGE
     assert "--verify-imports" in cd.usage_text()
+
+
+@pytest.mark.parametrize("missing", [("rtl_sdr",), ("python3-numpy",), ("rtl_sdr", "python3-numpy")])
+def test_epirb_previews_only_the_missing_prerequisites(monkeypatch, capsys, missing):
+    monkeypatch.setattr(cd.shutil, "which", lambda name: None if name in missing else "/fake/" + name)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if "python3-" + name in missing else object())
+    monkeypatch.setattr(cd, "_library_usable", lambda *_: True)
+    monkeypatch.setattr(cd, "_acquire_dongle", lambda: pytest.fail("receiver claimed"))
+    assert cd.main(["--check-tools", "epirb"]) == cd.EXIT_MISSING_TOOL
+    text = capsys.readouterr().out
+    for tool, feature in (("rtl_sdr", "sdr"), ("python3-numpy", "iqfiles")):
+        assert (f"aiov2_ctl --features preview add {feature}" in text) == (tool in missing)
+    assert cd.main(["--check-tools", "epirb", "--json"]) == cd.EXIT_MISSING_TOOL
+    assert json.loads(capsys.readouterr().out) == [
+        {"kind": "epirb", "tools": ["rtl_sdr", "python3-numpy"], "missing": list(missing)}]
+    assert cd.main(["epirb", "--seconds", "1", "--json"]) == cd.EXIT_MISSING_TOOL
+    result = capsys.readouterr()
+    first = "iqfiles" if "python3-numpy" in missing else "sdr"
+    assert not result.out and f"aiov2_ctl --features preview add {first}" in result.err

@@ -237,19 +237,24 @@ class MiniClient:
         self._last = 0.0
         self._lock = threading.Lock()
 
+    @staticmethod
+    def _expect(sock, expected):
+        """The publish-only QoS 0 connection receives just CONNACK and PINGRESP."""
+        while expected:
+            chunk = sock.recv(len(expected))
+            if not chunk or not expected.startswith(chunk):
+                raise ConnectionError("Broker refused or interrupted the MQTT session.")
+            expected = expected[len(chunk):]
+
     def connect(self):
         s = socket.create_connection((self.host, self.port), timeout=self.timeout)
-        s.sendall(connect_packet(self.client_id, self.keepalive, self.username, self.password))
-        ack = b""
-        while len(ack) < 4:
-            chunk = s.recv(4 - len(ack))
-            if not chunk:
-                s.close()
-                raise ConnectionError("broker closed the connection")
-            ack += chunk
-        if ack[0] != 0x20 or ack[3] != 0:
+        try:
+            s.sendall(connect_packet(self.client_id, self.keepalive, self.username, self.password))
+            # Clean session requires session-present to be zero.
+            self._expect(s, b"\x20\x02\x00\x00")
+        except (OSError, ValueError, struct.error):
             s.close()
-            raise ConnectionError("broker refused the connection (code %d)" % ack[3])
+            raise
         self.sock = s
         self._last = time.monotonic()
 
@@ -258,13 +263,20 @@ class MiniClient:
             if self.sock is None:
                 raise ConnectionError("not connected")
             self.sock.sendall(publish_packet(topic, payload, retain))
-            self._last = time.monotonic()
 
     def ping_if_due(self, now=None):
+        # A successful local write is not evidence that the broker is still
+        # responding. Check even when regular telemetry fills the socket.
         now = time.monotonic() if now is None else now
         with self._lock:
             if self.sock is not None and now - self._last >= self.keepalive / 2:
-                self.sock.sendall(PINGREQ)
+                try:
+                    self.sock.sendall(PINGREQ)
+                    self._expect(self.sock, b"\xd0\x00")
+                except OSError:
+                    sock, self.sock = self.sock, None
+                    sock.close()
+                    raise
                 self._last = now
                 return True
         return False

@@ -6,7 +6,7 @@ pip only puts Python files in place. The rest (apt packages, systemd units, udev
 installer, `aiov2_ctl --install`, under sudo, exactly as install.sh does for a checkout. It then writes the
 Ops app's start-menu entries and the bundled fonts as you, pointing them at this Python.
 
-    aiov2-ctl-setup                  keep your selection, or start with public features except IGA
+    aiov2-ctl-setup                  keep your selection, or start with public features except IGA and companion USB permissions
     aiov2-ctl-setup --all            all public features, including IGA
     aiov2-ctl-setup --dry-run        show the plan and change nothing (no root needed)
     aiov2-ctl-setup --only core,app  any other flags are passed on to: aiov2_ctl --install
@@ -18,15 +18,18 @@ import shutil
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+HERE = str(Path(__file__).absolute().parent)
 SELECTION_FLAGS = ("--all", "--only", "--without", "--pick", "--repair")
 
 
-def installer_command(argv, python=None, controller=None):
+def installer_command(argv: Sequence[str], python: str | None = None, controller: str | None = None) -> list[str]:
     """The command that runs the controller's installer: --bootstrap unless a flag already chooses what to install,
     under sudo unless it is a dry run or this is root already."""
     python = python or sys.executable
-    controller = controller or os.path.join(HERE, "aiov2_ctl.py")
+    controller = controller or str(Path(HERE) / "aiov2_ctl.py")
     args = list(argv)
     if not any(flag in args for flag in SELECTION_FLAGS):
         args.append("--bootstrap")
@@ -40,34 +43,34 @@ def installer_command(argv, python=None, controller=None):
     return command
 
 
-def fonts_folder(environ=None):
+def fonts_folder(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
-    base = env.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "fonts", "aiov2_ctl")
+    base = env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return str(Path(base) / "fonts" / "aiov2_ctl")
 
 
-def install_fonts(source=None, target=None):
+def install_fonts(source: str | Path | None = None, target: str | Path | None = None) -> list[str]:
     """Copy the bundled fonts into the user's fonts folder, leaving any already there. Returns those copied."""
-    source = source or os.path.join(HERE, "ops_gui", "_assets", "fonts")
-    target = target or fonts_folder()
-    if not os.path.isdir(source):
+    folder = Path(source) if source else Path(HERE) / "ops_gui" / "_assets" / "fonts"
+    target_dir = Path(target or fonts_folder())
+    if not folder.is_dir():
         return []
     copied = []
-    for name in sorted(os.listdir(source)):
-        if not name.endswith((".ttf", ".otf", ".txt")):
+    for font in sorted(folder.iterdir()):
+        if font.suffix not in (".ttf", ".otf", ".txt") or not font.is_file():
             continue
-        destination = os.path.join(target, name)
-        if os.path.exists(destination):
+        destination = target_dir / font.name
+        if destination.exists() or destination.is_symlink():
             continue
-        os.makedirs(target, exist_ok=True)
-        shutil.copyfile(os.path.join(source, name), destination)
-        copied.append(destination)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(font, destination)
+        copied.append(str(destination))
     if copied and shutil.which("fc-cache"):
-        subprocess.run(["fc-cache", "-f", target], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        subprocess.run(["fc-cache", "-f", str(target_dir)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
     return copied
 
 
-def user_step(only=None):
+def user_step(only: str | None = None) -> int:
     """The start-menu entries and fonts, as the desktop user. Never as root: they belong in your home."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         print("Skipping the start-menu entries and fonts: run aiov2-ctl-setup as yourself for those.")
@@ -86,7 +89,7 @@ def user_step(only=None):
     return 0
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] in (["--help"], ["-h"]):
         print(__doc__.strip())
@@ -106,7 +109,13 @@ def main(argv=None):
     import aiov2_ctl as controller
 
     previous = controller.load_install_result()
-    code = subprocess.call(command)
+    # The interactive installer owns its individual deadlines. Killing it mid-apt
+    # could interrupt a package transaction while it waits for a user decision.
+    try:
+        code = subprocess.run(command, check=False, timeout=None).returncode
+    except OSError as exc:
+        print(f"Could not start the installer: {exc}", file=sys.stderr)
+        return 1
     if code != 0 or "--dry-run" in argv:
         return code
     result = controller.load_install_result()

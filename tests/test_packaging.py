@@ -190,7 +190,7 @@ def test_setup_user_dry_run_and_declined_install_do_not_write(monkeypatch):
 
     monkeypatch.setattr(setup, "user_step", lambda **kw: pytest.fail("unexpected desktop write"))
     monkeypatch.setattr(controller, "load_install_result", lambda: {"phase": "install", "features": ["app"]})
-    monkeypatch.setattr(setup.subprocess, "call", lambda *a: 0)
+    monkeypatch.setattr(setup.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0))
     assert setup.main(["--user-only", "--dry-run"]) == 0
     assert setup.main([]) == 0
 
@@ -203,7 +203,34 @@ def test_targeted_setup_respects_which_shortcuts_were_selected(monkeypatch, sele
     called = []
     results = iter([None, {"phase": "install", "features": ["core", "app", "console"]}])
     monkeypatch.setattr(controller, "load_install_result", lambda: next(results))
-    monkeypatch.setattr(setup.subprocess, "call", lambda *a: 0)
+    monkeypatch.setattr(setup.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0))
     monkeypatch.setattr(setup, "user_step", lambda only: called.append(only) or 0)
     assert setup.main(["--only", selection]) == 0
     assert called == expected
+
+
+def test_setup_reports_missing_installer_without_writing_launchers(monkeypatch, capsys):
+    import aiov2_ctl as controller
+    import aiov2_ctl_setup as setup
+
+    def missing(command, *, check, timeout):
+        assert check is False and timeout is None
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(controller, "load_install_result", lambda: None)
+    monkeypatch.setattr(setup.subprocess, "run", missing)
+    monkeypatch.setattr(setup, "user_step", lambda **kw: pytest.fail("installer did not start"))
+    assert setup.main(["--only", "app"]) == 1
+    assert "Could not start the installer" in capsys.readouterr().err
+
+
+def test_iga_snapshot_preserves_binary_files_and_bounds_git(monkeypatch, tmp_path):
+    from tools import sync_iga
+
+    def read(command, *, check, timeout, stdout):
+        assert command == ["git", "-C", str(tmp_path), "show", "HEAD:LICENSE"]
+        assert check and timeout == 30 and stdout == subprocess.PIPE
+        return subprocess.CompletedProcess(command, 0, stdout=b"test\r\n")
+
+    monkeypatch.setattr(sync_iga.subprocess, "run", read)
+    assert sync_iga.git_read(tmp_path, "show", "HEAD:LICENSE") == b"test\r\n"

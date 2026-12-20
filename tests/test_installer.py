@@ -2071,8 +2071,20 @@ class PlainInstallTests(unittest.TestCase):
                                      euid=1000, isatty=False, say=lines.append, known=known)
         return code, "\n".join(lines)
 
+    def test_bootstrap_requires_a_choice_for_companion_permissions(self):
+        for facts in (NOTHING_THERE, ALL_THERE):
+            selected = a.select_features(["--bootstrap"], facts, state())
+            self.assertNotIn("flipper.udev", ids(a.install_plan(selected, facts, state())))
+        code, text = self.said(["--bootstrap", "--dry-run"], [])
+        self.assertEqual(code, 0)
+        self.assertNotIn("flipper", text.lower())
+        for known, present in [(["core", "flipper"], []), ([], ["exe", "udev"])]:
+            code, text = self.said(["--bootstrap", "--dry-run"], known, present)
+            self.assertEqual(code, 0)
+            self.assertIn("flipper", next(line for line in text.splitlines() if line.startswith("This will install:")))
+
     def test_bootstrap_keeps_iga_opt_in_and_honours_existing_choices(self):
-        for known, expected in [([], [key for key in a.installable_keys() if key != "browser"]),
+        for known, expected in [([], [key for key in a.installable_keys() if key not in ("browser", "flipper")]),
                                 (["core"], ["core"]), (["browser"], a.resolve_features(["browser"]))]:
             code, text = self.said(["--dry-run", "--bootstrap"], known)
             self.assertEqual(code, 0)

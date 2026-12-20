@@ -2085,8 +2085,8 @@ def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] 
     if opts["only"] is not None:
         keys = list(opts["only"])
     elif opts.get("bootstrap"):
-        # The wrappers historically installed all public features. Leave IGA opt-in.
-        keys = [k for k in installable_keys(state) if k != "browser"]
+        # Keep IGA and companion USB permissions opt-in even with hardware attached.
+        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper")]
     elif opts["all"]:
         keys = installable_keys(state)
     else:
