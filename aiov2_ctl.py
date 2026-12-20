@@ -14890,11 +14890,19 @@ def write_install_result(record: InstallResult, path: str | Path | None = None) 
 def load_install_result(path: str | Path | None = None) -> dict[str, Any] | None:
     """The last install result record, or None when there is none or it is not a record this version knows."""
     try:
-        with open(path or INSTALL_RESULT_PATH) as f:
-            data = json.load(f)
+        limit = 1024 * 1024
+        fd = os.open(path or INSTALL_RESULT_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return None
+        data = json.loads(raw.decode("utf-8"))
     except Exception:
         return None
-    if not isinstance(data, dict) or data.get("version") != INSTALL_RESULT_VERSION:
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != INSTALL_RESULT_VERSION:
         return None
     return data
 
