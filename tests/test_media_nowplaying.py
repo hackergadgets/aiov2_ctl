@@ -234,3 +234,38 @@ def test_controller_can_reach_edge_activate_and_back_out():
     finally:
         win.close()
         win.deleteLater()
+
+
+@pytest.mark.parametrize("height", [480, 720])
+def test_tucked_activity_clears_upper_left_and_usb(height):
+    win = QWidget()
+    win.resize(1280, height)
+    win.settings = {}
+    drawer = NowPlayingDrawer(win)
+    win.show()
+    try:
+        edge = drawer.tab
+        top = edge.mapTo(win, edge.rect().topLeft()).y()
+        assert top > 162 and top + edge.height() < round(282 * height / 480)
+        state = {"frequency": 98.0, "playing": True}
+        radio = SimpleNamespace(now_playing_state=lambda: state)
+        drawer.sync(None, radio, "Home")
+        assert edge.beat.isActive()
+        before = edge.grab().toImage()
+        edge.advance()
+        assert before != edge.grab().toImage()
+        drawer.toggle()
+        assert not edge.beat.isActive()
+        win.settings["reduce_motion"] = True
+        drawer.toggle()
+        assert not edge.beat.isActive()
+        win.settings.clear()
+        drawer.sync(None, radio, "Home")
+        assert edge.beat.isActive()
+        drawer.hide()
+        assert not edge.beat.isActive()
+        state["playing"] = False
+        drawer.sync(None, radio, "Home")
+        assert not edge.beat.isActive()
+    finally:
+        win.close()

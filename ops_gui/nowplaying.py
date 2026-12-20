@@ -1,5 +1,5 @@
 """Window-wide playback controls for the existing FM and media engines."""
-from PyQt6.QtCore import QEvent, QPropertyAnimation, QEasingCurve, QRectF, Qt, QVariantAnimation
+from PyQt6.QtCore import QEvent, QPropertyAnimation, QEasingCurve, QRectF, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QRegion
 from PyQt6.QtWidgets import QAbstractButton, QWidget, QLabel, QHBoxLayout, QVBoxLayout, QSizePolicy
 
@@ -67,7 +67,35 @@ class PlaybackEdge(QAbstractButton):
         self.slide.setDuration(110)
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.slide.valueChanged.connect(self.set_extent)
+        self.phase = 0
+        self.beat = QTimer(self)
+        self.beat.setInterval(140)
+        self.beat.timeout.connect(self.advance)
         self.set_extent(drawer.TAB)
+
+    def sync_motion(self):
+        drawer = self.parentWidget()
+        animate = (self.isVisible() and not drawer.expanded and drawer.playing_sources
+                   and not getattr(drawer.parentWidget(), "settings", {}).get("reduce_motion"))
+        if animate:
+            if not self.beat.isActive():
+                self.beat.start()
+        else:
+            self.beat.stop()
+            self.phase = 0
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_motion()
+
+    def hideEvent(self, event):
+        self.beat.stop()
+        super().hideEvent(event)
+
+    def advance(self):
+        self.phase = (self.phase + 1) % 8
+        self.update()
 
     def set_extent(self, width):
         self.setFixedSize(width + 2, 68)
@@ -105,16 +133,20 @@ class PlaybackEdge(QAbstractButton):
         tokens = style.TOKENS[getattr(drawer.parentWidget(), "theme", "dark")]
         painter = QPainter(self)
         ink = QColor(tokens["text"])
-        x = self.width() // 2
+        # Centre both marks in the exposed lip, excluding the two-pixel seam.
+        x = (self.width() + 2) // 2
         y = self.height() // 2 + int(self.isDown())
-        # Pixel equaliser and a directional notch, directly on the panel surface.
-        for i, height in enumerate((6, 14, 10, 16, 8)):
-            painter.fillRect(x - 9 + 4 * i, y - 9 - height // 2, 2, height, ink)
+        # Activity indicator only. No audio capture or additional player polling.
+        levels = (6, 10, 14, 8, 4, 10, 12, 8)
+        colour = QColor(tokens["accent"]) if drawer.playing_sources else ink
+        for i in range(5):
+            height = levels[(self.phase + 3 * i) % len(levels)] if drawer.playing_sources else 4
+            painter.fillRect(x - 9 + 4 * i, y - 13 - height // 2, 2, height, colour)
         direction = -1 if drawer.expanded else 1
         for i in range(-3, 4):
-            painter.fillRect(x + direction * (2 - 2 * abs(i)), y + 8 + 2 * i, 3, 3, ink)
+            painter.fillRect(x - 1 + direction * (3 - 2 * abs(i)), y + 12 + 2 * i, 2, 2, ink)
         if self.hasFocus() or self.underMouse():
-            painter.fillRect(self.width() - 5, 11, 3, self.height() - 22,
+            painter.fillRect(self.width() - 3, 11, 2, self.height() - 22,
                              ink if self.hasFocus() else QColor(tokens["accent"]))
         painter.end()
 
@@ -200,7 +232,8 @@ class NowPlayingDrawer(QWidget):
     def target(self):
         from PyQt6.QtCore import QPoint
         return QPoint(0 if getattr(self, "expanded", False) else -self.WIDTH,
-                      max(0, min(78, self.parentWidget().height() - self.HEIGHT - 32)))
+                      max(0, min(round(self.parentWidget().height() * 0.45) - 50,
+                                 self.parentWidget().height() - self.HEIGHT - 32)))
 
     def reposition(self):
         animation = getattr(self, "animation", None)
@@ -211,6 +244,7 @@ class NowPlayingDrawer(QWidget):
         self.expanded = not self.expanded
         self.tab.setChecked(self.expanded)
         self.tab.peek(False)
+        self.tab.sync_motion()
         self.tab.setToolTip("Close now playing" if self.expanded else "Open now playing")
         self.animation.stop()
         self.panel.show()
@@ -250,6 +284,7 @@ class NowPlayingDrawer(QWidget):
         elif self.source not in sources:
             self.source = next(iter(playing or sources), None)
         self.playing_sources = set(playing)
+        self.tab.sync_motion()
         self.refresh()
         self.reposition()
         visible = not getattr(media_page, "fullscreen_active", lambda: False)()
