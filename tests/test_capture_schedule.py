@@ -440,3 +440,77 @@ def test_unrenderable_or_boolean_timestamps_never_enter_the_list():
     for start, stop in ((1, 1e300), (True, 10), (10, 10**400)):
         with pytest.raises(cs.ScheduleError):
             job(start, stop)
+
+
+def test_duplicate_job_ids_are_never_started_or_rewritten(tmp_path):
+    s = sched(tmp_path)
+    first = s.add(job(T0, T0 + 20), T0)
+    second = job(T0 + 30, T0 + 40, job_id=first.id)
+    raw = json.dumps({"jobs": [vars(first), vars(second)]})
+    with open(s.path, "w") as f:
+        f.write(raw)
+    with pytest.raises(OSError, match="damaged"):
+        s.tick(T0)
+    with open(s.path) as f:
+        assert f.read() == raw
+
+
+def test_stale_save_cannot_erase_another_panels_job(tmp_path):
+    old = sched(tmp_path)
+    old.jobs.append(job(T0, T0 + 30))
+    other = sched(tmp_path)
+    new = other.add(job(T0 + 60, T0 + 90), T0)
+    with pytest.raises(OSError, match="changed"):
+        old.save()
+    assert old.list() == sched(tmp_path).list() == [new]
+
+
+def test_start_error_cannot_fail_a_replacement_job(tmp_path, monkeypatch):
+    s = sched(tmp_path)
+    first = s.add(job(T0, T0 + 30, freq=100), T0)
+    replacement = job(T0 + 90, T0 + 120, kind="audio", job_id=first.id)
+    engine = FakeEngine()
+
+    def failed_start():
+        other = sched(tmp_path)
+        other.remove(first.id)
+        other.add(replacement, T0)
+        raise OSError("full")
+
+    monkeypatch.setattr(engine, "start_iq_recording", failed_start)
+    run, _ = runner(s)
+    run.step(engine, T0)
+    assert sched(tmp_path).list() == [replacement]
+
+
+def test_edit_before_final_save_never_reports_success(tmp_path, monkeypatch):
+    s = sched(tmp_path)
+    first = s.add(job(T0, T0 + 30, freq=100), T0)
+    replacement = job(T0 + 90, T0 + 120, kind="audio", job_id=first.id)
+    engine = FakeEngine()
+    run, notices = runner(s)
+    run.step(engine, T0)
+    done = s.mark_done
+
+    def replace_and_finish(*args, **kwargs):
+        other = sched(tmp_path)
+        other.remove(first.id)
+        other.add(replacement, T0)
+        return done(*args, **kwargs)
+
+    monkeypatch.setattr(s, "mark_done", replace_and_finish)
+    run.step(engine, T0 + 30)
+    assert sched(tmp_path).list() == [replacement]
+    assert notices[-1][2] == "warn"
+
+
+def test_competing_writer_does_not_block_the_sdr_or_drop_jobs(tmp_path):
+    import fcntl
+    s = sched(tmp_path)
+    first = s.add(job(T0, T0 + 30), T0)
+    with open(s.path + ".lock", "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            s.remove(first.id)
+        assert s.list() == [first]
+    assert s.remove(first.id)
