@@ -154,3 +154,37 @@ def test_stop_failure_does_not_report_success_on_second_close(tmp_path, monkeypa
             writer.close()
     with wave.open(writer.path, "rb") as fh:
         assert fh.getnframes() == 2
+
+
+def test_short_wav_catalogue_and_trim_use_only_surviving_frames(tmp_path):
+    from ops_gui.sdr_extras import recording_label
+
+    path = tmp_path / "interrupted.wav"
+    with wave.open(str(path), "wb") as writer:
+        writer.setparams((2, 2, 8000, 0, "NONE", ""))
+        writer.writeframes(b"abcd" * 24000)
+    # Two seconds of complete frames followed by one stray byte.
+    original = path.read_bytes()[:44 + 16000 * 4 + 1]
+    path.write_bytes(original)
+    entry, = recorder.list_recordings(str(tmp_path))
+    assert entry["seconds"] == 2
+    assert "truncated" in recording_label(entry)
+    with pytest.raises(ValueError, match="ended before"):
+        recorder.trim(str(path), 1, 3)
+    assert list(tmp_path.iterdir()) == [path]
+    cut = recorder.trim(str(path), 1)
+    assert path.read_bytes() == original
+    with wave.open(cut, "rb") as reader:
+        assert reader.getnframes() == 8000
+        assert reader.readframes(8000) == b"abcd" * 8000
+
+
+def test_wav_duration_accounts_for_extra_header_chunks(tmp_path):
+    path = tmp_path / "chunked.wav"
+    _audio(path)
+    raw = path.read_bytes()
+    junk = b"JUNK" + (32).to_bytes(4, "little") + bytes(32)
+    total = len(raw) + len(junk) - 8
+    path.write_bytes(raw[:4] + total.to_bytes(4, "little") + raw[8:36] + junk + raw[36:-10])
+    entry, = recorder.list_recordings(str(tmp_path))
+    assert entry["seconds"] == 1560 / 48000

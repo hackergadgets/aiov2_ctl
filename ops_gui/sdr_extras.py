@@ -254,6 +254,8 @@ def recording_label(entry):
     where = f"{freq / 1e6:.4f} MHz" if freq else entry.get("name", "")
     length = clock(entry["seconds"]) if entry.get("seconds") is not None else "?"
     note = "" if entry.get("kind") != "iq" or entry.get("complete", True) else ", unfinished"
+    if entry.get("truncated"):
+        note = ", truncated"
     if entry.get("stopped"):
         note = ", low disk space" if entry["stopped"] == "low_disk" else ", write error"
     return f"[{kind}] {where} {length} {human_size(entry.get('size'))}{note}"
