@@ -24,10 +24,14 @@ SOURCES = (
 
 
 def local_binary():
+    return find_decoder(ROOT, "dumphfdl")
+
+
+def find_decoder(root, executable):
     try:
-        target = (ROOT / "current").resolve(strict=True)
-        binary = target / "bin/dumphfdl"
-        if (target.parent == ROOT.resolve() and binary.is_file() and os.access(binary, os.X_OK)
+        target = (root / "current").resolve(strict=True)
+        binary = target / "bin" / executable
+        if (target.parent == root.resolve() and binary.is_file() and os.access(binary, os.X_OK)
                 and (target / "lib/libacars-2.so.2").is_file()):
             return str(binary)
     except (OSError, RuntimeError):
@@ -77,7 +81,7 @@ def _source(work, spec):
     archive = work / (name + ".tar.gz")
     with urllib.request.urlopen(_url(name, revision), timeout=60) as response:
         if not response.geturl().startswith("https://"):
-            raise ValueError("HFDL download left HTTPS")
+            raise ValueError("Decoder download left HTTPS")
         data = response.read(size + 1)
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f"{name} source download incomplete or checksum mismatch")
@@ -88,7 +92,7 @@ def _source(work, spec):
                 continue
             path = Path(member.name)
             if path.is_absolute() or ".." in path.parts:
-                raise ValueError("Unexpected HFDL source path")
+                raise ValueError("Unexpected decoder source path")
             dest = work / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             with source.extractfile(member) as inp, dest.open("xb") as out:
@@ -136,31 +140,36 @@ def install_packages(command, kind):
 
 
 def install(command):
+    return install_decoder(command, ROOT, "HFDL", "hfdl-build", SOURCES[-1], _build)
+
+
+def install_decoder(command, root, label, kind, spec, build):
+    name, version = spec[:2]
     if os.geteuid() == 0:
-        raise PermissionError("Run HFDL setup as your desktop user.")
-    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if shutil.disk_usage(ROOT).free < 512 * 1024 ** 2:
-        raise RuntimeError("Free at least 512 MiB for the HFDL build.")
-    install_packages(command, "hfdl-build")
-    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".build-") as folder:
+        raise PermissionError(f"Run {label} setup as your desktop user.")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shutil.disk_usage(root).free < 512 * 1024 ** 2:
+        raise RuntimeError(f"Free at least 512 MiB for the {label} build.")
+    install_packages(command, kind)
+    with tempfile.TemporaryDirectory(dir=root, prefix=".build-") as folder:
         work = Path(folder)
         # Keep the final path stable for the dynamic linker's embedded search path.
-        target = Path(tempfile.mkdtemp(dir=ROOT, prefix="dumphfdl-1.7.0-"))
+        target = Path(tempfile.mkdtemp(dir=root, prefix=f"{name}-{version}-"))
         try:
-            _build(work, target)
-            for path in (target / "bin/dumphfdl", target / "lib/libacars-2.so.2"):
+            build(work, target)
+            for path in (target / "bin" / name, target / "lib/libacars-2.so.2"):
                 with path.open("rb") as f:
                     os.fsync(f.fileno())
                 sync_directory(path.parent)
             sync_directory(target)
             link = work / "current"
             link.symlink_to(target)
-            os.replace(link, ROOT / "current")
+            os.replace(link, root / "current")
         except Exception:
             shutil.rmtree(target, ignore_errors=True)
             raise
-        sync_directory(ROOT)
-    return str(target / "bin/dumphfdl")
+        sync_directory(root)
+    return str(target / "bin" / name)
 
 
 if __name__ == "__main__":

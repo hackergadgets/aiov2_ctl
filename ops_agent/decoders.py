@@ -261,7 +261,7 @@ class Decoder:
         return [argv[0] for argv in self.pipeline]
 
     def resolve_pipeline(self, which=shutil.which):
-        """Resolve a local RS41 build for this run only. Keep the original commands reusable."""
+        """Resolve a local RS41 or VDL2 build for this run only. Keep the original commands reusable."""
         pipeline, missing = [], []
         for argv in self.pipeline:
             name = argv[0]
@@ -270,6 +270,9 @@ class Decoder:
                 if name == "rs41mod":
                     from . import rs41_setup
                     local = rs41_setup.local_binary()
+                elif name == "dumpvdl2":
+                    from . import vdl2_setup
+                    local = vdl2_setup.local_binary()
                 if local:
                     argv = [local, *argv[1:]]
                 else:

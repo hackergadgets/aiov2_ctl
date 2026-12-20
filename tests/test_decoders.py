@@ -159,14 +159,22 @@ def test_runner_lock_pipeline_and_events(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("source", ["path", "local", "missing"])
-def test_rs41_runner_resolves_once_without_changing_commands(monkeypatch, tmp_path, source):
-    from ops_agent import rs41_setup
+@pytest.mark.parametrize("program", ["rs41mod", "dumpvdl2"])
+def test_runner_resolves_once_without_changing_commands(monkeypatch, tmp_path, source, program):
+    if program == "rs41mod":
+        from ops_agent import rs41_setup as setup
+        decoder = d.sonde(403.5)
+        expected = d.sonde_command(403.5)
+    else:
+        from ops_agent import vdl2_setup as setup
+        decoder = d.vdl2()
+        expected = d.vdl2_command()
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    local = str(tmp_path / "local build" / "rs41mod")
+    local = str(tmp_path / "local build" / program)
     lookups, started = [], []
 
     def which(name):
-        return None if name == "rs41mod" and source != "path" else "/system/" + name
+        return None if name == program and source != "path" else "/system/" + name
 
     def lookup():
         lookups.append(True)
@@ -176,21 +184,19 @@ def test_rs41_runner_resolves_once_without_changing_commands(monkeypatch, tmp_pa
         started.append(argv)
         return ExitedProc()
 
-    monkeypatch.setattr(rs41_setup, "local_binary", lookup)
-    decoder = d.sonde(403.5)
-    assert decoder.missing(which) == (["rs41mod"] if source == "missing" else [])
+    monkeypatch.setattr(setup, "local_binary", lookup)
+    assert decoder.missing(which) == ([program] if source == "missing" else [])
     lookups.clear()
     runner = d.DecoderRunner(decoder, popen=popen, which=which, run=_run())
     ok, message = runner.start()
     assert lookups == ([] if source == "path" else [True])
-    assert decoder.pipeline == d.sonde_command(403.5)
+    assert decoder.pipeline == expected
     if source == "missing":
-        assert not ok and message == "Not installed: rs41mod"
+        assert not ok and message == f"Not installed: {program}"
         assert not started and runner.lock_fd is None
     else:
         assert ok
         runner.thread.join(1)
-        expected = d.sonde_command(403.5)
         if source == "local":
             expected[-1][0] = local
         assert started == expected
