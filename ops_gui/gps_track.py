@@ -98,11 +98,18 @@ def _measurement(value, *, speed=False):
         return None
 
 
+def fix_height(tpv):
+    """Keep legacy waypoints without mode, but never carry height over from a 2D fix."""
+    if "mode" in tpv and tpv["mode"] != 3:
+        return None
+    return _measurement(tpv.get("altMSL", tpv.get("alt")))
+
+
 def add_point(track, tpv, now=None, min_move=MIN_MOVE_M):
     """Append a fix to the track when it is a real position and has moved. Returns True if added."""
     if not valid_position(tpv) or tpv.get("mode") not in (2, 3):
         return False
-    point = {"lat": tpv["lat"], "lon": tpv["lon"], "alt": _measurement(tpv.get("alt")),
+    point = {"lat": tpv["lat"], "lon": tpv["lon"], "alt": fix_height(tpv),
              "speed": _measurement(tpv.get("speed"), speed=True), "t": now if now is not None else time.time()}
     if track and haversine_m(track[-1], point) < min_move:
         return False
@@ -205,7 +212,7 @@ def gpx_text(track, name="uConsole track"):
 def new_track_path(directory=None, now=None):
     directory = directory or gps_dir()
     ensure_directory(directory)
-    return os.path.join(directory, time.strftime("track-%Y%m%d-%H%M%S.gpx", time.localtime(now or time.time())))
+    return os.path.join(directory, time.strftime("track-%Y%m%d-%H%M%S.gpx", time.localtime(time.time() if now is None else now)))
 
 
 def write_track(track, path):

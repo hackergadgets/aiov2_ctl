@@ -97,10 +97,12 @@ def bars_signature(rows):
 
 def waypoint_line(tpv, when=None):
     """One CSV line for a saved waypoint, or None when there is no position."""
-    if not tpv or tpv.get("lat") is None or tpv.get("lon") is None:
+    from .gps_track import fix_height, valid_position
+    if not valid_position(tpv) or ("mode" in tpv and tpv["mode"] not in (2, 3)):
         return None
     stamp = when or time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    alt = "" if tpv.get("alt") is None else f"{tpv['alt']:.1f}"
+    height = fix_height(tpv)
+    alt = "" if height is None else f"{height:.1f}"
     return f"{stamp},{tpv['lat']:.6f},{tpv['lon']:.6f},{alt}\n"
 
 
