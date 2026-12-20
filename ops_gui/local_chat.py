@@ -313,7 +313,16 @@ def build(win):
                                  QPlainTextEdit, QVBoxLayout, QWidget)
     from . import ace_controls, chat_remote, data, dialogs
 
-    page = QWidget()
+    from PyQt6.QtCore import pyqtSignal
+
+    class ChatPage(QWidget):
+        checked = pyqtSignal(str)
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            check_package()
+
+    page = ChatPage()
     layout = QVBoxLayout(page)
     top = QHBoxLayout()
     layout.addLayout(top)
@@ -417,6 +426,48 @@ def build(win):
         chosen = picker.currentData()
         return _model_stamp(MODEL_DIR / chosen[1]) if chosen else None
 
+    # Probe the worker's isolated Python off the GUI thread. A user-site
+    # install visible to Ops may still be invisible to the worker.
+    package_running = package_missing = False
+
+    def local_gguf():
+        return stamp is not None and not remote() and picker.currentData()[0] == DEFAULT_BACKEND
+
+    def warn_missing():
+        if package_missing and local_gguf():
+            send.setEnabled(False)
+            status.setText("Install llama-cpp-python in the isolated Python environment, then press Refresh.")
+            return True
+        return False
+
+    def package_done(result):
+        nonlocal package_missing, package_running
+        package_running = False
+        package_missing = result == "missing"
+        if pending is None and local_gguf():
+            send.setEnabled(True)
+            if not warn_missing() and status.text().startswith("Install llama-cpp-python"):
+                status.setText("Offline." if result == "found" else "Runtime check unavailable.")
+
+    page.checked.connect(package_done, Qt.ConnectionType.QueuedConnection)
+
+    def check_package():
+        nonlocal package_running
+        if not page.isVisible() or not local_gguf() or package_running:
+            return
+        import threading
+        from . import model_check
+
+        def check_runtime():
+            result = model_check.chat_package()
+            try:
+                page.checked.emit(result)
+            except RuntimeError:
+                pass  # Page closed during the isolated check.
+
+        package_running = True
+        threading.Thread(target=check_runtime, daemon=True).start()
+
     def reset(*_):
         nonlocal selection, stamp
         discard_proposal()
@@ -445,6 +496,8 @@ def build(win):
             status.setText(f"Place a trusted, readable, non-empty .gguf in {MODEL_DIR} and press Refresh.")
         send.setEnabled(ready)
         remember.setEnabled(ready and not remote())
+        warn_missing()
+        check_package()
 
     def unchanged():
         if stamp is not None and stamp == current_stamp():
@@ -475,6 +528,8 @@ def build(win):
         picker.blockSignals(False)
         if previous is not None and previous == picker.currentData() and stamp == current_stamp():
             status.setText("Model list refreshed. Current conversation kept.")
+            warn_missing()
+            check_package()
             return
         draft = field.text()
         reset()
@@ -725,6 +780,8 @@ def build(win):
         text = field.text().strip()
         if pending is not None or not text or picker.currentData() is None or (
                 proc.state() != QProcess.ProcessState.NotRunning):
+            return
+        if warn_missing():
             return
         selected = [read for checkbox, read in tools if checkbox.isChecked()]
         check_key = probe.currentData()
