@@ -13,6 +13,7 @@ import time
 from collections import namedtuple
 from contextlib import contextmanager
 
+from ops_agent.persistence import regular_file_opener
 from . import usb_guard
 from ops_agent.persistence import atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text, sync_directory
 
@@ -932,7 +933,7 @@ def _keep_last_good(path, raw, *, wait=False):
 
 def _recover_settings(path):
     try:
-        with open(_last_good_path(path), encoding="utf-8") as stream:
+        with open(_last_good_path(path), encoding="utf-8", opener=regular_file_opener) as stream:
             return coerce_settings(_parse_settings(stream.read()))
     except (OSError, ValueError, RecursionError):
         return {}
@@ -964,7 +965,7 @@ def _recover_display_fields(path, values, clean):
 def load_settings(path=None):
     path = os.fspath(path or settings_path())
     try:
-        with open(path, "rb") as stream:
+        with open(path, "rb", opener=regular_file_opener) as stream:
             raw_bytes = stream.read()
     except OSError:
         return _recover_settings(path)

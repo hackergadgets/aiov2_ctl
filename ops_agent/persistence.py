@@ -78,13 +78,23 @@ def atomic_write_bytes(path, contents, mode=None):
             pass
 
 
+def regular_file_opener(path, flags):
+    """Read settings without following a link or waiting for a pipe writer."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Expected a regular settings file")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def file_matches_text(path, text):
     """Avoid rewriting a recovery copy that already contains the validated snapshot."""
     fd = None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return False
+        fd = regular_file_opener(path, os.O_RDONLY)
         with os.fdopen(fd, "rb") as stream:
             fd = None
             return stream.read() == text.encode("utf-8")
