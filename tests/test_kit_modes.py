@@ -101,7 +101,10 @@ def test_settings_edits_persist_and_restore():
 def test_window_reorders_without_changing_current_page_or_saved_order(monkeypatch):
     import subprocess
     import threading
-    from ops_gui import app, data
+    from ops_gui import app, controls, data
+
+    monkeypatch.setattr(controls, "open_device", lambda: None)
+    monkeypatch.setattr(controls, "initialise_radio_key", lambda: None)
 
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
     monkeypatch.setattr(subprocess, "Popen", Mock(side_effect=FileNotFoundError))
@@ -122,6 +125,14 @@ def test_window_reorders_without_changing_current_page_or_saved_order(monkeypatc
         assert win.tabs.currentWidget() is current
         assert not win.tabs.isMovable()
         assert data.load_settings()["tab_order"] == saved
+        modes.save("low-power", ["Everything"], modes.OFF)
+        win.rebuild_tabs()
+        assert win.names[1] == "Everything"
+        assert any("Current layout: Low power • Everything" in label.text()
+                   for label in settings.findChildren(QLabel))
+        assert any(field.accessibleName() == "Priority tabs" and field.text() == "Everything"
+                   for field in settings.findChildren(QLineEdit))
+        assert win.tabs.currentWidget() is current
         modes.select("off")
         win.rebuild_tabs()
         assert win.names == before
@@ -179,3 +190,32 @@ def test_editor_does_not_replace_a_newer_tabs_only_choice():
     assert modes.priority("aircraft") == ("GPS",)
     assert modes.setup_choice("aircraft") == modes.OFF
     assert any("changed" in label.text() for label in panel.findChildren(QLabel))
+
+
+def test_editor_follows_cli_and_tray_without_discarding_a_draft(monkeypatch):
+    from PyQt6.QtWidgets import QComboBox
+    monkeypatch.setattr(modes.kit_setup, "apply", Mock(side_effect=AssertionError("unexpected setup")))
+    root = QWidget()
+    panel, sync = modes.editor(Mock(), lambda: (root, QVBoxLayout(root)),
+                               lambda title, layout: layout, QLabel, QPushButton)
+    field = panel.findChild(QLineEdit)
+    choice = next(c for c in panel.findChildren(QComboBox) if not c.accessibleName())
+    run = next(b for b in panel.findChildren(QPushButton) if b.text().startswith("Apply setup"))
+    modes.save("walk-survey", ["GPS"], modes.OFF)
+    assert modes.main(["Walk survey"]) == 0
+    sync()
+    assert choice.currentData() == "walk-survey"
+    assert field.text() == "GPS" and not run.isEnabled()
+    modes.save("walk-survey", ["Power", "Map"], "gps")
+    sync()
+    assert field.text() == "Power, Map" and run.isEnabled()
+    field.setText("GPS, Home")
+    parent = QMenu()
+    menu = modes.tray_menu(parent, Mock())
+    menu.actions()[0].trigger()
+    sync()
+    assert modes.active() == "aircraft"
+    assert choice.currentData() == "walk-survey" and field.text() == "GPS, Home"
+    assert any("Current layout: Aircraft" in label.text() for label in panel.findChildren(QLabel))
+    modes.kit_setup.apply.assert_not_called()
+    panel.close()
