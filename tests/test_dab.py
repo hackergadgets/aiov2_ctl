@@ -549,3 +549,44 @@ def test_new_playback_waits_for_its_own_programme_text_and_picture(monkeypatch):
             runner.stop()
     finally:
         runner.stop()
+
+
+def test_rescan_changed_ensemble_never_inherits_other_stations_or_text():
+    stations = dab.StationList()
+    for channel in ("11D", "12B"):
+        stations.merge(channel, *dab.parse_mux_json(MUX, channel))
+    replacement = dab.Station(0xc224, "Local FM", "12B", "Local radio")
+    stations.merge("12B", "Local radio", 0x1234, [replacement])
+    assert stations.get(replacement.key) is replacement
+    assert not replacement.dls and not replacement.has_slide
+    assert stations.get("12B|0xC221") is None
+    assert stations.get("11D|0xC221") is not None
+
+
+def test_dab_poll_keeps_services_across_partial_updates():
+    polls = iter(MUX["services"][:2])
+
+    def fetch(url):
+        svc = next(polls, None)
+        return dict(MUX, services=[svc] if svc else [])
+
+    r, _ = make_runner(fetch, [FakeProc()])
+    ok, msg = r.scan(["12B"], dwell_s=3)
+    assert ok and len(r.stations.rows()) == 2, msg
+
+
+def test_dab_bad_component_list_does_not_hide_valid_neighbours():
+    data = dict(MUX, services=[*MUX["services"], {"sid": "abcd", "label": "Bad", "components": 42}])
+    assert len(dab.parse_mux_json(data, "12B")[2]) == 2
+    assert dab.parse_mux_json(dict(MUX, services=42), "12B")[2] == []
+
+
+def test_cancelled_scan_does_not_publish_partial_mux():
+    def fetch(url):
+        r.cancel_scan()
+        return MUX
+
+    r, _ = make_runner(fetch, [FakeProc()])
+    ok, msg = r.scan(["12B"], dwell_s=3)
+    assert not ok and "cancel" in msg.lower()
+    assert not r.stations.rows() and r.lock_fd is None
