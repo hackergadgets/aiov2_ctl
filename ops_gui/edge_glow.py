@@ -26,6 +26,23 @@ _ROLE_TOKENS = {"power-in": "toast_good", "data-out": "accent2", "data-in": "toa
 _DEPTH = 36
 
 
+def left_mount(value):
+    """The optional side antenna, measured from the top in 480ths of screen height."""
+    if (isinstance(value, list) and len(value) == 2
+            and isinstance(value[0], str) and value[0] in top_ports.LABELS
+            and type(value[1]) is int and 80 <= value[1] <= 136):
+        return value[0], value[1]
+    return "", 100
+
+
+def left_ports(value):
+    role, centre = left_mount(value)
+    if not role:
+        return ()
+    return ({"id": role, "edge": "left", "offset": centre - 26, "length": 52,
+             "role": "data-out" if role in ("wifi", "lora") else "data-in", "colour": top_ports.COLOURS[role]},)
+
+
 def _orient(painter, edge):
     if edge in ("left", "right"):
         painter.translate(_DEPTH if edge == "right" else 0, 0)
@@ -106,13 +123,14 @@ class EdgeGlow(QWidget):
         current = port_activity.sample(routes if isinstance(routes, dict) else {}, expansion)
         if self._scaled:
             top = top_ports.ports(settings.get("edge_glow_top", top_ports.DEFAULT)) if expansion else ()
-            layout = tuple(UCONSOLE_PORT_MAP) + top
+            left = left_ports(settings.get("edge_glow_left")) if expansion else ()
+            layout = tuple(UCONSOLE_PORT_MAP) + top + left
             if self._ports != layout:
                 self._invalidate()
                 self._ports = layout
                 self._tiles.clear()
                 self._invalidate()
-            if top:
+            if top or left:
                 win = self.parentWidget()
                 rails = (getattr(win, "snap", None) or {}).get("rails", {}) if power is not None else {}
                 current.update(top_activity.sample(win, rails or {}))
