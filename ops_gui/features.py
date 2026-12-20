@@ -6,6 +6,7 @@ so this page cannot disagree with it about what a feature is."""
 import json
 import math
 import re
+import time
 
 # The installer writes how its last privileged run ended here (see aiov2_ctl INSTALL_RESULT_PATH). Reading it
 # lets this page report a result from fact rather than from matching the words the installer printed (#266).
@@ -202,23 +203,42 @@ def left_out(output):
 
 
 def read_result_record(path=RESULT_PATH, started=None):
-    """The install result record for the job just run, or None when there is none, it is not a record this app
-    understands, or it predates `started` (so it belongs to an earlier run). This is how the page reports a
-    result from fact; when it returns None the page falls back to the exit code, as it did before (#266)."""
+    """Only missing or earlier records allow the legacy exit-code fallback for a running job.
+
+    Keep an invalid result distinct from a recordless run. Otherwise even a torn
+    failure report can be presented as success when the wrapper exits zero.
+    """
+    invalid = {"outcome": "invalid"} if started is not None else None
+
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate result field")
+        return fields
+
     try:
-        with open(path) as f:
-            data = json.load(f)
-    except Exception:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f, object_pairs_hook=unique)
+    except FileNotFoundError:
         return None
-    if not isinstance(data, dict) or data.get("version") != RESULT_VERSION:
+    except (OSError, ValueError, RecursionError):
+        return invalid
+    if not isinstance(data, dict):
+        return invalid
+    began, finished = data.get("started"), data.get("finished")
+    if not all(type(t) is int or (isinstance(t, float) and math.isfinite(t)) for t in (began, finished)):
+        return invalid
+    if started is not None and began < started:
         return None
-    if started is not None:
-        began, finished = data.get("started"), data.get("finished")
-        if not all(type(t) is int or (isinstance(t, float) and math.isfinite(t)) for t in (began, finished)):
-            return None
-        if not started <= began <= finished:
-            return None
-    return data
+    if (not 0 <= began <= finished <= time.time()
+            or type(data.get("version")) is not int or data["version"] != RESULT_VERSION
+            or data.get("phase") not in ("install", "update", "remove") or type(data.get("restart")) is not bool):
+        return invalid
+    for field in ("changed", "failed", "left", "features"):
+        if not isinstance(data.get(field), list) or not all(isinstance(key, str) and key for key in data[field]):
+            return invalid
+    expected = "failed" if data["failed"] else "partial" if data["left"] else "ok"
+    return data if data.get("outcome") == expected else invalid
 
 
 def result_text(what, title, code, left=False, record=None):
@@ -227,6 +247,8 @@ def result_text(what, title, code, left=False, record=None):
     said, kept for older controllers that write no record."""
     verb = "Adding" if what == "add" else "Removing"
     done = "added" if what == "add" else "removed"
+    if record is not None and (record.get("outcome") == "invalid" or code in (None, 126, 127)):
+        return f"{verb} {title}: could not confirm the result. It is not certain what changed. Check the feature list."
     if code in (126, 127):
         return f"{verb} {title} was not allowed, so nothing was changed."
     if code is None:
@@ -435,6 +457,8 @@ def job_result_text(what, name, code, record=None, output=""):
             return "Already up to date. No restart needed."
     doing = "The update" if what == "update" else f"The switch to {name}"
     done = "Updated." if what == "update" else f"Now on the {name} channel."
+    if record is not None and record.get("outcome") == "invalid":
+        return f"{doing} produced an unreadable or inconsistent result. It is not certain what changed. Check the log."
     # Older updaters wrote a success record after copying core, before the second
     # install. That record cannot overrule a failed or interrupted supervisor.
     if record is not None and record.get("phase", "update") in ("update", "install") and (

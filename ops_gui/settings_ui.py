@@ -983,7 +983,7 @@ def build_settings(win, Bridge_signals):
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
         outcome = (done.get("record") or {}).get("outcome")
-        show_details = done["code"] != 0 or outcome in ("partial", "failed")
+        show_details = done["code"] != 0 or outcome in ("partial", "failed", "invalid")
         feat_log.setVisible(show_details and bool(done["out"].strip()))
         decoder = getattr(win, "dec_widget", None)
         if hasattr(decoder, "rescan"):
