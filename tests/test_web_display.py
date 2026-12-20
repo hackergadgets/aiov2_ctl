@@ -36,7 +36,7 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "all_ifaces", lambda: [])
     monkeypatch.setattr(web, "WebAccess", lambda **kw: wa)
     prefs = {"webaccess_enabled": True}
-    win = SimpleNamespace(theme="dark", flag=prefs.get, set_flag=Mock())
+    win = SimpleNamespace(theme="dark", flag=prefs.get, set_flag=Mock(), set_contrast=Mock())
     card, activate, deactivate = panel.build_panel(win)
     activate()
     cookie = f"{web.COOKIE}={wa.passes.new('phone')}"
@@ -78,7 +78,7 @@ def test_permission_is_local_temporary_and_https_only(session):
     win.set_flag.assert_not_called()
 
 
-def test_only_two_fixed_boolean_actions_are_queued(session):
+def test_only_three_fixed_boolean_actions_are_queued(session):
     wa, cookie, card, win, now = session
     card.allow.click()
     for path in ("/api/display", "/api/display/other", "/api/display/edge-glow?key=extra"):
@@ -89,8 +89,12 @@ def test_only_two_fixed_boolean_actions_are_queued(session):
     assert request(wa, cookie, method="GET")[0] == 404
     assert request(wa, cookie)[0] == 202
     assert request(wa, cookie, "/api/display/edge-glow", body=b"false")[0] == 202
+    assert request(wa, cookie, "/api/display/high-contrast", body=b"null")[0] == 400
+    assert request(wa, cookie, "/api/display/high-contrast", body=b"true")[0] == 202
+    win.set_contrast.assert_not_called()
     win.set_flag.assert_not_called()
     deliver(card)
+    win.set_contrast.assert_called_once_with(True)
     assert [c.args for c in win.set_flag.call_args_list] == [("reduce_motion", True), ("edge_glow", False)]
 
 
@@ -99,6 +103,7 @@ def test_late_delivery_cannot_outlive_permission(session, event):
     wa, cookie, card, win, now = session
     card.allow.click()
     assert request(wa, cookie)[0] == 202
+    assert request(wa, cookie, "/api/display/high-contrast", body=b"false")[0] == 202
     if event == "expiry":
         now[0] += 61
         assert request(wa, cookie)[0] == 503
@@ -118,6 +123,7 @@ def test_late_delivery_cannot_outlive_permission(session, event):
         card.allow.click()
     deliver(card)
     win.set_flag.assert_not_called()
+    win.set_contrast.assert_not_called()
 
 
 def test_headless_cannot_grant_display(tmp_path):
@@ -147,7 +153,7 @@ def test_expiry_during_gui_pass_check(session, monkeypatch):
 
 def test_display_readback_needs_fresh_local_permission(session):
     wa, cookie, card, win, now = session
-    flags = {"reduce_motion": True, "edge_glow": False}
+    flags = {"reduce_motion": True, "edge_glow": False, "high_contrast": True}
     win.flag = dict(flags, webaccess_enabled=True, private=True).get
     wa.snapshot = lambda: {"display_state": {"private": True}}
 

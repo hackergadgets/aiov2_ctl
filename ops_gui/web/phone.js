@@ -79,7 +79,7 @@ let expires = 0;
 let freshUntil = 0;
 let displayGrant = '';
 function displayAccess(grant, state = {}) {
-  for (const [id, key] of [['motion', 'reduce_motion'], ['glow', 'edge_glow']]) {
+  for (const [id, key] of [['motion', 'reduce_motion'], ['glow', 'edge_glow'], ['contrast', 'high_contrast']]) {
     for (const option of ['on', 'off']) {
       const button = $(id + '-' + option);
       if (typeof state[key] === 'boolean') button.setAttribute('aria-pressed', String(state[key] === (option === 'on')));
@@ -107,7 +107,7 @@ async function changeDisplay(path, value) {
     $('msg').textContent = 'Request not confirmed. Check permission on the kit.';
   }
 }
-for (const [id, name] of [['motion', 'reduce-motion'], ['glow', 'edge-glow']]) {
+for (const [id, name] of [['motion', 'reduce-motion'], ['glow', 'edge-glow'], ['contrast', 'high-contrast']]) {
   $(id + '-on').onclick = () => changeDisplay('/api/display/' + name, true);
   $(id + '-off').onclick = () => changeDisplay('/api/display/' + name, false);
 }
