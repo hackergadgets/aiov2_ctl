@@ -7,7 +7,12 @@ from pathlib import Path
 FILES = ("LICENSE", "iga_browser/__init__.py", "iga_browser/browser.py", "iga_browser/tor_browser.py")
 
 
-def main():
+def git_read(checkout: Path, *args: str) -> bytes:
+    return subprocess.run(["git", "-C", str(checkout), *args], check=True,
+                          stdout=subprocess.PIPE, timeout=30).stdout
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
     parser.add_argument("revision")
@@ -16,12 +21,13 @@ def main():
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         parser.error("revision must be a full lowercase Git commit SHA")
     vendor = Path(__file__).resolve().parents[1] / "vendor" / "iga"
-    command = ["git", "-C", str(args.checkout)]
-    commit = subprocess.check_output([*command, "rev-parse", "--verify", args.revision + "^{commit}"],
-                                     text=True).strip()
-    if commit != args.revision:
-        parser.error("revision must identify the commit itself")
-    content = {name: subprocess.check_output([*command, "show", f"{commit}:{name}"]) for name in FILES}
+    try:
+        commit = git_read(args.checkout, "rev-parse", "--verify", args.revision + "^{commit}").decode("ascii").strip()
+        if commit != args.revision:
+            parser.error("revision must identify the commit itself")
+        content = {name: git_read(args.checkout, "show", f"{commit}:{name}") for name in FILES}
+    except (OSError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"Could not read IGA snapshot: {exc}\n")
     content["REVISION"] = (commit + "\n").encode()
     if args.check:
         different = [name for name, expected in content.items()
