@@ -92,10 +92,10 @@ def _name_crc(name):
     return f"{crc:04x}"
 
 
-def conflicting_buttons(guid, name, saved):
+def _saved_layout(guid, name, saved):
     """Only match a unique Linux mapping for this exact USB revision and SDL name tag."""
     if not guid or not name:
-        return ()
+        return None
     tag = _name_crc(name)
     matches = []
     for line in saved.splitlines():
@@ -107,11 +107,25 @@ def conflicting_buttons(guid, name, saved):
         if values.get("platform") != "Linux" or values.get("crc", "").lower() != tag:
             continue
         if len(fields) != len(values) or any(not sep or not value for _, sep, value in fields):
-            return ()
+            return None
         matches.append(values)
     if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def missing_directions(guid, name, saved):
+    layout = _saved_layout(guid, name, saved)
+    if layout is None:
         return ()
-    saved_buttons = matches[0]
+    return tuple(direction for pair in controls.AXES.values() for direction in pair
+                 if "dp" + direction not in layout)
+
+
+def conflicting_buttons(guid, name, saved):
+    saved_buttons = _saved_layout(guid, name, saved)
+    if saved_buttons is None:
+        return ()
     return tuple(key.upper() for number, key in controls.DEFAULT_BUTTONS.items()
                  if key in saved_buttons and saved_buttons[key] != f"b{number}")
 
