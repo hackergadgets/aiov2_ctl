@@ -53,3 +53,62 @@ def test_uncertain_text_is_flagged_and_never_overwritten(recording, damage):
         media.run_transcript_action(wav, action)
     recognise.assert_not_called()
     assert text.exists()
+
+
+def test_missing_player_still_allows_wav_search_and_explicit_transcription(recording, monkeypatch):
+    from PyQt6 import QtCore, QtWidgets
+    from PyQt6.QtTest import QTest
+
+    wav, text, recognise = recording
+    catalogue = [dict(kind="iq", name="raw.cu8", path=str(wav.with_suffix(".cu8")))]
+    monkeypatch.setattr(media, "_load_qt", lambda: None)
+    monkeypatch.setattr(media, "_sdr_recordings", lambda: catalogue)
+    pending, results = [], []
+    monkeypatch.setattr(media, "in_background", lambda work, done: pending.append((work, done)))
+    notice = Mock()
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", notice)
+
+    def inspect(dialog):
+        query = dialog.findChild(QtWidgets.QLineEdit)
+        query.setText("FIXTURE")
+        output = dialog.findChild(QtWidgets.QPlainTextEdit)
+        results.append((output.accessibleName(), output.toPlainText()))
+
+    monkeypatch.setattr(QtWidgets.QDialog, "exec", inspect)
+    panel = media.build(None)
+    panel.show()
+    try:
+        picker = panel.findChild(QtWidgets.QComboBox)
+        assert not picker.count() and not picker.isEnabled()
+        catalogue.append(dict(kind="audio", name=wav.name, path=str(wav)))
+        panel.refresh()
+        assert picker.count() == 1 and picker.currentData() == str(wav)
+        assert picker.isEnabled() and picker.accessibleName()
+        button = next(b for b in panel.findChildren(QtWidgets.QPushButton) if b.text() == "Search transcript")
+        assert button.isVisible() and not pending
+        QTest.keyClick(button, QtCore.Qt.Key.Key_Space)
+        work, done = pending.pop()
+        assert not button.isEnabled()
+        done(work())
+        assert results == [("Timestamped transcript results", text.read_text())]
+        button.click()
+        work, done = pending.pop()
+        text.unlink()
+        with pytest.raises(transcribe.TranscribeError) as error:
+            work()
+        done(error.value)
+        notice.assert_called_once()
+        recognise.assert_not_called()
+        assert button.isEnabled() and button.text() == "Transcribe offline"
+        recognise.side_effect = None
+        recognise.return_value = (str(text), [(1, 2, "fixture words")])
+        button.click()
+        work, done = pending.pop()
+        catalogue.clear()
+        panel.refresh()
+        done(work())
+        recognise.assert_called_once_with(str(wav))
+        assert len(results) == 1 and not button.isVisible()
+    finally:
+        panel.close()
+        panel.deleteLater()

@@ -423,10 +423,78 @@ def _buffer_mono(buf, np):
     return arr
 
 
+def in_background(work, done):
+    """Run work() off the GUI thread, then done(result or exception) back on it."""
+    import threading
+    from PyQt6.QtCore import QTimer
+    out = {}
+
+    def run():
+        try:
+            out["r"] = work()
+        except Exception as e:  # handed to done() to show
+            out["r"] = e
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+
+    def poll():
+        if thread.is_alive():
+            QTimer.singleShot(200, poll)
+        else:
+            done(out.get("r"))
+    QTimer.singleShot(200, poll)
+
+
+def _bind_transcript(box, transcribe_b, recording_at):
+    """Keep saved-text and new recognition actions identical with and without playback."""
+    def sync(*_):
+        path = recording_at() or ""
+        wav = path.lower().endswith(".wav")
+        transcribe_b.setVisible(wav)
+        if wav and transcribe_b.isEnabled():
+            action = transcript_action(path)
+            transcribe_b.setProperty("transcript_action", action)
+            transcribe_b.setText({"search": "Search transcript", "review": "Check saved text",
+                                  "transcribe": "Transcribe offline"}[action])
+            transcribe_b.setToolTip("Use local whisper.cpp to create a timestamped transcript."
+                                    if action == "transcribe" else
+                                    "Read the saved text only. This never runs speech recognition.")
+
+    def transcribe_recording():
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QMessageBox
+        path = recording_at()
+        if not path or not path.lower().endswith(".wav"):
+            return
+        action = transcribe_b.property("transcript_action")
+        transcribe_b.setEnabled(False)
+        transcribe_b.setText("Transcribing..." if action == "transcribe" else "Reading saved text...")
+
+        def work():
+            return run_transcript_action(path, action)
+
+        def done(result):
+            if sip.isdeleted(box):
+                return
+            transcribe_b.setEnabled(True)
+            sync()
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Offline transcription", str(result))
+            elif recording_at() == path and box.isVisible():
+                dialog = transcript_dialog(box, *result)
+                dialog.exec()
+                dialog.deleteLater()
+        in_background(work, done)
+
+    transcribe_b.clicked.connect(transcribe_recording)
+    return sync
+
+
 def _note_panel(text):
-    """A plain panel that says why there is nothing to play. Used when QtMultimedia is missing."""
+    """Playback is unavailable, but local WAV transcription and search need no player."""
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
+    from PyQt6.QtWidgets import QComboBox, QLabel, QPushButton, QVBoxLayout, QWidget
     box = QWidget()
     lay = QVBoxLayout(box)
     lay.setContentsMargins(16, 16, 16, 16)
@@ -434,9 +502,37 @@ def _note_panel(text):
     label.setWordWrap(True)
     label.setAlignment(Qt.AlignmentFlag.AlignTop)
     lay.addWidget(label)
+    note = QLabel()
+    note.setWordWrap(True)
+    lay.addWidget(note)
+    picker = QComboBox()
+    picker.setAccessibleName("Saved audio recordings")
+    lay.addWidget(picker)
+    action = QPushButton()
+    lay.addWidget(action)
+    sync = _bind_transcript(box, action, picker.currentData)
+    picker.currentIndexChanged.connect(sync)
+    refresh = QPushButton("Refresh recordings")
+    lay.addWidget(refresh)
     lay.addStretch(1)
-    box.main_action = lambda: None
-    box.refresh = lambda: None
+
+    def reload_recordings():
+        previous = picker.currentData()
+        picker.clear()
+        for entry in _sdr_recordings():
+            if entry.get("kind") == "audio" and entry["path"].lower().endswith(".wav"):
+                picker.addItem(entry["name"], entry["path"])
+        if previous:
+            picker.setCurrentIndex(picker.findData(previous))
+        picker.setEnabled(bool(picker.count()))
+        note.setText("Choose a finished WAV to transcribe offline or search saved text."
+                     if picker.count() else "No saved audio recordings.")
+        sync()
+
+    refresh.clicked.connect(reload_recordings)
+    reload_recordings()
+    box.main_action = lambda: (picker if picker.isEnabled() else refresh).setFocus()
+    box.refresh = reload_recordings
     box.stop = lambda: None
     return box
 
@@ -501,6 +597,7 @@ def transcript_dialog(parent, path, segments):
     query.setClearButtonEnabled(True)
     layout.addWidget(query)
     text = QPlainTextEdit()
+    text.setAccessibleName("Timestamped transcript results")
     text.setReadOnly(True)
     layout.addWidget(text, 1)
 
@@ -1437,16 +1534,7 @@ def build(win):
         rec_auto_b.setVisible(on)
         import shutil
         path = recording_at() or ""
-        wav = path.lower().endswith(".wav")
-        transcribe_b.setVisible(wav)
-        if wav and transcribe_b.isEnabled():
-            action = transcript_action(path)
-            transcribe_b.setProperty("transcript_action", action)
-            transcribe_b.setText({"search": "Search transcript", "review": "Check saved text",
-                                  "transcribe": "Transcribe offline"}[action])
-            transcribe_b.setToolTip("Use local whisper.cpp to create a timestamped transcript."
-                                    if action == "transcribe" else
-                                    "Read the saved text only. This never runs speech recognition.")
+        sync_transcript()
         rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
 
     def delete_recording():
@@ -1495,28 +1583,6 @@ def build(win):
 
         in_background(lambda: recorder.trim(FilesStore().recording_path(path), *window), done)
 
-    def in_background(work, done):
-        """Run work() off the GUI thread, then done(result or exception) back on it."""
-        import threading
-        from PyQt6.QtCore import QTimer
-        out = {}
-
-        def run():
-            try:
-                out["r"] = work()
-            except Exception as e:  # handed to done() to show
-                out["r"] = e
-
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-
-        def poll():
-            if thread.is_alive():
-                QTimer.singleShot(200, poll)
-            else:
-                done(out.get("r"))
-        QTimer.singleShot(200, poll)
-
     def auto_trim():
         from PyQt6.QtWidgets import QMessageBox
         from ops_agent import recorder
@@ -1564,33 +1630,7 @@ def build(win):
             QMessageBox.information(box, "Decode with rtl_433", sdr_extras.replay_words(result))
         in_background(lambda: recorder.replay_433(path), done)
 
-    def transcribe_recording():
-        from PyQt6 import sip
-        from PyQt6.QtWidgets import QMessageBox
-        path = recording_at()
-        if not path or not path.lower().endswith(".wav"):
-            return
-        action = transcribe_b.property("transcript_action")
-        transcribe_b.setEnabled(False)
-        transcribe_b.setText("Transcribing..." if action == "transcribe" else "Reading saved text...")
-
-        def work():
-            return run_transcript_action(path, action)
-
-        def done(result):
-            if sip.isdeleted(box):
-                return
-            transcribe_b.setEnabled(True)
-            sync_recording_buttons()
-            if isinstance(result, Exception):
-                QMessageBox.information(box, "Offline transcription", str(result))
-            elif recording_at() == path and box.isVisible():
-                dialog = transcript_dialog(box, *result)
-                dialog.exec()
-                dialog.deleteLater()
-        in_background(work, done)
-
-    transcribe_b.clicked.connect(transcribe_recording)
+    sync_transcript = _bind_transcript(box, transcribe_b, recording_at)
     rec_auto_b.clicked.connect(auto_trim)
     rec_replay_b.clicked.connect(replay_recording)
     rec_delete_b.clicked.connect(delete_recording)
