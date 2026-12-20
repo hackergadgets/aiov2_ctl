@@ -133,6 +133,57 @@ def test_legacy_package_install_uses_noninteractive_apt_get():
     assert kwargs["stdin"] == subprocess.DEVNULL
 
 
+def test_first_install_refresh_is_noninteractive(monkeypatch):
+    monkeypatch.setattr(controller, "package_installed", lambda _: False)
+    call = mock.Mock(return_value=124)
+    monkeypatch.setattr(controller, "install_call", call)
+    ctx = {}
+    status, _ = controller._act_apt({"packages": ["example"]}, ctx)
+    assert status == "failed" and not ctx["apt_updated"]
+    assert call.call_args.args[0] == ["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]
+    assert call.call_args.kwargs["env"]["DEBIAN_FRONTEND"] == "noninteractive"
+    assert call.call_args.kwargs["stdin"] == subprocess.DEVNULL
+
+
+@pytest.fixture
+def optional_apps(monkeypatch):
+    monkeypatch.setattr(controller.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(controller.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    for name in ("draw_header", "configure_meshtasticd_gpiochip", "prepare_pygpsclient_profile",
+                 "finalize_pygpsclient", "ensure_adsb_decoder", "stop_temp_decoder",
+                 "report_and_disable_mesh_autostart_if_default", "_remove_readsb_path"):
+        monkeypatch.setattr(controller, name, mock.Mock())
+    for name in ("sync_firmware_gpio_config", "hackergadgets_repo_available", "measured_sdr_state"):
+        monkeypatch.setattr(controller, name, mock.Mock(return_value=True))
+    monkeypatch.setattr(controller, "ensure_meshtastic_repo", lambda: False)
+    monkeypatch.setattr(controller, "apt_install", lambda *a, **kw: [])
+    monkeypatch.setattr(controller, "_optional_app_mode", lambda *a, **kw: 0)
+    call = mock.Mock()
+    monkeypatch.setattr(controller, "install_call", call)
+    return call
+
+
+@pytest.mark.parametrize("code", [0, 1, 124])
+def test_add_apps_checks_readsb_disable(optional_apps, capsys, code):
+    optional_apps.side_effect = [0, code]
+    assert controller.add_apps() == int(bool(code))
+    assert optional_apps.call_args.args[0] == ["systemctl", "disable", "readsb.service"]
+    output = capsys.readouterr().out
+    assert ("Installation complete." in output) == (code == 0)
+    if code:
+        assert "readsb.service" in output
+
+
+@pytest.mark.parametrize("results", [[0, 100], [0, 0, 124]])
+def test_mandatory_removal_failure_stops_cleanup(optional_apps, capsys, results):
+    optional_apps.side_effect = results + [0, 0, 0]
+    assert controller.remove_apps() == 1
+    assert optional_apps.call_count == len(results)
+    assert optional_apps.call_args.args[0][:2] == ["apt-get", "remove"]
+    controller._remove_readsb_path.assert_not_called()
+    assert "Applications removed." not in capsys.readouterr().out
+
+
 def test_add_apps_can_repair_a_repo_after_failed_initial_update():
     with mock.patch.object(controller.os, "geteuid", return_value=0), \
          mock.patch.object(controller, "draw_header"), \
@@ -214,3 +265,82 @@ def test_checked_helpers_propagate_subprocess_errors(exc):
             with pytest.raises(type(exc)):
                 helper(["example"], timeout=3)
         assert not controller.run_cmd(["example"])
+
+
+@pytest.mark.parametrize("target", range(4))
+def test_repo_preserves_edits_during_download(apt_layout, monkeypatch, target):
+    apt_dir, _, _ = apt_layout
+    paths = controller._meshtastic_repo_paths(apt_dir)
+    edited = paths[target]
+    edited.parent.mkdir(exist_ok=True)
+    before = {p: p.read_bytes() if p.exists() else None for p in paths}
+    before[edited] = b"independent edit"
+
+    def download(*args, **kwargs):
+        edited.write_bytes(before[edited])
+        return mock.Mock(stdout=b"fixture")
+
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    monkeypatch.setattr(controller.subprocess, "run", download)
+    with pytest.raises(OSError, match="changed independently"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert {p: p.read_bytes() if p.exists() else None for p in paths} == before
+
+
+@pytest.mark.parametrize("target", ["source", "key"])
+@pytest.mark.parametrize("after", [True, False])
+def test_repo_cleanup_failure_rolls_back_every_file(apt_layout, monkeypatch, target, after):
+    apt_dir, legacy, old_key = apt_layout
+    legacy.chmod(0o640)
+    failed = legacy if target == "source" else old_key
+    unlink = type(legacy).unlink
+
+    def inject(path, *args, **kwargs):
+        if path != failed or after:
+            unlink(path, *args, **kwargs)
+        if path == failed:
+            raise OSError("cleanup failed")
+
+    def files():
+        return {p: (p.read_bytes(), p.stat().st_mode) for p in apt_dir.rglob("*") if p.is_file()}
+
+    before = files()
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    monkeypatch.setattr(controller.subprocess, "run", mock.Mock(return_value=mock.Mock(stdout=b"fixture")))
+    monkeypatch.setattr(type(legacy), "unlink", inject)
+    with pytest.raises(OSError, match="cleanup failed"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert files() == before
+
+
+def test_repo_rejects_irregular_legacy_key_before_download(apt_layout, monkeypatch):
+    apt_dir, legacy, old_key = apt_layout
+    old_key.unlink()
+    old_key.mkdir()
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    run = mock.Mock(return_value=mock.Mock(stdout=b"fixture"))
+    monkeypatch.setattr(controller.subprocess, "run", run)
+    with pytest.raises(OSError, match="non-regular"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    run.assert_not_called()
+    assert legacy.is_file() and old_key.is_dir()
+
+
+def test_repo_rechecks_files_after_staging(apt_layout, monkeypatch):
+    apt_dir, legacy, old_key = apt_layout
+    _, source, _, key = controller._meshtastic_repo_paths(apt_dir)
+    write = controller._atomic_write
+
+    def edit_before_publish(path, data, **kwargs):
+        if path == source:
+            legacy.write_bytes(b"edit during publication")
+        write(path, data, **kwargs)
+
+    monkeypatch.setattr(controller, "_atomic_write", edit_before_publish)
+    monkeypatch.setattr(controller, "meshtastic_repo_dir", lambda: "Debian_13")
+    monkeypatch.setattr(controller.subprocess, "run", mock.Mock(return_value=mock.Mock(stdout=b"fixture")))
+    with pytest.raises(OSError, match="changed independently"):
+        controller.ensure_meshtastic_repo(apt_dir)
+    assert legacy.read_bytes() == b"edit during publication"
+    assert old_key.read_bytes() == b"old key"
+    assert not source.exists() and not key.exists()

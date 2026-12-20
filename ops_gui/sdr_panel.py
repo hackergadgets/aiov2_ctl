@@ -1210,12 +1210,14 @@ def start_seek(seeker, engine, direction, now, scanning=False):
                  channel_khz=getattr(engine, "if_bw_khz", None))
 
 
-def run_seek(seeker, engine, now):
+def run_seek(seeker, engine, now, fresh=True):
     """One tick of an active seek. Tunes the engine when the seeker says so; returns a message or None."""
     if not seeker.active:
         return None
     busy = bool(engine.changing_freq) or engine.pending_freq is not None
-    action = seeker.step(now, engine.spectrum, getattr(engine, "spectrum_center_mhz", None), busy)
+    # Advance the stall and dwell clocks even when no new spectrum arrived.
+    action = seeker.step(now, engine.spectrum if fresh else None,
+                         getattr(engine, "spectrum_center_mhz", None), busy)
     if not action:
         return None
     mhz, message = action
@@ -2801,6 +2803,7 @@ def build_panel(win, Switch):
     """Return (widget, activate, deactivate). Qt is imported here so the helpers load without it."""
     import threading
     import time
+    from dataclasses import replace as copy_job
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
@@ -2831,6 +2834,16 @@ def build_panel(win, Switch):
             available = screen.availableGeometry().height() if screen else self.window().height()
             view.setMinimumHeight(min(available // 2, height + 2 * view.frameWidth()))
             super().showPopup()
+            # Qt's popup filter can commit a row on a secondary release.
+            # Install last so it only receives primary clicks and keyboard input.
+            view.viewport().installEventFilter(self)
+
+        def eventFilter(self, obj, event):
+            if (event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                                 QEvent.Type.MouseButtonDblClick)
+                    and event.button() != Qt.MouseButton.LeftButton):
+                return True
+            return super().eventFilter(obj, event)
 
         def wheelEvent(self, event):
             # A closed combo emits activated on wheel input, even when the
@@ -2918,6 +2931,7 @@ def build_panel(win, Switch):
             self.scan = None            # the scan strip (#277): a dict from scan_strip while a seek/scan runs
 
         def clear(self):
+            self._press = self.pending_mhz = self._bw_drag = None
             self.spectrum = []
             self.peaks = []
             self.filled = 0
@@ -2944,9 +2958,13 @@ def build_panel(win, Switch):
             """Ingest one accepted frame; control-only refreshes never call this."""
             if not sdr.spectrum:
                 return
-            self.spectrum = sdr.spectrum
             center = getattr(sdr, "spectrum_center_mhz", None)
-            self.center = sdr.freq_mhz if center is None else center
+            center = sdr.freq_mhz if center is None else center
+            # A held click or edge drag belongs to the frequency axis visible at press time.
+            if not self.spectrum or waterfall_retuned(self.center, self.sample_rate, center, sdr.sample_rate):
+                self._press = self.pending_mhz = self._bw_drag = None
+            self.spectrum = sdr.spectrum
+            self.center = center
             self.sample_rate = sdr.sample_rate
             self.sync_controls(sdr)
             self.peaks = list(getattr(sdr, "peaks", []) or [])
@@ -2978,6 +2996,11 @@ def build_panel(win, Switch):
                     event.accept()
                     return True
             return super().event(event)
+
+        def resizeEvent(self, event):
+            # A pixel no longer represents the same frequency on the resized plot.
+            self._press = self.pending_mhz = self._bw_drag = None
+            super().resizeEvent(event)
 
         def mousePressEvent(self, e):
             if self.show_help:
@@ -3995,6 +4018,8 @@ def build_panel(win, Switch):
             keep = keep if keep is not None else self.selected_id()
             self.list.clear()
             jobs = self.panel.schedule.list()
+            # The timer may mutate a row while its old description is still on screen.
+            self.displayed_jobs = {job.id: copy_job(job) for job in jobs}
             for job in jobs:
                 item = QListWidgetItem(capture_schedule.describe(job))
                 item.setData(Qt.ItemDataRole.UserRole, job.id)
@@ -4018,11 +4043,18 @@ def build_panel(win, Switch):
             if not jid:
                 return
             row = self.list.currentRow()
-            job = self.panel.schedule.get(jid)
+            job = self.displayed_jobs[jid]
+            schedule = self.panel.schedule
             try:
-                if job is not None and job.state == "running":
-                    self.panel.finish_capture(job, "Removed while recording.")
-                self.panel.schedule.remove(jid)
+                schedule.reload_if_changed()
+                if job.state == "running" and schedule.get(jid) == job:
+                    note = "Removed while recording."
+                    self.panel.finish_capture(job, note)
+                    job = copy_job(job, state="failed", note=note)
+                if not schedule.remove(jid, expected=job):
+                    self.fill()
+                    self.status.setText("Schedule changed. Check the refreshed list before removing a capture.")
+                    return
             except OSError as err:
                 self.status.setText(f"Could not remove capture: {err}")
                 return
@@ -4717,14 +4749,21 @@ def build_panel(win, Switch):
                 self.measure_fps()
             read_spectrum_input(e, self.frames, time.monotonic)
             now = time.monotonic()
-            fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
+            # A slow GUI tick can skip straight from an old frame to a new one.
+            # Retire the old peak and antenna statistics even across that gap.
+            expired = not self._frame_label and bool(self.frames.label(now))
+            delivered = self.frames.accept(e.panadapter_fd, e.spectrum)
+            label = self.frames.label(now)
+            fresh = delivered and not label
+            if expired or (label and not self._frame_label):
+                self._measurement_context = None
             if self.band_test.active and (self._aid_signature(e) != self.test_signature
                                           or self.band_test.modulation != e.modulation
                                           or self.band_test.sample_rate != e.sample_rate):
                 self.stop_test()
                 self.last_test = None
                 self.say("Settings changed. Restart the antenna test.", 6.0)
-            message = run_seek(self.seeker, e, now) or run_band_test(self.band_test, e, now, fresh)
+            message = run_seek(self.seeker, e, now, fresh) or run_band_test(self.band_test, e, now, fresh)
             if getattr(self, "ab_dialog", None) is not None:
                 self.ab_dialog.advance(message)
             if message:
@@ -4744,7 +4783,6 @@ def build_panel(win, Switch):
                         self.say(message, 6.0)
                 else:
                     self.refresh_hunt()
-            label = self.frames.label(now)
             self.sync_measurement_context(e)
             if fresh:
                 self.view.push(e, self.frames.last_frame_at)
@@ -4804,6 +4842,11 @@ def build_panel(win, Switch):
                     squelch_open=bool(e.squelch_open), bias_on=bool(e.bias_t_enabled),
                     upconverter_mhz=e.upconverter_mhz, seeking=self.seeker.describe(), problem=problem,
                     band=summary)
+            satellite = getattr(win, "pages", {}).get("Satellites")
+            if satellite is not None and not problem:
+                label = satellite.monitor_label()
+                if label:
+                    self.view.status = label + " | " + self.view.status
             if self._frame_label:
                 self.view.status = self._frame_label + " | " + self.view.status
             self.view.sync_controls(e)

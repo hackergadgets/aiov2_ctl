@@ -226,6 +226,7 @@ class OccupancyPanel(QWidget):
             return
         rec = occupancy.Recorder(session, run=run, position=self._position)
         self.history.setEnabled(False)
+        self.live = occupancy.LiveChart(session)
         self.chart.set_session(session)
         self.busy.setText("Recording • %s" % os.path.basename(session.path))
         self.recorder = rec
@@ -265,6 +266,7 @@ class OccupancyPanel(QWidget):
         self._drop_lock()
         self.timer.stop()
         self.history.setEnabled(True)
+        self.live = None
         self.update_history()
         self.recorder = None
         self.thread = None
@@ -276,15 +278,18 @@ class OccupancyPanel(QWidget):
         if not rec:
             return
         s = rec.session
-        if not rec.last_error and self.running() and self.chart.row_count == len(s.rows):
+        running = self.running()
+        if not rec.last_error and running and self.chart.row_count == len(s.rows):
             return
-        self.chart.set_session(s)
-        top = occupancy.busiest(s, 5)
+        width = self.live.width
+        chart, top = self.live.update()
+        self.chart.cur[0] = self.chart.cur[0] * width // self.live.width
+        self.chart.set_session(s, chart=chart)
         text = "  ".join("%.3f MHz %d%%" % (b["mhz"], round(b["duty"] * 100)) for b in top if not b["spur"])
         if rec.last_error:
             text = "SDR: %s  %s" % (rec.last_error, text)
         self.busy.setText(text or "Nothing busy yet")
-        if not self.running():
+        if not running:
             self._finished()
         elif rec.stopped:
             self.stop_btn.setEnabled(False)

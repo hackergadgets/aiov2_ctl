@@ -43,7 +43,7 @@ def test_home_guidance_keys_fit_and_leave_only_by_choice(monkeypatch, look, mode
         box.show()
         qt.processEvents()
         buttons = box.findChildren(ace_controls.DepthButton)
-        names = ["Close", "General tour"]
+        names = ["X", "General tour"]
         if win.tabs.isTabEnabled(0):
             names.insert(1, "Tour this section")
         assert [b.text() for b in buttons] == names
@@ -51,16 +51,23 @@ def test_home_guidance_keys_fit_and_leave_only_by_choice(monkeypatch, look, mode
         assert all(box.rect().contains(b.geometry()) and b.icon().isNull() for b in buttons)
         assert {b.font().pixelSize() for b in buttons} == {16}
         assert buttons[0].width() < buttons[-1].width()
+        assert buttons[0].accessibleName() == "Close"
+        assert buttons[0].geometry().bottom() < buttons[1].y()
+        assert buttons[0].geometry().right() >= buttons[-1].geometry().right()
         if depth:
-            assert buttons[0]._ace_shoulder == "first" and buttons[-1]._ace_shoulder == "last"
-            assert all(a.geometry().right() + 1 == b.x() for a, b in zip(buttons, buttons[1:]))
+            if len(buttons) == 3:
+                assert buttons[1]._ace_shoulder == "first" and buttons[-1]._ace_shoulder == "last"
+                assert buttons[1].geometry().right() + 1 == buttons[2].x()
             assert all(labels[text] == text for text in names)
             assert {sizes[text] for text in names} == {16}
         else:
-            assert all(a.geometry().right() < b.x() for a, b in zip(buttons, buttons[1:]))
+            assert all(a.geometry().right() < b.x() for a, b in zip(buttons[1:], buttons[2:]))
             assert all(b.width() >= b.fontMetrics().horizontalAdvance(b.text()) for b in buttons)
         if selected is None:
-            QTest.keyClick(box, Qt.Key.Key_Escape)
+            if depth:
+                QTest.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
+            else:
+                QTest.keyClick(box, Qt.Key.Key_Escape)
         elif selected == "Home":
             QTest.keyClick(buttons[0], Qt.Key.Key_Tab)
             assert buttons[1].hasFocus()

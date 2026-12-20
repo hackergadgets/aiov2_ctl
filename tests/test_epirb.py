@@ -379,3 +379,43 @@ def test_special_protocols_do_not_trigger_live_alerts(code, start, field):
     assert ep.reliable(decoded)
     assert ep.banner(decoded)[0] in ("test", "cancellation")
     assert ep.event(decoded) is None and ep.notification(decoded) is None
+
+
+def test_recorder_sidecar_and_burst_across_blocks(tmp_path, monkeypatch):
+    from ops_agent import recorder
+    rate = 480000
+    monkeypatch.setattr(ep, "CHUNK", 32768)
+    iq = np.concatenate([silence(rate, 0.6), burst(uk_frame(235), rate=rate, offset_hz=25000.0),
+                         silence(rate, 0.6, 1)])
+    raw = np.clip(iq.view(np.float32) * 100 + 127.5, 0, 255).astype(np.uint8)
+    with recorder.IQWriter(406000000, rate, folder=tmp_path, min_free_bytes=0) as writer:
+        writer.write(raw.tobytes())
+    result = ep.beacons_in(writer.path)
+    assert result["file"]["sample_rate"] == rate
+    assert result["file"]["mhz"] == 406
+    message, = result["beacons"]
+    assert message["country"] == 235
+    assert message["at"] == pytest.approx(0.6, abs=0.02)
+    assert ep.event(message)["fields"]["hex_id"] == message["hex_id"]
+
+
+def test_envelope_never_reads_a_whole_long_recording(monkeypatch):
+    monkeypatch.setattr(ep, "CHUNK", 8192)
+    requests = []
+
+    def read(start, stop):
+        assert stop - start <= ep.CHUNK
+        requests.append((start, stop))
+        return np.zeros(stop - start, dtype=np.complex64)
+
+    assert list(ep._burst_windows(read, 48000 * 180, 48000)) == []
+    assert requests[0][0] == 0 and requests[-1][1] == 48000 * 180
+    assert all(left[1] == right[0] for left, right in zip(requests, requests[1:]))
+
+
+@pytest.mark.parametrize("data,rate", [(b"", 48000), (b"abc", 48000), (b"ab", -1), (b"ab", float("inf"))])
+def test_bad_recordings_refused_before_processing(tmp_path, data, rate):
+    path = tmp_path / "invalid.cu8"
+    path.write_bytes(data)
+    with pytest.raises(ep.Refused):
+        ep.beacons_in(path, sample_rate=rate)

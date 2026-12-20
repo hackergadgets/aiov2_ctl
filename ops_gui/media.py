@@ -461,6 +461,69 @@ def _bind_transcript(box, transcribe_b, recording_at):
                                     if action == "transcribe" else
                                     "Read the saved text only. This never runs speech recognition.")
 
+    def offer_setup():
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QMessageBox
+        from ops_agent import speech_setup
+        packages = speech_setup.missing_packages()
+        answer = QMessageBox.question(
+            box, "Set up offline speech",
+            "Download whisper.cpp 1.8.2 from GitHub and Tiny English from Hugging Face (about 81 MiB)?"
+            "\n\nThe build needs 1 GiB free and can take several minutes. Keep Ops open. "
+            "Setup checks both downloads and tests a bundled sample. Recordings stay on this device.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        transcribe_b.setEnabled(False)
+        transcribe_b.setText("Setting up speech…")
+
+        def finished(result):
+            if sip.isdeleted(box):
+                return
+            transcribe_b.setEnabled(True)
+            sync()
+            message = str(result) if isinstance(result, Exception) else (
+                "Offline speech is ready. Select a WAV and choose Transcribe offline.")
+            QMessageBox.information(box, "Offline speech", message)
+
+        def reviewed(result):
+            if sip.isdeleted(box):
+                return
+            if isinstance(result, Exception):
+                finished(result)
+                return
+            details, command = result
+            from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
+            review = QDialog(box)
+            review.setWindowTitle("Review speech build tools")
+            layout = QVBoxLayout(review)
+            layout.addWidget(QLabel("Install these system packages before building Whisper?"))
+            view = QPlainTextEdit(details)
+            view.setReadOnly(True)
+            layout.addWidget(view)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+            apply = buttons.addButton("Approve changes", QDialogButtonBox.ButtonRole.AcceptRole)
+            apply.setAutoDefault(False)
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+            buttons.accepted.connect(review.accept)
+            buttons.rejected.connect(review.reject)
+            layout.addWidget(buttons)
+            review.resize(560, 320)
+            accepted = review.exec() == QDialog.DialogCode.Accepted
+            review.deleteLater()
+            if not accepted:
+                transcribe_b.setEnabled(True)
+                sync()
+                return
+            transcribe_b.setText("Setting up speech…")
+            in_background(lambda: speech_setup.install_reviewed(command), finished)
+
+        if packages:
+            transcribe_b.setText("Checking packages…")
+            in_background(speech_setup.package_review, reviewed)
+        else:
+            in_background(speech_setup.install, finished)
+
     def transcribe_recording():
         from PyQt6 import sip
         from PyQt6.QtWidgets import QMessageBox
@@ -481,7 +544,10 @@ def _bind_transcript(box, transcribe_b, recording_at):
                 return
             transcribe_b.setEnabled(True)
             sync()
-            if isinstance(result, Exception):
+            from ops_agent.transcribe import SpeechSetupRequired
+            if action == "transcribe" and isinstance(result, SpeechSetupRequired) and recording_at() == path:
+                offer_setup()
+            elif isinstance(result, Exception):
                 QMessageBox.information(box, "Offline transcription", str(result))
             elif recording_at() == path and box.isVisible():
                 dialog = transcript_dialog(box, *result)
@@ -537,6 +603,12 @@ def _note_panel(text):
     box.refresh = reload_recordings
     box.stop = lambda: None
     return box
+
+
+def _beacon_capture(entry):
+    hz = entry.get("frequency_hz")
+    return (entry.get("kind") == "iq" and type(hz) in (float, int)
+            and 406000000 <= hz <= 406100000)
 
 
 def _sdr_recordings():
@@ -631,6 +703,7 @@ def build(win):
                                  QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
     from . import ace_controls, music, style, visualisers
+    from .context_popup import ContextMenu as QMenu
 
     def tokens():
         return style.TOKENS["dark" if getattr(win, "theme", "dark") == "dark" else "light"]
@@ -1048,6 +1121,11 @@ def build(win):
     transcribe_b.setToolTip("Use local whisper.cpp to save and search timestamped text beside this WAV.")
     transcribe_b.hide()
     browser_layout.addWidget(transcribe_b)
+    rec_recover_b = QPushButton("Recover I/Q")
+    rec_recover_b.setToolTip("Finish an interrupted I/Q recording using the complete samples on disk.")
+    rec_recover_b.setObjectName("row")
+    rec_recover_b.hide()
+    browser_layout.addWidget(rec_recover_b)
 
     right = QWidget()
     rlay = QVBoxLayout(right)
@@ -1108,10 +1186,15 @@ def build(win):
     for b in (rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
         b.setObjectName("row")
         b.hide()                                               # shown only on an SDR recording
-    options = QHBoxLayout()
-    for button in (refresh_b, repeat_b, vis_b, fullscreen_b, rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b):
-        options.addWidget(button)
-    options.addStretch(1)
+
+    def action_row(*buttons):
+        row = QHBoxLayout()
+        row.setProperty("aceCassette", True)
+        for button in buttons:
+            button.setProperty("aceCompact", True)
+            row.addWidget(button)
+        return row
+
     vol_label = QLabel("Vol")
     vol_label.setStyleSheet("font-size: 10pt;")
     volume = QSlider(Qt.Orientation.Horizontal)
@@ -1122,7 +1205,11 @@ def build(win):
     controls.addWidget(volume)
     controls.addStretch(1)
     rlay.addLayout(controls)
-    rlay.addLayout(options)
+    # Keep recording actions on their own line so the longest labels still fit.
+    for options in (action_row(refresh_b, repeat_b, vis_b, fullscreen_b),
+                    action_row(rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b)):
+        rlay.addLayout(options)
+        rlay.setAlignment(options, Qt.AlignmentFlag.AlignLeft)
 
     split.addWidget(browser)
     split.addWidget(right)
@@ -1266,6 +1353,9 @@ def build(win):
                     item.setText(0, sdr_extras.recording_label(entry))
                     item.setToolTip(0, "Play the recorded spectrum offline: " + entry["path"])
                 item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
+                item.setData(0, Qt.ItemDataRole.UserRole + 3, _beacon_capture(entry))
+                if entry.get("kind") == "iq" and entry.get("interrupted") is True:
+                    item.setData(0, Qt.ItemDataRole.UserRole + 4, entry["path"])
 
         side.expandAll()
         picked_node = None
@@ -1533,15 +1623,101 @@ def build(win):
         item = side.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole + 2) if item is not None else None
 
+    def beacon_selected():
+        return bool(recording_at() and side.currentItem().data(0, Qt.ItemDataRole.UserRole + 3))
+
+    def interrupted_at():
+        path = recording_at()
+        if path and path.lower().endswith(".cu8") and side.currentItem().data(0, Qt.ItemDataRole.UserRole + 4) == path:
+            return path
+        return None
+
     def sync_recording_buttons(*_):
         on = bool(recording_at())
+        rec_recover_b.setVisible(bool(interrupted_at()))
         rec_delete_b.setVisible(on)
         rec_trim_b.setVisible(on)
         rec_auto_b.setVisible(on)
         import shutil
         path = recording_at() or ""
         sync_transcript()
-        rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
+        beacon = beacon_selected()
+        sensors = shutil.which("rtl_433") is not None
+        setup = callable(getattr(win, "show_decoder_feature", None))
+        rec_replay_b.setVisible(path.lower().endswith(".cu8") and (beacon or sensors or setup))
+        if rec_replay_b.isEnabled() and path:
+            rec_replay_b.setText("Read EPIRB" if beacon else "Decode with rtl_433" if sensors else "Set up sensors")
+            rec_replay_b.setToolTip("Check this saved recording for 406 MHz beacon bursts." if beacon else
+                                    "Decode this recording with rtl_433." if sensors else
+                                    "Review the 433 MHz sensor tools in Settings.")
+
+    def recover_recording():
+        from PyQt6 import sip
+        from ops_agent.files_store import Denied, FilesStore
+        from . import dialogs
+
+        path = interrupted_at()
+        if not path or not rec_recover_b.isEnabled():
+            return
+        name = os.path.basename(path)
+        title = "Recover interrupted I/Q recording"
+        buttons = (rec_recover_b, rec_delete_b, rec_trim_b, rec_auto_b, rec_replay_b, side)
+        if not all(button.isEnabled() for button in buttons):
+            dialogs.info(box, "Wait for the current recording task to finish and try again.", title)
+            return
+        store = FilesStore()
+        changed = f"{name} changed or is unavailable. Check the refreshed list and try again."
+
+        def identity(filename):
+            info = os.lstat(filename)
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+        def snapshot():
+            try:
+                target = store.recording_path(path)
+                return target, identity(target), identity(os.path.splitext(target)[0] + ".json")
+            except (Denied, OSError):
+                return None
+
+        before = snapshot()
+        if before is None:
+            populate()
+            dialogs.info(box, changed, title)
+            return
+        question = (f"Recover {name}? Only continue if recording has stopped. "
+                    "This updates the original recording in place. It removes the final byte if it is "
+                    "half a sample, recalculates the duration and marks the recording complete.")
+        if dialogs.confirm(box, question, title, yes="Recover", default="no") is not True:
+            return
+        if sip.isdeleted(box) or interrupted_at() != path:
+            return
+        if snapshot() != before:
+            populate()
+            dialogs.info(box, changed, title)
+            return
+        for button in buttons:
+            button.setEnabled(False)
+        rec_recover_b.setText("Recovering…")
+
+        def done(result):
+            if sip.isdeleted(box):
+                return
+            rec_recover_b.setText("Recover I/Q")
+            for button in buttons:
+                button.setEnabled(True)
+            populate()
+            if isinstance(result, Exception):
+                dialogs.info(box, f"Could not recover {name}. {result}", title)
+            else:
+                dialogs.info(box, f"Recovered {name}. The recording is complete.", title)
+
+        def recover():
+            # The worker may have queued behind another task after confirmation.
+            if snapshot() != before:
+                raise Denied(changed)
+            return store.recover_recording(before[0])
+
+        in_background(recover, done)
 
     def delete_recording():
         from PyQt6.QtWidgets import QMessageBox
@@ -1549,15 +1725,47 @@ def build(win):
         path = recording_at()
         if not path:
             return
+        name = os.path.basename(path)
+        store = FilesStore()
+
+        def identity(filename):
+            info = os.lstat(filename)
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+        def snapshot():
+            try:
+                target = store.recording_path(path)
+                capture = identity(target)
+                note = None
+                if target.lower().endswith(".cu8"):
+                    try:
+                        note = identity(os.path.splitext(target)[0] + ".json")
+                    except FileNotFoundError:
+                        pass
+                return target, capture, note
+            except (Denied, OSError):
+                return None
+
+        before = snapshot()
+        if before is not None:
+            answer = QMessageBox.question(box, "Delete recording", f"Delete {name}?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if before is None or snapshot() != before:
+            populate()
+            QMessageBox.warning(box, "Delete recording",
+                                f"{name} changed or is unavailable. Check the refreshed list and try again.")
+            return
         if state["path"] == path:
             _stop()
-        answer = QMessageBox.question(box, "Delete recording", f"Delete {os.path.basename(path)}?")
-        if answer == QMessageBox.StandardButton.Yes:
-            try:
-                FilesStore().delete_recording(path)   # the shared delete, so the Files tab reflects it too
-            except Denied:
-                pass
-            populate()
+        try:
+            removed = store.delete_recording(before[0])
+        except (Denied, OSError):
+            removed = False
+        populate()
+        if not removed:
+            QMessageBox.warning(box, "Delete recording",
+                                f"Could not delete {name}. Check the recordings folder and try again.")
 
     def trim_recording():
         from PyQt6.QtWidgets import QInputDialog, QMessageBox
@@ -1624,12 +1832,36 @@ def build(win):
         path = recording_at()
         if not path:
             return
+        import shutil
+        from ops_agent.files_store import Denied, FilesStore
+        try:
+            store = FilesStore()
+            path = store.recording_path(path)
+            store.recording_path(recorder.sidecar_path(path))
+            if not path.lower().endswith(".cu8") or not os.path.isfile(path):
+                raise Denied("Recording unavailable. Refresh the list.")
+        except (Denied, OSError) as exc:
+            QMessageBox.information(box, "Recording unavailable", str(exc))
+            return
+        if beacon_selected():
+            from .sdr_panel import open_decoder
+            if not open_decoder(win, "epirb"):
+                QMessageBox.information(box, "EPIRB", "The Decoders page is unavailable.")
+                return
+            win.pages["Decoders"].read_beacon_recording(path)
+            return
+        if not shutil.which("rtl_433"):
+            if callable(getattr(win, "show_decoder_feature", None)):
+                win.show_decoder_feature("sensors433")
+            else:
+                sync_recording_buttons()
+            return
         rec_replay_b.setEnabled(False)
         rec_replay_b.setText("Decoding...")
 
         def done(result):
             rec_replay_b.setEnabled(True)
-            rec_replay_b.setText("Decode with rtl_433")
+            sync_recording_buttons()
             if isinstance(result, Exception):
                 QMessageBox.information(box, "Decode with rtl_433", f"Could not decode it: {result}")
                 return
@@ -1639,6 +1871,7 @@ def build(win):
     sync_transcript = _bind_transcript(box, transcribe_b, recording_at)
     rec_auto_b.clicked.connect(auto_trim)
     rec_replay_b.clicked.connect(replay_recording)
+    rec_recover_b.clicked.connect(recover_recording)
     rec_delete_b.clicked.connect(delete_recording)
     rec_trim_b.clicked.connect(trim_recording)
     side.currentItemChanged.connect(sync_recording_buttons)
@@ -1806,6 +2039,7 @@ def build(win):
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.setMouseTracking(True)
             self.active = False
+            self.menu_pressed = False
             self.surface = self.previous_focus = None
             self.window_return = None
             self.last_input = 0.0
@@ -1863,11 +2097,10 @@ def build(win):
             self.vis_button = QPushButton(vis_text())
             self.vis_button.setObjectName("row")
             self.vis_button.clicked.connect(cycle_vis)
-            row.addWidget(self.vis_button)
             return_button = QPushButton("Return")
             return_button.setObjectName("row")
             return_button.clicked.connect(self.leave)
-            row.addWidget(return_button)
+            row.addLayout(action_row(self.vis_button, return_button))
             self.volume = QSlider(Qt.Orientation.Horizontal)
             self.volume.setRange(0, 100)
             self.volume.setMaximumWidth(180)
@@ -1979,6 +2212,7 @@ def build(win):
             self.bar.setGeometry(14, max(0, self.height() - height - 14), width, height)
 
         def leave(self):
+            self.menu_pressed = False
             if not self.active:
                 return
             self.active = False
@@ -2066,13 +2300,37 @@ def build(win):
             self.bar.setVisible(show)
             self.setCursor(Qt.CursorShape.ArrowCursor if show else Qt.CursorShape.BlankCursor)
 
+        def playback_menu(self, point):
+            menu = QMenu(self)
+            playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            transport = menu.addAction("Pause" if playing else "Play")
+            exit_view = menu.addAction("Exit fullscreen")
+            choice = menu.exec(point)
+            menu.deleteLater()
+            if self.active and choice is transport:
+                # Honour the displayed choice even if playback ended while the menu was open.
+                if playing:
+                    player.pause()
+                else:
+                    player.play()
+            elif self.active and choice is exit_view:
+                self.leave()
+
         def input_event(self, obj, event):
+            # Let Qt own popup keys, particularly Escape, and dismissal clicks.
+            if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+                return False
             kind = event.type()
             if kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel,
                         QEvent.Type.TouchBegin, QEvent.Type.KeyPress):
                 self.reveal()
-            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
-                self.action("b")
+            if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease) and \
+                    event.button() == Qt.MouseButton.RightButton:
+                if kind == QEvent.Type.MouseButtonPress:
+                    self.menu_pressed = True
+                elif self.menu_pressed:
+                    self.menu_pressed = False
+                    self.playback_menu(event.globalPosition().toPoint())
                 return True
             if kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
                 return False
@@ -2170,12 +2428,10 @@ def build(win):
     pip_close = ace_controls.DepthButton("x")
     pip_close.setObjectName("row")
     for b in (pip_return, pip_close):
-        b.setProperty("aceCompact", True)
-        b.setFixedHeight(26)
+        b.setFixedHeight(ace_controls.COMPACT_HEIGHT)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     pip_bar.addWidget(pip_title, 1)
-    pip_bar.addWidget(pip_return)
-    pip_bar.addWidget(pip_close)
+    pip_bar.addLayout(action_row(pip_return, pip_close))
     pip_lay.addLayout(pip_bar)
     pip_state = {"active": False}
 

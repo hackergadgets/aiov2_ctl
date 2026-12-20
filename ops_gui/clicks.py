@@ -148,6 +148,7 @@ def context_menu_items(kind, state):
       "lora_messages" the LoRa Messages view: reply on the Mesh tab (navigates only), copy the selection (when
                    something is selected).
       "gps_card"   the GPS fix/coords card: save a waypoint and copy the coordinates, only when there is a fix.
+      "wiki_page"  a local wiki article: open it or copy its title.
       "toast"      a notification toast: dismiss it (non-sticky only) and open Notification settings.
     """
     s = state if isinstance(state, dict) else {}
@@ -306,6 +307,8 @@ def context_menu_items(kind, state):
         if s.get("enabled"):
             items.append(("save", "Save waypoint"))
             items.append(("copy", "Copy coordinates"))
+    elif kind == "wiki_page":
+        items.extend([("open", "Open article"), ("copy", "Copy title")])
     elif kind == "toast":
         if not s.get("sticky"):
             items.append(("dismiss", "Dismiss"))

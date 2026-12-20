@@ -7,6 +7,8 @@ import json
 import math
 import re
 import time
+from pathlib import Path
+from typing import Literal, TypedDict, cast
 
 # The installer writes how its last privileged run ended here (see aiov2_ctl INSTALL_RESULT_PATH). Reading it
 # lets this page report a result from fact rather than from matching the words the installer printed (#266).
@@ -202,23 +204,47 @@ def left_out(output):
     return bool(re.search(r"(?m)^\s+\S+\s+not installed: ", output or ""))
 
 
-def read_result_record(path=RESULT_PATH, started=None):
+class InstallResult(TypedDict):
+    version: int
+    phase: Literal["install", "update", "remove"]
+    outcome: Literal["ok", "partial", "failed"]
+    changed: list[str]
+    failed: list[str]
+    left: list[str]
+    features: list[str]
+    restart: bool
+    started: float
+    finished: float
+
+
+class InvalidResult(TypedDict):
+    outcome: Literal["invalid"]
+
+
+def read_result_record(path: str | Path = RESULT_PATH, started: float | None = None, *,
+                       feature: str | None = None) -> InstallResult | InvalidResult | None:
     """Only missing or earlier records allow the legacy exit-code fallback for a running job.
 
     Keep an invalid result distinct from a recordless run. Otherwise even a torn
     failure report can be presented as success when the wrapper exits zero.
     """
-    invalid = {"outcome": "invalid"} if started is not None else None
+    invalid: InvalidResult | None = {"outcome": "invalid"} if started is not None or feature is not None else None
 
-    def unique(pairs):
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
         fields = dict(pairs)
         if len(fields) != len(pairs):
             raise ValueError("duplicate result field")
         return fields
 
+    from ops_agent.persistence import regular_file_opener
+
+    limit = 1024 * 1024
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f, object_pairs_hook=unique)
+        with open(path, "rb", opener=regular_file_opener) as f:
+            raw = f.read(limit + 1)
+        if len(raw) > limit:
+            return invalid
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError):
@@ -238,7 +264,10 @@ def read_result_record(path=RESULT_PATH, started=None):
         if not isinstance(data.get(field), list) or not all(isinstance(key, str) and key for key in data[field]):
             return invalid
     expected = "failed" if data["failed"] else "partial" if data["left"] else "ok"
-    return data if data.get("outcome") == expected else invalid
+    # Another job can replace the shared result between process exit and this read.
+    if feature is not None and feature not in data["features"]:
+        return invalid
+    return cast(InstallResult, data) if data.get("outcome") == expected else invalid
 
 
 def result_text(what, title, code, left=False, record=None):
@@ -295,7 +324,9 @@ def parse_channel(text):
     channel = data.get("channel")
     root = data.get("root")
     link = data.get("link")
-    return {"channel": channel if isinstance(channel, str) else None, "branch": data["branch"],
+    target = data.get("target")
+    return {"target": target if isinstance(target, str) and re.fullmatch("[0-9a-f]{40}", target) else None,
+            "channel": channel if isinstance(channel, str) else None, "branch": data["branch"],
             "channels": channels, "incoming": incoming, "root": root if root in ("sudo", "pkexec") else None,
             "latest": data.get("latest") if isinstance(data.get("latest"), str) else "",
             "link": link if isinstance(link, str) else None,
@@ -402,6 +433,8 @@ def job_confirm_text(what, ch=None, name=""):
         text += "\n\nChanges in this update"
     if ch:
         parts = []
+        if ch.get("target"):
+            parts.append("Reviewed commit " + ch["target"][:12])
         newest = newest_text(ch)
         if newest:
             parts.append(newest)
@@ -432,6 +465,19 @@ def job_argv(what, name="", terminal=False):
     if terminal:
         return ["x-terminal-emulator", "-e", " ".join(words)]
     return [*words, "--yes"]
+
+
+def reviewed_job_argv(what, name, ch, report):
+    """Return the command and whether the terminal must handle confirmation."""
+    target = (ch or {}).get("target")
+    terminal = job_root(ch, report) is None
+    if what == "update":
+        # Older controllers cannot bind an unattended update to this preview.
+        if not isinstance(target, str) or not re.fullmatch("[0-9a-f]{40}", target):
+            terminal = True
+        if not terminal:
+            return [*job_argv(what), "--expected-target", target], False
+    return job_argv(what, name, terminal=terminal), terminal
 
 
 def job_start_text(what, name=""):

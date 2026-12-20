@@ -298,3 +298,62 @@ def test_matching_block_still_rejects_invalid_backup(config, capsys):
     assert not a.sync_firmware_gpio_config(path=boot)
     assert "invalid firmware GPIO backup" in capsys.readouterr().err
     assert boot.read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("change", ["appears", "removed", "replaced", "edited"])
+def test_backup_changed_during_staging_stops_boot_update(config, change, capsys):
+    boot, _ = config
+    original = boot.read_bytes()
+    sync = os.fsync
+    changed = None
+
+    def intervene(fd):
+        nonlocal changed
+        sync(fd)
+        if changed is not None or not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        if change == "appears":
+            temp, = boot.parent.glob("config.txt.aio-gpio-backup-*.tmp")
+            changed = boot.with_name(temp.name.rsplit(".", 2)[0])
+            changed.write_bytes(b"separate backup")
+        elif any(not p.name.startswith("config.txt.aio-gpio-backup-") for p in boot.parent.glob("config.txt.*.tmp")):
+            changed, = boot.parent.glob("config.txt.aio-gpio-backup-*")
+            if change == "removed":
+                changed.unlink()
+            elif change == "replaced":
+                other = boot.with_name("replacement")
+                other.write_bytes(original)
+                other.replace(changed)
+            else:
+                changed.write_bytes(b"separate backup")
+
+    with mock.patch.object(a.os, "fsync", side_effect=intervene):
+        assert not a.sync_firmware_gpio_config(path=boot)
+    assert changed is not None
+    assert "backup" in capsys.readouterr().err
+    assert boot.read_bytes() == original
+    assert not list(boot.parent.glob("*.tmp"))
+    if change == "removed":
+        assert not changed.exists()
+    else:
+        assert changed.read_bytes() == (original if change == "replaced" else b"separate backup")
+
+
+@pytest.mark.parametrize("saved, level", [({}, "dl"), ({"EXTRA": True}, "dh")])
+def test_firmware_uses_selected_profiles_own_rails(config, monkeypatch, saved, level):
+    boot, system = config
+    monkeypatch.setitem(a.BOARD_GPIO_PROFILES, "fixture", {"EXTRA": 2})
+    system.write_text(json.dumps({"board_profile": "fixture", "rails_on_boot": saved}))
+    assert a.sync_firmware_gpio_config(path=boot)
+    assert f"gpio=2=op,{level}" in boot.read_text()
+    assert "gpio=27=" not in boot.read_text()
+
+
+def test_firmware_rejects_rail_from_another_profile(config, monkeypatch):
+    boot, system = config
+    original = boot.read_bytes()
+    monkeypatch.setitem(a.BOARD_GPIO_PROFILES, "fixture", {"GPS": 2})
+    system.write_text(json.dumps({"board_profile": "fixture", "rails_on_boot": {"USB": True}}))
+    assert not a.sync_firmware_gpio_config(path=boot)
+    assert boot.read_bytes() == original
+    assert not list(boot.parent.glob("*.aio-gpio-backup-*"))

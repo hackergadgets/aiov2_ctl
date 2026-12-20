@@ -96,6 +96,7 @@ def test_worker_rechecks_selection_and_never_executes_text(folder, monkeypatch, 
 
 
 def test_chat_offscreen(folder, win, monkeypatch):
+    monkeypatch.setattr("ops_gui.model_check.chat_package", lambda: "found")
     from PyQt6 import QtCore, QtWidgets
     from PyQt6.QtTest import QTest
     from ops_gui import radio_snapshot

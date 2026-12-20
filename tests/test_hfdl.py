@@ -82,7 +82,8 @@ def test_presets_fit_span():
     assert not hfdl.fits_span([3000, 9000])
 
 
-def test_runner_missing_binary_and_busy():
+def test_runner_missing_binary_and_busy(monkeypatch):
+    monkeypatch.setattr(hfdl.shutil, "which", lambda name: "/fake/" + name)
     t = hfdl.HfdlTracker()
     run = mock.Mock(return_value=mock.Mock(stdout=""))
     popen = mock.Mock(side_effect=FileNotFoundError)
@@ -115,3 +116,26 @@ def test_clean_exit_releases_lock():
 def test_upconverter_preserves_advertised_ground_channels():
     frame = hfdl.parse_line(squitter(), offset_khz=125000)
     assert frame["gs_freqs"][7]["freqs"] == [8942, 11384]
+
+
+def test_runner_prefers_path_then_local_binary(monkeypatch):
+    from ops_agent import hfdl_setup
+    local = mock.Mock(return_value="/private build/dumphfdl")
+    monkeypatch.setattr(hfdl_setup, "local_binary", local)
+    monkeypatch.setattr("ops_agent.sdr.load_rf_gain", lambda: ("auto", 0))
+    monkeypatch.setattr("ops_agent.sdr.load_ppm", lambda: 0)
+    popen = mock.Mock(side_effect=FileNotFoundError)
+    runner = hfdl.HfdlRunner(hfdl.HfdlTracker(), popen=popen)
+    runner._helper = mock.Mock()
+    runner._helper._conflicts.return_value = []
+    monkeypatch.setattr(hfdl.shutil, "which", lambda name: "/system/" + name)
+    runner.start([8942])
+    assert popen.call_args.args[0][0] == "/system/dumphfdl"
+    local.assert_not_called()
+    monkeypatch.setattr(hfdl.shutil, "which", lambda name: None)
+    runner.start([8942])
+    assert popen.call_args.args[0][0] == local.return_value
+    assert runner._helper._drop_lock.call_count == 2
+    local.return_value = None
+    assert not runner.start([8942])[0]
+    assert runner._helper._take_lock.call_count == popen.call_count == 2

@@ -407,6 +407,7 @@ def build_panel(win, Switch=None):
             self.use_pps = QCheckBox("Use /dev/pps0 directly (only if verified as GPS)")
             tcl.addWidget(self.use_pps)
             trow = QHBoxLayout()
+            trow.setProperty("aceCassette", True)
             self.gpstime_refresh_b = QPushButton("Refresh")
             self.gpstime_apply_b = QPushButton("Apply GPS time")
             self.serve_b = QPushButton("NTP adapter...")
@@ -414,22 +415,27 @@ def build_panel(win, Switch=None):
             self.serve_b.clicked.connect(self.pick_serve_adapter)
             for b in (self.gpstime_refresh_b, self.gpstime_apply_b, self.serve_b):
                 b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-                b.setStyleSheet("font-size: 12pt; padding: 4px 12px;")
+                b.setProperty("aceCompact", True)
+                b.setStyleSheet("font-size: 12pt; padding: 0px 12px;")
                 trow.addWidget(b)
-            trow.addStretch(1)
             tcl.addLayout(trow)
+            tcl.setAlignment(trow, Qt.AlignmentFlag.AlignLeft)
             root.addWidget(timecard)
             self.gpstime_refresh_b.clicked.connect(self.refresh_gpstime)
             self.gpstime_apply_b.clicked.connect(self.apply_gpstime)
             self.sync_gpstime_gate()
 
             row = QHBoxLayout()
+            position_keys = QHBoxLayout()
+            position_keys.setProperty("aceCassette", True)
             self.copy_b = QPushButton("Copy coordinates")
             self.save_b = QPushButton("Save waypoint")
             for b in (self.copy_b, self.save_b):
                 b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                b.setStyleSheet("font-size: 12pt; padding: 4px 12px;")
-                row.addWidget(b)
+                b.setProperty("aceCompact", True)
+                b.setStyleSheet("font-size: 12pt; padding: 0px 12px;")
+                position_keys.addWidget(b)
+            row.addLayout(position_keys)
             self.position_note = QLabel()
             self.position_note.setWordWrap(True)
             row.addWidget(self.position_note, 1)
@@ -500,14 +506,19 @@ def build_panel(win, Switch=None):
                 act.setData(name)
             picked = menu.exec(self.serve_b.mapToGlobal(self.serve_b.rect().bottomLeft()))
             if picked is not None and picked.data():
-                self.toggle_serve_adapter(picked.data())
+                self.toggle_serve_adapter(picked.data(), chosen)
 
-        def toggle_serve_adapter(self, name):
+        def toggle_serve_adapter(self, name, reviewed):
             if self._gpstime_busy or not self.gpstime_apply_on():
                 return
             from ops_agent.preferences import load_preferences, save_preferences
             try:
-                saved = save_preferences(gpstime.toggle_adapter(load_preferences(), name))
+                prefs = load_preferences()
+                if gpstime.chosen_adapters(prefs) != reviewed:
+                    self.show_serve_networks(self._gpstime_nets)
+                    self.show_gpstime("NTP selection changed. Review the current adapter and try again.")
+                    return
+                saved = save_preferences(gpstime.toggle_adapter(prefs, name))
             except Exception:
                 saved = False
             self.show_serve_networks(self._gpstime_nets)
@@ -573,7 +584,7 @@ def build_panel(win, Switch=None):
                 return
             pps = gpstime.detect_pps() if self.use_pps.isChecked() else None
             if self.use_pps.isChecked() and not pps:
-                self.show_gpstime("No /dev/pps0 device. Untick direct PPS to use gpsd only.")
+                self.show_gpstime(gpstime.PPS_UNAVAILABLE + " Untick direct PPS to use gpsd only.")
                 return
             prompt = ("Replace the GPS time fragment and restart chrony? This can adjust the system clock. "
                       "%s.\nSource: gpsd%s.\n%s.\n"
@@ -602,8 +613,11 @@ def build_panel(win, Switch=None):
             self.serve_b.setEnabled(False)
             self.gpstime_apply_b.setEnabled(False)
             def work():
+                # A failed address check must not keep advertising the old client networks.
+                current = {} if chosen else reviewed
                 try:
-                    current = gpstime.read_adapter_networks() if chosen else {}
+                    if chosen:
+                        current = gpstime.read_adapter_networks()
                     if pps and gpstime.detect_pps() != pps:
                         raise ValueError("PPS input changed. Review and apply again.")
                     fragment = gpstime.checked_fragment(chosen, reviewed, current, pps)
@@ -621,7 +635,7 @@ def build_panel(win, Switch=None):
                     except Exception:
                         message += " Refresh to check the clock."
                 self.gpstime_signals.ready.emit(message, snapshot)
-                self.gpstime_signals.networks.emit(reviewed)
+                self.gpstime_signals.networks.emit(current)
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 

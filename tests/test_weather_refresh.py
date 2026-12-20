@@ -111,3 +111,68 @@ def test_duplicate_weather_orbits_keep_nearest_epoch_and_warn_on_stale_second_sa
         entries, note = panel.meteor_orbits((pair + expired).decode(), now)
         assert len(entries) == 1 and entries[0][1] == recent.decode().splitlines()[1]
         assert "1 of 2" in note and "48 h" in note
+
+
+@pytest.mark.parametrize("outcome", ["fetched", "offline", "deactivated"])
+def test_amateur_refresh_uses_cached_passes_while_waiting(weather, tmp_path, monkeypatch, outcome):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    now = 1760000000
+    monkeypatch.setattr(panel.time, "time", lambda: now)
+    path = tmp_path / "amateur.tle"
+    path.write_bytes(orbit(now, 25544))
+    started, release = threading.Event(), threading.Event()
+    workers = []
+
+    def delayed(req, timeout):
+        workers.append(threading.current_thread())
+        started.set()
+        if threading.current_thread() is threading.main_thread() or not release.wait(3):
+            raise OSError("would block")
+        if outcome == "offline":
+            raise OSError("offline")
+        return io.BytesIO(b"".join(orbit(now, number) for number in (43017, 27607, 43678)))
+
+    cache = satpass.TleCache(path=str(path), max_age=0, opener=delayed)
+    monkeypatch.setattr(satpass, "TleCache", lambda: cache)
+    schedule = capture_schedule.Schedule(str(tmp_path / "schedule"))
+    monkeypatch.setattr(capture_schedule, "Schedule", lambda: schedule)
+    monkeypatch.setattr(files_panel, "store_roots",
+                        lambda: {"satpass": (str(tmp_path / "pictures"), "sat", False)})
+    predict = Mock(wraps=satpass.passes)
+    monkeypatch.setattr(satpass, "passes", predict)
+    fix = {"lat": 52, "lon": 0}
+    window = SimpleNamespace(gps=SimpleNamespace(current_fix=lambda: fix), sdr=Mock())
+    widget, activate, deactivate = panel.build_panel(window)
+    try:
+        activate()
+        assert started.wait(1) and workers[0] is not threading.current_thread()
+        assert set(widget._sat_by_norad) == {25544}
+        widget._last_compute = 0
+        widget.tick()
+        assert len(workers) == 1
+        if outcome == "deactivated":
+            deactivate()
+        fix["lat"] = 52.001  # same rounded key, only a fresh file should trigger calculation
+        predict.reset_mock()
+        release.set()
+        workers[0].join(2)
+        assert not workers[0].is_alive()
+        app.processEvents()
+        if outcome == "deactivated":
+            assert set(widget._sat_by_norad) == {25544}
+            assert not widget.timer.isActive()
+        else:
+            widget.tick()
+            assert set(widget._sat_by_norad) == ({25544} if outcome == "offline" else {43017, 27607, 43678})
+            if outcome == "offline":
+                predict.assert_not_called()
+            else:
+                assert predict.call_args.args[1] == fix["lat"]
+        assert len(workers) == 1
+        assert not window.sdr.mock_calls
+    finally:
+        release.set()
+        deactivate()
+        widget.close()
+        widget.deleteLater()

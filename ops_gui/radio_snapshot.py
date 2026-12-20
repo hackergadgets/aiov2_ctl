@@ -19,7 +19,8 @@ RADIO_SILENCE_PATH = "/usr/local/share/aiov2_ctl/radio-silence.json"
 def radio_silent(path=RADIO_SILENCE_PATH):
     """Whether radio silence is engaged: the controller keeps its saved state file exactly as long."""
     try:
-        return os.path.exists(path)
+        os.lstat(path)
+        return True
     except (OSError, TypeError, ValueError):
         return False
 

@@ -67,7 +67,7 @@ def track_of(samples):
         gps = s.get("gps") if isinstance(s.get("gps"), dict) else {}
         # gpsd can retain an earlier altitude after dropping to a 2D fix.
         # Older logs without a mode still carry their recorded heights.
-        alt = gps.get("alt") if gps.get("mode", 3) == 3 else None
+        alt = gps_track.fix_height(gps)
         point = {"lat": s["lat"], "lon": s["lon"], "t": s["ts"], "alt": alt if _number(alt) else None}
         rf = s.get("sdr")
         if isinstance(rf, dict):

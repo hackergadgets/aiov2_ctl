@@ -180,3 +180,106 @@ def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
 
     run(480, action)
     assert not saved and win.settings == {"edge_glow_left": ["gps", 136]}
+
+
+@pytest.mark.parametrize("secondary", ["RightButton", "MiddleButton"])
+def test_secondary_release_does_not_drop_a_primary_drag(editor, secondary):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+
+    _, saved, run = editor
+
+    def action(box):
+        click(box, "7 top + left SDR")
+        qt.QApplication.processEvents()
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
+        radios = box.findChildren(qt.QComboBox)
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(243, 28))
+        QTest.mouseClick(strip, getattr(Qt.MouseButton, secondary), pos=strip.left_marker().center())
+        assert radios[2].currentData() == "gps" and radios[-1].currentData() == "sdr"
+        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(410, 28))
+        assert not saved
+        click(box, "Save layout")
+
+    run(480, action)
+    assert saved["edge_glow_top"][1:3] == [["lora", 243], ["gps", 410]]
+    assert saved["edge_glow_left"] == ["sdr", 100]
+
+
+@pytest.mark.parametrize("height", [480, 720])
+def test_custom_mount_labels_and_spare_sockets(editor, monkeypatch, height):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    win, saved, run = editor
+    original = {"edge_glow_top": [["wifi", 90], ["wifi", 450], ["", 900]],
+                "edge_glow_left": ["", 120], "edge_glow_labels": {"top:1": "Front", "usb-a": "Drive"}}
+    win.settings.update(original)
+    monkeypatch.setattr(data, "load_settings", lambda: dict(win.settings))
+
+    def action(box):
+        fields = {field.accessibleName(): field for field in box.findChildren(qt.QLineEdit)}
+        assert fields["Socket 1 label"].text() == "Front"
+        assert not fields["Socket 4 label"].isVisible()
+        fields["Socket 2 label"].setText("  Rear  ")
+        fields["Socket 3 label"].setText("Spare")
+        fields["Left socket label"].setText("Custom")
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(90, 30))
+        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(170, 30))
+        assert win.settings == original
+        assert box.findChild(qt.QScrollArea).horizontalScrollBar().maximum() == 0
+        click(box, "Save layout")
+
+    run(height, action)
+    assert saved["edge_glow_top"][0] == ["wifi", 170]
+    assert saved["edge_glow_labels"]["usb-a"] == "Drive"
+    assert [top_ports.label(saved, p) for p in top_ports.ports(saved["edge_glow_top"])] == ["Front", "Rear"]
+    spare = top_ports.unassigned(saved)
+    assert [top_ports.label(saved, p) for p in spare] == ["Spare", "Custom"]
+    assert all(p["id"] == "unassigned" for p in spare)
+
+    def clear(box):
+        field = next(w for w in box.findChildren(qt.QLineEdit) if w.accessibleName() == "Socket 2 label")
+        assert field.text() == "Rear"
+        field.clear()
+        click(box, "Save layout")
+
+    run(height, clear)
+    assert "top:2" not in saved["edge_glow_labels"]
+
+
+def test_mount_counts_and_invalid_labels():
+    for n, centres in top_ports.CENTRES.items():
+        assert top_ports.valid([["", x] for x in centres]) and len(centres) == n
+    assert not top_ports.valid([["", 100 * x] for x in range(1, 9)])
+    for value in ([], "x" * 33, "broken\nlabel", 1):
+        assert top_ports.label({"edge_glow_labels": {"left": value}}, {"edge": "left", "id": "gps"}) == ""
+
+
+@pytest.mark.parametrize("finish", ["save", "escape"])
+def test_return_in_label_keeps_socket_edits_open(editor, finish):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    win, saved, run = editor
+
+    def action(box):
+        field = next(w for w in box.findChildren(qt.QLineEdit) if w.accessibleName() == "Socket 1 label")
+        field.setFocus()
+        QTest.keyClicks(field, "Garden")
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            QTest.keyClick(field, key)
+            qt.QApplication.processEvents()
+            assert box.isVisible() and field.text() == "Garden"
+            assert not saved and "edge_glow_labels" not in win.settings
+        if finish == "save":
+            click(box, "Save layout")
+        else:
+            QTest.keyClick(field, Qt.Key.Key_Escape)
+        assert not box.isVisible()
+
+    run(480, action)
+    if finish == "save":
+        assert saved["edge_glow_labels"] == {"top:1": "Garden"}
+    else:
+        assert not saved and "edge_glow_labels" not in win.settings

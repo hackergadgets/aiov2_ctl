@@ -282,3 +282,43 @@ def test_saved_destination_tracks_heading_without_recording(monkeypatch):
     finally:
         page.leaving()
         page.close()
+
+
+def test_recorded_walk_does_not_bridge_fix_loss(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    now = [100.0]
+    monkeypatch.setattr(rc.time, "time", lambda: now[0])
+    track = [dict(pt(51, -1), t=97), dict(pt(51, -0.9997), t=100)]
+    gps = SimpleNamespace(current_fix=Mock(return_value=dict(track[-1], mode=3)),
+                          fix_age=lambda: 0, last_valid_tpv=dict(track[-1], mode=3))
+    recorder = SimpleNamespace(track=track, recording=True)
+    page = rc.build_page(SimpleNamespace(gps_track_page=recorder), SimpleNamespace(gps=gps, tpv=None))
+    monkeypatch.setattr(page, "places", lambda: [])
+    try:
+        page.entering()
+        assert "behind you" in page.caption.text()
+        now[0] += 1
+        gps.current_fix.return_value = None
+        page.refresh()
+        assert "last known" in page.caption.text() and not page.mark.isEnabled()
+        now[0] += 1
+        gps.current_fix.return_value = gps.last_valid_tpv
+        page.refresh()
+        assert page.caption.text().startswith("From north") and page.mark.isEnabled()
+        for i in (1, 2):
+            now[0] += 1
+            fix = dict(pt(51 + i * .0002, -0.9997), mode=3)
+            assert rc.add_point(track, fix, now=now[0])
+            gps.current_fix.return_value = fix
+            page.refresh()
+            if i == 1:
+                assert page.caption.text().startswith("From north")
+        assert "Relative" in page.caption.text()
+        assert app and len(track) == 4 and track[0]["t"] == 97
+    finally:
+        page.leaving()
+        page.close()

@@ -49,6 +49,47 @@ class FullscreenPolicyTests(unittest.TestCase):
         event.button = lambda: "middle"
         self.assertFalse(event_filter(full, video, event))
 
+    def test_right_click_opens_once_on_release_and_popup_owns_escape(self):
+        app = mock.Mock()
+        app.activePopupWidget.return_value = app.activeModalWidget.return_value = None
+        events = mock.Mock()
+        qt = mock.Mock()
+        route = production("input_event", owner="Fullscreen", QEvent=events, Qt=qt, QApplication=app)
+        full = mock.Mock(menu_pressed=False)
+        event = mock.Mock()
+        event.button.return_value = qt.MouseButton.RightButton
+        event.type.return_value = events.Type.MouseButtonPress
+        self.assertTrue(route(full, None, event))
+        full.playback_menu.assert_not_called()
+        event.type.return_value = events.Type.MouseButtonRelease
+        self.assertTrue(route(full, None, event))
+        self.assertTrue(route(full, None, event))
+        full.playback_menu.assert_called_once_with(event.globalPosition().toPoint())
+        app.activePopupWidget.return_value = object()
+        event.type.return_value = events.Type.KeyPress
+        event.key.return_value = qt.Key.Key_Escape
+        self.assertFalse(route(full, None, event))
+        full.action.assert_not_called()
+        full.leave.assert_not_called()
+
+    def test_menu_dismissal_and_explicit_playback_choices(self):
+        for playing, choice in [(True, None), (True, "Pause"), (False, "Play"), (True, "Exit fullscreen")]:
+            with self.subTest(playing=playing, choice=choice):
+                menu, player, full = mock.Mock(), mock.Mock(), mock.Mock(active=True)
+                actions = {"Pause" if playing else "Play": object(), "Exit fullscreen": object()}
+                menu.addAction.side_effect = actions.__getitem__
+                menu.exec.return_value = actions.get(choice)
+                player.playbackState.return_value = playing
+                media_type = SimpleNamespace(PlaybackState=SimpleNamespace(PlayingState=True))
+                show = production("playback_menu", owner="Fullscreen", QMenu=lambda _: menu,
+                                  QMediaPlayer=media_type, player=player)
+                show(full, "cursor")
+                menu.exec.assert_called_once_with("cursor")
+                menu.deleteLater.assert_called_once()
+                self.assertEqual(player.pause.call_count, int(choice == "Pause"))
+                self.assertEqual(player.play.call_count, int(choice == "Play"))
+                self.assertEqual(full.leave.call_count, int(choice == "Exit fullscreen"))
+
     def test_paused_controls_stay_available(self):
         self.assertTrue(media.fullscreen_controls_visible(60, False))
 
@@ -233,6 +274,89 @@ class ArtworkTests(unittest.TestCase):
 
 
 class BrowsingTests(unittest.TestCase):
+    def test_recording_delete_feedback_and_cancellation(self):
+        from ops_agent.files_store import Denied
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, "clip.cu8")
+        Path(path).write_bytes(b"ab")
+        for result in (None, False, Denied("private"), OSError("private"), True):
+            with self.subTest(result=result):
+                box, stop, refresh = object(), mock.Mock(), mock.Mock()
+                delete = production("delete_recording", os=os, box=box, state={"path": path},
+                                    recording_at=lambda: path, _stop=stop, populate=refresh)
+                answer = QMessageBox.StandardButton.No if result is None else QMessageBox.StandardButton.Yes
+                with mock.patch.object(QMessageBox, "question", return_value=answer), mock.patch.object(
+                        QMessageBox, "warning") as warning, mock.patch("ops_agent.files_store.FilesStore") as store:
+                    store.return_value.recording_path.return_value = path
+                    remove = store.return_value.delete_recording
+                    if isinstance(result, Exception):
+                        remove.side_effect = result
+                    else:
+                        remove.return_value = result
+                    delete()
+                if result is None:
+                    stop.assert_not_called()
+                    remove.assert_not_called()
+                    refresh.assert_not_called()
+                else:
+                    stop.assert_called_once()
+                    remove.assert_called_once_with(path)
+                    refresh.assert_called_once()
+                if result is None or result is True:
+                    warning.assert_not_called()
+                else:
+                    warning.assert_called_once()
+                    self.assertIn("clip.cu8", warning.call_args.args[2])
+                    self.assertNotIn("private", warning.call_args.args[2])
+
+    def test_recording_changed_while_confirming_is_never_deleted(self):
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+        except ImportError:
+            self.skipTest("PyQt6 unavailable")
+        for change in ("replace", "edit", "removed", "new note", "changed note", "missing note"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                clip = Path(folder) / "clip.cu8"
+                clip.write_bytes(b"ab")
+                note = clip.with_suffix(".json")
+                if change != "new note":
+                    note.write_text("{}")
+
+                def confirm(*args):
+                    if change == "replace":
+                        other = clip.with_suffix(".new")
+                        other.write_bytes(b"ab")
+                        other.replace(clip)
+                    elif change == "edit":
+                        clip.write_bytes(b"abcd")
+                    elif change == "removed":
+                        clip.unlink()
+                    elif change == "missing note":
+                        note.unlink()
+                    else:
+                        note.write_text('{"new":true}')
+                    return QMessageBox.StandardButton.Yes
+
+                box, stop, refresh = object(), mock.Mock(), mock.Mock()
+                delete = production("delete_recording", os=os, box=box, state={"path": str(clip)},
+                                    recording_at=lambda: str(clip), _stop=stop, populate=refresh)
+                with mock.patch.object(QMessageBox, "question", side_effect=confirm) as prompt, mock.patch.object(
+                        QMessageBox, "warning") as warning, mock.patch("ops_agent.files_store.FilesStore") as store:
+                    store.return_value.recording_path.return_value = str(clip)
+                    delete()
+                prompt.assert_called_once()
+                store.return_value.delete_recording.assert_not_called()
+                stop.assert_not_called()
+                refresh.assert_called_once()
+                warning.assert_called_once()
+                self.assertIn("changed", warning.call_args.args[2])
+                self.assertNotIn(folder, warning.call_args.args[2])
+
     def test_loose_artist_and_album_headings_keep_distinct_refresh_identity(self):
         class Folder:
             def __init__(self, parent=None):

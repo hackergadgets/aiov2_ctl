@@ -672,13 +672,22 @@ def build(win):
         decoder = getattr(win, "dec_widget", None)
         return next((card for card in getattr(decoder, "cards", ()) if card.spec.key == "hfdl"), None)
 
+    def needs_aprs():
+        if radio["aprs"] is not None or not callable(getattr(win, "show_decoder_feature", None)):
+            return False
+        from . import decoders_panel as dp
+        return not dp.decoder_status(next(s for s in dp.DECODERS if s.key == "aprs"))[0]
+
     def refresh_track_radio():
+        setup = needs_aprs()
+        if radio["aprs"] is None:
+            aprs_btn.setText("Set up APRS" if setup else "Listen for APRS")
         source = selected_source()
         card = hfdl_card() if source == "hfdl" else None
         enabled = source in ("ais", "aprs") or card is not None
         running = card.running() if card is not None else radio.get(source) is not None
         track_radio_btn.setEnabled(enabled)
-        track_radio_btn.setText("Stop" if running else "Start")
+        track_radio_btn.setText("Stop" if running else "Set up" if source == "aprs" and setup else "Start")
         track_radio_btn.setToolTip("readsb is managed externally" if source == "adsb" else
                                    "Start or stop the selected track's receiver (Space)")
 
@@ -709,6 +718,15 @@ def build(win):
         aprs_btn.setText("Listen for APRS")
 
     def toggle(kind):
+        if kind == "aprs" and radio[kind] is None:
+            from . import decoders_panel as dp
+            dp.clear_tool_cache()
+        if kind == "aprs" and needs_aprs():
+            if any(radio[key] is not None for key in ("ais", "hfdl")):
+                status.setText("Stop listening before opening APRS setup.")
+                return
+            win.show_decoder_feature("aprs")
+            return
         was = radio[kind] is not None
         stop_all()
         if was:
@@ -761,6 +779,7 @@ def build(win):
         refresh_contacts()
         canvas.update()
 
+    refresh_track_radio()
     timer = QTimer(page)
     timer.timeout.connect(tick)
     timer.start(1000)

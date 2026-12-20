@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from statistics import mean
 from statistics import mean, median
@@ -300,14 +301,20 @@ def _read_board_config() -> dict[str, object]:
 
 def _read_system_boot_config() -> dict[str, object]:
     config = _read_board_config()
+    _validated_boot_rails(config, GPIO_MAP)
+    return config
+
+
+def _validated_boot_rails(config: dict[str, object], mapping: dict[str, int]) -> dict[str, bool]:
+    """Validate against the same profile that will supply the pin numbers."""
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
         raise ValueError("rails_on_boot must be a JSON object")
-    if set(rails) - GPIO_MAP.keys():
+    if set(rails) - mapping.keys():
         raise ValueError("rails_on_boot contains an unknown rail")
     if any(type(state) is not bool for state in rails.values()):
         raise ValueError("rail states must be JSON booleans")
-    return config
+    return rails
 
 
 def read_boot_rail_config() -> dict[str, bool]:
@@ -374,13 +381,13 @@ def firmware_gpio_text(text: str, pins: dict[int, bool] | None = None) -> str:
 
 def firmware_gpio_pins() -> dict[int, bool]:
     """Use the selected system board profile and validated system boot rail settings."""
-    config = _read_system_boot_config()
-    rails = _rails_on_boot_from_config(config)
+    config = _read_board_config()
     profile = config.get("board_profile", "v2")
     if not isinstance(profile, str) or profile not in BOARD_GPIO_PROFILES:
         raise ValueError(f"unknown board profile: {profile!r}")
     mapping = BOARD_GPIO_PROFILES[profile]
-    return {pin: rails[feature] for feature, pin in mapping.items()}
+    rails = _validated_boot_rails(config, mapping)
+    return {pin: rails.get(feature, False) for feature, pin in mapping.items()}
 
 
 def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = None) -> bool:
@@ -410,12 +417,26 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
             updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
             backups = sorted(item for item in folder.iterdir()
                              if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
+            def backup_identity(candidate: Path) -> tuple[int, ...] | None:
+                try:
+                    info = candidate.lstat()
+                except FileNotFoundError:
+                    return None
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"invalid firmware GPIO backup: {candidate}")
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+            def check_backup() -> None:
+                if backup_identity(backup) != expected_backup:
+                    raise ValueError(f"firmware GPIO backup changed during update: {backup}")
+
             if backups:
                 # A failed directory sync leaves the rename visible. Confirm it before
                 # relying on an earlier backup or reporting a retried change complete.
                 os.fsync(fd)
                 backup = backups[0]
-                if backup.is_symlink() or not backup.is_file():
+                expected_backup = backup_identity(backup)
+                if expected_backup is None:
                     raise ValueError(f"invalid firmware GPIO backup: {backup}")
             if updated == original:
                 print(f"Firmware GPIO config already up to date: {path}")
@@ -425,9 +446,15 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 print(f"Keeping original firmware GPIO backup: {backup}")
             else:
                 backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
-                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
+                expected_backup = None
+                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True,
+                              before_replace=check_backup)
+                expected_backup = backup_identity(backup)
+                if expected_backup is None or backup.read_bytes() != original:
+                    raise ValueError(f"could not verify firmware GPIO backup: {backup}")
                 print(f"Saved original firmware GPIO config: {backup}")
-            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original)
+            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original,
+                          before_replace=check_backup)
             print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
             return True
         finally:
@@ -1344,9 +1371,15 @@ class GpioController:
             if GpioController.gpiod_major() < 2:
                 return False, "unknown"
             out = GpioController.run(["gpioget", "--as-is", "-c", GPIOD_CHIP, str(pin)]) or ""
-            if "=active" in out or out.strip().endswith("1"):
+            # A partial response or another line's level cannot confirm this rail.
+            value = out.strip()
+            for prefix in (f'"{pin}"=', f'{pin}='):
+                if value.startswith(prefix):
+                    value = value[len(prefix):]
+                    break
+            if value in ("active", "1"):
                 return True, "gpiod"
-            if "=inactive" in out or out.strip().endswith("0"):
+            if value in ("inactive", "0"):
                 return False, "gpiod"
             return False, "unknown"
         out = GpioController.run(["pinctrl", "get", str(pin)])
@@ -7098,11 +7131,25 @@ def radio_silence_snapshot() -> dict[str, Any]:
 
 def load_radio_silence() -> dict[str, Any] | None:
     """Only a missing file means off. Preserve unreadable or damaged restore data."""
+    import stat
+    limit = 1024 * 1024
     try:
-        with open(RADIO_SILENCE_PATH) as f:
-            saved = json.load(f)
+        fd = os.open(RADIO_SILENCE_PATH, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Expected a regular radio silence file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise ValueError("Radio silence state exceeds 1 MiB")
+    try:
+        saved = json.loads(data.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("Radio silence state is too deeply nested") from exc
     before = saved.get("before") if isinstance(saved, dict) else None
     if (not isinstance(before, dict) or not {"mesh", "lora"} <= before.keys()
             or any(type(value) is not bool for key, value in before.items() if key != "devices")
@@ -7191,10 +7238,11 @@ def radio_silence_restore(before: Mapping[str, Any], live: Mapping[str, Any]) ->
 
 
 def radio_silence_status() -> dict[str, Any]:
-    engaged = os.path.exists(RADIO_SILENCE_PATH)
+    engaged = True
     damaged = False
     try:
-        saved = load_radio_silence() if engaged else None
+        saved = load_radio_silence()
+        engaged = saved is not None
     except PermissionError:
         saved = None  # A desktop reader can see the marker but not root's private restore data.
     except (OSError, ValueError):
@@ -8087,6 +8135,7 @@ class BatteryReading(BatteryMetrics):
     charger_online: bool | None
     chargers: list[str]
     input_limit_a: float | None
+    input_limits_a: NotRequired[dict[str, float]]
     charging: bool | None
     on_battery: bool | None
 
@@ -8101,6 +8150,8 @@ def amps_text(bat: BatteryMetrics) -> str:
 def input_limit_text(bat: BatteryReading) -> str:
     if bat.get("charger_online") is False:
         return "not available while no charger is connected"
+    if limits := bat.get("input_limits_a"):
+        return ", ".join(f"{name} {amps:.2f} A" for name, amps in limits.items())
     limit = bat.get("input_limit_a")
     return _na(None if limit is None else abs(limit), "{:.2f} A")
 
@@ -8139,16 +8190,20 @@ def read_battery(root: str | Path = "") -> BatteryReading:
             out["amps"] = abs(out["amps"])
         out["wear_percent"] = wear_percent(out["full_wh"], out["design_wh"])
     state, online, _ = charger_state(root)
-    input_limit = None
+    limits = {}
     for sup in online:
         limit = _pt_int(root, Path(PT_SUPPLIES) / sup / "input_current_limit")
         if limit is not None and limit >= 0:
-            input_limit = round(limit / 1e6, 3)
-            break
+            limits[sup] = round(limit / 1e6, 3)
+    # Multiple online inputs may have distinct limits. Do not infer which
+    # one powers the kit from the alphabetical order of sysfs names.
+    different = len(set(limits.values())) > 1
+    input_limit = None if different else next(iter(limits.values()), None)
     status = (out.get("status") or "").lower()
     return {
         "present": present, "name": name, **out,
         "charger_online": state, "chargers": online, "input_limit_a": input_limit,
+        **({"input_limits_a": limits} if different else {}),
         "charging": status == "charging" if status else None,
         "on_battery": status == "discharging" if status in ("charging", "discharging")
         else (None if state is None else not state),
@@ -9451,20 +9506,26 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     for entry in (source, legacy, old_key, key):
         if entry.is_symlink():
             raise ValueError(f"Refusing to replace a linked APT file: {entry}")
-    if legacy.exists():
-        lines = legacy.read_text().splitlines()
+    before = {path: _apt_snapshot(path) for path in (key, source, legacy, old_key)}
+    if before[legacy] is not None:
+        lines = before[legacy][0].decode().splitlines()
         if any(line.strip() and not line.lstrip().startswith("#") and
                not re.fullmatch(r"deb\s+(?:\[[^]]+\]\s+)?https?://download\.opensuse\.org/repositories/"
                                 r"network:/Meshtastic:/beta/[^ ]+\s+/", line.strip()) for line in lines):
             raise ValueError(f"Unexpected package source in {legacy}")
-    if source.exists() and not _file_is(source, wanted):
-        previous = source.read_text()
+    previous = before[source][0].decode().replace("\r\n", "\n") if before[source] is not None else None
+    if previous is not None:
         if not re.fullmatch(r"Types: deb\nURIs: https://download\.opensuse\.org/repositories/"
                             r"network:/Meshtastic:/beta/[^\s]+/\nSuites: /\nSigned-By: " + re.escape(str(key)) +
                             r"\n?", previous):
             raise ValueError(f"Unexpected package source in {source}")
 
-    current = _file_is(source, wanted) and key.is_file() and key.stat().st_size > 0
+    # APT reads the scoped public key as _apt. Never widen permissions on
+    # unknown key bytes or reuse a key that another account could write.
+    scoped = before[key]
+    current = (previous == wanted and scoped is not None and bool(scoped[0])
+               and scoped[1] in (0o444, 0o644))
+    after = dict(before)
     if not current:
         print(f"Pointing Meshtastic repo at {repo_dir}…")
         armoured = subprocess.run(
@@ -9478,12 +9539,16 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
         ).stdout
         if not dearmoured:
             raise ValueError("Meshtastic signing key is empty")
-        _publish_meshtastic_repo(key, dearmoured, source, wanted)
-
-    changed = not current or legacy.exists() or old_key.exists()
-    legacy.unlink(missing_ok=True)
-    old_key.unlink(missing_ok=True)
-    return changed
+        after[key] = (dearmoured, 0o644)
+        after[source] = (wanted.encode(), 0o644)
+    elif before[source] is not None and before[source][1] not in (0o444, 0o644):
+        # Regenerate only the recognised stanza. A healthy key needs no download.
+        after[source] = (wanted.encode(), 0o644)
+    after[legacy] = after[old_key] = None
+    if after == before:
+        return False
+    _publish_meshtastic_repo(before, after)
+    return True
 
 
 def _apt_snapshot(path: Path) -> tuple[bytes, int] | None:
@@ -9493,36 +9558,52 @@ def _apt_snapshot(path: Path) -> tuple[bytes, int] | None:
         return None
     if not stat.S_ISREG(mode):
         raise OSError(f"Refusing to replace a non-regular APT file: {path}")
-    return path.read_bytes(), mode & 0o777
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError(f"Refusing to replace a non-regular APT file: {path}")
+        return stream.read(), mode & 0o777
 
 
-def _publish_meshtastic_repo(key: Path, dearmoured: bytes, source: Path, wanted: str) -> None:
-    """Undo either rename on publication failure, including a failed directory sync."""
-    before = {path: _apt_snapshot(path) for path in (key, source)}
-    attempted = {}
+def _check_apt_files(expected: dict[Path, tuple[bytes, int] | None]) -> None:
+    for path, value in expected.items():
+        if _apt_snapshot(path) != value:
+            raise OSError(f"APT file changed independently: {path}")
+
+
+def _set_apt_file(path: Path, value: tuple[bytes, int] | None,
+                  expected: dict[Path, tuple[bytes, int] | None]) -> None:
+    _check_apt_files(expected)
+    if value is None:
+        path.unlink()
+        _fsync_dir(path.parent, strict=True)
+    else:
+        data, mode = value
+        _atomic_write(path, data, mode=mode, binary=True, strict_sync=True,
+                      before_replace=lambda: _check_apt_files(expected))
+
+
+def _publish_meshtastic_repo(before: dict[Path, tuple[bytes, int] | None],
+                             after: dict[Path, tuple[bytes, int] | None]) -> None:
+    """Publish the scoped pair first, then retire both legacy files. Undo only our own changes."""
+    expected = dict(before)
+    attempted = []
     try:
-        for path, data in ((key, dearmoured), (source, wanted.encode("utf-8"))):
-            attempted[path] = data
-            _atomic_write(path, data, binary=True, strict_sync=True)
+        _check_apt_files(expected)
+        for path, value in after.items():
+            if value == before[path]:
+                continue
+            attempted.append(path)
+            _set_apt_file(path, value, expected)
+            expected[path] = value
+        _check_apt_files(expected)
     except (OSError, KeyboardInterrupt) as failure:
         errors = []
-        for path, data in reversed(attempted.items()):
+        for path in reversed(attempted):
             try:
-                current = _apt_snapshot(path)
-                if current == before[path]:
-                    continue
-                if current != (data, 0o644):
-                    raise OSError(f"APT file changed independently: {path}")
-                if before[path] is None:
-                    path.unlink()
-                    fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-                else:
-                    original, mode = before[path]
-                    _atomic_write(path, original, mode=mode, binary=True, strict_sync=True)
+                if _apt_snapshot(path) != before[path]:
+                    _set_apt_file(path, before[path], {path: after[path]})
             except OSError as exc:
                 errors.append(f"{path}: {exc}")
         if errors:
@@ -9593,6 +9674,42 @@ def _optional_app_mode(path: Path, *, follow: bool = True) -> int:
         return 0
 
 
+def _publish_profile(path: Path, original: os.stat_result, text: str) -> None:
+    """Replace only the profile we inspected, retaining its owner and access mode."""
+    import secrets
+
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        temp = f".{path.name}.{secrets.token_hex(12)}.tmp"
+        fd = os.open(temp, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                data = text.encode("utf-8")
+                if stream.write(data) != len(data):
+                    raise OSError("incomplete profile write")
+                stream.flush()
+                staged = os.fstat(fd)
+                if (staged.st_uid, staged.st_gid) != (original.st_uid, original.st_gid):
+                    os.fchown(fd, original.st_uid, original.st_gid)
+                os.fchmod(fd, original.st_mode & 0o777)
+                os.fsync(fd)
+                current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                if (not os.path.samestat(current, original) or current.st_ctime_ns != original.st_ctime_ns
+                        or current.st_mtime_ns != original.st_mtime_ns or current.st_size != original.st_size
+                        or not os.path.samestat(staged, os.stat(temp, dir_fd=directory, follow_symlinks=False))):
+                    raise OSError(f"{path} changed during repair")
+            os.replace(temp, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            try:
+                os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def prepare_pygpsclient_profile(warn: bool = False) -> None:
     """
     The pygpsclient package's installer appends a PATH line to the login
@@ -9610,12 +9727,19 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
     shadows_python = False
     for name in profiles:
         path = Path(home) / name
-        if not stat.S_ISREG(_optional_app_mode(path)):
-            continue
-
         try:
-            lines = path.read_text().split("\n")
-        except OSError:
+            if not stat.S_ISREG(_optional_app_mode(path, follow=False)):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                original = os.fstat(fd)
+                if not stat.S_ISREG(original.st_mode):
+                    continue
+                lines = stream.read().decode("utf-8").split("\n")
+                if name in zsh_profiles and (original.st_nlink != 1 or os.listxattr(fd)):
+                    print(f"Leaving {path} unchanged: shared file or extended attributes. Review it manually.")
+                    continue
+        except (OSError, UnicodeError):
             continue
 
         shadows_python |= any(
@@ -9668,7 +9792,7 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
 
         if changed:
             print(f"Making {path} safe to source from sh…")
-            path.write_text("\n".join(out))
+            _publish_profile(path, original, "\n".join(out))
 
     if warn and shadows_python:
         print("PyGPSClient puts its virtualenv first on PATH. If the tray cannot import PyQt6, "
@@ -10144,10 +10268,17 @@ def add_apps() -> int:
         failed += apt_install(["sdrpp-brown"])
         configure_meshtasticd_gpiochip()
 
-        prepare_pygpsclient_profile()
-        failed += apt_install(["pygpsclient"])
-        finalize_pygpsclient()
-        prepare_pygpsclient_profile(warn=True)
+        try:
+            prepare_pygpsclient_profile()
+        except OSError as exc:
+            failed.append(f"PyGPSClient profile preparation: {exc}")
+        else:
+            failed += apt_install(["pygpsclient"])
+            try:
+                finalize_pygpsclient()
+                prepare_pygpsclient_profile(warn=True)
+            except OSError as exc:
+                failed.append(f"PyGPSClient profile setup: {exc}")
 
         decoder = ensure_adsb_decoder()
         try:
@@ -10163,12 +10294,17 @@ def add_apps() -> int:
 
     # tar1090 starts readsb on demand, so keep it out of OS autostart. Meshtastic
     # autostart is handled below by the mesh_on_boot setting.
-    install_call(["systemctl", "disable", "readsb.service"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        disabled = install_call(["systemctl", "disable", "readsb.service"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    except OSError:
+        disabled = False
+    if not disabled:
+        failed.append("Disabling readsb.service at boot")
 
     if failed:
         print("\nInstallation finished with errors.")
-        print("These packages could not be installed:")
+        print("These installation steps failed:")
         for pkg in failed:
             print(f"  - {pkg}")
         print("\nRe-run after checking the apt output above.\n")
@@ -10222,20 +10358,11 @@ def remove_apps() -> int:
 
     print("Stopping related services before removal...")
     install_call(["systemctl", "disable", "--now", "readsb.service", "meshtasticd.service"])
-    install_call([
-        "apt-get", "remove",
-        "meshtastic-mui",
-        "sdrpp-brown",
-        "tar1090",
-        "pygpsclient",
-        "-y"
-    ], env=apt_quiet_env(), stdin=subprocess.DEVNULL)
-
-    install_call([
-        "apt-get", "remove",
-        "hackergadgets-uconsole-aio-board",
-        "-y"
-    ], env=apt_quiet_env(), stdin=subprocess.DEVNULL)
+    for packages in (("meshtastic-mui", "sdrpp-brown", "tar1090", "pygpsclient"),
+                     ("hackergadgets-uconsole-aio-board",)):
+        if _apt_call(["apt-get", "remove", *packages, "-y"]):
+            print("Package removal failed. Stopping before file cleanup. Check the apt output and retry.")
+            return 1
 
     # No -y here: autoremove can pick up packages unrelated to this tool,
     # so let apt show the list and ask. Skipped when not interactive.
@@ -10473,45 +10600,83 @@ def sdr_recovery(stage: str) -> int:
 
 def sdr_biastee(state: str) -> int:
     """Power the SDR antenna input (bias tee) whenever readsb runs."""
-    enabled = os.path.exists(SDR_BIASTEE_DROPIN_PATH)
+    dropin = Path(SDR_BIASTEE_DROPIN_PATH)
     if state == "status":
-        print(f"SDR bias tee for readsb: {'ON' if enabled else 'OFF'}")
+        try:
+            dropin.stat()
+        except FileNotFoundError:
+            print("SDR bias tee for readsb: OFF")
+        except OSError as exc:
+            print(f"Cannot check the bias tee setting: {exc}")
+            return 1
+        else:
+            print("SDR bias tee for readsb: ON")
         return 0
 
+    if state not in ("on", "off"):
+        return 1
     if os.geteuid() != 0:
         rerun_with_sudo(["--sdr-biastee", state])
 
-    if state == "on" and not os.path.exists(RTL_BIAST):
-        print(f"{RTL_BIAST} not found. Install it with: sudo apt install rtl-sdr")
+    available = Path(RTL_BIAST).is_file() and os.access(RTL_BIAST, os.X_OK)
+    if state == "on" and not available:
+        print(f"Cannot run {RTL_BIAST}. Repair the Software radio feature first.")
         return 1
 
-    readsb_active = call_command(["systemctl", "is-active", "--quiet", "readsb"]) == 0
+    active = call_command(["systemctl", "is-active", "--quiet", "readsb"])
+    if active not in (0, 3, 4):
+        print("Cannot check readsb. The bias tee setting is unchanged.")
+        return 1
+    readsb_active = active == 0
+    try:
+        if state == "on":
+            _atomic_write(dropin, SDR_BIASTEE_DROPIN)
+        else:
+            dropin.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"Cannot update {dropin}: {exc}")
+        return 1
 
-    if state == "on":
-        os.makedirs(os.path.dirname(SDR_BIASTEE_DROPIN_PATH), exist_ok=True)
-        with open(SDR_BIASTEE_DROPIN_PATH, "w") as f:
-            f.write(SDR_BIASTEE_DROPIN)
-        os.chmod(SDR_BIASTEE_DROPIN_PATH, 0o644)
-    elif enabled:
-        os.remove(SDR_BIASTEE_DROPIN_PATH)
+    if call_command(["systemctl", "daemon-reload"]):
+        print("Setting saved, but systemd did not reload it. Retry before relying on antenna power.")
+        return 1
 
-    call_command(["systemctl", "daemon-reload"])
+    def biast_off() -> bool:
+        if available:
+            try:
+                if not call_command([RTL_BIAST, "-d", "0", "-b", "0"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+                    return True
+            except OSError as exc:
+                print(f"Cannot run {RTL_BIAST}: {exc}")
+        print("Automatic bias tee disabled. Antenna power off is unconfirmed. Check rtl_biast and retry.")
+        return False
 
-    def biast_off() -> None:
-        if os.path.exists(RTL_BIAST):
-            call_command([RTL_BIAST, "-d", "0", "-b", "0"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    # The bias tee outlives the process that set it, so switching it off
-    # needs the tuner free for a moment.
     if readsb_active and state == "on":
-        call_command(["systemctl", "restart", "readsb"])
+        if call_command(["systemctl", "restart", "readsb"]):
+            print("Setting saved, but readsb did not restart. Antenna power is unconfirmed.")
+            return 1
     elif readsb_active:
-        call_command(["systemctl", "stop", "readsb"])
-        biast_off()
-        call_command(["systemctl", "start", "readsb"])
-    elif state == "off" and rtlsdr_present() and not rtlsdr_in_use():
-        biast_off()
+        if not available:
+            print("Automatic bias tee disabled. Cannot confirm power off without rtl_biast.")
+            return 1
+        if call_command(["systemctl", "stop", "readsb"]):
+            print("Cannot stop readsb. Antenna power off is unconfirmed.")
+            return 1
+        try:
+            confirmed = biast_off()
+        finally:
+            restarted = call_command(["systemctl", "start", "readsb"]) == 0
+        if not restarted:
+            print("Failed to start readsb again. Check its service status.")
+        if not confirmed or not restarted:
+            return 1
+    elif state == "off" and rtlsdr_present():
+        if rtlsdr_in_use():
+            print("Automatic bias tee disabled. Tuner busy, so antenna power off is unconfirmed.")
+            return 1
+        if not biast_off():
+            return 1
 
     print(f"SDR bias tee for readsb set to {state.upper()}")
     if state == "on" and not readsb_active:
@@ -10795,9 +10960,20 @@ def boot_device_command(mode: str) -> int:
     return 0
 
 
+def _installer_target_exists(path: str | Path) -> bool:
+    """Follow links, treating missing and inaccessible targets as absent."""
+    if not path:
+        return False
+    try:
+        Path(path).stat()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def ensure_system_packages(say: Callable[[str], object] = print) -> bool:
     """Install the apt packages this program relies on, if they are missing. Never fatal."""
-    missing = [pkg for pkg, path in SYSTEM_PACKAGES.items() if not os.path.exists(path)]
+    missing = [pkg for pkg, path in SYSTEM_PACKAGES.items() if not _installer_target_exists(path)]
     if not missing:
         return True
     say(f"Installing required packages: {', '.join(missing)}\n")
@@ -10942,6 +11118,25 @@ FEATURES = (
     {"key": "adsb", "title": "Aircraft receiver",
      "summary": "readsb, which decodes aircraft positions from the software radio.",
      "required": False, "default": False, "apt": ("readsb",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "wxsat", "title": "Weather satellite pictures (SatDump)",
+     "summary": "Decode Meteor-M weather pictures with SatDump. Pass predictions and saved pictures work without it.",
+     "required": False, "default": False, "apt": ("satdump", "python3-ephem"), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "dab", "title": "DAB and DAB+ radio",
+     "summary": "Listen to digital radio stations with welle-cli, supplied by welle.io.",
+     "required": False, "default": False, "apt": ("welle.io",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "iqfiles", "title": "Beacon recordings",
+     "summary": "Read saved EPIRB recordings with NumPy. No receiver required.",
+     "required": False, "default": False, "apt": ("python3-numpy",), "hardware": None, "needs": ("core",)},
+    {"key": "wxalerts", "title": "NAVTEX and SAME weather alerts",
+     "summary": "Receive marine broadcasts and weather alerts with the SDR, NumPy and SciPy.",
+     "required": False, "default": False, "apt": ("python3-scipy",), "hardware": "aio_board",
+     "needs": ("sdr", "iqfiles")},
+    {"key": "aprs", "title": "APRS receiver",
+     "summary": "Receive amateur radio position reports on the map and in Decoders using Direwolf.",
+     "required": False, "default": False, "apt": ("direwolf",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "sensors433", "title": "433 MHz sensors",
+     "summary": "Receive local weather station and sensor readings with rtl_433.",
+     "required": False, "default": False, "apt": ("rtl-433",), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "listening", "title": "Passive Wi-Fi and Bluetooth listening",
      "summary": "Listening only, on the internal card: --wifi-listen, --wifi-survey and --bt-scan without a password.",
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
@@ -11014,7 +11209,7 @@ class InstallError(ValueError):
 
 
 def feature_keys() -> list[str]:
-    return [f["key"] for f in FEATURES]
+    return list(_FEATURE_BY_KEY)
 
 def installable_keys(state: Mapping[str, Any] | None = None) -> list[str]:
     """feature_keys() with hidden features dropped unless they are already installed.
@@ -11030,11 +11225,11 @@ def _offer_feature(feature: Mapping[str, Any], state: Mapping[str, Any] | None,
                    facts: Mapping[str, bool] | None, chosen: Iterable[str] = ()) -> bool:
     """Only suggest companion permissions for attached or deliberately selected devices."""
     key = feature["key"]
-    if not feature.get("hidden") and key != "flipper":
-        return True
-    if key in chosen or (state and feature_installed(key, state) != "no"):
-        return True
-    return key == "flipper" and (facts or {}).get("flipper") is True
+    if key == "flipper":
+        # Legacy installs without a feature list already recover their choices from markers.
+        # A leftover rule must not override an explicit selection that omitted this feature.
+        return key in chosen or (facts or {}).get(key) is True
+    return not feature.get("hidden") or key in chosen or bool(state and feature_installed(key, state) != "no")
 
 
 def _valid_feature_hint() -> str:
@@ -11042,10 +11237,15 @@ def _valid_feature_hint() -> str:
     return ', '.join(f['key'] for f in FEATURES if _offer_feature(f, None, None))
 
 
+# A plan visits each feature for dependency resolution, packages and
+# individual steps. Keep the registry order and the original row objects.
+_FEATURE_BY_KEY = {row["key"]: row for row in FEATURES}
+
+
 def feature_row(key: str) -> dict[str, Any]:
-    for f in FEATURES:
-        if f["key"] == key:
-            return f
+    row = _FEATURE_BY_KEY.get(key)
+    if row is not None:
+        return row
     raise InstallError(f"Unknown feature '{key}'. Valid features: {_valid_feature_hint()}")
 
 
@@ -11146,8 +11346,8 @@ def resolve_features(keys: Iterable[str]) -> list[str]:
         key = todo.pop()
         if key not in wanted:
             wanted.add(key)
-            todo += list(feature_row(key)["needs"])
-    return [k for k in feature_keys() if k in wanted]
+            todo.extend(feature_row(key)["needs"])
+    return [k for k in _FEATURE_BY_KEY if k in wanted]
 
 
 def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] | None = None,
@@ -11222,7 +11422,7 @@ def desktop_available(environ: Mapping[str, str] | None = None,
 
 def hardware_facts(usb_ids: Iterable[tuple[str, str]] | None = None,
                    environ: Mapping[str, str] | None = None,
-                   exists: Callable[[str], bool] = os.path.exists,
+                   exists: Callable[[str], bool] = _installer_target_exists,
                    listdir: Callable[[str], list[str]] = os.listdir) -> dict[str, bool]:
     """Plain facts about this machine, for the planner. Read only: nothing is switched on to look, so a radio
     whose rail is off is honestly 'not found'."""
@@ -11370,12 +11570,20 @@ def package_available(pkg: str, run: Callable[..., tuple[int, str, str]] = _run_
     return rc == 0 and apt_candidate(out) is not None
 
 
-def package_lists_present(listdir: Callable[[str], list[str]] = os.listdir,
+def _apt_list_names(path: str | Path) -> list[str]:
+    return [entry.name for entry in Path(path).iterdir()]
+
+
+def _apt_index(name: str) -> bool:
+    return name.endswith("_Packages") or "_Packages." in name
+
+
+def package_lists_present(listdir: Callable[[str | Path], Iterable[str]] = _apt_list_names,
                           path: str | Path = "/var/lib/apt/lists") -> bool:
     """True when apt has fetched its package lists. A fresh system image often has none, and then apt knows
     of no package at all, which says nothing about what its sources hold."""
     try:
-        return any(n.endswith("_Packages") or "_Packages." in n for n in listdir(path))
+        return any(_apt_index(n) for n in listdir(path))
     except OSError:
         return False
 
@@ -11403,6 +11611,90 @@ def _user_marker_present(path: Path) -> bool:
         return path.is_file()
     except (OSError, ValueError):
         return False
+
+
+# Inspect Debian package files without loading third-party Python as root.
+DECODER_LIBRARIES = {
+    "ephem": "/usr/lib/python3/dist-packages/ephem/__init__.py",
+    "numpy": "/usr/lib/python3/dist-packages/numpy/__init__.py",
+    "scipy.signal": "/usr/lib/python3/dist-packages/scipy/signal/__init__.py",
+}
+
+DECODER_TOOLS = {
+    "iqfiles": ("numpy",),
+    "wxalerts": ("scipy.signal",),
+    "wxsat": ("satdump", "nice", "timeout", "ephem", "satdump-data"),
+    "dab": ("welle-cli",),
+    "sensors433": ("rtl_433",),
+    "aprs": ("direwolf",),
+}
+
+
+# Existing radio features use their own installation markers. Keep binary
+# faults separate so a missing watchdog cannot trigger a package reinstall.
+RADIO_TOOLS = {
+    **DECODER_TOOLS,
+    "sdr": ("rtl_fm", "rtl_sdr", "rtl_power", "rtl_biast"),
+    "adsb": ("readsb",),
+}
+
+
+def _decoder_library_ready(tool: str) -> bool:
+    """Exercise the distro libraries without loading user packages or site hooks."""
+    if not os.path.isfile(DECODER_LIBRARIES[tool]):
+        return False
+    checks = {
+        "ephem": "import ephem; observer = ephem.Observer(); observer.date = '2000/1/5'; "
+                 "ephem.Sun(observer); result = observer.date.tuple()[2]",
+        "numpy": "import numpy as np; result = np.abs(np.array([3+4j]))[0]",
+        "scipy.signal": "from scipy.signal import lfilter; result = lfilter([1., 1.], [1.], [2., 3.])[-1]",
+    }
+    probe = ("import sys; sys.path.append('/usr/lib/python3/dist-packages'); "
+             + checks[tool] + "; sys.exit(0 if result == 5 else 1)")
+    code, _, _ = _run_text(["/usr/bin/python3", "-I", "-S", "-B", "-c", probe], cwd="/", timeout=20)
+    return code == 0
+
+
+METEOR_PIPELINE = Path("/usr/share/satdump/pipelines/Meteor-M.json")
+
+
+def meteor_data_missing(binary: str | None) -> bool:
+    """Check the Debian pipeline without running SatDump or opening a receiver."""
+    if binary != "/usr/bin/satdump":
+        return False  # Custom builds can use a private resource directory.
+    try:
+        with open(METEOR_PIPELINE, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return True
+            # SatDump accepts comments, so its pipeline file is not strict JSON.
+            return b'"meteor_m2-x_lrpt"' not in stream.read(1024 * 1024)
+    except OSError:
+        return True
+
+
+def _missing_decoder_tools(key: str) -> list[str]:
+    """Check the actual programs used by each optional decoder."""
+    missing = []
+    for tool in RADIO_TOOLS[key]:
+        if tool == "satdump-data":
+            if meteor_data_missing(shutil.which("satdump")):
+                missing.append(tool)
+        elif tool in DECODER_LIBRARIES:
+            if not _decoder_library_ready(tool):
+                missing.append(tool)
+        elif not shutil.which(RTL_BIAST if tool == "rtl_biast" else tool):
+            missing.append(tool)
+    return missing
+
+
+def _radio_repairs(key: str, missing: Iterable[str], installing: Iterable[str] = ()) -> list[str]:
+    """Repair the owning package. Never adopt shared system tools for removal."""
+    missing = set(missing)
+    if key == "wxsat":
+        owners = {"satdump": "satdump", "satdump-data": "satdump-data", "ephem": "python3-ephem", "nice": "coreutils", "timeout": "coreutils"}
+        return list(dict.fromkeys(pkg for tool, pkg in owners.items() if tool in missing and pkg not in installing))
+    packages = list(feature_row(key)["apt"]) if missing and not installing else []
+    return packages
 
 
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
@@ -11471,6 +11763,14 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
         if rc == 0:
             listening = "--wifi-listen" in out
+    missing_radio_tools = {}
+    for key, tools in RADIO_TOOLS.items():
+        if all(pkg in installed for pkg in feature_row(key)["apt"]):
+            missing_tools = _missing_decoder_tools(key)
+            if key not in DECODER_TOOLS:
+                missing_radio_tools[key] = missing_tools
+                continue
+            present.update(f"{key}-{tool}" for tool in tools if tool not in missing_tools)
     if listening:
         present.add("sudoers-listening")
     return {
@@ -11484,6 +11784,7 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         "unavailable": unavailable,
         "no_package_lists": not lists,
         "sudoers_listening": listening,
+        "missing_radio_tools": missing_radio_tools,
         "present": present,
     }
 
@@ -11501,6 +11802,7 @@ FEATURE_MARKERS = {
     "terminal": ("terminal-on",),
     "wifi-active": ("wifi-active-on",),
     "sdr": ("sdr-recovery",),
+    **{key: tuple(f"{key}-{tool}" for tool in tools) for key, tools in DECODER_TOOLS.items()},
     "listening": ("sudoers-listening",),
     "flipper": ("udev",),
     "autostart": ("autostart",),
@@ -11524,6 +11826,8 @@ def feature_installed(key: str, state: Mapping[str, Any]) -> Literal["yes", "par
 
 def feature_runtime_ready(key: str, state: Mapping[str, Any]) -> bool:
     """Runtime prerequisites present, separate from all the installer's convenience/housekeeping files."""
+    if state.get("missing_radio_tools", {}).get(key):
+        return False
     feature = feature_row(key)
     packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
                 if pkg not in OPTIONAL_PACKAGES.get(key, ())]
@@ -11639,6 +11943,7 @@ class PackagesReport(TypedDict):
 
 
 class FeatureUpdatePlan(TypedDict):
+    repair: _planner.NotRequired[list[str]]
     upgrade: list[str]
     install: list[str]
     unavailable: list[str]
@@ -11702,7 +12007,8 @@ def _step(
         feature_key: str, name: str, kind: str, detail: str, root: bool, undo: str, **extra: PlanValue) -> PlanStep:
     step = {"id": f"{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root,
             "undo": undo}
-    step.update(extra)
+    if extra:
+        step.update(extra)
     return step
 
 
@@ -11757,9 +12063,15 @@ WIKI_PICTURE_LIMIT = 4 << 20          # no single picture is anywhere near this
 _WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp")
 
 
+@lru_cache(maxsize=64)
+def _feature_home(home: PlannerPath, name: str) -> str:
+    """Cache only lexical paths. File status and selections can change between plans."""
+    return str(Path(home, ".local", "share", "aiov2_ctl", name))
+
+
 def wiki_home(home: PlannerPath) -> str:
     """Where a user's wiki switch and downloaded pictures are kept."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "wiki")
+    return _feature_home(home, "wiki")
 
 
 def repo_slug(url: str | None) -> str | None:
@@ -11770,22 +12082,22 @@ def repo_slug(url: str | None) -> str | None:
 
 def ghost_home(home: PlannerPath) -> str:
     """Where a user's Ghost hunt switch and saved sessions are kept: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "ghost")
+    return _feature_home(home, "ghost")
 
 
 def media_home(home: PlannerPath) -> str:
     """Where a user's Media tab switch is kept: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "media")
+    return _feature_home(home, "media")
 
 
 def terminal_home(home: PlannerPath) -> str:
     """Where a user's Terminal tab switch is kept: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "terminal")
+    return _feature_home(home, "terminal")
 
 
 def wifi_active_home(home: PlannerPath) -> str:
     """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "wifi-active")
+    return _feature_home(home, "wifi-active")
 
 
 WIFI_ACTIVE_NOTICE = (
@@ -11869,7 +12181,7 @@ IGA_LAUNCHER_FILE = "iga-browser.desktop"
 
 def iga_home(home: PlannerPath) -> str:
     """Where a user's IGA browser switch, bookmarks, history (only if asked for) and browser profile are kept."""
-    return str(Path(home) / ".local" / "share" / "aiov2_ctl" / "iga")
+    return _feature_home(home, "iga")
 
 
 def _browser_steps(key: str, state: PlannerState) -> list[PlanStep]:
@@ -12125,14 +12437,22 @@ def install_prerequisites(plan: _planner.Sequence[PlanStep]) -> list[PlanStep]:
             if step["kind"] == "old-folder":
                 needs.extend(s["id"] for s in plan if s["kind"] == "launchers")
         annotated.append(dict(step, requires=tuple(dict.fromkeys(needs))))
+    # The first remaining step is usually ready. Only search ahead for
+    # forward dependencies, preserving the original first-ready tie break.
     ordered, finished = [], set()
+    annotated.reverse()
     while annotated:
-        ready = next((step for step in annotated if set(step["requires"]) <= finished), None)
-        if ready is None:
-            raise InstallError("The install plan has a missing or circular prerequisite; nothing was installed.")
+        if finished.issuperset(annotated[-1]["requires"]):
+            ready = annotated.pop()
+        else:
+            for index in range(len(annotated) - 2, -1, -1):
+                if finished.issuperset(annotated[index]["requires"]):
+                    ready = annotated.pop(index)
+                    break
+            else:
+                raise InstallError("The install plan has a missing or circular prerequisite; nothing was installed.")
         ordered.append(ready)
         finished.add(ready["id"])
-        annotated.remove(ready)
     return ordered
 
 
@@ -12332,8 +12652,204 @@ def features_report(
     return {"version": 2, "root": how, "unfinished": bool(pending), "pending": pending, "features": rows}
 
 
+# These are build prerequisites only. Downloading the model and compiling the
+# recogniser run separately under the desktop account, never in this root process.
+SPEECH_BUILD_TOOLS = {"cmake": "cmake", "make": "make", "gcc": "gcc", "g++": "g++"}
+
+
+def _missing_speech_packages() -> list[str]:
+    return [pkg for tool, pkg in SPEECH_BUILD_TOOLS.items() if not shutil.which("/usr/bin/" + tool)]
+
+
+def _speech_package_preview() -> PackagePreview:
+    missing = _missing_speech_packages()
+    # Include headers, linker and the standard C/C++ development libraries.
+    packages = missing + (["build-essential"] if any(p != "cmake" for p in missing) else [])
+    return _build_package_preview(packages, missing)
+
+
+# Optional prerequisites only. Never build or run the decoder as root.
+HFDL_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", "libglib2.0-dev", "libconfig++-dev",
+                       "libliquid-dev", "libfftw3-dev", "libsoapysdr-dev", "soapysdr-module-rtlsdr", "zlib1g-dev")
+HFDL_BUILD_HEADERS = {
+    "libglib2.0-dev": "glib-2.0/glib.h", "libconfig++-dev": "libconfig.h++",
+    "libliquid-dev": "liquid/liquid.h", "libfftw3-dev": "fftw3.h",
+    "libsoapysdr-dev": "SoapySDR/Device.h", "zlib1g-dev": "zlib.h",
+}
+
+
+VDL2_BUILD_HEADERS = {"zlib1g-dev": "zlib.h", "libglib2.0-dev": "glib-2.0/glib.h",
+                      "librtlsdr-dev": "rtl-sdr.h"}
+VDL2_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", *VDL2_BUILD_HEADERS)
+
+
+ACARS_BUILD_HEADERS = {"zlib1g-dev": "zlib.h", "librtlsdr-dev": "rtl-sdr.h", "libsndfile1-dev": "sndfile.h"}
+ACARS_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", *ACARS_BUILD_HEADERS)
+
+
+AIS_BUILD_HEADERS = {"librtlsdr-dev": "rtl-sdr.h"}
+AIS_BUILD_PACKAGES = ("build-essential", "cmake", "pkg-config", *AIS_BUILD_HEADERS)
+
+
+def _missing_air_packages(packages: tuple[str, ...], headers: Mapping[str, str]) -> list[str]:
+    """Check native build inputs without loading a plugin or opening the receiver."""
+    installed = {pkg for pkg in packages if package_installed(pkg)}
+    missing = [pkg for pkg in packages if pkg not in installed]
+    for pkg, header in headers.items():
+        if pkg in installed and not (Path("/usr/include") / header).is_file():
+            missing.append(pkg)
+    if "cmake" in installed and not shutil.which("/usr/bin/cmake"):
+        missing.append("cmake")
+    if "build-essential" in installed:
+        missing.extend(tool for tool in ("make", "gcc", "g++") if not shutil.which("/usr/bin/" + tool))
+    if "pkg-config" in installed and not shutil.which("/usr/bin/pkg-config"):
+        # On newer Debian releases pkg-config is a transitional package.
+        if package_installed("pkgconf"):
+            missing.append("pkgconf")
+            if not shutil.which("/usr/bin/pkgconf"):
+                missing.append("pkgconf-bin")
+        else:
+            missing.append("pkg-config")
+    return missing
+
+
+def _missing_ais_packages() -> list[str]:
+    return _missing_air_packages(AIS_BUILD_PACKAGES, AIS_BUILD_HEADERS)
+
+
+def _ais_package_preview() -> PackagePreview:
+    missing = _missing_ais_packages()
+    return _build_package_preview(missing, missing)
+
+
+def _missing_acars_packages() -> list[str]:
+    return _missing_air_packages(ACARS_BUILD_PACKAGES, ACARS_BUILD_HEADERS)
+
+
+def _acars_package_preview() -> PackagePreview:
+    missing = _missing_acars_packages()
+    return _build_package_preview(missing, missing)
+
+
+def _missing_vdl2_packages() -> list[str]:
+    return _missing_air_packages(VDL2_BUILD_PACKAGES, VDL2_BUILD_HEADERS)
+
+
+def _vdl2_package_preview() -> PackagePreview:
+    missing = _missing_vdl2_packages()
+    return _build_package_preview(missing, missing)
+
+
+def _missing_hfdl_packages() -> list[str]:
+    missing = _missing_air_packages(HFDL_BUILD_PACKAGES, HFDL_BUILD_HEADERS)
+    module = "soapysdr-module-rtlsdr"
+    pattern = "*/SoapySDR/modules*/librtlsdrSupport.so"
+    if any(path.is_file() for path in Path("/usr/lib").glob(pattern)):
+        return missing
+    if module in missing:
+        # A previous install may have only the versioned plugin, without
+        # Debian's wrapper. Installing the wrapper will not restore a lost
+        # file from a dependency that dpkg still considers installed.
+        code, owners, _ = _run_text(["dpkg-query", "-S", "/usr/lib/" + pattern], timeout=30)
+        if code == 0:
+            for line in owners.splitlines():
+                provider = re.match(r"(soapysdr[0-9]+[.][0-9]+-module-rtlsdr)(?::[a-z0-9-]+)?: /usr/lib/", line)
+                if provider and provider[1] not in missing and package_installed(provider[1]):
+                    missing.append(provider[1])
+    else:
+        # The unversioned Debian package may only depend on the actual plugin.
+        code, depends, _ = _run_text(["dpkg-query", "-W", "-f=${Depends}", module], timeout=30)
+        provider = re.search(r"(?:^|,\s*)(soapysdr[0-9]+\.[0-9]+-module-rtlsdr)(?=[ ,:]|$)", depends)
+        missing.append(provider[1] if code == 0 and provider else module)
+    return missing
+
+
+def _hfdl_package_preview() -> PackagePreview:
+    missing = _missing_hfdl_packages()
+    return _build_package_preview(missing, missing)
+
+
+# The existing weather pipeline uses rtl_fm and SoX for raw audio to WAV.
+# Check the distribution tools without opening a receiver or running a build.
+RS41_BUILD_PACKAGES = ("build-essential", "make", "gcc", "rtl-sdr", "sox", "libsox-fmt-base")
+RS41_BUILD_TOOLS = {"make": "make", "gcc": "gcc", "rtl-sdr": "rtl_fm", "sox": "sox"}
+
+
+def _missing_rs41_packages() -> list[str]:
+    return [pkg for pkg in RS41_BUILD_PACKAGES if not package_installed(pkg)
+            or (pkg in RS41_BUILD_TOOLS and not shutil.which("/usr/bin/" + RS41_BUILD_TOOLS[pkg]))]
+
+
+def _rs41_package_preview() -> PackagePreview:
+    missing = _missing_rs41_packages()
+    return _build_package_preview(missing, missing)
+
+
+def _build_package_preview(packages: list[str], missing: list[str]) -> PackagePreview:
+    commands = []
+    if missing:
+        args = apt_install_argv(packages)
+        flags = ["--no-remove", "--no-install-recommends"]
+        if any(package_installed(pkg) for pkg in missing):
+            flags.append("--reinstall")
+        commands.append([*args[:2], *flags, *args[2:]])
+    return package_preview(commands)
+
+
+def speech_packages_command(args: list[str]) -> int:
+    return _build_packages_command(args, "speech", _speech_package_preview, _missing_speech_packages)
+
+
+def _build_packages_command(args: list[str], name: str, preview: Callable[[], PackagePreview],
+                            missing_packages: Callable[[], list[str]]) -> int:
+    if args == ["--preview"]:
+        report = preview()
+        how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+        print(json.dumps(dict(report, root=how)))
+        return int(bool(report["errors"]))
+    if len(args) != 1 or not re.fullmatch(r"--approve-plan=[0-9a-f]{64}", args[0]):
+        print(f"Preview the {name} build packages first with --features {name}-build --preview")
+        return 2
+    if os.geteuid() != 0:
+        print("Installing the reviewed build packages requires root.")
+        return 1
+    lock = None
+    try:
+        lock = acquire_privileged_lock()
+        report = preview()
+        if not approve_preview(report, args[0][15:], False, input, print):
+            return 1
+        for transaction in report["transactions"]:
+            recheck_transaction(transaction["argv"], transaction["changes"])
+            if _apt_call(transaction["argv"]):
+                print("Build package installation failed. Review a fresh preview.")
+                return 1
+        missing = missing_packages()
+        if missing:
+            print("Build tools still missing: " + ", ".join(missing))
+            return 1
+        return 0
+    except (AlreadyRunning, InstallError, OSError) as exc:
+        print(str(exc))
+        return 1
+    finally:
+        release_lock(lock)
+
+
 def features_command(args: Iterable[str] | None = ()) -> int:
     args = list(args or ())
+    if args[:1] == ["ais-build"]:
+        return _build_packages_command(args[1:], "ais", _ais_package_preview, _missing_ais_packages)
+    if args[:1] == ["acars-build"]:
+        return _build_packages_command(args[1:], "acars", _acars_package_preview, _missing_acars_packages)
+    if args[:1] == ["vdl2-build"]:
+        return _build_packages_command(args[1:], "vdl2", _vdl2_package_preview, _missing_vdl2_packages)
+    if args[:1] == ["rs41-build"]:
+        return _build_packages_command(args[1:], "rs41", _rs41_package_preview, _missing_rs41_packages)
+    if args[:1] == ["hfdl-build"]:
+        return _build_packages_command(args[1:], "hfdl", _hfdl_package_preview, _missing_hfdl_packages)
+    if args[:1] == ["speech-build"]:
+        return speech_packages_command(args[1:])
     if args[:1] == ["bootstrap-git"]:
         return bootstrap_git(args[1:])
     if args[:1] == ["preview"]:
@@ -12345,11 +12861,13 @@ def features_command(args: Iterable[str] | None = ()) -> int:
             state = install_state()
             report = plan_package_preview(install_plan([key], hardware_facts(), state), state)
         else:
-            policy = read_policy(list(feature_row(key)["apt"]))
+            policy = read_policy(_update_packages(key))
             if policy is None:
                 print(NOT_AVAILABLE)
                 return 1
-            report = update_package_preview(feature_update_plan(key, policy))
+            report = update_package_preview(_update_with_dependencies(key, policy))
+            if key in RADIO_TOOLS and report["unavailable"]:
+                report["errors"].append("Required decoder packages unavailable: " + ", ".join(report["unavailable"]))
         print(json.dumps(report))
         return int(bool(report["errors"]))
     if args and args[0] in ("packages", "update", "refresh"):
@@ -12437,14 +12955,18 @@ def feature_packages(key: str, policy: AptPolicy) -> FeaturePackages:
             "unavailable": [r["name"] for r in rows if r["state"] == "unavailable"]}
 
 
+def _apt_list_mtime(path: str) -> float:
+    return Path(path).stat().st_mtime
+
+
 def lists_info(
-        listdir: Callable[[PlannerPath], Iterable[str]] = os.listdir,
-        getmtime: Callable[[str], float] = os.path.getmtime, now: float | None = None,
+        listdir: Callable[[PlannerPath], Iterable[str]] = _apt_list_names,
+        getmtime: Callable[[str], float] = _apt_list_mtime, now: float | None = None,
         path: PlannerPath = APT_LISTS_DIR) -> AptLists:
     """{'present': bool, 'age': seconds since the package lists were last fetched, or None}."""
     now = time.time() if now is None else now
     try:
-        names = [n for n in listdir(path) if n.endswith("_Packages") or "_Packages." in n]
+        names = [n for n in listdir(path) if _apt_index(n)]
         newest = max((getmtime(str(Path(path) / n)) for n in names), default=None)
     except OSError:
         return {"present": False, "age": None}
@@ -12483,9 +13005,16 @@ def read_policy(packages: _planner.Collection[str], run: PlannerRun = _run_text)
     return parse_apt_policy(out)
 
 
+def _package_keys(meta: object = None) -> list[str]:
+    """Package reports need no device detection. Include companion permissions only if selected."""
+    recorded = meta.get("features") if isinstance(meta, dict) else None
+    return [key for key in feature_keys() if key != "flipper" or (isinstance(recorded, list) and key in recorded)]
+
+
 def packages_report(policy: AptPolicy | None, lists: AptLists, keys: Iterable[str] | None = None) -> PackagesReport:
     """--features packages as data. `policy` None means not available."""
-    keys = feature_keys() if keys is None else keys
+    if keys is None:
+        keys = _package_keys()
     if policy is None:
         return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "features": []}
     return {"version": 1, "available": True, "error": "", "lists": lists,
@@ -12518,7 +13047,39 @@ def format_packages(report: PackagesReport) -> str:
 def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
-    return {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
+    plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
+    if key in RADIO_TOOLS and not plan["unavailable"]:
+        repairs = _radio_repairs(key, _missing_decoder_tools(key), installing=plan["install"] + plan["upgrade"])
+        if repairs:
+            plan["repair"] = repairs
+    return plan
+
+
+def _update_scope(key: str) -> list[str]:
+    """Radio updates maintain their receiver prerequisites, never unrelated features or services."""
+    if key not in RADIO_TOOLS:
+        return [key]
+    return [module for module in resolve_features([key]) if module in RADIO_TOOLS]
+
+
+def _update_packages(key: str) -> list[str]:
+    return list(dict.fromkeys(pkg for module in _update_scope(key) for pkg in feature_row(module)["apt"]))
+
+
+def _update_with_dependencies(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
+    plan = feature_update_plan(key, policy)
+    for parent in _update_scope(key):
+        if parent == key:
+            continue
+        packages = feature_packages(parent, policy)
+        plan["install"].extend(packages["missing"])
+        plan["unavailable"].extend(packages["unavailable"])
+        # A healthy shared receiver is not an invitation to upgrade it.
+        if not packages["missing"] and not packages["unavailable"]:
+            lost = _missing_decoder_tools(parent)
+            if lost:
+                plan.setdefault("repair", []).extend(_radio_repairs(parent, lost))
+    return plan
 
 
 def feature_simulation(argv: _planner.Sequence[str], run: PlannerRun = _run_text) -> AptChanges:
@@ -12626,7 +13187,10 @@ def package_preview(
         notes.append("Requested: " + " ".join(argv))
         for kind, name, old, new in sorted(transaction_rows(changes)):
             risky |= kind == "remove" or name.split(":")[0] in PROTECTED_PACKAGES or needs_restart(name.split(":")[0])
-            notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
+            if "--reinstall" in argv and old and old == new:
+                notes.append(f"Reinstall {name} {new}")
+            else:
+                notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
     space_errors, budget = package_space(transactions, run)
     errors.extend(space_errors)
     notes.extend(budget)
@@ -12654,6 +13218,16 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
             continue
         if step["kind"] == "apt":
             missing = [p for p in step["packages"] if p not in installed]
+            key = step["feature"]
+            if key in RADIO_TOOLS:
+                if key in DECODER_TOOLS:
+                    lost = ([t for t in RADIO_TOOLS[key] if f"{key}-{t}" not in state.get("present", ())]
+                            if not missing else _missing_decoder_tools(key))
+                else:
+                    lost = state.get("missing_radio_tools", {}).get(key, ())
+                repairs = _radio_repairs(key, lost, installing=missing)
+                if repairs and not set(absent).intersection(missing):
+                    commands.append(_decoder_repair_argv(repairs))
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
             if wanted:
@@ -12793,6 +13367,8 @@ def update_package_preview(plan: FeatureUpdatePlan, run: PlannerRun = _run_text)
         commands.append(apt_upgrade_only_argv(plan["upgrade"]))
     if plan["install"]:
         commands.append(apt_install_argv(plan["install"]))
+    if plan.get("repair"):
+        commands.append(_decoder_repair_argv(plan["repair"]))
     return package_preview(commands, plan["unavailable"], run=run)
 
 
@@ -12823,9 +13399,9 @@ def packages_command(
             return 2
     lists = lists_info() if lists is None else lists
     if word == "packages":
-        keys = names or None
+        keys = names or _package_keys(load_install_meta())
         pkgs = []
-        for k in (keys or feature_keys()):
+        for k in keys:
             pkgs += [p for p in feature_row(k)["apt"] if p not in pkgs]
         report = packages_report(read_policy(pkgs, run), lists, keys)
         say(json.dumps(report, indent=1) if want_json else format_packages(report))
@@ -12857,13 +13433,18 @@ def packages_command(
             say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
             return 0 if code == 0 else 1
         key = names[0]
-        policy = read_policy(list(feature_row(key)["apt"]), run)
+        policy = read_policy(_update_packages(key), run)
         if policy is None:
             say(NOT_AVAILABLE)
             return 1
-        plan = feature_update_plan(key, policy)
+        plan = _update_with_dependencies(key, policy)
         title = feature_row(key)["title"]
-        if not plan["upgrade"] and not plan["install"]:
+        if key in RADIO_TOOLS and plan["unavailable"]:
+            say("Required decoder packages unavailable: " + ", ".join(plan["unavailable"]))
+            return 1
+        if plan.get("repair"):
+            say("Restore missing decoder tools: " + ", ".join(plan["repair"]))
+        if not plan["upgrade"] and not plan["install"] and not plan.get("repair"):
             say(f"{title}: nothing to update." + (f" Not in this system's package sources: "
                                                   f"{', '.join(plan['unavailable'])}." if plan["unavailable"] else ""))
             say(lists_text(lists))
@@ -12892,6 +13473,11 @@ def packages_command(
             code = _apt_call(transaction["argv"], call)
             if code:
                 break
+        if not code and key in RADIO_TOOLS:
+            missing_tools = [tool for module in _update_scope(key) for tool in _missing_decoder_tools(module)]
+            if missing_tools:
+                say("Missing decoder tools: " + ", ".join(missing_tools))
+                return 1
         say(f"{title}: packages updated." if code == 0 else f"{title}: apt did not finish (exit {code}).")
         return 0 if code == 0 else 1
     finally:
@@ -12984,7 +13570,7 @@ def _simulate(full: bool, run: PlannerRun = _run_text) -> str | None:
 
 def read_system_updates(
         run: PlannerRun = _run_text, lists: AptLists | None = None,
-        exists: Callable[[str], bool] = os.path.exists, on_battery: bool | None = None) -> SystemUpdatesReport:
+        exists: Callable[[str], bool] = _installer_target_exists, on_battery: bool | None = None) -> SystemUpdatesReport:
     lists = lists_info() if lists is None else lists
     sim = _simulate(False, run)
     return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
@@ -13000,7 +13586,7 @@ def charger_on_battery(ac_online: bool | None = None) -> bool | None:
 def system_updates_command(
         args: Iterable[str], run: PlannerRun = _run_text, lists: AptLists | None = None,
         euid: int | None = None, ask: PlannerAsk = input, isatty: bool | None = None,
-        call: PlannerCall | None = None, exists: Callable[[str], bool] = os.path.exists,
+        call: PlannerCall | None = None, exists: Callable[[str], bool] = _installer_target_exists,
         battery: Callable[[], bool | None] = charger_on_battery, say: PlannerSay = print) -> int:
     """aiov2_ctl --system-updates [--json] | apply [--full] [--on-battery] [--yes]."""
     args = list(args)
@@ -13393,7 +13979,8 @@ def _ensure_publish_dir(directory: str | Path) -> None:
 
 
 def _atomic_write(path: str | Path, data: str | bytes, mode: int = 0o644, binary: bool = False,
-                  strict_sync: bool = False, expected_original: bytes | None = None) -> None:
+                  strict_sync: bool = False, expected_original: bytes | None = None,
+                  before_replace: Callable[[], None] | None = None) -> None:
     """Write data to path atomically: a unique sibling temp in the same folder, flushed and fsynced, chmod'd,
     then renamed over the destination. A rename on one filesystem is atomic, so a reader (or an interruption)
     only ever sees the whole old file or the whole new one, never a half-written one. A failed temp is removed
@@ -13421,6 +14008,8 @@ def _atomic_write(path: str | Path, data: str | bytes, mode: int = 0o644, binary
             with open(path, "rb") as source:
                 if source.read(len(expected_original) + 1) != expected_original:
                     raise OSError(f"{path} changed during update, review it and retry")
+        if before_replace is not None:
+            before_replace()
         os.replace(tmp, path)
         if strict_sync:
             _fsync_dir(directory, strict=True)
@@ -13581,8 +14170,15 @@ def apt_install_argv(packages: Iterable[str]) -> list[str]:
     not the package tool's when a package brings a settings file and one is already there (left by an earlier
     install, or edited): that one waits for a key, and a run with --yes, or one inside the installer window,
     waited for ever. The two options tell it to keep the file that is there and carry on."""
+    packages = list(packages)
+    # SatDump recommendations can displace the kit's existing VOLK utilities.
+    decoder = "satdump-data" in packages or any(p in packages for key, tools in DECODER_TOOLS.items()
+                  if set(tools).difference(DECODER_LIBRARIES) for p in feature_row(key)["apt"])
+    options = ["--no-install-recommends", "--no-remove"] if decoder else []
+    if not decoder and set(packages).intersection({"python3-numpy", "python3-scipy"}):
+        options = ["--no-remove"]
     return ["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confold", *packages]
+            "-o", "Dpkg::Options::=--force-confold", *options, *packages]
 
 
 def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -13590,13 +14186,45 @@ def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return dict(os.environ if environ is None else environ, DEBIAN_FRONTEND="noninteractive")
 
 
+def _decoder_repair_argv(packages: Iterable[str]) -> list[str]:
+    argv = apt_install_argv(packages)
+    protect = [] if "--no-remove" in argv else ["--no-remove"]
+    return [*argv[:2], "--reinstall", *protect, *argv[2:]]
+
+
+def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[InstallStatus, str]:
+    key = step.get("feature", "")
+    if key in RADIO_TOOLS:
+        missing = _missing_decoder_tools(key)
+        if missing:
+            return "failed", "Missing decoder tools: " + ", ".join(missing)
+    return status, message
+
+
 def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     missing = [p for p in step["packages"] if not package_installed(p)]
+    key = step.get("feature", "")
+    lost = _missing_decoder_tools(key) if key in RADIO_TOOLS else []
+    repairs = _radio_repairs(key, lost, installing=missing) if lost else []
+    if repairs:
+        if "coreutils" in repairs and "approved_transactions" not in ctx:
+            return "failed", "Review a coreutils repair for missing tools: " + ", ".join(lost)
+        argv = _decoder_repair_argv(repairs)
+        if "approved_transactions" in ctx:
+            repair = next((t for t in ctx["approved_transactions"] if t["argv"] == argv), None)
+            if repair is None:
+                return "failed", "Repair needed since preview. Review a fresh preview."
+            try:
+                recheck_transaction(argv, repair["changes"])
+            except InstallError as exc:
+                return "failed", str(exc)
+        if install_call(argv, env=apt_quiet_env(), stdin=subprocess.DEVNULL):
+            return "failed", "Package repair failed for " + ", ".join(lost)
     if not missing:
-        return "already", ""
+        return _apt_ready(step, "done" if repairs else "already", "")
     if not ctx.get("apt_updated"):
         ctx["apt_updated"] = True
-        if install_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+        if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
             ctx["apt_updated"] = False
             return "failed", "Package list refresh failed; package availability is unknown."
     absent = [p for p in missing if not package_available(p)]
@@ -13604,7 +14232,8 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     env = apt_quiet_env()
     failed = []
     if wanted and "approved_transactions" in ctx:
-        allowed = next((t for t in ctx["approved_transactions"] if set(wanted) <= set(t["argv"][len(apt_install_argv([])):])), None)
+        allowed = next((t for t in ctx["approved_transactions"] if "--reinstall" not in t["argv"]
+                        and set(wanted) <= set(t["argv"][len(apt_install_argv([])):])), None)
         if allowed is None:
             return "failed", "Packages changed since preview; review again."
         try:
@@ -13638,7 +14267,7 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
         # A package known to come from outside this system's sources: nothing went wrong, it just is not here
         # yet. The feature is reported as not installed and the rest of the install is a success.
         return "skipped", "; ".join(words)
-    return ("done" if wanted else "note"), "; ".join(words)
+    return _apt_ready(step, "done" if wanted else "note", "; ".join(words))
 
 
 def _act_service_off(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
@@ -13661,23 +14290,28 @@ def _act_service_off(step: InstallStep, ctx: InstallContext) -> tuple[InstallSta
 def _act_core_copy(step: Mapping[str, object],
                    ctx: CoreCopyContext) -> tuple[Literal["already", "failed", "done"], str]:
     src = ctx["source"][0]
-    if os.path.realpath(src) == os.path.realpath(INSTALLED_PATH):
-        ensure_sudo_path_link(INSTALLED_PATH)
-        return "already", ""
+    # A retry may run from the installed path or an alias of it. Matching
+    # path names alone prove neither valid contents nor a durable rename.
     try:
-        with open(src, "rb") as f:
-            data = f.read()
-    except OSError as exc:
+        source = Path(src)
+        if not source.is_file():
+            return "failed", "the new program could not be read, so nothing was changed: expected a regular file"
+        data = source.read_bytes()
+    except (OSError, ValueError) as exc:
         return "failed", f"the new program could not be read, so nothing was changed: {exc}"
     if not _valid_controller(data):
         return "failed", "the staged controller is empty or has invalid Python syntax"
-    same = False
-    try:
-        with open(INSTALLED_PATH, "rb") as b:
-            same = b.read() == data
-    except OSError:
-        pass
     target = Path(INSTALLED_PATH)
+    try:
+        same = target.is_file() and target.read_bytes() == data
+    except OSError as exc:
+        return "failed", f"could not confirm the installed program: {exc}"
+    if not same:
+        try:
+            if source.resolve() == target.resolve():
+                return "failed", "the installed program changed during the check, please retry"
+        except (OSError, RuntimeError) as exc:
+            return "failed", f"could not confirm the controller paths: {exc}"
     directory = str(target.parent)
     if same:
         # A retry after a post-rename sync error must confirm the visible entry.
@@ -13845,7 +14479,7 @@ def _act_sdr_recovery(step: InstallStep, ctx: InstallContext) -> tuple[InstallSt
     for path, content, kind in units:
         ok, reason = verify_unit(content, kind=kind)
         if not ok:
-            return "failed", f"the recovery unit {os.path.basename(path)} was not written ({reason})"
+            return "failed", f"the recovery unit {Path(path).name} was not written ({reason})"
     changed = False
     for path, content, kind in units:
         changed = _write_system_file(path, content) or changed
@@ -14014,7 +14648,7 @@ def _act_launchers(step: InstallStep, ctx: InstallContext,
 
 PHONE_MODULES = {
     "link": "545c85daec544cef91d2b013878f19966fd6e55718fb6b9ac547efd9bb5f7a61",
-    "charge": "c0aa4b5fd4f87c56a111dc9a91d69485807e06581b17746bb4f646ff292b0455",
+    "charge": "5c655e011f482a159140d58fb0129e118d1a0adacb1f87ae663641b3c7bc31f7",
 }
 
 
@@ -14256,11 +14890,19 @@ def write_install_result(record: InstallResult, path: str | Path | None = None) 
 def load_install_result(path: str | Path | None = None) -> dict[str, Any] | None:
     """The last install result record, or None when there is none or it is not a record this version knows."""
     try:
-        with open(path or INSTALL_RESULT_PATH) as f:
-            data = json.load(f)
+        limit = 1024 * 1024
+        fd = os.open(path or INSTALL_RESULT_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return None
+        data = json.loads(raw.decode("utf-8"))
     except Exception:
         return None
-    if not isinstance(data, dict) or data.get("version") != INSTALL_RESULT_VERSION:
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != INSTALL_RESULT_VERSION:
         return None
     return data
 
@@ -14276,6 +14918,13 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
         meta["installed_by"] = ctx["stamp"]
     _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
     return meta
+
+
+def _stage_ready(staged: str | None, say: InstallerSay) -> bool:
+    if staged and (not is_trusted_dir(staged) or not _checkout_file(Path(staged) / "aiov2_ctl.py", staged=True)):
+        say("The staged copy is missing, untrusted or lacks a regular controller file. Nothing was installed.")
+        return False
+    return True
 
 
 def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, state: dict[str, Any] | None = None,
@@ -14307,6 +14956,10 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             "see the plan.")
         return 1
 
+    # Reject an unusable update before package checks can mask the source error.
+    staged = opts.get("source") if execute is run_install else None
+    if not _stage_ready(staged, say):
+        return 1
     facts = hardware_facts() if facts is None else facts
     state = install_state(euid=euid) if state is None else state
     meta = (load_install_meta() or {}) if known is None else {"features": known}
@@ -14362,15 +15015,9 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep],
            "requested": list(selected), "full_install": full_install}
-    staged = None
-    if execute is run_install:
-        staged = opts.get("source")
-        if staged:
-            # A staged tree is only ever used by an update installing exactly the reviewed commit. It must be
-            # one only root can change, with the controller in it, or we refuse before anything is installed.
-            if not is_trusted_dir(staged) or not _checkout_file(Path(staged) / "aiov2_ctl.py", staged=True):
-                say("The staged copy is missing, untrusted or lacks a regular controller file. Nothing was installed.")
-                return 1
+    # The operator may have spent some time reviewing the package preview.
+    if not _stage_ready(staged, say):
+        return 1
 
     # One lock across the privileged change. When this install is a step of an update, the supervisor already
     # holds it and marked the environment, so this shares it rather than deadlocking behind the supervisor.
@@ -14384,6 +15031,8 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     try:
         say("")
         if execute is run_install:
+            if not _stage_ready(staged, say):
+                return 1
             if preview["transactions"] or preview["unavailable"]:
                 if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
                     say("Package list refresh failed. Availability is unknown. Check the sources and retry.")
@@ -14475,6 +15124,9 @@ MARKER_WORDS = {
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
+    **{f"{key}-{tool}": (f"the {tool} library" if tool in DECODER_LIBRARIES else f"the {tool} executable")
+       for key, tools in DECODER_TOOLS.items() for tool in tools},
+    "wxsat-satdump-data": "the Meteor-M pipeline from satdump-data",
     "sudoers-listening": "the rules for listening without a password",
     "udev": "the Flipper rule",
     "autostart": "the tray's login entry",
@@ -14486,6 +15138,9 @@ def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     f = feature_row(key)
     optional = OPTIONAL_PACKAGES.get(key, ())
     gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
+    if key in DECODER_TOOLS and gone:
+        return gone  # executable checks are only made once the package is installed
+    gone += [f"the {tool} executable" for tool in state.get("missing_radio_tools", {}).get(key, ())]
     gone += [MARKER_WORDS[m] for m in FEATURE_MARKERS.get(key, ()) if m not in state.get("present", ())]
     return gone
 
@@ -14499,7 +15154,8 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
     found = []
     for key in feature_keys():
         own = [m for m in FEATURE_MARKERS.get(key, ()) if m != "app-files"]
-        if own and any(m in present for m in own):
+        # An independently installed decoder is not consent to manage it or add SDR recovery.
+        if key not in DECODER_TOOLS and own and any(m in present for m in own):
             found.append(key)
     if found:
         for key in feature_keys():
@@ -15171,6 +15827,7 @@ class ChannelEntry(TypedDict):
 
 
 class ChannelReport(TypedDict):
+    target: str | None
     version: int
     channel: str | None
     branch: str | None
@@ -15183,12 +15840,14 @@ class ChannelReport(TypedDict):
 
 
 def channel_report(branch: str | None, heads: Collection[str] | None, incoming: Iterable[str] | None,
-                   how: str | None, error: str = "", latest: str = "", link: str | None = None) -> ChannelReport:
+                   how: str | None, error: str = "", latest: str = "", link: str | None = None,
+                   target: str | None = None) -> ChannelReport:
     """The channels as data, for the ops app. `heads` is the branches the repository has, or None when it could
     not be reached; `incoming` is the waiting changes, one line each, or None when not known."""
     return {
         "version": 1,
         "channel": channel_of(branch),
+        "target": target,
         "branch": branch,
         "channels": [{"name": name, "branch": b, "available": heads is not None and b in heads,
                       "current": b == branch} for name, b in CHANNELS],
@@ -15286,26 +15945,32 @@ def repo_changes_link(repo: str | Path, branch: str, run: InstallerRun = _run_te
     return compare_link(web, base, branch)
 
 
-def channel_look(repo: str | Path, branch: str,
-                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str]:
-    """(heads or None, incoming lines or None, newest date, web link, error) from the repository. Fetches;
+def _channel_review(repo: str | Path, branch: str,
+                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str, str | None]:
+    """(heads or None, incoming lines or None, newest date, web link, error, reviewed commit) from the repository. Fetches;
     changes no file. The incoming lines are the readable changes, newest first, merge boilerplate left out."""
     rc, out, _ = run(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
     if rc != 0:
-        return None, None, "", None, "The repository could not be reached just now."
+        return None, None, "", None, "The repository could not be reached just now.", None
     heads = remote_heads(out)
     if branch not in heads:
-        return heads, None, "", None, ""
+        return heads, None, "", None, "", None
     try:
         target = fetch_update_target(repo, branch, timeout=120, run=run)
     except RuntimeError as exc:
-        return heads, None, "", None, str(exc)
+        return heads, None, "", None, str(exc), None
     rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, timeout=60)
     if rc != 0:
-        return heads, None, "", None, ""
+        return heads, None, "", None, "", None
     records = changelog_records(out)
     latest = pretty_date(records[0]["date"]) if records else ""
-    return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), ""
+    return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), "", target
+
+
+def channel_look(repo: str | Path, branch: str,
+                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str]:
+    """Return the channel summary without the installer pin."""
+    return _channel_review(repo, branch, run)[:5]
 
 
 def channel_command(args: Iterable[str] | None = ()) -> int:
@@ -15319,11 +15984,11 @@ def channel_command(args: Iterable[str] | None = ()) -> int:
         repo, branch = _update_source()
         if not repo:
             return 1
-        heads, incoming, latest, link, error = channel_look(repo, branch)
+        heads, incoming, latest, link, error, target = _channel_review(repo, branch)
         how = None
         if rest:
             how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
-        report = channel_report(branch, heads, incoming, how, error, latest=latest, link=link)
+        report = channel_report(branch, heads, incoming, how, error, latest=latest, link=link, target=target)
         print(json.dumps(report, indent=1) if rest else format_channel(report))
         return 0
     if len(rest) != 1 or rest[0].startswith("-"):
@@ -15524,7 +16189,8 @@ def uninstall_selection(only: Iterable[str] | None = None) -> list[str]:
 
 def _unstep(feature_key: str, name: str, kind: str, detail: str, root: bool, **extra: Any) -> dict[str, Any]:
     step = {"id": f"un.{feature_key}.{name}", "feature": feature_key, "kind": kind, "detail": detail, "root": root}
-    step.update(extra)
+    if extra:
+        step.update(extra)
     return step
 
 
@@ -15836,7 +16502,7 @@ def close_processes(pids: Iterable[int], kill: Callable[[int, int], None] = os.k
                     alive: Callable[[int], bool] | None = None, sleep: Callable[[float], None] = time.sleep,
                     wait: float = 3.0) -> int:
     """Ask each to finish (SIGTERM, never SIGKILL) and wait a moment for them. Returns how many went."""
-    alive = alive or (lambda pid: os.path.exists(f"/proc/{pid}"))
+    alive = alive or (lambda pid: _installer_target_exists(f"/proc/{pid}"))
     asked = []
     for pid in pids:
         try:
@@ -16312,6 +16978,9 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
     install = install_command if install is None else install
     try:
         opts = parse_apply_args(args)
+        if not opts["dry_run"] and (install is install_command or remove is uninstall_command) and os.geteuid() != 0:
+            say("Applying a feature selection requires sudo. Use --dry-run to preview the changes.")
+            return 1
         state = install_state() if state is None else state
         meta = (load_install_meta() or {}) if meta is None else meta
         changes = apply_changes(opts["keep"], recorded_features(meta, state))
@@ -16946,6 +17615,20 @@ def update_self(confirmed: bool = False, expected_target: str | None = None) -> 
         release_lock(checkout_lock)
 
 
+def _clean_update_checkout(repo: str | Path) -> bool:
+    """Ops runs from the checkout. A fast-forward can leave unrelated tracked edits in place."""
+    rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
+                               cwd=repo, timeout=30)
+    if rc:
+        print("Could not verify the checkout. Nothing was installed.")
+        return False
+    if changed.strip():
+        print("The checkout has local changes, so nothing was installed. "
+              "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+        return False
+    return True
+
+
 def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target: str | None = None) -> int:
     require_signed = signed_updates_required()
 
@@ -16978,14 +17661,7 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
             if pulled:
                 # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
                 # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
-                rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
-                                           cwd=repo, timeout=30)
-                if rc:
-                    print("Could not verify the checkout. Nothing was installed.")
-                    return 1
-                if changed.strip():
-                    print("\nThe checkout has changes on top of its last commit, so it was not installed. "
-                          "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+                if not _clean_update_checkout(repo):
                     return 1
                 # Only ever the resolved release, never HEAD: a checkout that has moved past the release holds
                 # unreleased code, and installing the release under it would leave the update pending forever.
@@ -17046,10 +17722,19 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
     # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
     # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse
     # and leave it exactly as it is. Never reset, clean or overwrite the user's checkout.
+    if not _clean_update_checkout(repo):
+        return 1
     print("\nMoving the checkout to the reviewed commit…\n")
     if not run_cmd(["git", "merge", "--ff-only", commit], cwd=repo):
         print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
               "It has local commits or changes of its own. Sort those out, then run: aiov2_ctl --update")
+        return 1
+
+    rc, head, _ = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)
+    if rc or head.strip() != commit:
+        print("Could not confirm the reviewed commit in the checkout. Nothing was installed.")
+        return 1
+    if not _clean_update_checkout(repo):
         return 1
 
     print("\nReinstalling updated version…\n")
@@ -17192,12 +17877,19 @@ def run_tray_fallback_window(app: FallbackApplication, instance_lock: object,
     diagnostics console and Quit, reusing the same launch handling the tray uses. The single-instance lock the
     caller already holds is kept alive on the window, so a second GUI still cannot start while it is open.
     Changes no hardware state."""
+    window = _show_tray_fallback(app, shortcuts, open_ops)
+    window._instance_lock = instance_lock
+    return app.exec()
+
+
+def _show_tray_fallback(app: FallbackApplication,
+                        shortcuts: Iterable[TrayShortcut] | None = None,
+                        open_ops: Callable[[str, str], str | None] = ops_open) -> typing.Any:
     from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QPushButton
     shortcuts = ops_shortcuts() if shortcuts is None else shortcuts
     app.setQuitOnLastWindowClosed(True)         # with no tray, closing the window is how you quit
     window = QWidget()
     window.setWindowTitle("AIOv2 Tools")
-    window._instance_lock = instance_lock       # hold the single-instance lock for the window's lifetime
     layout = QVBoxLayout(window)
     message = "No system tray is available, so this window stands in for it."
     desktops = (os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("XDG_SESSION_DESKTOP")
@@ -17234,7 +17926,31 @@ def run_tray_fallback_window(app: FallbackApplication, instance_lock: object,
     window.ensurePolished()
     fit_guidance()
     window.show()
-    return app.exec()
+    return window
+
+
+def _tray_watch(app: FallbackApplication, instance_lock: object,
+                available: Callable[[], bool]) -> Callable[[], None]:
+    """Allow short panel restarts, then expose the controls in the existing event loop."""
+    missing = 0
+    fallback = None
+
+    def tick() -> None:
+        nonlocal missing, fallback
+        if available():
+            missing = 0
+            if fallback is not None:
+                app.setQuitOnLastWindowClosed(False)
+                fallback.hide()
+                fallback.deleteLater()
+                fallback = None
+        elif fallback is None:
+            missing += 1
+            if missing >= 3:
+                fallback = _show_tray_fallback(app)
+                fallback._instance_lock = instance_lock
+
+    return tick
 
 
 def run_gui() -> None:
@@ -17685,6 +18401,7 @@ def run_gui() -> None:
 
     timer = QTimer()
     timer.timeout.connect(refresh)
+    timer.timeout.connect(_tray_watch(app, instance_lock, QSystemTrayIcon.isSystemTrayAvailable))
     timer.start(1000)
 
     # The automatic power profile: applied here while the tray runs (and by the ops app's Power tab), never by
@@ -19246,6 +19963,7 @@ COMMANDS:
                   sweep/ports), link --bssid B (signal, roaming, drop-outs). Never transmits.
   --setup-sudoers Let the tray change rails/services without a password (--remove to undo)
   --update --yes  Apply updates without the confirmation prompt
+  --update --expected-target SHA  Stop if the reviewed release has changed
 
 NOTES:
   • Battery power is the truth source
@@ -19390,6 +20108,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.add_argument("--max-age", type=float, default=0.0)
     elif arg == "--update":
         parser.add_argument("--yes", action="store_true")
+        parser.add_argument("--expected-target", action="append", metavar="SHA")
     elif arg == "--companions":
         parser.add_argument("--json", action="store_true")
     elif arg == "--setup-sudoers":
@@ -19402,6 +20121,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if arg not in (*delegated, *agent_commands, "--repair", "--update-install", "--gui"):
         parsed = parser.parse_args(rest)
+        if arg == "--update" and parsed.expected_target is not None:
+            if len(parsed.expected_target) != 1 or not _COMMIT_RE.fullmatch(parsed.expected_target[0]):
+                parser.error("Supply one full commit ID for --expected-target")
 
     apply_configured_resistance()
     notice = unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
@@ -19422,6 +20144,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--repair":
         sys.exit(install_command(["--repair", *rest]))
     elif arg == "--update":
+        if parsed.expected_target is not None:
+            sys.exit(update_self(confirmed=parsed.yes, expected_target=parsed.expected_target[0]))
         sys.exit(update_self(confirmed=parsed.yes))
     elif arg == "--update-install":
         sys.exit(update_install_command(args=rest))

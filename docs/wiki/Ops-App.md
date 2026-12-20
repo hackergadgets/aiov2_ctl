@@ -13,13 +13,24 @@ Only one copy of the app runs at a time. Start it again while it is already open
 
 I use shared dialogs for confirmations, notices and errors across the app. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
 
-Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Right-clicking a blank area leaves you on the same screen. Press **Esc** or the **B** button to go back one level. To reorder the top tabs, drag a tab along the row with the right button.
+## Using the right button
+
+Press **R-click** over an item to see its actions. Press **Esc** to dismiss the menu and stay on the current page. A right-click on empty space leaves the page alone. With no menu open, **Esc** or the **B** button goes back one level.
+
+- **Top tabs** offer **Open tab** for a different page. Choose **Move left** or **Move right**, or drag with the right button to change the order. A fixed kit layout keeps its own order.
+- **Home** offers **Open tab** on tiles with an available page. Right-click a rail card for its controls and information. Opening the menu leaves the power state alone.
+- **Now playing** on the left edge offers controls for the current source. When both players are available, you can switch between Radio and Media. In fullscreen Media, right-click to play, pause or leave fullscreen.
+- **Text fields** keep their usual editing menu. Lists, waypoints and charts offer actions for the item under the pointer.
+
+To line up the lights with the cables on an AIO v2, open **Settings > General > Display > Map sockets**. For seven top mounts and SDR on the left, choose **7 top + left SDR**. Drag a top marker sideways or the left marker up or down. Drop one onto another to swap their assignments. **Cancel** keeps the saved layout. See [Edge glow](Spectral-Skin.md) for the available signals.
 
 ## Kit modes
 
 I use **Settings > Kit modes** or the tray's **Kit modes** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Choosing a layout alone leaves rails and services unchanged. It never enables a missing tab.
 
 Under **Edit a layout**, I pick a mode, enter the tab names in order, separated by commas, then choose **Save layout**. Edited layouts and the active choice are small JSON files under `$XDG_CONFIG_HOME/ops_gui/kit-modes/` (normally `~/.config/ops_gui/kit-modes/`). **Usual tab order** restores the saved order and turns drag reordering back on.
+
+If another window changes the same layout while you edit, compare your draft with the latest saved tabs and setup. **Keep draft** leaves your edits in place. Choose **Save layout** separately to replace the reviewed version. **Discard draft and reload** loads the latest saved version instead.
 
 From the same desktop account with the Ops app installed, I can use `aiov2_ctl --mode list`, `aiov2_ctl --mode aircraft`, `aiov2_ctl --mode mesh-only`, `aiov2_ctl --mode walk-survey`, `aiov2_ctl --mode low-power` or `aiov2_ctl --mode off`. The app picks up tray and command line changes on the next refresh.
 
@@ -706,6 +717,8 @@ physical screen refresh or final file size. Real CM4 results are still pending.
 In **Media**, press **Refresh**, select a file under **SDR RECORDINGS** and press **Play**. WAV plays as audio. I/Q opens an offline spectrum with pause and seek. It samples short windows across the recording, so brief bursts may be missed. It does not demodulate audio. Keep the JSON note beside the cu8 file.
 
 **Trim recording** saves a copy. Enter start and end times in seconds, or just the start to keep everything from there. Leave room on disk for the copy.
+
+If an I/Q recording ended unexpectedly, wait at least 30 seconds after it stopped, then press **Refresh** and select the file. **Recover** appears for interrupted recordings. Confirm only after recording has stopped. Recovery updates the original file, drops a trailing half sample if present and recalculates the duration. It cannot restore missing samples.
 
 ### Timed recordings
 

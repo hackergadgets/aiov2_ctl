@@ -20,6 +20,8 @@ import subprocess
 
 FRAGMENT_PATH = "/etc/chrony/conf.d/ops-agent-gps.conf"
 PPS_DEVICE = "/dev/pps0"
+PPS_NAME = "/sys/class/pps/pps0/name"
+PPS_UNAVAILABLE = "No /dev/pps0 GPS input detected. PTP clocks and test timers are excluded."
 NMEA_OFFSET_S = 0.5          # typical serial NMEA latency; tune from chronyc sourcestats
 NMEA_DELAY_S = 0.2
 
@@ -332,9 +334,18 @@ def read_status(runner=default_runner):
 
 def detect_pps(path=PPS_DEVICE):
     try:
-        return path if stat.S_ISCHR(os.stat(path, follow_symlinks=False).st_mode) else None
+        if not stat.S_ISCHR(os.stat(path, follow_symlinks=False).st_mode):
+            return None
     except OSError:
         return None
+    # On the CM5 the first PPS device can belong to a PTP hardware clock.
+    # Unknown wiring still needs explicit verification by the operator.
+    try:
+        with open(PPS_NAME, encoding="ascii", errors="replace") as source:
+            name = source.read(128).strip()
+    except OSError:
+        return path
+    return None if re.fullmatch(r"ptp[0-9]+|ktimer", name) else path
 
 
 def apply_fragment(text, runner=default_runner, path=FRAGMENT_PATH):

@@ -24,6 +24,7 @@ or a dongle.
 import collections
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -342,6 +343,13 @@ class HfdlRunner:
         if conflicts:
             self.status = f"Busy: {', '.join(conflicts[:3])} has the dongle"
             return False, self.status
+        binary = shutil.which("dumphfdl")
+        if not binary:
+            from . import hfdl_setup
+            binary = hfdl_setup.local_binary()
+        if not binary:
+            self.status = "dumphfdl not found"
+            return False, self.status
         if not self._helper._take_lock():
             self.status = "Busy: another SDR screen has the dongle"
             return False, self.status
@@ -349,13 +357,14 @@ class HfdlRunner:
         mode, db = sdr.load_rf_gain()
         argv = dumphfdl_command(freqs_khz, ppm=sdr.load_ppm(), gain_db=None if mode == "auto" else db,
                                 offset_khz=offset_khz, direct_sampling=direct_sampling)
+        argv[0] = binary
         self.tracker.offset_khz = offset_khz
         try:
             self.proc = self.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    errors="replace", bufsize=1)
         except FileNotFoundError:
             self._helper._drop_lock()
-            self.status = "dumphfdl not found (build it from github.com/szpajder/dumphfdl)"
+            self.status = "dumphfdl not found"
             return False, self.status
         except OSError as exc:
             self._helper._drop_lock()

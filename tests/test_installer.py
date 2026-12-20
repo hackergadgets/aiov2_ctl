@@ -62,7 +62,7 @@ class RegistryTests(unittest.TestCase):
     def test_the_features_are_the_ones_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser",
                                             "media", "terminal", "gps",
-                                            "mesh", "sdr", "adsb", "listening", "flipper", "wifi-active", "autostart"])
+                                            "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "listening", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
         self.assertEqual(len(a.feature_keys()), len(set(a.feature_keys())))
@@ -78,7 +78,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_features_that_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "flipper", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -122,6 +122,18 @@ class SelectionTests(unittest.TestCase):
                                 for row in a.features_report(st, meta, NOTHING_THERE)["features"]))
         chosen, _ = a.plain_selection({"features": ["core"]}, state())
         self.assertNotIn("flipper", chosen)
+
+    def test_leftover_rule_does_not_override_an_explicit_upgrade_selection(self):
+        st = state(present={"exe", "udev"})
+        meta = {"features": ["core"]}
+        chosen, _ = a.plain_selection(meta, st)
+        self.assertNotIn("flipper", a.FeaturePicker(chosen, st, NOTHING_THERE).keys)
+        self.assertNotIn("Flipper", a.format_features(st, NOTHING_THERE, recorded=chosen))
+        report = a.features_report(st, meta, NOTHING_THERE)
+        self.assertNotIn("flipper", [row["key"] for row in report["features"]])
+        self.assertIn("flipper", a.FeaturePicker(chosen, st, ALL_THERE).keys)
+        self.assertIn("Flipper", a.format_features(st, NOTHING_THERE, show_hidden=True))
+        self.assertEqual(a.uninstall_selection(["flipper"]), ["flipper"])
 
     def test_no_flag_gives_the_defaults(self):
         self.assertEqual(a.select_features([], ALL_THERE),
@@ -186,6 +198,41 @@ class SelectionTests(unittest.TestCase):
     def test_dependencies_are_resolved_in_the_registry_order(self):
         self.assertEqual(a.resolve_features(["autostart", "adsb"]), ["core", "tray", "sdr", "adsb", "autostart"])
         self.assertEqual(a.resolve_features([]), ["core"])
+
+
+def _plan_shards(keys):
+    # Each subset has one unique prefix and one suffix. Keep their original order.
+    prefix, suffix = keys[:6], keys[6:]
+    for n in range(len(prefix) + 1):
+        for chosen in itertools.combinations(prefix, n):
+            yield chosen, suffix
+
+
+def _selections(shard):
+    prefix, suffix = shard
+    for n in range(len(suffix) + 1):
+        for rest in itertools.combinations(suffix, n):
+            yield prefix + rest
+
+
+def _check_plan_shard(shard):
+    forbidden = frozenset(("pip", "rail", "service-on", "enable", "start"))
+    count = 0
+    for chosen in _selections(shard):
+        login = "autostart" in chosen
+        for facts in (ALL_THERE, NOTHING_THERE):
+            plan = a.install_plan(list(chosen), facts, state())
+            for step in plan:
+                for unit in step.get("enables", ()):
+                    if unit not in a.OWN_BOOT_UNITS:
+                        raise AssertionError(f"{chosen=} {facts=}: unexpected boot unit {unit!r}")
+                kind = step["kind"]
+                if kind in forbidden:
+                    raise AssertionError(f"{chosen=} {facts=}: forbidden step {kind!r}")
+                if not login and (kind == "autostart" or step.get("starts_at_login")):
+                    raise AssertionError(f"{chosen=} {facts=}: unexpected login action {step!r}")
+            count += 1
+    return count
 
 
 class PlanTests(unittest.TestCase):
@@ -254,18 +301,22 @@ class PlanTests(unittest.TestCase):
 
     def test_no_plan_ever_enables_anything_at_boot_but_the_tools_own_two_units(self):
         optional = [k for k in a.feature_keys() if k != "core"]
-        for n in range(len(optional) + 1):
-            for chosen in itertools.combinations(optional, n):
-                for facts in (ALL_THERE, NOTHING_THERE):
-                    plan = a.install_plan(list(chosen), facts, state())
-                    for step in plan:
-                        for unit in step.get("enables", ()):
-                            self.assertIn(unit, a.OWN_BOOT_UNITS)
-                        self.assertNotIn(step["kind"], ("pip", "rail", "service-on", "enable", "start"))
-                        if step.get("starts_at_login"):
-                            self.assertIn("autostart", chosen)
-                    if "autostart" not in chosen:
-                        self.assertNotIn("autostart", [s["kind"] for s in plan])
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        workers = min(8, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 2)
+        shards = list(_plan_shards(optional))
+        # Spawn clean interpreters even when pytest has already started Qt threads.
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                                 initializer=setUpModule) as pool:
+            self.assertEqual(sum(pool.map(_check_plan_shard, shards)), 2 * (1 << len(optional)))
+
+    def test_plan_shards_cover_each_selection_once_in_registry_order(self):
+        for size in range(10):
+            keys = list(range(size))
+            expected = [c for n in range(size + 1) for c in itertools.combinations(keys, n)]
+            actual = [c for shard in _plan_shards(keys) for c in _selections(shard)]
+            self.assertCountEqual(actual, expected)
 
     def test_a_service_a_package_brings_is_only_ever_switched_off(self):
         plan = a.install_plan(a.feature_keys(), ALL_THERE, state())
@@ -734,6 +785,12 @@ class RunTests(unittest.TestCase):
         with open(src, "w") as f:                               # core.copy now does a real atomic copy
             f.write("print('hi')\n")
         exe = os.path.join(tmp, "bin", "aiov2_ctl")
+        # core.copy preserves the existing system settings as well as the
+        # controller. Exercise both paths entirely inside the test directory.
+        config = os.path.join(tmp, "config.json")
+        with open(config, "w") as stream:
+            stream.write("{}")
+        self.enterContext(mock.patch.object(a, "CONFIG_PATH", config))
         ctx = {"user": "shane", "home": "/nonexistent/home", "source": (src, None, {}),
                "added": set()}
         with mock.patch.object(a, "command_status", side_effect=call), \
@@ -741,6 +798,7 @@ class RunTests(unittest.TestCase):
                 mock.patch.object(a.subprocess, "run", side_effect=run), \
                 mock.patch.object(a, "INSTALLED_PATH", exe), \
                 mock.patch.object(a, "package_installed", return_value=False), \
+                mock.patch.object(a, "_missing_decoder_tools", return_value=[]), \
                 mock.patch.object(a, "package_available", return_value=True), \
                 mock.patch.object(a, "_write_system_file", return_value=True), \
                 mock.patch.object(a, "ensure_sudo_path_link"), \
@@ -754,6 +812,8 @@ class RunTests(unittest.TestCase):
                 mock.patch.object(a.GpioController, "set_gpio") as set_gpio:
             outcomes = a.run_install(plan, ctx, say=lambda *_: None)
         self.assertEqual([s["id"] for s, status, _ in outcomes if status == "failed"], [])
+        with open(a._backup_path(config)) as saved:
+            self.assertEqual(saved.read(), "{}")
         set_feature.assert_not_called()
         set_gpio.assert_not_called()
         self.assertTrue(commands)
@@ -1430,7 +1490,7 @@ class UninstallTests(unittest.TestCase):
         self.assertEqual(sel[-1], "core")
 
     def test_removing_a_feature_removes_what_needs_it(self):
-        self.assertEqual(a.uninstall_selection(["sdr"]), ["adsb", "sdr"])
+        self.assertEqual(a.uninstall_selection(["sdr"]), ["sensors433", "aprs", "wxalerts", "dab", "wxsat", "adsb", "sdr"])
         self.assertEqual(a.uninstall_selection(["tray"]), ["autostart", "tray"])
         self.assertEqual(a.uninstall_selection(["core"]), list(reversed(a.feature_keys())))
         self.assertEqual(a.uninstall_selection(["flipper"]), ["flipper"])
@@ -1674,7 +1734,7 @@ class UninstallTests(unittest.TestCase):
     def test_what_was_removed_is_taken_off_the_record_but_not_what_failed(self):
         code, said, ran, forgot = self.run_un(["--only", "sdr", "--yes"], fail=("sdr",))
         self.assertEqual(code, 1)
-        self.assertEqual(forgot, [["adsb"]])
+        self.assertEqual(forgot, [["sensors433", "aprs", "wxalerts", "dab", "wxsat", "adsb"]])
         code, _, _, forgot = self.run_un(["--only", "flipper", "--yes"])
         self.assertEqual((code, forgot), (0, [["flipper"]]))
 
@@ -1880,7 +1940,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "adsb", "flipper", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 

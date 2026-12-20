@@ -44,7 +44,10 @@ def test_settings_switches_offscreen(offline_layout, tmp_path, monkeypatch, skin
         glow = switch("Edge glow")
         assert glow.isChecked()
         stock = next(b for b in settings.findChildren(QPushButton) if b.text() == "Stock")
+        internal = next(b for b in settings.findChildren(QPushButton) if b.text() == "Internal USB-C")
+        assert internal.isEnabled()
         stock.click()
+        assert not internal.isEnabled()
         assert not win.edge_overlay.expansion
         assert data.load_settings()["edge_glow_v2"] is False
         right = next(b for b in settings.findChildren(QPushButton) if b.text() == "Right USB-A")

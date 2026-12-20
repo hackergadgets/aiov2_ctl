@@ -60,3 +60,34 @@ def test_only_wifi_carrier_and_valid_counters(tmp_path):
     assert sample(NS(), {}, tmp_path) == {"wifi": {}}
     (path / "carrier").write_text("0")
     assert not sample(NS(), {}, tmp_path)
+
+
+def test_usb_wifi_traffic_belongs_only_to_mapped_socket(tmp_path):
+    from ops_gui import port_activity
+
+    usb = tmp_path / "bus/usb/devices/1-1.2"
+    onboard = tmp_path / "devices/platform/mmc"
+    for index, route in enumerate((onboard, usb)):
+        route.mkdir(parents=True)
+        net = tmp_path / "class/net" / f"wlan{index}"
+        (net / "statistics").mkdir(parents=True)
+        (net / "device").symlink_to(route)
+        (net / "wireless").mkdir()
+        (net / "carrier").write_text("1")
+        (net / "ifindex").write_text(str(index + 1))
+        (net / "statistics/rx_bytes").write_text("10")
+        (net / "statistics/tx_bytes").write_text("15")
+    (usb / "devnum").write_text("4")
+
+    def readings():
+        ports = port_activity.sample({"usb-a": usb.name}, True, tmp_path)
+        ports.update(sample(NS(), {}, tmp_path))
+        return ports
+
+    first = readings()
+    (tmp_path / "class/net/wlan1/statistics/rx_bytes").write_text("20")
+    assert activity(first, readings()) == {"wifi": set(), "usb-a": {"in"}}
+    (tmp_path / "class/net/wlan0/statistics/tx_bytes").write_text("30")
+    assert activity(first, readings()) == {"wifi": {"out"}, "usb-a": {"in"}}
+    (tmp_path / "class/net/wlan0/carrier").write_text("0")
+    assert "wifi" not in readings()

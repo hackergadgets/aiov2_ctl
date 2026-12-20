@@ -404,7 +404,7 @@ def attach(win):
 
     log = FieldLog(lambda: bool(win.settings.get("debug_log")))
     watch = FixWatch()
-    st = {"gps_at": 0.0, "state_at": 0.0, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False,
+    st = {"gps_at": -math.inf, "state_at": -math.inf, "kernel_from": time.time(), "busy": False, "cpu": None, "was_on": False,
           "log_warned": False}
     win.activity.listeners.append(lambda e: log.event("activity", text=e[2], level=e[1]))
 
@@ -442,7 +442,13 @@ def attach(win):
                 mhz, mesh = home_panel.scan_processes()
                 log.event("state", **dict(state_fields(snap, stats, names, tab, mhz, mesh,
                                                        pixel.battery_summary(snap)), **pages))
-                since, st["kernel_from"] = st["kernel_from"], now
+                # Journal timestamps use wall time. A clock correction must not
+                # leave the next query starting in the future.
+                wall = time.time()
+                since = st["kernel_from"]
+                if since > wall:
+                    since = wall - STATE_EVERY
+                st["kernel_from"] = wall
                 try:
                     text = subprocess.run(["journalctl", "-k", "-q", "--no-pager", "-o", "short-iso",
                                            f"--since=@{int(since)}"], capture_output=True, text=True, timeout=8).stdout
@@ -471,7 +477,7 @@ def attach(win):
         st["was_on"] = on
         if not on or st["busy"]:
             return
-        now = time.time()
+        now = time.monotonic()
         rail_on = ((win.snap or {}).get("rails") or {}).get("GPS") == "on"
         do_gps = now - st["gps_at"] >= GPS_EVERY and (rail_on or watch.on_since is not None)
         do_state = now - st["state_at"] >= STATE_EVERY

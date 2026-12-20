@@ -482,11 +482,25 @@ def radio_silence_snapshot() -> dict[str, Any]:
 
 def load_radio_silence() -> dict[str, Any] | None:
     """Only a missing file means off. Preserve unreadable or damaged restore data."""
+    import stat
+    limit = 1024 * 1024
     try:
-        with open(RADIO_SILENCE_PATH) as f:
-            saved = json.load(f)
+        fd = os.open(RADIO_SILENCE_PATH, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Expected a regular radio silence file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise ValueError("Radio silence state exceeds 1 MiB")
+    try:
+        saved = json.loads(data.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("Radio silence state is too deeply nested") from exc
     before = saved.get("before") if isinstance(saved, dict) else None
     if (not isinstance(before, dict) or not {"mesh", "lora"} <= before.keys()
             or any(type(value) is not bool for key, value in before.items() if key != "devices")
@@ -575,10 +589,11 @@ def radio_silence_restore(before: Mapping[str, Any], live: Mapping[str, Any]) ->
 
 
 def radio_silence_status() -> dict[str, Any]:
-    engaged = os.path.exists(RADIO_SILENCE_PATH)
+    engaged = True
     damaged = False
     try:
-        saved = load_radio_silence() if engaged else None
+        saved = load_radio_silence()
+        engaged = saved is not None
     except PermissionError:
         saved = None  # A desktop reader can see the marker but not root's private restore data.
     except (OSError, ValueError):

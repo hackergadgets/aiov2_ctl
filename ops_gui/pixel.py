@@ -307,6 +307,19 @@ def parse_nmcli_dev(text):
     return out
 
 
+def _gpsd_mode(report):
+    mode = report.get("mode")
+    if type(mode) is not int or not 0 <= mode <= 3:
+        return None
+    # Mode-only reports can drive the badge. A reported position must be a valid pair.
+    if mode >= 2 and ("lat" in report or "lon" in report):
+        for key, limit in (("lat", 90), ("lon", 180)):
+            value = report.get(key)
+            if type(value) not in (int, float) or not -limit <= value <= limit:
+                return None
+    return mode
+
+
 def parse_gpsd(lines):
     """(mode, satellites used) from gpsd's JSON lines. Mode is 0 to 3, None when nothing useful came."""
     import json
@@ -314,14 +327,17 @@ def parse_gpsd(lines):
     for line in lines or []:
         try:
             msg = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if not isinstance(msg, dict):
             continue
-        if msg.get("class") == "TPV" and isinstance(msg.get("mode"), int):
-            mode = msg["mode"]
-        elif msg.get("class") == "SKY" and isinstance(msg.get("satellites"), list):
-            used = sum(1 for s in msg["satellites"] if isinstance(s, dict) and s.get("used"))
+        if msg.get("class") == "TPV":
+            mode = _gpsd_mode(msg)
+        elif msg.get("class") == "SKY":
+            satellites = msg.get("satellites")
+            used = None
+            if isinstance(satellites, list):
+                used = sum(1 for sat in satellites if isinstance(sat, dict) and sat.get("used") is True)
     return mode, used
 
 

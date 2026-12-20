@@ -558,3 +558,34 @@ def test_sidebar_click_centres_only_on_primary_or_explicit_choice(tmp_path, monk
         page.close()
         _dispose_page(page)
         app.processEvents()
+
+
+def test_map_aprs_setup_preserves_a_running_receiver(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PyQt6.QtWidgets import QApplication, QPushButton
+    from ops_agent import ais, aprs, tiles
+    from ops_gui import decoders_panel as dp
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(dp, "decoder_status", lambda spec: (False, ["direwolf"]))
+    monkeypatch.setattr(tiles.TileCache, "get", lambda *a: None)
+    ships = Mock()
+    ships.start.return_value = (True, "Listening")
+    monkeypatch.setattr(ais, "AisRunner", lambda feed: ships)
+    monkeypatch.setattr(aprs, "AprsRunner", Mock())
+    win = SimpleNamespace(settings={"map_cache_dir": str(tmp_path)}, show_decoder_feature=Mock())
+    page = mapview.build(win)
+    try:
+        buttons = {b.text(): b for b in page.findChildren(QPushButton)}
+        buttons["Listen for ships"].click()
+        buttons["Set up APRS"].click()
+        ships.stop.assert_not_called()
+        win.show_decoder_feature.assert_not_called()
+        buttons["Listen for ships"].click()
+        buttons["Set up APRS"].click()
+        win.show_decoder_feature.assert_called_once_with("aprs")
+        aprs.AprsRunner.assert_not_called()
+    finally:
+        _dispose_page(page)
+        app.processEvents()

@@ -1,9 +1,12 @@
 """GUI and console settings survive interrupted writes and keep a valid atomic recovery copy."""
 from functools import partial
+import fcntl
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -202,6 +205,47 @@ class SettingsDurabilityTests(unittest.TestCase):
                 self.assertFalse(save(["not", "settings"]))
                 self.assertEqual(load(), self.old)
                 self.assert_no_temps(path)
+
+    def test_delayed_gui_snapshot_cannot_replace_newer_process_backup(self):
+        _, path, save, load = self.stores[0]
+        keep = data._keep_last_good
+        for action in ("load", "save"):
+            with self.subTest(action=action):
+                self.assertTrue(save(self.old))
+
+                def delayed(*args, **kwargs):
+                    subprocess.run([sys.executable, "-B", "-c",
+                                    "from ops_gui import data; import sys, json; "
+                                    "sys.exit(not data.save_settings(json.loads(sys.argv[2]), sys.argv[1]))",
+                                    path, json.dumps(self.new)], check=True, timeout=5)
+                    return keep(*args, **kwargs)
+
+                with mock.patch.object(data, "_keep_last_good", delayed):
+                    if action == "load":
+                        self.assertEqual(load(), self.old)
+                    else:
+                        self.assertTrue(save(self.old))
+                self.assertEqual(json.loads(Path(path).read_text()), self.new)
+                Path(path).write_bytes(b"{")
+                self.assertEqual(load(), self.new)
+
+    def test_gui_busy_backup_lock_allows_reads_without_reentrant_deadlock(self):
+        _, path, save, load = self.stores[0]
+        self.assertTrue(save(self.old))
+        fd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(save(self.new))
+            self.assertEqual(load(), self.old)
+            Path(path).write_text(json.dumps(self.new))
+            self.assertEqual(load(), self.new)
+            self.assertEqual(json.loads(Path(path + ".last-good").read_text()), self.old)
+        finally:
+            os.close(fd)
+        self.assertEqual(load(), self.new)
+        self.assertEqual(json.loads(Path(path + ".last-good").read_text()), self.new)
+
+        self.assertTrue(save(self.old))
 
     def test_concurrent_saves_use_distinct_siblings_and_publish_only_complete_documents(self):
         replace = os.replace

@@ -514,3 +514,56 @@ def test_competing_writer_does_not_block_the_sdr_or_drop_jobs(tmp_path):
             s.remove(first.id)
         assert s.list() == [first]
     assert s.remove(first.id)
+
+
+@pytest.mark.parametrize("kind", ["iq", "audio", "meteor"])
+@pytest.mark.parametrize("changed", [False, True])
+def test_final_save_retries_only_the_original_capture(tmp_path, monkeypatch, kind, changed):
+    import fcntl
+    from unittest.mock import Mock
+
+    schedule = sched(tmp_path)
+    engine = FakeEngine()
+    engine.audio_enabled = True
+    run, notes = runner(schedule)
+    freq = 100
+    if kind == "meteor":
+        freq = 137.9
+        engine = None
+        run.meteor_ready = True
+        pictures = tmp_path / "pass"
+        pictures.mkdir()
+        (pictures / "weather.png").write_bytes(b"preview")
+        decoder = Mock(path=str(pictures))
+        decoder.exited.return_value = 124
+        monkeypatch.setattr(cs.meteor_capture, "Meteor", lambda seconds: decoder)
+    first = schedule.add(job(T0, T0 + 30, kind=kind, freq=freq), T0)
+    run.step(engine, T0)
+    assert first.state == "running"
+    with open(schedule.path + ".lock", "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for seconds in (30, 31):
+            with pytest.raises(BlockingIOError):
+                run.step(engine, T0 + seconds)
+            assert not notes
+            assert sched(tmp_path).get(first.id).state == "running"
+    other = sched(tmp_path)
+    if changed:
+        other.remove(first.id)
+    later = job(T0 + 90, T0 + 120, job_id=first.id if changed else "later")
+    other.add(later, T0 + 32)
+    run.step(engine, T0 + 32)
+    run.step(engine, T0 + 33)
+    if kind == "meteor":
+        decoder.stop.assert_called_once()
+    else:
+        assert engine.calls.count("stop_iq" if kind == "iq" else "stop_audio_rec") == 1
+    assert sched(tmp_path).get(later.id) == later
+    notice, = notes
+    if changed:
+        assert notice[2] == "warn"
+    else:
+        saved = sched(tmp_path).get(first.id)
+        assert saved.state == "done" and saved.path == first.path
+        assert notice[2] == "good"
+        assert notice[0] == ("Meteor capture finished" if kind == "meteor" else "Capture finished")

@@ -16,6 +16,7 @@ decoding is pure and tested without a radio; the runner is optional and needs AI
 """
 import collections
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -540,7 +541,7 @@ class AisRunner(SdrRunner):
     """Runs AIS-catcher and feeds an AisFeed. start() returns (ok, message)."""
 
     program = 'AIS-catcher'
-    install_hint = 'install AIS-catcher from github.com/jvde-github/AIS-catcher'
+    install_hint = 'choose Decoders > AIS > Set up'
 
     def __init__(self, feed, device=0, **kw):
         super().__init__(feed.add_line, **kw)
@@ -549,7 +550,14 @@ class AisRunner(SdrRunner):
     def commands(self):
         from . import sdr
         mode, db = sdr.load_rf_gain()
-        return [ais_catcher_command(self.device, ppm=sdr.load_ppm(), gain_db=None if mode == 'auto' else db)]
+        argv = ais_catcher_command(self.device, ppm=sdr.load_ppm(), gain_db=None if mode == 'auto' else db)
+        if not shutil.which(self.program):
+            from . import ais_setup
+            binary = ais_setup.local_binary()
+            if not binary:
+                raise FileNotFoundError(self.program)
+            argv[0] = binary
+        return [argv]
 
     def listening_text(self):
         return 'Listening on 161.975 and 162.025 MHz'

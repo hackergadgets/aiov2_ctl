@@ -91,3 +91,24 @@ def test_missing_selected_charger_does_not_fall_back_to_stale_charge(reader, tmp
     (gauge / "status").write_text("Charging")
     monkeypatch.setattr(reader, "load_system_config", lambda: {"ac_supply": "disconnected"})
     assert reader.read_power_source(tmp_path) is None
+
+
+def test_input_limits_are_not_selected_by_alphabetical_order(reader, tmp_path, monkeypatch):
+    from ops_gui.power_tools import reading_rows
+
+    supplies = tmp_path / "sys/class/power_supply"
+    for name, limit in (("ac", 500000), ("usb", 2500000)):
+        folder = supplies / name
+        folder.mkdir(parents=True)
+        (folder / "type").write_text("Mains" if name == "ac" else "USB")
+        (folder / "online").write_text("1")
+        (folder / "input_current_limit").write_text(str(limit))
+    bat = reader.read_battery(tmp_path)
+    assert bat["charger_online"] is True and bat["input_limit_a"] is None
+    assert bat["input_limits_a"] == {"ac": 0.5, "usb": 2.5}
+    for text in (reader.input_limit_text(bat), dict(reading_rows({"battery": bat}))["Input limit"]):
+        assert "ac 0.50 A" in text and "usb 2.50 A" in text
+    monkeypatch.setattr(reader, "load_system_config", lambda: {"ac_supply": "usb"})
+    selected = reader.read_battery(tmp_path)
+    assert selected["input_limit_a"] == 2.5 and "input_limits_a" not in selected
+    assert dict(reading_rows({"battery": selected}))["Input limit"] == "2.50 A"

@@ -132,3 +132,63 @@ def test_count_checkpoint_cancels_pending_timer(page, monkeypatch):
     for lat in (1, 2, 3):
         page.feed(fix(lat))
     assert page.confirmed == 3 and not page.checkpoint_timer.isActive()
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_changed_checkpoint_preserves_both_walks(page, replace):
+    page.start()
+    page.feed(fix(1))
+    original = Path(page.path)
+    other = gps.gpx_text([{"lat": 5, "lon": 1, "t": 1}])
+    if replace:
+        incoming = original.with_name("incoming.gpx")
+        incoming.write_text(other)
+        incoming.replace(original)
+    else:
+        original.write_text(other)
+    page.feed(fix(2))
+    page.checkpoint()
+    assert original.read_text() == other
+    resumed = Path(page.path)
+    assert resumed != original
+    assert resumed.read_text().count("<trkpt ") == 2
+    page.feed(fix(3))
+    page.stop()
+    assert Path(page.path) == resumed
+    assert resumed.read_text().count("<trkpt ") == 3
+    assert original.read_text() == other
+
+
+def test_changed_checkpoint_retries_without_overwriting_other_walk(page, monkeypatch):
+    page.start()
+    page.feed(fix(1))
+    original = Path(page.path)
+    original.write_text("restored walk")
+    page.feed(fix(2))
+    with monkeypatch.context() as m:
+        m.setattr(gps, "publish_new", full)
+        page.stop()
+    assert page.retry_save and page.confirmed == 0
+    assert "0 of 2" in page.note.text()
+    page.toggle()
+    assert not page.retry_save and page.confirmed == 2
+    assert Path(page.path).read_text().count("<trkpt ") == 2
+    assert original.read_text() == "restored walk"
+
+
+def test_checkpoint_detects_equal_size_change_even_with_identical_timestamps(tmp_path, monkeypatch):
+    path = tmp_path / "saved.gpx"
+    path.write_bytes(b"first")
+    old = path.stat()
+    original = gps.os.stat
+
+    def frozen(name, *args, **kwargs):
+        if name == path:
+            return old
+        return original(name, *args, **kwargs)
+
+    before = gps._checkpoint_stamp(path)
+    path.write_bytes(b"other")
+    with monkeypatch.context() as m:
+        m.setattr(gps.os, "stat", frozen)
+        assert gps._checkpoint_stamp(path) != before

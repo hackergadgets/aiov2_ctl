@@ -13,7 +13,7 @@ import time
 from xml.sax.saxutils import escape
 
 from ops_agent import favourites
-from ops_agent.persistence import atomic_write_text, ensure_directory, sync_directory
+from ops_agent.persistence import atomic_write_text, ensure_directory, regular_file_opener, sync_directory
 
 EARTH_M = 6371000.0
 MAX_POINTS = 20000
@@ -216,6 +216,33 @@ def new_track_path(directory=None, now=None):
     return os.path.join(directory, time.strftime("track-%Y%m%d-%H%M%S.gpx", time.localtime(time.time() if now is None else now)))
 
 
+def _checkpoint_stamp(path):
+    """Equal-size edits can share a filesystem timestamp. Check the bytes as well."""
+    import hashlib
+    import stat
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 8 * 1024 * 1024:
+            return None
+        with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            opened = os.fstat(f.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+                return None
+            digest = hashlib.sha256()
+            remaining = info.st_size
+            while remaining:
+                chunk = f.read(min(remaining, 65536))
+                if not chunk:
+                    return None
+                digest.update(chunk)
+                remaining -= len(chunk)
+            if f.read(1):
+                return None
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, digest.digest()
+
+
 def write_track(track, path):
     """Publish a complete GPX file and sync its directory, retaining existing permissions.
 
@@ -270,7 +297,7 @@ def tail_state(path):
     if size <= 0:
         return 0, True
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb", opener=regular_file_opener) as f:
             f.seek(-1, os.SEEK_END)
             return size, f.read(1) == b"\n"
     except OSError:
@@ -283,6 +310,9 @@ def append_record(path, line, header="", tail_valid=None):
     ensure_directory(directory)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+b") as stream:
+        import stat
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Expected a regular record file")
         fcntl.flock(stream, fcntl.LOCK_EX)
         size = stream.seek(0, os.SEEK_END)
         needs_newline = False
@@ -394,7 +424,7 @@ def _waypoint_report(path, limit=200, cap=WAYPOINT_MAX_BYTES):
     if not path or cap <= 0:
         return [], "empty", 0
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb", opener=regular_file_opener) as f:
             size = f.seek(0, os.SEEK_END)
             start = max(0, size - cap)
             f.seek(max(0, start - 1))
@@ -662,6 +692,7 @@ def build_page(win, Switch, waypoint_file):
             self.track = []
             self.confirmed = 0
             self.path = path
+            self.checkpoint_stamp = None
             self.recording = True
             self.switch.show_state(True)
             self.note.setText("Recording. Waiting for a fix... " + self.path)
@@ -674,12 +705,18 @@ def build_page(win, Switch, waypoint_file):
         def save_points(self, final):
             self.checkpoint_timer.stop()
             try:
-                if not self.confirmed:
+                # A restored or edited file at our old path belongs to the user.
+                # Publish the entire walk under a free name, just like its first save.
+                if not self.confirmed or _checkpoint_stamp(self.path) != self.checkpoint_stamp:
+                    self.confirmed = 0
                     stem, ext = os.path.splitext(self.path)
                     paths = [self.path] + [f"{stem}-{n}{ext}" for n in range(2, 101)]
                     self.path = publish_new(paths, gpx_text(self.track))
                 else:
                     write_track(self.track, self.path)
+                self.checkpoint_stamp = _checkpoint_stamp(self.path)
+                if self.checkpoint_stamp is None:
+                    raise OSError("The track disappeared while saving")
             except OSError as exc:
                 self.retry_save = final
                 if not final and self.recording:

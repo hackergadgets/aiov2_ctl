@@ -33,12 +33,24 @@ def test_cached_orbits_and_padded_pass(tmp_path, monkeypatch):
     assert not satpass_panel.cached_meteor(NOW + 3 * 86400)
     schedule = cs.Schedule(str(tmp_path / "jobs"))
     p = dict(norad=59051, sat=tle[0], aos=NOW + 100, los=NOW + 700, id="weather")
+    monkeypatch.setattr(meteor.shutil, "which", lambda tool: tool)
     assert satpass_panel.schedule_pass(schedule, p, NOW, "meteor")[0]
     job, = schedule.list()
     assert (job.start_ts, job.stop_ts, job.freq_mhz) == (NOW + 40, NOW + 760, 137.9)
     for freq, seconds in [(140, 10), (137.9, 1801), (137.9, 0)]:
         with pytest.raises(cs.ScheduleError):
             cs.make_job("meteor", freq, NOW, NOW + seconds)
+
+
+@pytest.mark.parametrize("missing", ["timeout", "nice", "satdump"])
+def test_missing_meteor_tool_still_allows_iq(tmp_path, monkeypatch, missing):
+    monkeypatch.setattr(meteor.shutil, "which", lambda tool: None if tool == missing else tool)
+    schedule = cs.Schedule(str(tmp_path / "jobs"))
+    p = dict(norad=59051, sat="Meteor-M2 4", aos=NOW + 100, los=NOW + 700, id="weather")
+    ok, message = satpass_panel.schedule_pass(schedule, p, NOW, "meteor")
+    assert not ok and missing in message and "I/Q" in message
+    assert not (tmp_path / "jobs").exists()
+    assert satpass_panel.schedule_pass(schedule, p, NOW, "iq")[0]
 
 
 def test_never_displaces_receiver_and_stops_at_deadline(setup):
@@ -175,3 +187,37 @@ def test_replaced_job_during_decoder_start_is_left_alone(setup):
     decoder.stop.assert_called_once()
     assert runner.meteor is None
     assert other.list() == [replacement]
+
+
+@pytest.mark.parametrize("kind", ["metadata", "empty", "hidden", "deep", "link", "folder", "picture"])
+def test_pass_notification_requires_a_picture(setup, kind):
+    from ops_gui import files_panel
+
+    runner, job, decoder = setup
+    root = Path(decoder.path)
+    root.mkdir()
+    (root / "dataset.json").write_text("{}")
+    channel = root / "MSU-MR" / "channel" / "composites"
+    channel.mkdir(parents=True)
+    picture = channel / "weather.PNG"
+    if kind == "link":
+        picture.symlink_to(root / "dataset.json")
+    elif kind == "folder":
+        picture.mkdir()
+    elif kind == "empty":
+        picture.touch()
+    elif kind in ("hidden", "deep"):
+        folder = (root / ".hidden" if kind == "hidden" else channel / "extra")
+        folder.mkdir()
+        (folder / picture.name).write_bytes(b"data")
+    elif kind == "picture":
+        picture.write_bytes(b"data")
+        assert files_panel._pictures_under(str(root))[0] == [str(picture)]
+    runner.step(None, NOW)
+    decoder.exited.return_value = 124
+    runner.step(None, job.stop_ts)
+    assert job.state == "done"
+    assert (root / "dataset.json").is_file()
+    expected = "good" if kind == "picture" else "warn"
+    runner.notify.assert_called_once_with("Meteor capture finished", job.note, expected)
+    assert ("Check Files" if kind == "picture" else "No pictures") in job.note

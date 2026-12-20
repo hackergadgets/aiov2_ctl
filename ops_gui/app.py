@@ -853,9 +853,7 @@ def build_window(plugin_registry=None):
                 self.refresh()
 
         def toggle_theme(self):
-            self.saved_theme = "light" if self.theme == "dark" else "dark"
-            data.save_settings(dict(data.load_settings(), theme=self.saved_theme))
-            self.set_theme()
+            self.set_theme_choice("light" if self.theme == "dark" else "dark")
 
         def build_wifi(self):
             self.wifi_panel = wifi_panel.build_panel(self, Switch)
@@ -1087,8 +1085,11 @@ def build_window(plugin_registry=None):
                 # Keep the usual order intact. The selected layout is edited in Settings.
                 QTimer.singleShot(0, self.rebuild_tabs)
                 return
-            self.settings["tab_order"] = order
-            data.save_settings(dict(data.load_settings(), tab_order=order))
+            values = data.load_settings()
+            remembered = data.remember_order(order, values.get("tab_order"))
+            self.settings["tab_order"] = remembered
+            if data.save_settings(dict(values, tab_order=remembered)) is False:
+                self.say("Could not confirm the tab order was saved. The new order is active for this session.", 10)
             self.refresh_help()
 
         def ghost_hardware_needs(self):
@@ -1255,14 +1256,19 @@ def build_window(plugin_registry=None):
             (self.transmit_on if active else self.transmit_off)()
 
         def satpass_sync(self):
-            """Drive the Satellites tab from the tab selection, transition-only like radio_sync. Entering it
-            starts its refresh timer and shows passes; leaving it stops the timer (idempotent). It keeps no
-            radio running in the background: the shared SDR is handed a frequency only on an explicit tune."""
-            active = self.current_name() == "Satellites" and "Satellites" in getattr(self, "names", [])
-            if active == getattr(self, "_satpass_active", False):
-                return
+            """Only a direct move to SDR may keep an explicitly started follow alive."""
+            target = self.current_name()
+            enabled = "Satellites" in getattr(self, "names", [])
+            active = enabled and target == "Satellites"
+            monitor = enabled and target == "SDR" and "SDR" in self.names
+            if active and not self._satpass_active:
+                self.satpass_on()
+            elif self._satpass_active and monitor:
+                self.pages["Satellites"].monitor_sdr()
+            elif not active and not monitor and (self._satpass_active or getattr(self, "_satpass_monitor", False)):
+                self.satpass_off()
             self._satpass_active = active
-            (self.satpass_on if active else self.satpass_off)()
+            self._satpass_monitor = monitor
 
         def credits_sync(self):
             """Drive the Credits tab from the selection, stopping the roll and tune on leaving."""
@@ -1432,14 +1438,21 @@ def build_window(plugin_registry=None):
 
         def set_background(self, choice):
             """The window's background: the dotted gradient, one flat colour or solid black."""
-            self.settings["background"] = style.background(choice)
-            data.save_settings(dict(data.load_settings(), background=self.settings["background"]))
+            background = style.background(choice)
+            if data.save_settings(dict(data.load_settings(), background=background)) is False:
+                self.say("Could not confirm the background was saved. Keeping the current background.", 10)
+                return
+            self.settings["background"] = background
             self.update()
 
         def set_font_family(self, family):
             """A font from this computer in place of the app's own; an empty name goes back to the app's own."""
-            self.settings["font"] = style.set_font(family) or ""
-            data.save_settings(dict(data.load_settings(), font=self.settings["font"]))
+            # Match style.set_font without changing the application-wide override before the save.
+            font = (family or "").replace('"', "").replace(";", "").strip()
+            if data.save_settings(dict(data.load_settings(), font=font)) is False:
+                self.say("Could not confirm the font was saved. Keeping the current font.", 10)
+                return
+            self.settings["font"] = style.set_font(font) or ""
             self.set_theme()
             style.crisp_fonts(self)
 
@@ -1677,10 +1690,17 @@ def build_window(plugin_registry=None):
                           governor=lambda: ctl.set_cpu_governor("powersave"))
 
         def set_notification(self, key, value):
+            # Merge only this switch into the latest saved preferences. Do not
+            # activate other switches read back after an unconfirmed write.
+            values = data.load_settings()
+            values["notifications"] = dict(values.get("notifications") or {}, **{key: bool(value)})
+            if data.save_settings(values) is False:
+                self.say("Could not confirm the notification setting. Keeping the previous choice. Try again.", 10)
+                return False
             self.settings["notifications"] = dict(self.settings.get("notifications") or {}, **{key: bool(value)})
-            data.save_settings(dict(data.load_settings(), notifications=self.settings["notifications"]))
             self.notifier.cfg = notify.config(self.settings)
             self.mesh_hub.sync()
+            return True
 
         def watch_gps(self):
             """Every ten seconds, while the GPS rail is on and you want to hear about it, ask gpsd for the fix."""
@@ -1972,16 +1992,23 @@ def build_window(plugin_registry=None):
                 self.saver_start()
 
         def set_saver(self, key, value):
-            """Remember a screensaver setting: saver_on, saver_kind or saver_minutes."""
+            """Apply screensaver and desktop lock changes only after a confirmed save."""
+            if not data.save_settings(dict(data.load_settings(), **{key: value})):
+                self.say("Could not confirm the idle setting was saved. Current timers unchanged. Check storage and try again.", 10)
+                return False
             self.settings[key] = value
-            data.save_settings(dict(data.load_settings(), **{key: value}))
             self.last_input = time.monotonic()
             self.desktop_idle_sync()
+            return True
 
         def set_trackball_ms(self, ms):
             """How long the trackball must be held for a right-click (Accessibility)."""
-            self.settings["trackball_longpress_ms"] = int(ms)
-            data.save_settings(dict(data.load_settings(), trackball_longpress_ms=int(ms)))
+            ms = int(ms)
+            if not data.save_settings(dict(data.load_settings(), trackball_longpress_ms=ms)):
+                self.say("Could not confirm the trackball delay was saved. Keeping the current delay. Check storage and try again.", 10)
+                return False
+            self.settings["trackball_longpress_ms"] = ms
+            return True
 
         def back(self):
             """One level back at a time (the order is focusnav.back_step): close the terminal drawer, leave a
@@ -3043,10 +3070,14 @@ def build_window(plugin_registry=None):
                 self.say("Setting changed, but save unconfirmed. Recheck after restart.", 12)
 
         def set_refresh_seconds(self, seconds):
-            self.refresh_seconds = int(seconds)
-            self.settings["refresh_s"] = self.refresh_seconds
-            data.save_settings(dict(data.load_settings(), refresh_s=self.refresh_seconds))
-            self.timer.start(self.refresh_seconds * 1000)
+            interval = int(seconds)
+            if data.save_settings(dict(data.load_settings(), refresh_s=interval)) is False:
+                self.say("Could not confirm the refresh interval. Keeping the current timer. Try again.", 10)
+                return False
+            self.refresh_seconds = interval
+            self.settings["refresh_s"] = interval
+            self.timer.start(interval * 1000)
+            return True
 
         def apply_feature(self, hex_colour):
             """Switch the feature colour in the tokens and on the Home screen. Returns the colour used."""
@@ -3064,7 +3095,10 @@ def build_window(plugin_registry=None):
             if save:
                 values = data.load_settings()
                 values["accent"] = self.feature
-                data.save_settings(values)
+                if data.save_settings(values) is False:
+                    self.say("Colour applied for this session. Save unconfirmed. Choose it again to retry.", 10)
+                else:
+                    self.settings["accent"] = self.feature
             timer = getattr(self, "feature_timer", None)
             if timer is None:
                 timer = self.feature_timer = QTimer(self)
@@ -3081,13 +3115,15 @@ def build_window(plugin_registry=None):
             self.update()
 
         def set_theme_choice(self, choice):
-            self.saved_theme = choice
             values = data.load_settings()
             if choice is None:
                 values.pop("theme", None)
             else:
                 values["theme"] = choice
-            data.save_settings(values)
+            if data.save_settings(values) is False:
+                self.say("Could not confirm the theme was saved. Keeping the current theme.", 10)
+                return
+            self.saved_theme = choice
             self.set_theme()
 
         def show_flipper(self, status):
@@ -3319,6 +3355,10 @@ def build_window(plugin_registry=None):
             box.exec()
 
         def show_snapshot(self, result):
+            from . import position
+            if position.gps_rail_on(self.snap) and not position.gps_rail_on(result.status):
+                # The last position consumer may be hidden throughout an off/on cycle.
+                position.shared(self).forget()
             first_current = not self.snap and bool(result.status)
             snap = self.snap = result.status
             self._edge_snapshot_time = -float("inf") if result.error else time.monotonic()

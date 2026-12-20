@@ -328,7 +328,7 @@ class FlipperAlerts:
 
 def build(win, settings):
     """The notification centre wired to a toast stack and the desktop, for window `win`."""
-    from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QTimer, Qt
+    from PyQt6.QtCore import QEvent, QObject, QEasingCurve, QPropertyAnimation, QRect, QTimer, Qt
     from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
     class Toast(QFrame):
@@ -399,15 +399,29 @@ def build(win, settings):
     stack = []
 
     def place():
-        y = 60
-        reduced = win.settings.get("reduce_motion")
-        for t in stack:
-            target = QRect(win.width() - t.width() - 14, y, t.width(), t.height())
+        if not stack:
+            return
+
+        def extent(items):
+            return sum(t.height() + 8 for t in items) - 8
+
+        # Keep one column unless actions would fall below the panel.
+        split = len(stack)
+        width = stack[0].width()
+        if split > 1 and extent(stack) + 68 > win.height() and win.width() >= 2 * width + 36:
+            split = min(range(1, split), key=lambda i: max(extent(stack[:i]), extent(stack[i:])))
+        top = max(0, min(60, win.height() - 8 - max(extent(stack[:split]), extent(stack[split:]))))
+        x, y = win.width() - width - 14, top
+        for index, t in enumerate(stack):
+            if index == split:
+                x, y = x - width - 8, top
+            target = QRect(x, y, t.width(), t.height())
             if t.isHidden():
-                t.setGeometry(target if reduced else QRect(win.width(), y, t.width(), t.height()))
+                animate = index < split and not win.settings.get("reduce_motion")
+                t.setGeometry(QRect(win.width(), y, width, t.height()) if animate else target)
                 t.show()
                 t.raise_()
-                if reduced:
+                if not animate:
                     y += t.height() + 8
                     continue
                 t.anim = QPropertyAnimation(t, b"geometry", t)
@@ -417,10 +431,22 @@ def build(win, settings):
                 t.anim.setEndValue(target)
                 t.anim.start()
             else:
+                if t.anim is not None:
+                    t.anim.stop()
                 t.setGeometry(target)
             y += t.height() + 8
 
+    class ResizeWatcher(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Resize:
+                place()
+            return False
+
     centre = Center(config(settings))
+    # Sound-only consumers do not need a Qt window.
+    if isinstance(win, QObject):
+        centre._watcher = ResizeWatcher(win)
+        win.installEventFilter(centre._watcher)
 
     def trim():
         while len(stack) > 3:

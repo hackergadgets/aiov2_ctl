@@ -177,8 +177,10 @@ class SensorStore:
         self.path = path
         self.names = {}
         self.pinned = set()
-        self._changed_names = set()
-        self._changed_pins = set()
+        # Retain the last observed value for each field until its edit is confirmed.
+        self._changed_names = {}
+        self._changed_pins = {}
+        self.save_conflict = False
         self.load()
 
     def _read(self):
@@ -207,6 +209,7 @@ class SensorStore:
             return
         self._changed_names.clear()
         self._changed_pins.clear()
+        self.save_conflict = False
 
     def save(self):
         """Merge only edited fields. Leave damaged stores untouched and retain edits for retry."""
@@ -219,16 +222,26 @@ class SensorStore:
                 # without waiting on the UI thread.
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 names, pins = self._read()
-                for key in self._changed_names:
-                    if key in self.names:
+                conflict = False
+                for key, original in self._changed_names.items():
+                    if names.get(key) not in (original, self.names.get(key)):
+                        conflict = True
+                    elif key in self.names:
                         names[key] = self.names[key]
                     else:
                         names.pop(key, None)
-                pins.difference_update(self._changed_pins)
-                pins.update(self.pinned & self._changed_pins)
+                for key, original in self._changed_pins.items():
+                    wanted = key in self.pinned
+                    if (key in pins) != original:
+                        conflict |= (key in pins) != wanted
+                    elif wanted:
+                        pins.add(key)
+                    else:
+                        pins.discard(key)
                 text = json.dumps({"names": names, "pinned": sorted(pins)}, indent=1)
                 atomic_write_text(self.path, text, mode=0o600)
                 self.names, self.pinned = names, pins
+                self.save_conflict = conflict
                 self._changed_names.clear()
                 self._changed_pins.clear()
             finally:
@@ -238,7 +251,7 @@ class SensorStore:
             return False
 
     def set_name(self, key, name):
-        self._changed_names.add(key)
+        self._changed_names.setdefault(key, self.names.get(key))
         name = (name or "").strip()[:60]
         if name:
             self.names[key] = name
@@ -247,7 +260,7 @@ class SensorStore:
         return self.save()
 
     def set_pinned(self, key, pinned):
-        self._changed_pins.add(key)
+        self._changed_pins.setdefault(key, key in self.pinned)
         if pinned:
             self.pinned.add(key)
         else:

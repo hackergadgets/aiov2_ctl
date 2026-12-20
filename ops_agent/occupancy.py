@@ -429,18 +429,82 @@ def duty(session, over=SURVEY_OVER):
 
 def busiest(session, top=10, over=SURVEY_OVER):
     """The columns on the air the most: [{'mhz', 'duty', 'peak_db', 'spur'}], busiest first, idle ones left out."""
-    d = duty(session, over)
+    return _rank(session, duty(session, over), None, top)
+
+
+def _rank(session, d, peaks, top):
     step_hz = (session.hi - session.lo) * 1e6 / session.cols
     found = []
     for c, frac in enumerate(d):
         if frac <= 0:
             continue
-        peak = max((r[2][c] for r in session.rows if r[2][c] != NO_DATA), default=0) * DB_STEP
+        peak = (peaks[c] if peaks is not None else
+                max((r[2][c] for r in session.rows if r[2][c] != NO_DATA), default=0)) * DB_STEP
         mhz = session.column_mhz(c)
         found.append({'mhz': round(mhz, 4), 'duty': round(frac, 3), 'peak_db': round(peak, 1),
                       'spur': is_spur(mhz * 1e6, step_hz)})
     found.sort(key=lambda x: (x['spur'], -x['duty'], -x['peak_db']))
     return found[:top]
+
+
+class LiveChart:
+    """Incremental view of one append-only recording. Full passes stay available for replay."""
+
+    def __init__(self, session):
+        self.session = session
+        self.count = 0
+        self.width = 1
+        self.slots = []
+        self.seen = [0] * session.cols
+        self.busy = [0] * session.cols
+        self.peaks = [0] * session.cols
+
+    def _compact(self):
+        # Pair adjacent slots. Keep the earliest observation when peaks tie,
+        # including a missing fix rather than borrowing a later position.
+        merged = []
+        for i in range(0, len(self.slots), 2):
+            first, last = self.slots[i:i + 2]
+            for c, value in enumerate(last[2]):
+                if value > first[2][c]:
+                    first[2][c] = value
+                    first[3][c] = last[3][c]
+            first[1] = last[1]
+            merged.append(first)
+        self.slots = merged
+        self.width *= 2
+
+    def update(self):
+        s = self.session
+        # The worker appends complete immutable rows. Take one count for the
+        # entire refresh so a concurrent pass waits until the next update.
+        count = len(s.rows)
+        threshold = SURVEY_OVER / DB_STEP
+        for i in range(self.count, count):
+            t, pos, row = s.rows[i]
+            if i % self.width == 0:
+                if len(self.slots) == 120:
+                    self._compact()
+                self.slots.append([t, t, [-1] * s.cols, [None] * s.cols])
+            slot = self.slots[-1]
+            slot[1] = t
+            source = (t, pos)
+            for c, value in enumerate(row):
+                if value == NO_DATA:
+                    continue
+                self.seen[c] += 1
+                self.busy[c] += value >= threshold
+                if value > self.peaks[c]:
+                    self.peaks[c] = value
+                if value > slot[2][c]:
+                    slot[2][c] = value
+                    slot[3][c] = source
+        self.count = count
+        matrix = [[v * DB_STEP if v >= 0 else None for v in slot[2]] for slot in self.slots]
+        times = [(slot[0], slot[1]) for slot in self.slots]
+        sources = [slot[3].copy() for slot in self.slots]
+        ratios = [busy / seen if seen else 0.0 for busy, seen in zip(self.busy, self.seen)]
+        return (count, matrix, times, sources), _rank(s, ratios, self.peaks, 5)
 
 
 def positions(session):

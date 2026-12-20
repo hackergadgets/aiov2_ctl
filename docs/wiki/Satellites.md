@@ -19,6 +19,8 @@ The passes are worked out on the uConsole from orbital data (TLEs), with the hel
 
 Choose **Fetch Meteor orbits** to download public weather satellite orbits from CelesTrak. Your position stays on the device. The button does not start a recording or tune the receiver. With a GPS fix, the tab predicts passes using SGP4, even without `python3-ephem` or SatDump. SatDump is needed to decode pictures.
 
+The Weather satellite pictures option installs SatDump and python3-ephem. If you already have SatDump, check Settings for missing dependencies. Without ephem, `aiov2_ctl --satpasses` can use saved Meteor orbits within 48 hours of their epoch. Daylight is unknown in this mode. Refresh the orbits in Satellites before going offline.
+
 The tab shows how many Meteor-M orbits it can use. It rejects bad checksums, mismatched satellite numbers and orbital epochs more than 48 hours away from the device clock. If the refresh fails, the previous file stays in place. Check the clock and connection before trying again.
 
 ## Tune to a pass

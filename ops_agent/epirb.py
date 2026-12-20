@@ -16,6 +16,7 @@ banner that says when a reading is a real alert and who to call, reading our own
 their sidecars as well as 16-bit I/Q WAV, decimating wideband dongle captures before the phase search,
 and a cached single-bit syndrome table so error correction is not rebuilt for every burst.
 """
+from contextlib import contextmanager
 import functools
 import json
 import os
@@ -57,7 +58,7 @@ def _np():
     try:
         import numpy as np
     except ImportError:
-        raise Refused('numpy is not on this kit, so a recording cannot be read')
+        raise Refused('NumPy could not load. Check the Beacon recordings feature and its dependencies.')
     return np
 
 
@@ -422,7 +423,7 @@ def mhz_of(path):
         for k in ('freq_hz', 'frequency_hz', 'centre_hz', 'center_hz'):
             if isinstance(data, dict) and data.get(k):
                 return float(data[k]) / 1e6
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, OverflowError):
         pass
     name = os.path.basename(p)
     m = re.search(r'(\d+(?:\.\d+)?)MHz', name)
@@ -437,44 +438,90 @@ def _rate_of(path):
         with open(os.path.splitext(str(path))[0] + '.json', encoding='utf-8') as fh:
             data = json.load(fh)
         return int(data.get('sample_rate') or 0) or None
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError, OverflowError):
         return None
 
 
-def load_iq(path, sample_rate=None, max_secs=None):
-    """(complex samples, rate) from a 16-bit stereo I/Q WAV or a cu8 file with a sidecar."""
+@contextmanager
+def _iq_source(path, sample_rate, max_secs):
+    """Keep a single file open for both the envelope and the individual bursts."""
     import wave
     np = _np()
     p = str(path or '')
     if not os.path.isfile(p):
         raise Refused('there is no such recording')
-    if p.lower().endswith('.wav'):
-        try:
-            w = wave.open(p, 'rb')
-        except (wave.Error, EOFError, OSError) as exc:
-            raise Refused('that is not a WAV recording this can read (%s)' % str(exc)[:60])
-        with w:
-            ch, sw, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
-            if ch != 2 or sw != 2:
-                raise Refused('this needs a raw I/Q recording (2 channels, 16-bit); that one is %d '
-                              'channel%s, %d-bit' % (ch, '' if ch == 1 else 's', sw * 8))
-            if max_secs and n / float(rate or 1) > max_secs:
-                raise Refused('that recording is %.0f s; this reads up to %.0f s'
-                              % (n / float(rate or 1), max_secs))
-            raw = w.readframes(n)
-        a = np.frombuffer(raw, dtype='<i2').astype(np.float32)
-        return ((a[0::2] + 1j * a[1::2]) / 32768.0).astype(np.complex64), int(rate)
-    rate = sample_rate or _rate_of(p)
-    if not rate:
-        raise Refused('the sample rate is unknown: no sidecar and none given')
-    size = os.path.getsize(p)
-    if max_secs and size / 2.0 / rate > max_secs:
-        raise Refused('that recording is %.0f s; this reads up to %.0f s' % (size / 2.0 / rate, max_secs))
-    with open(p, 'rb') as fh:
-        raw = fh.read()
-    raw = raw[:len(raw) - (len(raw) % 2)]
-    u8 = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 127.5) / 127.5
-    return (u8[0::2] + 1j * u8[1::2]).astype(np.complex64), int(rate)
+    wav = p.lower().endswith('.wav')
+    try:
+        source = wave.open(p, 'rb') if wav else open(p, 'rb')
+    except (wave.Error, EOFError, OSError) as exc:
+        raise Refused('cannot open this recording (%s)' % str(exc)[:60]) from exc
+    with source:
+        if wav:
+            if source.getnchannels() != 2 or source.getsampwidth() != 2:
+                raise Refused('this needs a raw I/Q recording (2 channels, 16-bit)')
+            rate, count = source.getframerate(), source.getnframes()
+        else:
+            rate = sample_rate or _rate_of(p)
+            if not rate:
+                raise Refused('the sample rate is unknown: no sidecar and none given')
+            size = os.fstat(source.fileno()).st_size
+            if size % 2:
+                raise Refused('incomplete I/Q sample at the end of the recording')
+            count = size // 2
+        if not isinstance(rate, (int, float)) or not 1 <= rate <= 10000000:
+            raise Refused('invalid or unsupported sample rate')
+        rate = int(rate)
+        if not count:
+            raise Refused('the recording is empty')
+        if max_secs and count / rate > max_secs:
+            raise Refused('that recording is %.0f s; this reads up to %.0f s' % (count / rate, max_secs))
+
+        def read(start, stop):
+            frames = stop - start
+            if wav:
+                source.setpos(start)
+                raw = source.readframes(frames)
+            else:
+                source.seek(start * 2)
+                raw = source.read(frames * 2)
+            if len(raw) != frames * (4 if wav else 2):
+                raise Refused('recording ended before the expected sample count')
+            data = np.frombuffer(raw, dtype='<i2' if wav else np.uint8).astype(np.float32)
+            if not wav:
+                data -= 127.5
+            data /= 32768.0 if wav else 127.5
+            return data.view(np.complex64)
+
+        yield read, count, rate
+
+
+def load_iq(path, sample_rate=None, max_secs=None):
+    """Read a whole I/Q clip when explicitly requested."""
+    with _iq_source(path, sample_rate, max_secs) as (read, count, rate):
+        return read(0, count), rate
+
+
+def _burst_windows(read, count, rate):
+    """Keep one magnitude per millisecond, then apply the 10 ms window across block boundaries."""
+    np = _np()
+    stride = max(1, round(rate / 1000))
+    block = max(1, CHUNK // stride) * stride
+    levels = np.empty((count + stride - 1) // stride, dtype=np.float32)
+    for start in range(0, count, block):
+        mag = np.abs(read(start, min(start + block, count)))
+        n = len(mag) // stride
+        offset = start // stride
+        levels[offset:offset + n] = mag[:n * stride].reshape(n, stride).mean(axis=1)
+        if len(mag) % stride:
+            levels[offset + n] = mag[n * stride:].mean()
+    width = min(len(levels), max(1, round(rate * 0.01 / stride)))
+    env = np.convolve(levels, np.ones(width) / width, mode='same')
+    med = float(np.median(env))
+    thr = med + 4 * (float(np.median(np.abs(env - med))) + 1e-9)
+    loud = env > max(thr, float(np.max(env)) * 0.25)
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], loud.astype(np.int8), [0]))))
+    for left, right in zip(edges[0::2], edges[1::2]):
+        yield int(left) * stride, min(count, int(right) * stride)
 
 
 def narrow(iq, rate, target=TARGET_RATE):
@@ -494,11 +541,15 @@ def narrow(iq, rate, target=TARGET_RATE):
     if k > n // 2:
         k -= n
     off = k * float(rate) / n
-    t = np.arange(len(a)) / float(rate)
-    base = a * np.exp(-2j * np.pi * off * t)
-    m = len(base) // step * step
-    out = base[:m].reshape(-1, step).mean(axis=1)
-    return out.astype(np.complex64), rate / float(step)
+    out = np.empty(len(a) // step, dtype=np.complex64)
+    block = max(1, CHUNK // step)
+    for start in range(0, len(out), block):
+        stop = min(start + block, len(out))
+        lo, hi = start * step, stop * step
+        t = np.arange(lo, hi) / float(rate)
+        base = a[lo:hi] * np.exp(-2j * np.pi * off * t)
+        out[start:stop] = base.reshape(-1, step).mean(axis=1)
+    return out, rate / float(step)
 
 
 def phase_of(iq, rate):
@@ -619,36 +670,27 @@ def read_burst(iq, rate):
 
 def beacons_in(path, max_secs=MAX_SECS, sample_rate=None):
     """Every beacon burst in a recording. Nothing is saved and nothing is transmitted."""
-    np = _np()
-    iq, rate = load_iq(path, sample_rate=sample_rate, max_secs=max_secs)
     p = str(path)
-    secs = len(iq) / float(rate or 1)
-    mag = np.abs(iq)
-    win = max(1, int(rate * 0.01))
-    c = np.concatenate(([0.0], np.cumsum(mag, dtype=np.float64)))
-    half = win // 2
-    lo = np.clip(np.arange(len(mag)) - half, 0, len(mag))
-    hi = np.clip(np.arange(len(mag)) - half + win, 0, len(mag))
-    env = (c[hi] - c[lo]) / win
-    med = float(np.median(env))
-    thr = med + 4 * (float(np.median(np.abs(env - med))) + 1e-9)
-    loud = env > max(thr, float(np.max(env)) * 0.25) if len(env) else env
-    edges = np.flatnonzero(np.diff(np.concatenate(([0], loud.astype(np.int8), [0]))))
     out, errs = [], []
-    for i, j in zip(edges[0::2], edges[1::2]):
-        if (j - i) / float(rate) < 0.30:                  # a message alone is 280 to 360 ms
-            continue
-        try:
-            m = read_burst(iq[max(0, i - win):min(len(iq), j + win)], rate)
-            m['at'] = round(i / float(rate), 2)
-            m['country_name'] = country(m.get('country'))['name']
-            m['uk'] = country(m.get('country'))['uk']
-            m['banner'] = banner(m)
-            m['words'] = words(m)
-            out.append(m)
-        except Refused as exc:
-            errs.append({'at': round(i / float(rate), 2), 'secs': round((j - i) / float(rate), 2),
-                         'why': str(exc)[:90]})
+    with _iq_source(path, sample_rate, max_secs) as (read, count, rate):
+        secs = count / rate
+        win = max(1, int(rate * 0.01))
+        for i, j in _burst_windows(read, count, rate):
+            if (j - i) / float(rate) < 0.30:                  # a message alone is 280 to 360 ms
+                continue
+            try:
+                if j - i > rate * 1.5:
+                    raise Refused('continuous signal, not an isolated beacon burst')
+                m = read_burst(read(max(0, i - win), min(count, j + win)), rate)
+                m['at'] = round(i / float(rate), 2)
+                m['country_name'] = country(m.get('country'))['name']
+                m['uk'] = country(m.get('country'))['uk']
+                m['banner'] = banner(m)
+                m['words'] = words(m)
+                out.append(m)
+            except Refused as exc:
+                errs.append({'at': round(i / float(rate), 2), 'secs': round((j - i) / float(rate), 2),
+                             'why': str(exc)[:90]})
     mhz = mhz_of(p)
     return {'file': {'name': os.path.basename(p), 'secs': round(secs, 2), 'sample_rate': int(rate),
                      'mhz': mhz},
@@ -665,7 +707,7 @@ def rx_words(secs, found, errs, mhz):
         if tests:
             parts.append('%d of them self-test' % tests)
     else:
-        parts.append('no beacon burst in it')
+        parts.append('no beacon burst decoded')
     if errs:
         parts.append('%d loud stretch%s that would not decode' % (len(errs), '' if len(errs) == 1 else 'es'))
     return ' · '.join(parts)

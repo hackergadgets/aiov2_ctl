@@ -203,6 +203,7 @@ def build_page(win, live_page):
             super().__init__()
             self.key = START
             self.recent = []
+            self.before_gap = None
             self.entries = []
             root = QHBoxLayout(self)
             self.arrow = Arrow()
@@ -282,9 +283,22 @@ def build_page(win, live_page):
                 self.entries[0] = targets(track, [])[0]
             _, target = pick(self.entries, self.key)
             here, age, live = self.here()
+            recording = getattr(recorder, "recording", bool(track))
+            # A brief loss of fix need not exceed COURSE_GAP_S. Keep the walk's
+            # original destination, but never infer travel across that gap.
+            if not live:
+                self.before_gap = track[-1] if track else None
+            elif self.before_gap is not None:
+                track = track[-COURSE_POINTS:]
+                for i, point in enumerate(track):
+                    if point is self.before_gap:
+                        track = track[i + 1:]
+                        break
+                else:
+                    self.before_gap = None
             # The recorder ignores fixes when switched off. Keep only the few points
             # needed for the visible compass, separate from the saved walk and its start.
-            if not live or not target or getattr(recorder, "recording", bool(track)):
+            if not live or not target or recording:
                 self.recent.clear()
             else:
                 stamp = getattr(live_page.gps, "last_fix_time", None)

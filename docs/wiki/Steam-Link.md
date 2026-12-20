@@ -16,6 +16,8 @@ On the ARM uConsole, stream from a gaming PC. For local games on a compatible AM
 
 ## Read-only check on the uConsole
 
+In **Apps > Store**, choose **Check controls** next to **Open Steam Link**. This checks the joystick and Apps setting without starting a stream or changing the controller file. With the native Raspberry Pi launcher it also checks the saved layout. A missing direction in that file does not prove the physical button is broken.
+
 From the checkout in a terminal in your desktop session, run `python3 -B -m ops_gui.steam_check` as your usual user. The check reads the joystick model and firmware, menu entries, saved options and local streaming indicators. It prints no process arguments, personal paths or custom mapping contents. It leaves clients, files, settings and power alone.
 
 - If there is no matching joystick, check gamepad mode and repeat. The GUID identifies a controller model and firmware, not a serial number.
@@ -49,6 +51,6 @@ See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Ops App](Ops-App).
 
 ### Reading the controller and decoder checks
 
-When the check finds one Linux layout that matches the joystick and its name tag, it lists any missing D-pad directions. A missing or ambiguous match cannot establish which buttons work. Check all four directions in the client and in a streamed game. The check leaves the saved layout alone.
+When the check finds one Linux layout that matches the joystick and its name tag, it lists any missing D-pad directions. It also lists controls assigned to the same input, such as left and right both using one button. If the file is too large or cannot be decoded, the check ignores the whole file. A missing or ambiguous match cannot establish which buttons work. Check all four directions in the client and in a streamed game. The check leaves the saved layout alone.
 
 The optional decoder summary ignores unavailable decoders and zero error counters. It keeps separate attempts apart after cancellation or exit. The summary cannot measure frame rate.

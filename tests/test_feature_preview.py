@@ -1,7 +1,9 @@
+import json
 import unittest
 from unittest.mock import Mock, patch
 
 import aiov2_ctl as ctl
+from ops_gui.settings_ui import parse_package_preview
 
 
 class PreviewTests(unittest.TestCase):
@@ -23,6 +25,37 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(ctl.approve_preview(report, None, False, None, lambda _: None))
         self.assertTrue(ctl.approve_preview(report, report["token"], False, None, lambda _: None))
         self.assertFalse(ctl.approve_preview(report, "0"*64, False, None, lambda _: None))
+
+    def test_gui_reads_controller_preview_but_never_approves_readiness_errors(self):
+        report = self.preview("Inst dep (2 Debian [arm64])\nRemv old [1]\n")
+        review = parse_package_preview(json.dumps(report))
+        self.assertEqual(review.token, report["token"])
+        self.assertIn("Install dep 2", review.details)
+        self.assertIn("Remove old", review.details)
+        report["errors"].append("Not enough space")
+        blocked = parse_package_preview(json.dumps(report))
+        self.assertIsNone(blocked.token)
+        self.assertIn("Not enough space", blocked.details)
+
+    def test_gui_accepts_controller_preview_with_no_changes(self):
+        with patch.object(ctl, "install_readiness", return_value=([], [])):
+            report = ctl.package_preview([])
+        self.assertEqual(parse_package_preview(json.dumps(report)).token, report["token"])
+
+    def test_gui_refuses_damaged_or_mismatched_package_previews(self):
+        report = self.preview("Inst dep (2 Debian [arm64])")
+        for key, value in (("version", True), ("version", 1.0), ("token", 42), ("token", "0" * 64),
+                           ("token", ["fake"]), ("notes", "string"), ("notes", []), ("notes", [" "]),
+                           ("errors", {}), ("errors", [False]), ("unavailable", ["other"]),
+                           ("risk", 0), ("transactions", [{}]), ("transactions", [])):
+            with self.subTest(key=key, value=value):
+                self.assertIsNone(parse_package_preview(json.dumps({**report, key: value})))
+        for key in report:
+            with self.subTest(missing=key):
+                self.assertIsNone(parse_package_preview(json.dumps({k: v for k, v in report.items() if k != key})))
+        duplicate = '{"errors":["blocked"],' + json.dumps(report)[1:]
+        for text in (duplicate, "[]", "null", "{", "[" * 1500 + "]" * 1500):
+            self.assertIsNone(parse_package_preview(text))
 
     def test_later_simulation_with_new_dependency_or_version_is_refused(self):
         argv = ctl.apt_install_argv(["x"])

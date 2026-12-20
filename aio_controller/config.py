@@ -256,14 +256,20 @@ def _read_board_config() -> dict[str, object]:
 
 def _read_system_boot_config() -> dict[str, object]:
     config = _read_board_config()
+    _validated_boot_rails(config, GPIO_MAP)
+    return config
+
+
+def _validated_boot_rails(config: dict[str, object], mapping: dict[str, int]) -> dict[str, bool]:
+    """Validate against the same profile that will supply the pin numbers."""
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
         raise ValueError("rails_on_boot must be a JSON object")
-    if set(rails) - GPIO_MAP.keys():
+    if set(rails) - mapping.keys():
         raise ValueError("rails_on_boot contains an unknown rail")
     if any(type(state) is not bool for state in rails.values()):
         raise ValueError("rail states must be JSON booleans")
-    return config
+    return rails
 
 
 def read_boot_rail_config() -> dict[str, bool]:
@@ -330,13 +336,13 @@ def firmware_gpio_text(text: str, pins: dict[int, bool] | None = None) -> str:
 
 def firmware_gpio_pins() -> dict[int, bool]:
     """Use the selected system board profile and validated system boot rail settings."""
-    config = _read_system_boot_config()
-    rails = _rails_on_boot_from_config(config)
+    config = _read_board_config()
     profile = config.get("board_profile", "v2")
     if not isinstance(profile, str) or profile not in BOARD_GPIO_PROFILES:
         raise ValueError(f"unknown board profile: {profile!r}")
     mapping = BOARD_GPIO_PROFILES[profile]
-    return {pin: rails[feature] for feature, pin in mapping.items()}
+    rails = _validated_boot_rails(config, mapping)
+    return {pin: rails.get(feature, False) for feature, pin in mapping.items()}
 
 
 def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = None) -> bool:
@@ -368,12 +374,26 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
             updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
             backups = sorted(item for item in folder.iterdir()
                              if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
+            def backup_identity(candidate: Path) -> tuple[int, ...] | None:
+                try:
+                    info = candidate.lstat()
+                except FileNotFoundError:
+                    return None
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"invalid firmware GPIO backup: {candidate}")
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+            def check_backup() -> None:
+                if backup_identity(backup) != expected_backup:
+                    raise ValueError(f"firmware GPIO backup changed during update: {backup}")
+
             if backups:
                 # A failed directory sync leaves the rename visible. Confirm it before
                 # relying on an earlier backup or reporting a retried change complete.
                 os.fsync(fd)
                 backup = backups[0]
-                if backup.is_symlink() or not backup.is_file():
+                expected_backup = backup_identity(backup)
+                if expected_backup is None:
                     raise ValueError(f"invalid firmware GPIO backup: {backup}")
             if updated == original:
                 print(f"Firmware GPIO config already up to date: {path}")
@@ -383,9 +403,15 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 print(f"Keeping original firmware GPIO backup: {backup}")
             else:
                 backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
-                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True)
+                expected_backup = None
+                _atomic_write(backup, original, mode=mode, binary=True, strict_sync=True,
+                              before_replace=check_backup)
+                expected_backup = backup_identity(backup)
+                if expected_backup is None or backup.read_bytes() != original:
+                    raise ValueError(f"could not verify firmware GPIO backup: {backup}")
                 print(f"Saved original firmware GPIO config: {backup}")
-            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original)
+            _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original,
+                          before_replace=check_backup)
             print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
             return True
         finally:

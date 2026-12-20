@@ -69,7 +69,30 @@ Double-click the visualiser or video picture to enter fullscreen and double-clic
 
 [![Opening fullscreen, letting the controls hide and revealing them again](img/clips/media-fullscreen.webp)](img/clips/media-fullscreen.webp)
 
-The **Now playing** tab sticks out from the left edge of the Ops window. Hover to extend the tab, then click to open the drawer. A tap opens it directly. Press Left from the first tab in the top row to focus the edge, then press Enter, Space or the controller’s A button. Press Escape or B to close it. It shows the track title, available artwork, elapsed and total time, and Play/Pause, Stop and Next controls. FM Radio can also appear here with its station and frequency. Use **Source** when both players are available. Audio continues across tabs, and video opens in picture-in-picture when you leave Media and returns to the main player when you reopen it. The drawer hides during fullscreen media. Minimising the window suspends cosmetic animation while audio continues.
+### Now playing
+
+Look for the **Now playing** tab on the left edge of the Ops window, just above the midpoint.
+Hover over it to bring it further out. Left-click or tap to open the drawer, then click the tab again
+to close it. You can also press **Left** from the first tab in the top row, then **Enter**, **Space**
+or the controller's **A** button. Press **Escape** or **B** to close the drawer.
+
+While the drawer is closed, the little waveform above the arrow moves when either player is playing.
+It indicates playback rather than sound level. Turn on **Reduce motion** to keep the bars still.
+
+The drawer shows the track title, available artwork and elapsed and total time, or the FM station
+and frequency. When both players are available, choose **Source** to switch which one you control.
+
+Right-click the tab to control the selected player without opening the drawer. Depending on the
+source and playback state, you can play, pause, stop or choose **Next item** or **Next station**.
+The menu also lets you open or close the drawer and switch between **Media** and **Radio** when
+both are available.
+
+Audio continues across tabs. When you leave Media, video moves into picture-in-picture and returns
+to the main player when you reopen Media. Minimising the window suspends cosmetic animation while
+audio continues.
+
+In fullscreen the drawer is hidden. Right-click the picture or visualiser for **Play** or **Pause**
+and **Exit fullscreen**. Leaving fullscreen keeps playback going.
 
 ## Battery
 

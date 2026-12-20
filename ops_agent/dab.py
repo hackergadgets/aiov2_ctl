@@ -323,6 +323,10 @@ class StationList:
             del self.stations[key]
         self.ensembles.pop(channel, None)
 
+    def ensemble_id(self, channel):
+        with self.lock:
+            return self.ensembles.get(channel, ("", None))[1]
+
     def get(self, key):
         with self.lock:
             return self.stations.get(key)
@@ -386,7 +390,14 @@ class DabRunner:
         self._gen = 0                       # bumped by every play/scan request; a stale scan gives way
         self.tool = None                    # tool of the running player
         self.web = False                    # True while welle-cli plays in web mode (slideshow available)
+        self._metadata_blocked = False
+        self._metadata_epoch = 0
         self.audio_proc = None              # stream player fed from welle-cli's /mp3/SID in web mode
+
+    @property
+    def metadata_epoch(self):
+        """Changed when an ensemble conflict invalidates any cached programme information."""
+        return self._metadata_epoch
 
     # dongle ownership, shared with the sensor screen and the CLI
     def _conflicts(self):
@@ -468,9 +479,12 @@ class DabRunner:
             proc, self.proc = self.proc, None
             audio, self.audio_proc = self.audio_proc, None
             self.web = False
-        for proc in (audio, proc):
-            if proc is None:
-                continue
+        self._terminate(audio)
+        self._terminate(proc)
+
+    @staticmethod
+    def _terminate(proc):
+        if proc is not None:
             try:
                 from . import sdr
                 sdr.terminate_process(proc)
@@ -503,7 +517,7 @@ class DabRunner:
         kind, value = parsed
         if kind == "snr":
             self.snr = value
-        elif kind == "dls" and self.playing:
+        elif kind == "dls" and self.playing and not self._metadata_blocked:
             st = self.stations.get(self.playing)
             if st is not None:
                 st.set_dls(value)
@@ -526,6 +540,7 @@ class DabRunner:
         mine = self.proc
         url = f"http://127.0.0.1:{self.port}/mux.json"
         found, deadline, extended = None, self.clock() + dwell_s, False
+        responded = False
         services = {}
         if end_at is not None:
             deadline = min(deadline, end_at)
@@ -537,7 +552,14 @@ class DabRunner:
                     return False, self._explain("welle-cli", mine.poll())
                 self.sleep(min(POLL_S, max(0, deadline - self.clock())))
                 try:
-                    label, eid, stations = parse_mux_json(self.fetch(url), channel)
+                    snapshot = self.fetch(url)
+                    if isinstance(snapshot, (bytes, str)):
+                        snapshot = json.loads(snapshot)
+                    # An empty object is a valid initial response while tuning.
+                    if not isinstance(snapshot, dict) or (snapshot and not isinstance(snapshot.get("services"), list)):
+                        continue
+                    label, eid, stations = parse_mux_json(snapshot, channel)
+                    responded = True
                 except Exception:
                     continue
                 if label and not extended:
@@ -559,6 +581,8 @@ class DabRunner:
         with self._io_lock:
             if self._cancel.is_set():
                 return False, "Scan cancelled"
+            if not responded:
+                return False, f"{channel}: no usable station list from welle-cli. Check the decoder and retry."
             if not found:
                 return True, f"{channel}: nothing heard"
             self.stations.merge(channel, *found, list(services.values()))
@@ -611,6 +635,7 @@ class DabRunner:
             if st is None or not st.has_slide or self.playing != key or not self.running() or not self.web:
                 return None
             proc = self.proc
+            epoch, stamp = self._metadata_epoch, st.slide_changed
         try:
             data = self.fetch(slide_url(self.port, st.sid))
         except Exception:
@@ -618,6 +643,8 @@ class DabRunner:
         # The same service ID can be playing again by the time the request finishes.
         with self._io_lock:
             if self.proc is not proc or self.playing != key or proc.poll() is not None or self._cancel.is_set():
+                return None
+            if self._metadata_epoch != epoch or not st.has_slide or st.slide_changed != stamp:
                 return None
             return data or None
 
@@ -673,6 +700,7 @@ class DabRunner:
             proc = self.proc
             # Station identity survives rescans and retunes. Programme text and
             # slideshow announcements belong to this decoder session alone.
+            self._metadata_blocked = False
             st.dls = ""
             st.dls_history.clear()
             st.has_slide, st.slide_changed = False, 0
@@ -693,16 +721,31 @@ class DabRunner:
         if st is None:
             return
         url = f"http://127.0.0.1:{self.port}/mux.json"
+        expected = self.stations.ensemble_id(st.channel)
         while self.proc is proc and proc.poll() is None and not self._cancel.is_set():
             try:
-                _, _, found = parse_mux_json(self.fetch(url), st.channel)
+                _, identity, found = parse_mux_json(self.fetch(url), st.channel)
             except Exception:
-                found = []
+                identity, found = None, []
             with self._io_lock:
                 if self.proc is not proc or proc.poll() is not None or self._cancel.is_set():
                     return
+                # A different ensemble can reuse the same service ID. After a
+                # conflict, a partial response cannot prove we are back.
+                if identity is not None:
+                    if expected is None:
+                        expected = identity
+                    if identity != expected and not self._metadata_blocked:
+                        self.status = "Waiting for the selected DAB ensemble."
+                        self._metadata_epoch += 1
+                        st.dls = ""
+                        st.dls_history.clear()
+                        st.has_slide, st.slide_changed = False, 0
+                    elif identity == expected and self._metadata_blocked:
+                        self.status = f"Playing {st.label} ({st.channel}, {sid_text(st.sid)})"
+                    self._metadata_blocked = identity != expected
                 for fresh in found:
-                    if fresh.sid == st.sid:
+                    if not self._metadata_blocked and fresh.sid == st.sid:
                         if fresh.dls:
                             st.set_dls(fresh.dls)
                         st.has_slide, st.slide_changed = fresh.has_slide, fresh.slide_changed
@@ -715,6 +758,14 @@ class DabRunner:
         with self._io_lock:
             if self.proc is not proc or proc.poll() is not None or self._cancel.is_set():
                 return False
+            if self._metadata_blocked:
+                # The audio URL uses only the service ID. Keep polling the mux
+                # without playing a different station or spending a retry.
+                audio, self.audio_proc = self.audio_proc, None
+                if audio is not None and audio.poll() is None:
+                    self._audio_starts = max(0, self._audio_starts - 1)
+                    self._terminate(audio)
+                return True
             if self.audio_proc is not None and self.audio_proc.poll() is None:
                 return True
             if self._audio_starts >= AUDIO_RETRIES:
