@@ -71,7 +71,10 @@ def compact_button(text, height=None):
     button = DepthButton(text)
     button.setProperty("aceCompact", True)
     button.setProperty("aceFixed", True)
-    button.setFixedHeight(height or COMPACT_HEIGHT)
+    # Do not let the fixed-key sheet collapse the button to the font height.
+    size = height or COMPACT_HEIGHT
+    button.setFixedHeight(size)
+    button.setStyleSheet(f"min-height: {size}px; padding: 0px 4px; border: none;")
     return button
 
 
