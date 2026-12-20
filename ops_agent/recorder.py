@@ -471,17 +471,28 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
     return out_path
 
 
+def _available_wav_frames(stream, reader):
+    """Call just after wave.open, when the stream points at the first data byte."""
+    # The header can outlive the end of a file. Use the actual data offset
+    # (including optional chunks) and never count a torn frame or trailing tags.
+    available = max(0, os.fstat(stream.fileno()).st_size - stream.tell())
+    return min(reader.getnframes(), available // (reader.getnchannels() * reader.getsampwidth()))
+
+
 def trim_wav(path, start_s, end_s=None, out_path=None):
     """Copy the start_s to end_s slice of a WAV to a new WAV. Returns the new path."""
-    with wave.open(path, "rb") as src:
+    with open(path, "rb") as stream, wave.open(stream, "rb") as src:
         params = src.getparams()
         if not params.framerate:
             raise Refused("that WAV has no sample rate")
-        total_s = params.nframes / params.framerate
+        available = _available_wav_frames(stream, src)
+        if available < params.nframes and end_s is not None and float(end_s) > available / params.framerate:
+            raise ValueError("audio recording ended before the selected interval")
+        total_s = available / params.framerate
         start, end = _window(start_s, end_s, total_s)
         first = int(start * params.framerate)
         # A duration converted back to frames can round just below the last frame.
-        last = params.nframes if end == total_s else int(end * params.framerate)
+        last = available if end == total_s else int(end * params.framerate)
         remaining = last - first
         if remaining <= 0:
             raise ValueError("the trim leaves no complete frames")
@@ -572,11 +583,14 @@ def list_recordings(folder=None, now=None):
         elif lower.endswith(WAV_EXT):
             entry["kind"] = "audio"
             try:
-                with wave.open(path, "rb") as w:
+                with open(path, "rb") as stream, wave.open(stream, "rb") as w:
                     if not w.getframerate():
                         raise wave.Error("missing sample rate")
                     entry["sample_rate"] = w.getframerate()
-                    entry["seconds"] = w.getnframes() / w.getframerate()
+                    frames = _available_wav_frames(stream, w)
+                    entry["seconds"] = frames / w.getframerate()
+                    if frames < w.getnframes():
+                        entry["truncated"] = True
             except (wave.Error, EOFError, OSError, RuntimeError):  # invalid RIFF chunk seek
                 entry["sample_rate"] = None
         else:
