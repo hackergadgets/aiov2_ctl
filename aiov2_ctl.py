@@ -10182,12 +10182,17 @@ def add_apps() -> int:
 
     # tar1090 starts readsb on demand, so keep it out of OS autostart. Meshtastic
     # autostart is handled below by the mesh_on_boot setting.
-    install_call(["systemctl", "disable", "readsb.service"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        disabled = install_call(["systemctl", "disable", "readsb.service"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    except OSError:
+        disabled = False
+    if not disabled:
+        failed.append("Disabling readsb.service at boot")
 
     if failed:
         print("\nInstallation finished with errors.")
-        print("These packages could not be installed:")
+        print("These installation steps failed:")
         for pkg in failed:
             print(f"  - {pkg}")
         print("\nRe-run after checking the apt output above.\n")
@@ -10241,20 +10246,11 @@ def remove_apps() -> int:
 
     print("Stopping related services before removal...")
     install_call(["systemctl", "disable", "--now", "readsb.service", "meshtasticd.service"])
-    install_call([
-        "apt-get", "remove",
-        "meshtastic-mui",
-        "sdrpp-brown",
-        "tar1090",
-        "pygpsclient",
-        "-y"
-    ], env=apt_quiet_env(), stdin=subprocess.DEVNULL)
-
-    install_call([
-        "apt-get", "remove",
-        "hackergadgets-uconsole-aio-board",
-        "-y"
-    ], env=apt_quiet_env(), stdin=subprocess.DEVNULL)
+    for packages in (("meshtastic-mui", "sdrpp-brown", "tar1090", "pygpsclient"),
+                     ("hackergadgets-uconsole-aio-board",)):
+        if _apt_call(["apt-get", "remove", *packages, "-y"]):
+            print("Package removal failed. Stopping before file cleanup. Check the apt output and retry.")
+            return 1
 
     # No -y here: autoremove can pick up packages unrelated to this tool,
     # so let apt show the list and ask. Skipped when not interactive.
@@ -14060,7 +14056,7 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
         return _apt_ready(step, "done" if repairs else "already", "")
     if not ctx.get("apt_updated"):
         ctx["apt_updated"] = True
-        if install_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
+        if _apt_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
             ctx["apt_updated"] = False
             return "failed", "Package list refresh failed; package availability is unknown."
     absent = [p for p in missing if not package_available(p)]
