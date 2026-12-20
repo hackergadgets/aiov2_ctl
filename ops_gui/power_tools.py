@@ -651,6 +651,8 @@ def build_panel(win, Switch=None):
             row.addLayout(steps)
             lay.addLayout(row)
             lay.addWidget(self.tether_label)
+            self.usb_tether_label = text("", 11, muted=True)     # a phone's USB tether, Android or iPhone
+            lay.addWidget(self.usb_tether_label)
             right.addWidget(box)
             self.draw_phone()
 
@@ -763,6 +765,10 @@ def build_panel(win, Switch=None):
             else:
                 self.below_label.setText(below_text(self.below, charge_on))
             self.tether_label.setText(tether_text(flag_on(win, "tether_keeper"), *read_tether()))
+            from . import usb_tether
+            words = usb_tether.read_text()                       # read only; '' while no phone is on USB
+            self.usb_tether_label.setText(words)
+            self.usb_tether_label.setVisible(bool(words))
 
         def refresh(self):
             self.draw_phone()
