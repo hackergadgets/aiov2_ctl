@@ -222,11 +222,24 @@ class Session:
                     if exc.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS):
                         raise
                     new = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                    with os.fdopen(new, "wb") as output, open(staged, "rb") as source:
-                        shutil.copyfileobj(source, output)
-                        output.flush()
-                        os.fsync(new)
+                    with os.fdopen(new, "wb") as output:
                         info = os.fstat(new)
+                        try:
+                            with open(staged, "rb") as source:
+                                shutil.copyfileobj(source, output)
+                            output.flush()
+                            os.fsync(new)
+                            if not os.path.samestat(info, os.lstat(path)):
+                                raise OSError("Recording destination changed while saving.")
+                        except BaseException:
+                            # Keep the descriptor open so its inode cannot be reused during cleanup.
+                            try:
+                                if os.path.samestat(info, os.lstat(path)):
+                                    os.unlink(path)
+                                    sync_directory(directory)
+                            except OSError:
+                                pass
+                            raise
                 os.unlink(staged)
             else:
                 os.replace(staged, path)
