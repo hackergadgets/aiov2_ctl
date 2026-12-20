@@ -195,6 +195,9 @@ class IQWriter:
         self._queue = None
         self._thread = None
         try:
+            # A quiet receiver may leave the file unchanged beyond the recovery threshold.
+            import fcntl
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             _write_json_atomic(sidecar_path(self.path), self.meta)
         except Exception:
             self._fh.close()
