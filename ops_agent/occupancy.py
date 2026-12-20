@@ -266,6 +266,15 @@ def _row_line(t, pos, row):
 
 def load(path):
     """Read a session back. A torn last line (the battery went mid-write) is skipped, not fatal."""
+    return _read_session(path, None)[0]
+
+
+def replay(path, buckets=120):
+    """Return metadata and an optional folded chart for the display only."""
+    return _read_session(path, max(1, int(buckets)))
+
+
+def _read_session(path, buckets):
     with open(path, 'rb') as f:
         header = f.readline(MAX_LINE_BYTES + 1)
         if not header:
@@ -286,30 +295,76 @@ def load(path):
         info = os.fstat(f.fileno())
         s._identity = (info.st_dev, info.st_ino)
         s._header_line = header
-        while line := f.readline(MAX_LINE_BYTES + 1):
-            if len(line) > MAX_LINE_BYTES:
-                # Drain the entire damaged pass without treating a suffix as a new pass.
-                while line and not line.endswith(b'\n'):
-                    line = f.readline(MAX_LINE_BYTES + 1)
-                s.skipped_rows += 1
-                continue
-            try:
-                r = json.loads(line)
-                row = base64.b64decode(r['d'], validate=True)
-                if type(r['t']) not in (float, int) or not 0 <= r['t'] < 253402300800:
-                    raise ValueError
-                if len(row) != s.cols:
-                    raise ValueError
-                coords = r.get('pos')
-                pos = None
-                if (isinstance(coords, list) and len(coords) == 2
-                        and all(type(v) in (float, int) for v in coords)):
-                    pos = position_from_tpv(dict(mode=2, lat=coords[0], lon=coords[1]))
-                s.rows.append((float(r['t']), pos, row))
-            except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
-                s.skipped_rows += 1
+        if buckets is None:
+            s.rows.extend(_passes(f, s))
+        else:
+            count = 0
+            for count, row in enumerate(_passes(f, s), 1):
+                if count <= buckets:
+                    s.rows.append(row)
+            if count > buckets:
+                s.rows.clear()
+                s.skipped_rows = 0
+                f.seek(len(header))
+                chart = _fold_replay(f, s, count, buckets)
+                after = os.fstat(f.fileno())
+                if (info.st_size, info.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                    raise ValueError('recording changed during replay')
+                return s, chart
     s.path = path
-    return s
+    return s, None
+
+
+def _passes(f, s):
+    while line := f.readline(MAX_LINE_BYTES + 1):
+        if len(line) > MAX_LINE_BYTES:
+            # Drain the entire damaged pass without treating a suffix as a new pass.
+            while line and not line.endswith(b'\n'):
+                line = f.readline(MAX_LINE_BYTES + 1)
+            s.skipped_rows += 1
+            continue
+        try:
+            r = json.loads(line)
+            row = base64.b64decode(r['d'], validate=True)
+            if type(r['t']) not in (float, int) or not 0 <= r['t'] < 253402300800:
+                raise ValueError
+            if len(row) != s.cols:
+                raise ValueError
+            coords = r.get('pos')
+            pos = None
+            if (isinstance(coords, list) and len(coords) == 2
+                    and all(type(v) in (float, int) for v in coords)):
+                pos = position_from_tpv(dict(mode=2, lat=coords[0], lon=coords[1]))
+            yield float(r['t']), pos, row
+        except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            s.skipped_rows += 1
+
+
+def _fold_replay(f, s, count, buckets):
+    # Use the same integer bucket boundaries as heatmap. Each column can
+    # peak on a different pass, so retain a separate time and fix per cell.
+    matrix, times, sources = [], [], []
+    rows = _passes(f, s)
+    for b in range(buckets):
+        peaks = [-1] * s.cols
+        fixes = [None] * s.cols
+        for i in range((b + 1) * count // buckets - b * count // buckets):
+            item = next(rows, None)
+            if item is None:
+                raise ValueError('recording changed during replay')
+            t, pos, row = item
+            if not i:
+                start = t
+            for c, value in enumerate(row):
+                if value != NO_DATA and value > peaks[c]:
+                    peaks[c] = value
+                    fixes[c] = (t, pos)
+        times.append((start, t))
+        matrix.append([v * DB_STEP if v >= 0 else None for v in peaks])
+        sources.append(fixes)
+    if next(rows, None) is not None:
+        raise ValueError('recording changed during replay')
+    return count, matrix, times, sources
 
 
 def sessions(folder=None):
