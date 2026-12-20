@@ -62,7 +62,7 @@ class RegistryTests(unittest.TestCase):
     def test_the_features_are_the_ones_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser",
                                             "media", "terminal", "gps",
-                                            "mesh", "sdr", "adsb", "listening", "flipper", "wifi-active", "autostart"])
+                                            "mesh", "sdr", "adsb", "wxsat", "listening", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
         self.assertEqual(len(a.feature_keys()), len(set(a.feature_keys())))
@@ -78,7 +78,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_features_that_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "flipper", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wxsat", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -786,6 +786,7 @@ class RunTests(unittest.TestCase):
                 mock.patch.object(a.subprocess, "run", side_effect=run), \
                 mock.patch.object(a, "INSTALLED_PATH", exe), \
                 mock.patch.object(a, "package_installed", return_value=False), \
+                mock.patch.object(a, "_missing_wxsat_tools", return_value=[]), \
                 mock.patch.object(a, "package_available", return_value=True), \
                 mock.patch.object(a, "_write_system_file", return_value=True), \
                 mock.patch.object(a, "ensure_sudo_path_link"), \
@@ -1477,7 +1478,7 @@ class UninstallTests(unittest.TestCase):
         self.assertEqual(sel[-1], "core")
 
     def test_removing_a_feature_removes_what_needs_it(self):
-        self.assertEqual(a.uninstall_selection(["sdr"]), ["adsb", "sdr"])
+        self.assertEqual(a.uninstall_selection(["sdr"]), ["wxsat", "adsb", "sdr"])
         self.assertEqual(a.uninstall_selection(["tray"]), ["autostart", "tray"])
         self.assertEqual(a.uninstall_selection(["core"]), list(reversed(a.feature_keys())))
         self.assertEqual(a.uninstall_selection(["flipper"]), ["flipper"])
@@ -1721,7 +1722,7 @@ class UninstallTests(unittest.TestCase):
     def test_what_was_removed_is_taken_off_the_record_but_not_what_failed(self):
         code, said, ran, forgot = self.run_un(["--only", "sdr", "--yes"], fail=("sdr",))
         self.assertEqual(code, 1)
-        self.assertEqual(forgot, [["adsb"]])
+        self.assertEqual(forgot, [["wxsat", "adsb"]])
         code, _, _, forgot = self.run_un(["--only", "flipper", "--yes"])
         self.assertEqual((code, forgot), (0, [["flipper"]]))
 
@@ -1927,7 +1928,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "adsb", "flipper", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "adsb", "wxsat", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 

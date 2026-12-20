@@ -10942,6 +10942,9 @@ FEATURES = (
     {"key": "adsb", "title": "Aircraft receiver",
      "summary": "readsb, which decodes aircraft positions from the software radio.",
      "required": False, "default": False, "apt": ("readsb",), "hardware": "aio_board", "needs": ("sdr",)},
+    {"key": "wxsat", "title": "Weather satellite pictures (SatDump)",
+     "summary": "Decode Meteor-M weather pictures with SatDump. Pass predictions and saved pictures work without it.",
+     "required": False, "default": False, "apt": ("satdump",), "hardware": "aio_board", "needs": ("sdr",)},
     {"key": "listening", "title": "Passive Wi-Fi and Bluetooth listening",
      "summary": "Listening only, on the internal card: --wifi-listen, --wifi-survey and --bt-scan without a password.",
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
@@ -11418,6 +11421,14 @@ def _user_marker_present(path: Path) -> bool:
         return False
 
 
+WXSAT_TOOLS = ("satdump", "nice", "timeout")
+
+
+def _missing_wxsat_tools() -> list[str]:
+    """Both direct and scheduled Meteor passes need runnable programs, not just a package record."""
+    return [tool for tool in WXSAT_TOOLS if not shutil.which(tool)]
+
+
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
                   run: Callable[..., tuple[int, str, str]] = _run_text) -> dict[str, Any]:
     """What is installed now, for the planner and for --features. Read only and safe without root; what cannot
@@ -11484,6 +11495,9 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         rc, out, _ = run(["sudo", "-n", "-l"], timeout=20)
         if rc == 0:
             listening = "--wifi-listen" in out
+    if "satdump" in installed:
+        missing_tools = _missing_wxsat_tools()
+        present.update("wxsat-" + tool for tool in WXSAT_TOOLS if tool not in missing_tools)
     if listening:
         present.add("sudoers-listening")
     return {
@@ -11514,6 +11528,7 @@ FEATURE_MARKERS = {
     "terminal": ("terminal-on",),
     "wifi-active": ("wifi-active-on",),
     "sdr": ("sdr-recovery",),
+    "wxsat": tuple("wxsat-" + tool for tool in WXSAT_TOOLS),
     "listening": ("sudoers-listening",),
     "flipper": ("udev",),
     "autostart": ("autostart",),
@@ -13617,10 +13632,18 @@ def apt_quiet_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return dict(os.environ if environ is None else environ, DEBIAN_FRONTEND="noninteractive")
 
 
+def _apt_ready(step: InstallStep, status: InstallStatus, message: str) -> tuple[InstallStatus, str]:
+    if step.get("feature") == "wxsat":
+        missing = _missing_wxsat_tools()
+        if missing:
+            return "failed", "Missing weather decoder executables: " + ", ".join(missing)
+    return status, message
+
+
 def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     missing = [p for p in step["packages"] if not package_installed(p)]
     if not missing:
-        return "already", ""
+        return _apt_ready(step, "already", "")
     if not ctx.get("apt_updated"):
         ctx["apt_updated"] = True
         if install_call(["apt-get", "-o", "APT::Update::Error-Mode=any", "update"]):
@@ -13665,7 +13688,7 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
         # A package known to come from outside this system's sources: nothing went wrong, it just is not here
         # yet. The feature is reported as not installed and the rest of the install is a success.
         return "skipped", "; ".join(words)
-    return ("done" if wanted else "note"), "; ".join(words)
+    return _apt_ready(step, "done" if wanted else "note", "; ".join(words))
 
 
 def _act_service_off(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
@@ -14507,6 +14530,7 @@ MARKER_WORDS = {
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
+    **{"wxsat-" + tool: f"the {tool} executable" for tool in WXSAT_TOOLS},
     "sudoers-listening": "the rules for listening without a password",
     "udev": "the Flipper rule",
     "autostart": "the tray's login entry",
@@ -14518,6 +14542,8 @@ def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     f = feature_row(key)
     optional = OPTIONAL_PACKAGES.get(key, ())
     gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
+    if key == "wxsat" and gone:
+        return gone  # executable checks are only made once the package is installed
     gone += [MARKER_WORDS[m] for m in FEATURE_MARKERS.get(key, ()) if m not in state.get("present", ())]
     return gone
 
@@ -14531,7 +14557,8 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
     found = []
     for key in feature_keys():
         own = [m for m in FEATURE_MARKERS.get(key, ()) if m != "app-files"]
-        if own and any(m in present for m in own):
+        # SatDump installed independently is not consent to manage it or add SDR recovery.
+        if key != "wxsat" and own and any(m in present for m in own):
             found.append(key)
     if found:
         for key in feature_keys():
