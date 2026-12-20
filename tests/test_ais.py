@@ -154,7 +154,7 @@ class FakeProc:
         self.argv = None
 
     def poll(self):
-        return None
+        return 0
 
     def wait(self, timeout=None):
         return 0
@@ -162,7 +162,20 @@ class FakeProc:
 
 @pytest.mark.parametrize("source", ["path", "local", "missing"])
 def test_runner_argv_and_busy(monkeypatch, tmp_path, source):
+    from threading import Thread
+    from types import SimpleNamespace
+
     from ops_agent import ais_setup
+
+    # EOF makes the reader reap the child and close the lock. Wait for it
+    # instead of racing a second close against the next case's reused fd.
+    readers = []
+
+    def reader(**kwargs):
+        thread = Thread(**kwargs)
+        readers.append(thread)
+        return thread
+
     local = str(tmp_path / "local build" / "AIS-catcher")
 
     def lookup():
@@ -190,16 +203,19 @@ def test_runner_argv_and_busy(monkeypatch, tmp_path, source):
     class Free:
         stdout = 'bash\n'
     r = ais.AisRunner(ais.AisFeed(maplayer.TrackStore()), popen=popen, run=lambda *a, **k: Free())
+    monkeypatch.setattr(ais, "threading", SimpleNamespace(Thread=reader))
     ok, msg = r.start()
+    for thread in readers:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    assert not r.procs and r.lock_fd is None
     if source == 'missing':
         assert not ok and 'AIS-catcher not found' in msg and not started
-        assert r.lock_fd is None
         return
     program = local if source == 'local' else 'AIS-catcher'
-    assert ok and started == [[program, '-d:0', '-o', '1']]
+    assert ok, msg
+    assert started == [[program, '-d:0', '-o', '1']]
     assert not any(flag in started[0] for flag in ('-X', '-N', '-S', '-u'))
-    r.procs = []
-    r._drop_lock()
 
 
 def test_take_lock_fails_closed_on_open_error(monkeypatch, tmp_path):
@@ -208,3 +224,80 @@ def test_take_lock_fails_closed_on_open_error(monkeypatch, tmp_path):
     monkeypatch.setattr(ais.os, 'open', lambda *a, **k: (_ for _ in ()).throw(PermissionError()))
     r = ais.AisRunner(ais.AisFeed(maplayer.TrackStore()))
     assert r._take_lock() is False and r.lock_fd is None
+
+
+def test_reader_and_stop_close_one_descriptor(monkeypatch):
+    from types import SimpleNamespace
+
+    from ops_agent import sdr
+
+    runner = ais.AisRunner(ais.AisFeed(maplayer.TrackStore()))
+    proc = FakeProc()
+    runner.procs = [proc]
+    runner.lock_fd = 17
+    closed = []
+
+    def close(fd):
+        closed.append(fd)
+        if len(closed) == 1:
+            # The descriptor number is reusable as soon as close starts.
+            runner.stop()
+
+    monkeypatch.setattr(ais, "os", SimpleNamespace(close=close))
+    monkeypatch.setattr(sdr, "terminate_process", lambda child: None)
+    runner._read(proc)
+    assert closed == [17]
+    assert runner.lock_fd is None and not runner.procs
+
+
+def test_stop_during_reader_reaping_keeps_lock_until_last_child(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from ops_agent import sdr
+
+    runner = ais.AisRunner(ais.AisFeed(maplayer.TrackStore()))
+    first, last = FakeProc(), FakeProc()
+    runner.procs = [first, last]
+    runner.lock_fd = 23
+    reaping, resume = Event(), Event()
+    events = []
+
+    def reap(child):
+        if child is last:
+            reaping.set()
+            assert resume.wait(5)
+        events.append(child)
+
+    monkeypatch.setattr(sdr, "terminate_process", reap)
+    monkeypatch.setattr(ais, "os", SimpleNamespace(close=events.append))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reader = pool.submit(runner._read, last)
+        try:
+            assert reaping.wait(5)
+            runner.stop()
+            assert not events
+        finally:
+            resume.set()
+        reader.result(timeout=5)
+    assert events == [last, first, 23]
+    assert runner.lock_fd is None and not runner.procs
+
+
+def test_late_reader_cannot_reap_replacement(monkeypatch):
+    from types import SimpleNamespace
+
+    from ops_agent import sdr
+
+    runner = ais.AisRunner(ais.AisFeed(maplayer.TrackStore()))
+    old, replacement = FakeProc(), FakeProc()
+    runner.procs = [replacement]
+    runner.lock_fd = 31
+    runner.status = "Listening"
+    events = []
+    monkeypatch.setattr(sdr, "terminate_process", events.append)
+    monkeypatch.setattr(ais, "os", SimpleNamespace(close=events.append))
+    runner._read(old)
+    assert runner.procs == [replacement] and runner.lock_fd == 31
+    assert runner.status == "Listening" and not events
