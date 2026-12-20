@@ -3319,6 +3319,10 @@ def build_window(plugin_registry=None):
             box.exec()
 
         def show_snapshot(self, result):
+            from . import position
+            if position.gps_rail_on(self.snap) and not position.gps_rail_on(result.status):
+                # The last position consumer may be hidden throughout an off/on cycle.
+                position.shared(self).forget()
             first_current = not self.snap and bool(result.status)
             snap = self.snap = result.status
             self._edge_snapshot_time = -float("inf") if result.error else time.monotonic()
