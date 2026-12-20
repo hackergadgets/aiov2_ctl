@@ -1017,6 +1017,10 @@ TOOLS = (
 )
 IDS = tuple(t["id"] for t in TOOLS)
 BY_ID = {t["id"]: t for t in TOOLS}
+# The key that switches each tool on the TOOLS board, and the one its chip shows: 1-9 for the first nine, then
+# a letter of the tool's own. `0` is taken (it closes the board), so there is no tenth digit to give out.
+LETTER_KEYS = {"stations": "N", "signals": "S"}
+TOOL_KEYS = {tool_id: (str(i + 1) if i < 9 else LETTER_KEYS[tool_id]) for i, tool_id in enumerate(IDS)}
 # These tools wait for a radio the user has already started.
 NO_AUTOSTART = {t["id"] for t in TOOLS if t.get("needs_user_radio")}
 FIRST_FOUR = IDS[:4]            # the original meters; a version 1 session replays as exactly these
@@ -1195,8 +1199,9 @@ GROUP_SENSE = "NEEDS BLUETOOTH OR SENSE"
 GROUP_RADIO = "NEEDS SDR OR GPS"
 GROUP_ORDER = (GROUP_READY, GROUP_SENSE, GROUP_RADIO)
 # Step 3's key guide: a few keys, honestly described. '?' replays this very guide; it never does anything else.
-KEY_GUIDE = (("1-9", "switch to that instrument"), ("L", "change the panel layout"), ("0", "open TOOLS"),
-             ("?", "replay this guide"))
+KEY_GUIDE = (("1-9", "switch to that instrument"),
+             (" ".join(LETTER_KEYS.values()), "switch STATIONS and SIGNALS on the TOOLS board"),
+             ("L", "change the panel layout"), ("0", "open TOOLS"), ("?", "replay this guide"))
 # The idle/silence micro-state (ITEM 6): a face that is on but has nothing to show yet. Honest: it means the
 # instrument is on and waiting, not that anything is happening. The drawing blinks a beat cursor after the word.
 LISTENING = "LISTENING"

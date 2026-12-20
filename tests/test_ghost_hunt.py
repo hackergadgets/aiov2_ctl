@@ -304,6 +304,34 @@ class KeyboardTests(unittest.TestCase):
         self.assertEqual(ghost.grid_toggle("esc"), ("close", None))
         self.assertIsNone(ghost.grid_toggle("x"))
 
+    def test_every_tools_card_has_one_key_of_its_own_and_that_key_switches_it(self):
+        gt = ghost.gt
+        keys = [gt.TOOL_KEYS[tool_id] for tool_id in gt.IDS]
+        self.assertEqual(len(keys), len(gt.TOOLS))
+        self.assertEqual(len(set(keys)), len(keys), "no two cards share a key")
+        self.assertTrue(all(len(key) == 1 for key in keys), "one key press each: the old eleventh chip said '11'")
+        self.assertEqual(keys[:9], list("123456789"))
+        self.assertEqual((gt.TOOL_KEYS["stations"], gt.TOOL_KEYS["signals"]), ("N", "S"))
+        self.assertFalse(set(keys) & {"0", "L", "M", "?"}, "none is a key the page already uses")
+        for index, tool_id in enumerate(gt.IDS):
+            self.assertEqual(ghost.grid_toggle(gt.TOOL_KEYS[tool_id]), ("toggle", index), tool_id)
+        self.assertIsNone(ghost.grid_toggle("11"))
+        self.assertIsNone(ghost.page_action("S"), "S does nothing on the dashboard itself")
+
+    def test_the_tools_board_hints_and_the_intro_guide_name_the_letter_keys(self):
+        gt = ghost.gt
+        letters = [key for key in gt.TOOL_KEYS.values() if not key.isdigit()]
+        self.assertEqual(letters, ["N", "S"])
+        hints = ghost.TOOLS_LEGEND.split()
+        self.assertEqual(hints[:3], ["1-9", "N", "S"])
+        self.assertIn("0", hints)
+        guide = dict(gt.KEY_GUIDE)
+        self.assertIn("STATIONS and SIGNALS", guide["N S"])
+        self.assertIn("TOOLS", guide["N S"])
+        wiki = open(os.path.join(REPO, "docs", "wiki", "Ghost-Hunt.md"), encoding="utf-8").read()
+        self.assertIn("`N` for STATIONS, `S` for SIGNALS", wiki)
+        self.assertIn("`S` switches SIGNALS", wiki)
+
     def test_the_really_caption_can_be_stripped_for_drawing_but_not_for_keeping(self):
         self.assertEqual(ghost.strip_really("Really: how much it changed."), "how much it changed.")
         self.assertEqual(ghost.strip_really("Really:already tight"), "already tight")

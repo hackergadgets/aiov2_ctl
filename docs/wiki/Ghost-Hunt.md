@@ -44,7 +44,7 @@ The first time you open the tab it plays a short onboarding: three steps you mov
 
 1. **GHOST HUNT.** One instrument drawn large, with the three sentences that never change, the last one catching like a lamp: *this is theatre, the numbers are real, the ghosts are not.* Under it, the one honest promise: it only listens, it never switches a radio on without asking, for fun, not evidence.
 2. **What each instrument really reads.** The instruments as cards, grouped by what each one needs: the ones ready now, the ones that want a radio, and so on. Each card is a name and a line on what it really reads, for example **STATIC**, *radio noise, not magnetism*.
-3. **Keys.** A short guide to the keys (`1`-`9` switch instrument, `L` change the layout, `0` open TOOLS, `?` replay this guide), then **Begin**. On the dashboard `1`-`5` pick among the tiles on screen; on the TOOLS board `1`-`9` switch the first nine tools and `N` switches STATIONS.
+3. **Keys.** A short guide to the keys (`1`-`9` switch instrument, `N` and `S` switch STATIONS and SIGNALS on the TOOLS board, `L` change the layout, `0` open TOOLS, `?` replay this guide), then **Begin**. On the dashboard `1`-`5` pick among the tiles on screen; on the TOOLS board `1`-`9` switch the first nine tools, `N` switches STATIONS and `S` switches SIGNALS.
 
 Press **Begin** on the last step to start. The **?** button plays the whole guide again at any time. In high contrast everything appears at once, with no flicker.
 
@@ -79,7 +79,7 @@ The instruments sit in dark glass in every theme, the light one included, so the
 
 ### The TOOLS board
 
-Press **TOOLS** (or the `0` key) to open the board. It fills the dashboard with a card for each of the eleven tools: its number, its name, an on/off switch, a small live picture, a line saying what it really reads, and what it needs (with **RUNNING** or **NOT RUNNING** where the app can tell). Tap a card, or press its number (`N` for STATIONS), to switch that tool on or off. It happens straight away, with no restart, and the choice is remembered for next time. Up to five tools can be on at once (that is what fits the screen with every caption still readable), and one always stays on; when five are on the rest are hatched out, and tapping one says so beside the title. Press **Close TOOLS**, the `0` key, or **Esc** to shut the board.
+Press **TOOLS** (or the `0` key) to open the board. It fills the dashboard with a card for each of the eleven tools: its key, its name, an on/off switch, a small live picture, a line saying what it really reads, and what it needs (with **RUNNING** or **NOT RUNNING** where the app can tell). Tap a card, or press the key shown on it (`1`-`9` for the first nine, `N` for STATIONS, `S` for SIGNALS), to switch that tool on or off. While the board is open the key hints under it list these keys. It happens straight away, with no restart, and the choice is remembered for next time. Up to five tools can be on at once (that is what fits the screen with every caption still readable), and one always stays on; when five are on the rest are hatched out, and tapping one says so beside the title. Press **Close TOOLS**, the `0` key, or **Esc** to shut the board.
 
 The **tick sound** is **off** unless you switch it on with the **M** key, from anywhere on the tab. When on, the device gives one soft tick when a reading jumps, never more than one a second, and never in a silent room.
 

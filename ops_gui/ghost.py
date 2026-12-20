@@ -531,6 +531,9 @@ def should_sample(visible, recording=False, playing=False):
 # only turns a key event into one of these tokens and does what comes back.
 LEGEND = "1-5 SWITCH  L LAYOUT  ENTER GROW  0 TOOLS  ? HELP  M TICK"
 PAGE_KEYS = ("1", "2", "3", "4", "5", "0", "?", "M", "L", "enter", "space", "[", "]", "esc")
+# The key hints while the TOOLS board is open: there the keys are the cards' own (each chip shows its key).
+TOOLS_LEGEND = ("1-9 " + " ".join(k for k in gt.TOOL_KEYS.values() if not k.isdigit())
+                + " TOOL ON/OFF  0 OR ESC CLOSE")
 
 
 def page_action(token, replaying=False):
@@ -561,14 +564,14 @@ def page_action(token, replaying=False):
 
 
 def grid_toggle(token, count=len(gt.IDS)):
-    """While the TOOLS board is open: a digit 1-9 toggles that tool, 0 (or Esc) closes. (action, arg) or None."""
+    """While the TOOLS board is open: a card's own key (gt.TOOL_KEYS: 1-9 for the first nine, then a letter
+    each, the key its chip shows) toggles that tool, 0 (or Esc) closes. (action, arg) or None."""
     token = str(token)
     if token in ("0", "esc"):
         return ("close", None)
-    if token == "N" and count > 9:
-        return ("toggle", gt.IDS.index("stations"))
-    if token.isdigit() and 1 <= int(token) <= min(count, 9):
-        return ("toggle", int(token) - 1)
+    for index, tool_id in enumerate(gt.IDS[:max(0, int(count))]):
+        if gt.TOOL_KEYS[tool_id] == token:
+            return ("toggle", index)
     return None
 
 
@@ -1922,7 +1925,7 @@ def build(win):
                 p.fillRect(rx, ry, rw, rh, QColor(c["panel"]))
                 box(p, rx, ry, rw, rh, c["accent"] if on else c["line"], 2 if on else 1)
                 card = gd.tool_card(rx, ry, rw, rh)
-                number_chip(p, card["chip"][0], card["chip"][1], i, c, "N" if tool_id == "stations" else None)
+                number_chip(p, card["chip"][0], card["chip"][1], i, c, gt.TOOL_KEYS[tool_id])   # its real key
                 words(p, card["name"][0], card["name"][1], fitted(p, t["name"], 24, card["name"][2]), 24, c["label"])
                 fx, fy, fw, fh = card["face"]
                 if fw > 20:
@@ -1957,6 +1960,9 @@ def build(win):
                     set_tool(t["id"], None)
                     return
 
+    TOOL_LETTER_KEYS = {getattr(Qt.Key, "Key_" + key).value: key for key in gt.TOOL_KEYS.values()
+                        if not key.isdigit()}
+
     class Page(QWidget):
         def token_for(self, event):
             k, Key = event.key(), Qt.Key
@@ -1970,8 +1976,8 @@ def build(win):
                 return "M"
             if k == Key.Key_L:
                 return "L"
-            if k == Key.Key_N and st["ui"]["drawer"]:
-                return "N"
+            if st["ui"]["drawer"] and k in TOOL_LETTER_KEYS:   # a card's own letter, only while TOOLS is open
+                return TOOL_LETTER_KEYS[k]
             if k == Key.Key_BracketLeft:
                 return "["
             if k == Key.Key_BracketRight:
@@ -2192,6 +2198,7 @@ def build(win):
         if showing_tools:
             tools_overlay.update()
         tools_b.setText("Close TOOLS" if ui["drawer"] else "TOOLS")
+        legend.setText(TOOLS_LEGEND if showing_tools else LEGEND)   # the hints are for the keys that work now
         stations_b.setVisible(not ui["explainer"])
         layout_b.setText("Layout: " + gt.layout_of(view()).upper())
         layout_b.setEnabled(not ui["explainer"] and not (ui["drawer"] and not ui["explainer"]))

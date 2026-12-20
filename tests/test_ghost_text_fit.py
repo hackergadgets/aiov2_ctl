@@ -19,6 +19,7 @@ import types
 import pytest
 from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtGui import QFont, QFontDatabase, QFontInfo, QFontMetrics
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
 from ops_gui import app, data, ghost, radio_snapshot, style
@@ -557,3 +558,29 @@ def test_the_tools_board_keeps_every_word_inside_its_card(shown):
     said = _check(shown, "tools")
     assert "Switch one off first" in said[None]
     shown.page.ghost_open("drawer", False)
+
+
+def test_every_tools_card_shows_the_key_that_switches_it_and_that_key_works(shown):
+    page = shown.page
+    _use(shown, ("energy",), drawer=True)
+    chips = {e["tile"]: e["text"] for e in page.ghost_ink("tools")
+             if e["tile"] and e["room"] == gd.CHIP and e["px"] == 16}
+    assert chips == gt.TOOL_KEYS, "each chip shows the card's real key (the eleventh used to say '11')"
+    assert chips["signals"] == "S" and chips["stations"] == "N"
+    legend = _label(page, "1-9 N S")
+    assert legend.text() == ghost.TOOLS_LEGEND and _fits(legend), "the hints are the board's own keys while it is open"
+    _clear_of_buttons(page, legend)
+    for tool_id in ("signals", "stations", "arrivals"):
+        key = getattr(Qt.Key, "Key_" + gt.TOOL_KEYS[tool_id])
+        QTest.keyClick(page, key)
+        _settle()
+        assert tool_id in page.ghost_state()["active"], tool_id
+        QTest.keyClick(page, key)
+        _settle()
+        assert tool_id not in page.ghost_state()["active"], tool_id
+    page.ghost_open("drawer", False)
+    _settle()
+    assert _label(page, ghost.LEGEND[:10]).text() == ghost.LEGEND
+    QTest.keyClick(page, Qt.Key.Key_S)                             # only a TOOLS key: nothing on the dashboard
+    _settle()
+    assert page.ghost_state()["active"] == ["energy"] and not page.ghost_state()["drawer"]

@@ -758,7 +758,7 @@ class OnboardingTests(unittest.TestCase):
 
     def test_the_key_guide_is_honest_and_the_question_mark_only_replays(self):
         keys = dict(gt.KEY_GUIDE)
-        self.assertEqual(set(keys), {"1-9", "L", "0", "?"})
+        self.assertEqual(set(keys), {"1-9", "N S", "L", "0", "?"})
         self.assertIn("layout", keys["L"])
         self.assertIn("replay", keys["?"])
         self.assertIn("TOOLS", keys["0"])
