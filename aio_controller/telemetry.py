@@ -23,7 +23,8 @@ GuardLevel = Literal["ok", "low", "critical"]
 
 class PowerSummary(TypedDict, total=False):
     """Older snapshots may omit newer fields such as voltage_min and capacity_gauge."""
-    source: Literal["AC", "BAT"]
+    source: Literal["AC", "BAT", "unknown"]
+    charger_online: bool | None
     status: str
     capacity: int | None
     capacity_source: CapacitySource
@@ -165,7 +166,9 @@ class Telemetry:
         else:
             direction = "idle"
 
-        if ac and direction == "charging":
+        if ac is None:
+            mode = "Power source unknown"
+        elif ac and direction == "charging":
             mode = "AC powering system + battery"
         elif ac:
             mode = "AC powering system"
@@ -181,7 +184,9 @@ class Telemetry:
         full_wh = Telemetry._read_int(f"{base}/energy_full_design") if base else None
 
         return {
+            # Preserve the conservative policy used by legacy callers. Reports use the observed state.
             "source": "AC" if ac else "BAT",
+            "charger_online": ac,
             "status": status,
             "capacity": cap,
             "capacity_source": source,

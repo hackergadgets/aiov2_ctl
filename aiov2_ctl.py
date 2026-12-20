@@ -5225,7 +5225,8 @@ GuardLevel = Literal["ok", "low", "critical"]
 
 class PowerSummary(TypedDict, total=False):
     """Older snapshots may omit newer fields such as voltage_min and capacity_gauge."""
-    source: Literal["AC", "BAT"]
+    source: Literal["AC", "BAT", "unknown"]
+    charger_online: bool | None
     status: str
     capacity: int | None
     capacity_source: CapacitySource
@@ -5367,7 +5368,9 @@ class Telemetry:
         else:
             direction = "idle"
 
-        if ac and direction == "charging":
+        if ac is None:
+            mode = "Power source unknown"
+        elif ac and direction == "charging":
             mode = "AC powering system + battery"
         elif ac:
             mode = "AC powering system"
@@ -5383,7 +5386,9 @@ class Telemetry:
         full_wh = Telemetry._read_int(f"{base}/energy_full_design") if base else None
 
         return {
+            # Preserve the conservative policy used by legacy callers. Reports use the observed state.
             "source": "AC" if ac else "BAT",
+            "charger_online": ac,
             "status": status,
             "capacity": cap,
             "capacity_source": source,
@@ -6630,6 +6635,13 @@ def measure_feature(feature: str, seconds: float = 3.0, settle: float = 1.0, int
 
 
 # aio_controller/status.py
+def _reported_power_source(summary: Mapping[str, Any]) -> str:
+    """Older controller snapshots have no independent charger reading."""
+    if "charger_online" in summary and summary["charger_online"] is None:
+        return "unknown"
+    return summary.get("source") or "unknown"
+
+
 def status_data() -> dict[str, Any]:
     """Everything --status shows, as plain data, for the GUI and other tools."""
     rails = {name: GpioController.rail_state(pin) for name, pin in GPIO_MAP.items()}
@@ -6641,7 +6653,7 @@ def status_data() -> dict[str, Any]:
         "kit_mode_silence_lock": True,
         "firmware_power": firmware_power_flags(firmware),
         "rails": rails,
-        "power": summary,
+        "power": dict(summary, source=_reported_power_source(summary)) if summary else summary,
         "gauge_ignored": {"ignored": ignored, "taken": taken},
         "gauge_warning": bool(summary and gauge_disagrees(summary)),
         "battery_guard": battery_guard_report(summary, read_safe_shutdown(), uptime_seconds(),
@@ -6682,7 +6694,7 @@ def show_status() -> None:
             print("Power: n/a")
         return
 
-    print(f"Source    : {summary['source']}")
+    print(f"Source    : {_reported_power_source(summary)}")
     print(f"Status    : {summary['status']}")
     print(f"Capacity  : {capacity_text(summary)}")
     print(f"Direction : {summary['direction']}")
@@ -7457,7 +7469,7 @@ def show_power_live() -> None:
             if not summary:
                 print("Telemetry unavailable")
             else:
-                print(f"Source: {summary['source']} | {summary['status']}")
+                print(f"Source: {_reported_power_source(summary)} | {summary['status']}")
                 print(
                     f"Battery: {summary['capacity']}% | "
                     f"{summary['current']} A ({summary['direction']})"
@@ -7484,7 +7496,7 @@ def show_watch() -> None:
             if summary:
                 print(
                     "  ".join(states)
-                    + f"  Src:{summary['source']}"
+                    + f"  Src:{_reported_power_source(summary)}"
                     + f"  Batt:{summary['status']}"
                     + f"  {summary['capacity']}%"
                     + f"  {summary['power']:.2f}W",
