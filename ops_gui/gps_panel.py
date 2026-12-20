@@ -120,10 +120,7 @@ def save_waypoint(tpv, path=None):
     if line is None:
         return None
     path = path or waypoint_path()
-    def valid(tail):
-        text = tail.decode("utf-8", "replace")
-        return text == WAYPOINT_HEADER.rstrip() or bool(gps_track.waypoint_rows([text]))
-    gps_track.append_record(path, line, WAYPOINT_HEADER, valid)
+    gps_track.append_record(path, line, WAYPOINT_HEADER, gps_track.complete_waypoint_tail)
     return path
 
 

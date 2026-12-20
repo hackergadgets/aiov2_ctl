@@ -363,6 +363,20 @@ def publish_new(paths, text):
             pass
 
 
+def complete_waypoint_tail(tail):
+    """A longitude needs its closing comma when no newline proves the row ended.
+
+    A three-column legacy row with a newline remains valid. Without one, even
+    a plausible longitude might just be the first digit of a longer value.
+    """
+    from .gps_panel import WAYPOINT_HEADER
+    try:
+        text = tail.decode("utf-8").removesuffix("\r")
+    except UnicodeDecodeError:
+        return False
+    return text == WAYPOINT_HEADER.rstrip() or (text.count(",") == 3 and bool(waypoint_rows([text])))
+
+
 def read_waypoints_status(path, limit=200, cap=WAYPOINT_MAX_BYTES):
     """Return the newest complete rows and report damaged records even when others survived."""
     rows, status, _ = _waypoint_report(path, limit, cap)
@@ -387,10 +401,14 @@ def _waypoint_report(path, limit=200, cap=WAYPOINT_MAX_BYTES):
         _, boundary, data = data.partition(b"\n")
         if not boundary or not data:
             return [], "damaged", 1
+    tail = data.rpartition(b"\n")[2]
+    damaged_tail = bool(tail.strip()) and not complete_waypoint_tail(tail)
+    if damaged_tail:
+        data = data[:-len(tail)]
     lines = data.decode("utf-8", "replace").splitlines()
     records = [line for line in lines if line.strip() and not line.startswith("time,lat,lon,")]
     rows = waypoint_rows(records, len(records))
-    skipped = len(records) - len(rows)
+    skipped = len(records) - len(rows) + int(damaged_tail)
     status = ("partial" if skipped else "ok") if rows else ("damaged" if skipped else "empty")
     return rows[:limit], status, skipped
 
