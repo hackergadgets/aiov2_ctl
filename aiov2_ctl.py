@@ -10546,7 +10546,16 @@ def ops_checkout_path(home: str) -> str:
     return str(Path(home) / OPS_CHECKOUT_NAME)
 
 
-def app_source(repo: str | Path, isfile: Callable[[str], bool] = os.path.isfile) -> str | Path | None:
+def _checkout_file(path: str | Path, *, staged: bool = False) -> bool:
+    """Ordinary checkouts follow links. A staged controller must be a regular file in the stage itself."""
+    try:
+        target = Path(path)
+        return stat.S_ISREG(target.lstat().st_mode) if staged else target.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def app_source(repo: str | Path | None, isfile: Callable[[str], bool] = _checkout_file) -> str | Path | None:
     """The folder the ops app and console run from: this tool's checkout when it holds them, else None. An
     install made from a single downloaded file has no checkout, and so no app."""
     if repo and all(isfile(str(Path(repo) / name)) for name in APP_FILES):
@@ -10558,9 +10567,9 @@ def source_repo() -> str | None:
     """The checkout this run would install from, or None: the one it is run from, else the one an earlier
     install recorded."""
     recorded = (load_install_meta() or {}).get("repo_path")
-    repo = source_checkout(CONTROLLER_PATH, os.path.realpath(INSTALLED_PATH), get_git_root(),
-                           recorded if recorded and os.path.isdir(recorded) else None)
-    return os.path.realpath(repo) if repo else None
+    repo = source_checkout(CONTROLLER_PATH, _update_checkout_path(INSTALLED_PATH), get_git_root(),
+                           _checkout_directory(recorded))
+    return str(_update_checkout_path(repo)) if repo else None
 
 
 def is_ops_remote(url: str) -> bool:
@@ -12511,15 +12520,16 @@ InstallerProcess = Callable[[list[str], str | None], bool]
 UnitProbe = Callable[[str], bool | None]
 
 
-def source_checkout(this_file: str, installed_path: str, git_root: str | None, recorded: str | None) -> str | None:
+def source_checkout(this_file: str | Path, installed_path: str | Path, git_root: str | Path | None,
+                    recorded: str | Path | None) -> str | None:
     """The checkout to install from, or None to install the running file itself. The file being run always
     wins: its own git checkout if it is in one, else itself. Only the installed copy running itself falls back
     to the checkout an earlier install recorded. (A downloaded newer file used to be passed over for that older
     checkout, and the install reported success having put the old program back.)"""
     if git_root:
-        return git_root
-    if this_file == installed_path:
-        return recorded
+        return str(git_root)
+    if recorded and Path(this_file) == Path(installed_path):
+        return str(recorded)
     return None
 
 
@@ -12541,18 +12551,18 @@ def install_source(staged: str | Path | None = None) -> InstallSource:
         _, _, meta = install_source()
         tree = Path(staged)
         simg = tree / "img"
-        return str(tree / "aiov2_ctl.py"), (str(simg) if os.path.isdir(simg) else None), meta
+        return str(tree / "aiov2_ctl.py"), (str(simg) if _directory_exists(simg) else None), meta
     stored = load_install_meta() or {}
     recorded = stored.get("repo_path")
-    repo = source_checkout(CONTROLLER_PATH, os.path.realpath(INSTALLED_PATH), get_git_root(),
-                           recorded if recorded and os.path.isdir(recorded) else None)
+    installed = _update_checkout_path(INSTALLED_PATH)
+    repo = source_checkout(CONTROLLER_PATH, installed, get_git_root(), _checkout_directory(recorded))
     meta = dict(stored)
-    if not repo and CONTROLLER_PATH != os.path.realpath(INSTALLED_PATH):
+    if not repo and Path(CONTROLLER_PATH) != installed:
         # Run from a loose file (a download, a copy): the old record no longer says where this came from.
         for key in ("repo_path", "branch"):
             meta.pop(key, None)
-    if repo and os.path.isfile(Path(repo) / "aiov2_ctl.py"):
-        repo = os.path.realpath(repo)
+    if repo and _checkout_file(Path(repo) / "aiov2_ctl.py"):
+        repo = str(_update_checkout_path(repo))
         meta["repo_path"] = repo
         try:
             meta["remote"] = checked_output(
@@ -13531,8 +13541,8 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         if staged:
             # A staged tree is only ever used by an update installing exactly the reviewed commit. It must be
             # one only root can change, with the controller in it, or we refuse before anything is installed.
-            if not is_trusted_dir(staged) or not os.path.isfile(Path(staged) / "aiov2_ctl.py"):
-                say("The staged copy to install from is missing or not root-owned, so nothing was installed.")
+            if not is_trusted_dir(staged) or not _checkout_file(Path(staged) / "aiov2_ctl.py", staged=True):
+                say("The staged copy is missing, untrusted or lacks a regular controller file. Nothing was installed.")
                 return 1
 
     # One lock across the privileged change. When this install is a step of an update, the supervisor already

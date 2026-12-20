@@ -247,11 +247,14 @@ class UpdateCommandPinningTests(unittest.TestCase):
 
 class InstallSourceStagedTests(unittest.TestCase):
     def test_the_staged_tree_supplies_the_files_but_the_meta_is_unchanged(self):
-        with mock.patch.object(a.os.path, "isdir", return_value=True):
+        with tempfile.TemporaryDirectory() as stage, mock.patch.object(a, "get_git_root", return_value=None), \
+                mock.patch.object(a, "load_install_meta", return_value={"branch": "beta"}), \
+                mock.patch.object(a, "INSTALLED_PATH", a.CONTROLLER_PATH):
+            os.mkdir(os.path.join(stage, "img"))
             plain = a.install_source()
-            staged = a.install_source(staged="/run/aiov2_ctl/stage")
-        self.assertEqual(staged[0], "/run/aiov2_ctl/stage/aiov2_ctl.py")
-        self.assertEqual(staged[1], "/run/aiov2_ctl/stage/img")
+            staged = a.install_source(staged=stage)
+        self.assertEqual(staged[0], os.path.join(stage, "aiov2_ctl.py"))
+        self.assertEqual(staged[1], os.path.join(stage, "img"))
         # The files come from the staged tree, but the metadata still describes the real checkout, so later
         # update checks keep looking in the right place.
         self.assertEqual(staged[2], plain[2])
