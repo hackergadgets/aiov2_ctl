@@ -11,6 +11,8 @@ second each block works out what it would show, and only a block whose text chan
 ticker's cursor ticks twice a second. Slow things (addresses, gpsd, the SDR and mesh) are fetched in a
 thread every ten seconds. All timers stop while the tab is hidden. No effects, no antialiasing.
 """
+import json
+import math
 import os
 import socket
 import subprocess
@@ -95,25 +97,83 @@ def interface_action(card, names):
     return tab if tab in names else None
 
 
+_GPSD_LINE_BYTES = 16_384
+_GPSD_QUERY_BYTES = 256 * 1024
+
+
+def _gpsd_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate gpsd key")
+    return obj
+
+
+def _gpsd_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite gpsd number")
+    return value
+
+
+def _gpsd_report(raw):
+    """Validate a complete report while preserving the receiver's original JSON text."""
+    try:
+        line = raw.removesuffix(b"\r").decode("utf-8")
+        report = json.loads(line, object_pairs_hook=_gpsd_object, parse_constant=_gpsd_number,
+                            parse_float=_gpsd_number)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(report, dict) or not isinstance(report.get("class"), str):
+        return None
+    pending = [(report, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if depth > 32:
+            return None
+        children = item.values() if isinstance(item, dict) else item
+        pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+    return line, report["class"]
+
+
 def query_gpsd(wait=1.6):
-    """Raw JSON lines from gpsd for a moment, or [] when it is not there."""
+    """Raw, complete JSON lines from gpsd for a moment, or [] when it is not there."""
     lines = []
+    needed = {"TPV", "SKY"}
+    budget = _GPSD_QUERY_BYTES
+    pending = b""
+    dropping = False
     try:
         with socket.create_connection(("127.0.0.1", 2947), timeout=0.5) as s:
             s.sendall(b'?WATCH={"enable":true,"json":true}\n')
-            s.settimeout(0.4)
-            end, buf = time.time() + wait, b""
-            while time.time() < end:
+            end = time.monotonic() + wait
+            while budget and needed:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                s.settimeout(min(0.4, remaining))
                 try:
-                    chunk = s.recv(4096)
+                    chunk = s.recv(min(4096, budget))
                 except socket.timeout:
                     continue
                 if not chunk:
                     break
-                buf += chunk
-                lines = buf.decode(errors="ignore").splitlines()
-                if '"TPV"' in buf.decode(errors="ignore") and '"SKY"' in buf.decode(errors="ignore"):
-                    break
+                budget -= len(chunk)
+                parts = (pending + chunk).split(b"\n")
+                pending = parts.pop()
+                for raw in parts:
+                    if dropping:
+                        dropping = False
+                        continue
+                    if len(raw) <= _GPSD_LINE_BYTES:
+                        result = _gpsd_report(raw)
+                        if result is not None:
+                            line, kind = result
+                            lines.append(line)
+                            needed.discard(kind)
+                # Discard the whole oversized record, even if its tail looks like valid JSON.
+                if dropping or len(pending) > _GPSD_LINE_BYTES:
+                    dropping = True
+                    pending = b""
     except OSError:
         return []
     return lines
