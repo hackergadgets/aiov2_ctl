@@ -14964,6 +14964,17 @@ def _remove_paths(paths: Iterable[str]) -> bool:
     return removed
 
 
+def _uninstall_entry_exists(path: str | Path) -> bool:
+    """A dangling link is still an entry that uninstall can remove."""
+    if not path:
+        return False
+    try:
+        Path(path).lstat()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _un_files(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     removed = _remove_paths(step.get("paths", ()))
     for tree in step.get("trees", ()):
@@ -14978,7 +14989,7 @@ def _un_user_file(step: Mapping[str, Any], ctx: Mapping[str, Any],
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
-    there = [p for p in step["paths"] if os.path.lexists(p)]
+    there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
         return "already", ""
     rc, _, err = run(as_user(user, ["rm", "-f", "--", *there]), cwd="/", timeout=30)
@@ -15008,7 +15019,7 @@ def _un_wiki_pictures(step: Mapping[str, Any], ctx: Mapping[str, Any],
         return "failed", NO_USER_MESSAGE
     if step["path"] != str(Path(wiki_home(home)) / "img"):
         return "failed", f"{step['path']} is not where the wiki's pictures go; nothing was removed"
-    if not os.path.lexists(step["path"]):
+    if not _uninstall_entry_exists(step["path"]):
         return "already", ""
     rc, _, err = run(as_user(user, ["rm", "-rf", "--", step["path"]]), cwd="/", timeout=60)
     if rc != 0:
@@ -15017,7 +15028,7 @@ def _un_wiki_pictures(step: Mapping[str, Any], ctx: Mapping[str, Any],
 
 
 def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    there = [p for p in step["paths"] if os.path.lexists(p)]
+    there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
         return "already", ""
     for unit in step.get("units", ()):
@@ -15028,7 +15039,7 @@ def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str
 
 
 def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    if not os.path.lexists(COMPANION_UDEV_PATH):
+    if not _uninstall_entry_exists(COMPANION_UDEV_PATH):
         return "already", ""
     if not _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
         return "note", f"{COMPANION_UDEV_PATH} is not as this tool wrote it, so it was left alone"
@@ -15038,7 +15049,7 @@ def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]
 
 
 def _un_sudoers_quiet(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    if not os.path.lexists(SUDOERS_PATH):
+    if not _uninstall_entry_exists(SUDOERS_PATH):
         return "already", ""
     with open(SUDOERS_PATH) as f:
         if "--wifi-listen" not in f.read():
@@ -15049,7 +15060,7 @@ def _un_sudoers_quiet(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
 
 
 def _un_wifi_active_sudoers(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    if not os.path.lexists(WIFI_ACTIVE_SUDOERS_PATH):
+    if not _uninstall_entry_exists(WIFI_ACTIVE_SUDOERS_PATH):
         return "already", ""
     if setup_wifi_active_sudoers(remove=True) != 0:
         return "failed", "the scoped rule could not be removed"
@@ -15082,13 +15093,14 @@ def _un_exe(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
 def compiled_copies(path: str, listdir: Callable[[str], list[str]] = os.listdir) -> list[str]:
     """The copies Python compiled of the program at `path` and left in __pycache__ beside it."""
     cache = str(Path(path).parent / "__pycache__")
-    name = os.path.basename(path)
+    # CPython emits both dotted and undotted tags for extensionless files.
+    # A shared prefix alone could select bytecode belonging to another script.
+    pattern = re.compile(re.escape(Path(path).name) + r"\.?cpython-[0-9]+t?(?:\.opt-[a-zA-Z0-9]+)?\.pyc")
     try:
         names = listdir(cache)
     except OSError:
         return []
-    return [str(Path(cache) / n) for n in sorted(names)
-            if n.endswith(".pyc") and (n.startswith(name + ".") or n.startswith(name + "cpython-"))]
+    return [str(Path(cache) / n) for n in sorted(names) if pattern.fullmatch(n)]
 
 
 def checkout_holds_nothing(path: str, user: str, run: InstallerTextRunner = _run_text) -> tuple[bool, str]:

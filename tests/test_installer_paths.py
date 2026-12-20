@@ -44,3 +44,24 @@ def test_picture_manifest_takes_path_and_missing_checkout(controller, tmp_path):
     records = {"img/one.webp": {"bytes": 4, "sha256": "0" * 64}}
     manifest.write_text(json.dumps(records), encoding="utf-8")
     assert controller.load_wiki_pictures(Path(tmp_path)) == records
+
+
+def test_uninstall_does_not_select_neighbouring_bytecode(controller, tmp_path):
+    program = tmp_path / "aiov2_ctl"
+    cache = tmp_path / "__pycache__"
+    cache.mkdir()
+    owned = ["aiov2_ctl.cpython-313.pyc", "aiov2_ctlcpython-311.opt-1.pyc",
+             "aiov2_ctl.cpython-313t.opt-2.pyc"]
+    other = ["aiov2_ctl.backup.cpython-313.pyc", "aiov2_ctl.helper.pyc",
+             "aiov2_ctlcpython-copy.pyc", "aiov2_ctl.cpython-313.local.pyc"]
+    for name in owned + other:
+        (cache / name).touch()
+    assert controller.compiled_copies(str(program)) == sorted(str(cache / n) for n in owned)
+
+
+def test_uninstall_recognises_dangling_links(controller, tmp_path):
+    link = tmp_path / "old shortcut"
+    link.symlink_to(tmp_path / "removed")
+    assert controller._uninstall_entry_exists(link)
+    assert not controller._uninstall_entry_exists(link.resolve())
+    assert not controller._uninstall_entry_exists("")
