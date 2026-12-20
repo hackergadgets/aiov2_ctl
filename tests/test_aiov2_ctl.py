@@ -821,6 +821,9 @@ class SaveConfigAtomicTests(unittest.TestCase):
             self.assertEqual(json.load(f), {"rails_on_boot": ["GPS"]})
 
     def test_bad_backup_cannot_replace_current_config(self):
+        lock = mock.patch.object(a, "privileged_lock_path", return_value=os.path.join(self.tmp.name, "privileged.lock"))
+        lock.start()
+        self.addCleanup(lock.stop)
         self.assertTrue(a.save_config({"mesh_on_boot": False}))
         for bad in (b"{", b"[]", b"[" * 2000):
             with open(a._backup_path(self.path), "wb") as handle:
