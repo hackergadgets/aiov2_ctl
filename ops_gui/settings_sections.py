@@ -129,6 +129,7 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button):
     texts["measured"] = label("")
     v.addWidget(texts["measured"])
     clear_m = button("Clear")
+    clear_m.setProperty("aceCompact", True)
 
     def do_clear_measurements():
         if win.ask("Forget every saved rail measurement?"):

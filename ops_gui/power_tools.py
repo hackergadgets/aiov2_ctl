@@ -527,17 +527,18 @@ def build_panel(win, Switch=None):
             self.source_label = text("", 12, muted=True)
             lay.addWidget(self.now_label)
             lay.addWidget(self.source_label)
-            row = QHBoxLayout()
             self.profile_buttons = {}
+            row = QHBoxLayout()
+            row.setProperty("aceCassette", True)
+            captions = QHBoxLayout()
             for name in PROFILES:
-                col = QVBoxLayout()
                 b = button(name.capitalize(), lambda n=name: self.set_profile(n), checkable=True)
                 self.profile_buttons[name] = b
-                col.addWidget(b)
-                col.addWidget(text(PROFILE_LINES[name], 10, muted=True))
-                col.addStretch(1)
-                row.addLayout(col, 1)
+                b.setAccessibleDescription(PROFILE_LINES[name])
+                row.addWidget(b, 1)
+                captions.addWidget(text(PROFILE_LINES[name], 10, muted=True), 1, Qt.AlignmentFlag.AlignTop)
             lay.addLayout(row)
+            lay.addLayout(captions)
             left.addWidget(box)
 
             # Automatically: the rule that picks the mode
@@ -554,11 +555,13 @@ def build_panel(win, Switch=None):
             for source, title in (("battery", "On battery"), ("charging", "On charge")):
                 lay.addWidget(text(title, 12))
                 seg = QHBoxLayout()
+                seg.setProperty("aceCassette", True)
                 seg.setSpacing(0)
                 for name in PROFILES:
                     b = button(name.capitalize(), lambda s=source, n=name: self.set_rule(s, n), checkable=True)
                     self.rule_buttons[(source, name)] = b
-                    seg.addWidget(b)
+                    b.setAccessibleName(f"{title}: {b.text()}")
+                    seg.addWidget(b, 1)
                 lay.addLayout(seg)
             self.rule_note = text("", 11, muted=True)
             lay.addWidget(self.rule_note)
@@ -587,6 +590,7 @@ def build_panel(win, Switch=None):
             vp.menu_do = self._finding_menu_do
             lay.addWidget(self.findings)
             self.copy_b = button("Copy report", self.copy_report)
+            self.copy_b.setProperty("aceCompact", True)
             lay.addWidget(self.copy_b)
             right.addWidget(box, 1)
 
@@ -613,8 +617,11 @@ def build_panel(win, Switch=None):
             self.below_down = button("-5%", lambda: self.set_below(step_below(self.below, -BELOW_STEP)))
             self.below_up = button("+5%", lambda: self.set_below(step_below(self.below, BELOW_STEP)))
             row.addWidget(self.below_label, 1)
-            row.addWidget(self.below_down)
-            row.addWidget(self.below_up)
+            steps = QHBoxLayout()
+            steps.setProperty("aceCassette", True)
+            steps.addWidget(self.below_down)
+            steps.addWidget(self.below_up)
+            row.addLayout(steps)
             lay.addLayout(row)
             lay.addWidget(self.tether_label)
             right.addWidget(box)
@@ -635,6 +642,7 @@ def build_panel(win, Switch=None):
 
             box, lay = card("BENCHMARK")
             self.bench_b = button("Run benchmark (about 20 s)", self.start_benchmark)
+            self.bench_b.setProperty("aceCompact", True)
             lay.addWidget(self.bench_b)
             self.bench_table = QTableWidget(0, 4)
             self.bench_table.setHorizontalHeaderLabels(["Test", "This run", "Previous", "Change"])
