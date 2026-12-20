@@ -146,6 +146,7 @@ def build_window(plugin_registry=None):
         report = pyqtSignal(str)
         text = pyqtSignal(str, str)
         frame = pyqtSignal(str)
+        bits = pyqtSignal()
 
     def card(title):
         box = QFrame()
@@ -433,6 +434,11 @@ def build_window(plugin_registry=None):
             self.radio_result = {}
             self.rail_cache = data.load_rail_power()
             self.bridge.frame.connect(self.show_frame)
+            self.bridge.bits.connect(self.show_bits)
+            self.live_stream = flipper_panel.LiveStream()
+            self.latest_bits = None
+            self.bits_queued = False
+            self.flip_probed = 0.0
             self.busy = self.scanning = self.frame_busy = False
             self.follow_up = FollowUp()
             self.bridge.again.connect(self.refresh_marked)
@@ -2972,7 +2978,15 @@ def build_window(plugin_registry=None):
                     if not _refresh_emit(self.bridge, "got", snap):
                         return
                     companions = data.fetch_companions(snap.status)
-                    if not _refresh_emit(self.bridge, "flipper", data.companion_status(companions)):
+                    # While the live display holds the port the Flipper is only asked for its status now and
+                    # then, so this refresh does not sit waiting for the port every time.
+                    streaming = getattr(self.live_stream, "proc", None) is not None
+                    probe = flipper_panel.probe_now(streaming, self.flip_probed, time.monotonic())
+                    if probe:
+                        self.flip_probed = time.monotonic()
+                        if streaming:
+                            self.pause_stream()
+                    if not _refresh_emit(self.bridge, "flipper", data.companion_status(companions, probe)):
                         return
                     if not _refresh_emit(self.bridge, "comps", companions):
                         return
@@ -2996,16 +3010,27 @@ def build_window(plugin_registry=None):
                 self.grab_frame()
             else:
                 self.live_timer.stop()
+                self.pause_stream()
             self.flip_panel.sync_live(self.live)
             self.update_footer()
 
         def grab_frame(self):
-            if self.frame_busy:
+            """Keep the live display fed. One `screen --stream` run shows every changed frame as it arrives;
+            the timer starts the next run when one ends. While the Flipper tab is running a command no run is
+            started, so the command gets the port. An aiov2_ctl too old to stream falls back to one PNG a tick."""
+            if self.frame_busy or getattr(self.flip_panel, "busy", False):
                 return
             self.frame_busy = True
+            stream = self.live_stream
 
             def work():
                 try:
+                    if not stream.unsupported:
+                        count = stream.run(self.post_bits)
+                        if not stream.unsupported:
+                            if not count and not stream.stopped:
+                                self.bridge.frame.emit("")
+                            return
                     path = data.fetch_flipper_png(self.tmpdir)
                     self.bridge.frame.emit(path or "")
                 finally:
@@ -3013,8 +3038,31 @@ def build_window(plugin_registry=None):
 
             threading.Thread(target=work, daemon=True).start()
 
+        def pause_stream(self):
+            """End the running live display stream now, so another Flipper command can have the port."""
+            self.live_stream.stop()
+
+        def post_bits(self, bits):
+            """From the stream's thread: hand the newest frame to the window. Frames that arrive faster than
+            the window draws them are dropped, so only the newest is ever drawn."""
+            self.latest_bits = bits
+            if not self.bits_queued:
+                self.bits_queued = True
+                self.bridge.bits.emit()
+
         # ---- display
+        def show_bits(self):
+            self.bits_queued = False
+            bits = self.latest_bits
+            if self.live and bits:
+                pix = QPixmap.fromImage(flipper_panel.frame_image(bits))
+                w, h = data.fit_frame(pix.width(), pix.height(), self.flip_img.width(), self.flip_img.height())
+                self.flip_img.setPixmap(pix.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                   Qt.TransformationMode.FastTransformation))
+
         def show_frame(self, path):
+            if not path and not self.live:
+                return                                  # the display was switched off while a run was ending
             pix = QPixmap(path) if path else QPixmap()
             if pix.isNull():
                 self.flip_img.setText("No frame from the Flipper.")
@@ -3176,6 +3224,7 @@ def build_window(plugin_registry=None):
         def toggle_live_off(self):
             self.live = False
             self.live_timer.stop()
+            self.pause_stream()
             self.flip_panel.sync_live(False)
 
         def set_dashboard(self, cfg):
@@ -3477,6 +3526,7 @@ def build_window(plugin_registry=None):
             self.drawer.shutdown()
             self.mesh_hub.stop()
             self.live_timer.stop()
+            self.pause_stream()
             self.pad_timer.stop()
             if self.pad_fd is not None:
                 self.pad_notifier.setEnabled(False)             # first, or Qt warns that its socket has gone

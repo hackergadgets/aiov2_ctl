@@ -1881,7 +1881,10 @@ class FlipperCli:
         if "\r" in command or "\n" in command:
             raise FlipperError("Command may not contain line breaks.")
         os.write(self.fd, command.encode() + b"\r")
-        text = self._read_until_prompt()
+        return self._reply(self._read_until_prompt(), command)
+
+    @staticmethod
+    def _reply(text: str, command: str) -> str:
         lines = text.replace("\r", "").split("\n")
         # Drop the echo of what we typed and the trailing prompt.
         while lines and (not lines[0].strip() or command in lines[0]):
@@ -1889,6 +1892,47 @@ class FlipperCli:
         while lines and (not lines[-1].strip() or lines[-1].strip().startswith(">:")):
             lines.pop()
         return "\n".join(lines)
+
+    def run_for(self, command: str, seconds: float) -> tuple[str, bool]:
+        """For a command that keeps going until Ctrl+C: collect what it prints for `seconds`, send Ctrl+C,
+        then wait for the prompt. Returns (text, kept_going). kept_going is False when the command came back
+        to the prompt by itself before the time was up, which is how a refusal or a usage message looks.
+        Ctrl+C is sent whenever the command may still be going, including after an error."""
+        if "\r" in command or "\n" in command:
+            raise FlipperError("Command may not contain line breaks.")
+        os.write(self.fd, command.encode() + b"\r")
+        buf = b""
+        end = time.monotonic() + seconds
+        going = True
+        try:
+            while True:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                ready, _, _ = select.select([self.fd], [], [], remaining)
+                if not ready:
+                    continue
+                try:
+                    chunk = os.read(self.fd, 4096)
+                except BlockingIOError:
+                    continue
+                except OSError as exc:
+                    raise FlipperError(f"Lost the Flipper: {exc}")
+                if not chunk:
+                    raise FlipperError("The Flipper closed the connection.")
+                buf += chunk
+                text = _ANSI_RE.sub("", buf.decode("utf-8", "replace"))
+                if text.rstrip(" ").endswith(FLIPPER_PROMPT.rstrip(" ")):
+                    going = False
+                    return self._reply(text, command), False
+        finally:
+            if going:
+                try:
+                    os.write(self.fd, b"\x03")
+                except OSError:
+                    pass
+        text = _ANSI_RE.sub("", buf.decode("utf-8", "replace")) + self._read_until_prompt()
+        return self._reply(text, command), True
 
 
 def parse_flipper_kv(text: str) -> dict[str, str]:
@@ -2263,6 +2307,111 @@ def flipper_screen(cli: FlipperCli, seconds: float, live: bool, png_path: str | 
         print(frame_to_braille(last))
 
 
+# One process that keeps the display stream open and writes each changed frame to its standard output, so a
+# viewer does not have to start a new process, open the port and start a new RPC session for every frame.
+# Each record is FLIPPER_STREAM_MAGIC followed by FLIPPER_SCREEN_BYTES bytes: the picture row by row, 16 bytes
+# a row, the leftmost pixel in the top bit, a set bit meaning the pixel is on, already the right way up.
+# Watch only, like `screen`: it sends nothing but the start and stop of the stream.
+FLIPPER_STREAM_MAGIC = b"FZS1"
+
+
+def flipper_frame_bitmap(data: bytes | bytearray, orientation: int = 0) -> bytes:
+    """A screen frame as row by row bits (see FLIPPER_STREAM_MAGIC). The same picture decode_flipper_frame gives."""
+    if len(data) != FLIPPER_SCREEN_BYTES:
+        raise FlipperError("Unexpected screen frame size.")
+    out = bytearray(FLIPPER_SCREEN_BYTES)
+    row_bytes = FLIPPER_SCREEN_W // 8
+    flipped = orientation == 1
+    for i, byte in enumerate(data):
+        if not byte:
+            continue
+        x, top = i % FLIPPER_SCREEN_W, (i // FLIPPER_SCREEN_W) * 8
+        for bit in range(8):
+            if byte >> bit & 1:
+                px, py = x, top + bit
+                if flipped:
+                    px, py = FLIPPER_SCREEN_W - 1 - px, FLIPPER_SCREEN_H - 1 - py
+                out[py * row_bytes + px // 8] |= 0x80 >> (px % 8)
+    return bytes(out)
+
+
+def flipper_screen_stream(cli: FlipperCli, seconds: float, out: typing.BinaryIO | None = None) -> int:
+    """Write the Flipper's screen frames to `out` (standard output) for `seconds`. Returns how many were written.
+
+    A frame the same as the one before is not written again. Ctrl+C or SIGTERM ends it early and cleanly: the
+    stream and the RPC session are stopped as usual, so the Flipper's command line comes back."""
+    import signal
+    out = sys.stdout.buffer if out is None else out
+    handled = (signal.SIGTERM, signal.SIGINT)
+
+    def stop(*_: object) -> None:
+        for sig in handled:                       # a second signal must not interrupt the tidy stop
+            signal.signal(sig, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    try:
+        before = [signal.signal(sig, stop) for sig in handled]
+    except ValueError:                            # not the main thread: the caller stops it another way
+        before = []
+    count = 0
+    last = None
+    try:
+        with FlipperRpc(cli) as rpc:
+            frames = rpc.screen_frames(seconds)
+            try:
+                for data, orientation in frames:
+                    bitmap = flipper_frame_bitmap(data, orientation)
+                    if bitmap != last:
+                        out.write(FLIPPER_STREAM_MAGIC + bitmap)
+                        out.flush()
+                        last = bitmap
+                        count += 1
+            except FlipperError:
+                if not count:                     # nothing at all arrived: say so
+                    raise
+            finally:
+                frames.close()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
+    finally:
+        for sig, handler in zip(handled, before):
+            signal.signal(sig, handler)
+    return count
+
+
+# ---- Listening with the Flipper's own radio (receive only) -----------------------------------------------
+# `subghz rx` is the Flipper's own receive command: it listens on one frequency and prints what it decodes
+# until Ctrl+C. Only that command is ever built here, on a frequency inside the bands the Flipper's radio
+# covers, and Ctrl+C always follows it. There is no way to send a transmit command from here.
+FLIPPER_SUBGHZ_BANDS = ((300_000_000, 348_000_000), (387_000_000, 464_000_000), (779_000_000, 928_000_000))
+
+
+def flipper_subghz_frequency(text: str) -> int:
+    """A frequency in Hz inside the Flipper's sub-GHz bands, or FlipperError."""
+    if not re.fullmatch(r"[0-9]{9}", text or ""):
+        raise FlipperError("The frequency is a whole number of Hz, such as 433920000.")
+    hz = int(text)
+    if not any(low <= hz <= high for low, high in FLIPPER_SUBGHZ_BANDS):
+        raise FlipperError("That frequency is outside the Flipper's bands (300-348, 387-464 and 779-928 MHz).")
+    return hz
+
+
+def flipper_listen(cli: FlipperCli, rest: Sequence[str], seconds: float) -> None:
+    """`listen subghz HZ`: receive on one frequency for `seconds` and print what the Flipper decoded."""
+    if len(rest) != 2 or rest[0] != "subghz":
+        raise FlipperError("Usage: --flipper listen subghz FREQUENCY_HZ [--seconds N]")
+    hz = flipper_subghz_frequency(rest[1])
+    out, kept_going = cli.run_for(f"subghz rx {hz} 0", seconds)     # 0 is the Flipper's built-in radio
+    if FLIPPER_BUSY_TEXT in out:
+        raise FlipperError("Close the app on the Flipper (go to its home screen) before listening.")
+    if not kept_going:
+        first = next((line.strip() for line in out.splitlines() if line.strip()), "no reason given")
+        raise FlipperError(f"The Flipper did not start listening: {first[:120]}")
+    if out:
+        print(out)
+    print(f"Listened on {hz} Hz for {seconds:g} s. Receive only: nothing was sent.")
+
+
 def flipper_sd_path(value: str) -> str:
     """Transfers only touch the SD card, never the Flipper's internal storage."""
     path = flipper_safe_arg(value)
@@ -2592,6 +2741,8 @@ def flipper_command(args: Iterable[str]) -> int:
         "Usage: aiov2_ctl --flipper <command> [--port /dev/ttyACMx]\n"
         "  status [--json]       mode, battery, SD card, apps, Wi-Fi board and next steps\n"
         "  screen [--live] [--seconds N] [--png FILE]   show the Flipper's screen (watch only)\n"
+        "  screen --stream [--seconds N]   write changed frames to standard output for a viewer (watch only)\n"
+        "  listen subghz HZ [--seconds N]  receive on one sub-GHz frequency and print what was decoded\n"
         "  alert --yes           play the device audiovisual notification\n"
         "  info                  name, firmware and battery\n"
         "  ls [PATH]             list files (default /ext, the SD card)\n"
@@ -2636,6 +2787,9 @@ def flipper_command(args: Iterable[str]) -> int:
     live = "--live" in args
     if live:
         args.remove("--live")
+    stream = "--stream" in args
+    if stream:
+        args.remove("--stream")
     png_path = None
     if "--png" in args:
         i = args.index("--png")
@@ -2657,8 +2811,8 @@ def flipper_command(args: Iterable[str]) -> int:
         del args[i:i + 2]
     arity = {"screen": (0, 0), "status": (0, 0), "info": (0, 0), "apps": (0, 0), "ls": (0, 1), "open": (1, 1),
              "put": (2, 2), "get": (1, 2), "mkdir": (1, 1), "install": (1, 1), "gpio": (1, 3),
-             "clock": (0, 1), "alert": (0, 0)}
-    if not args or args[0] not in arity:
+             "clock": (0, 1), "alert": (0, 0), "listen": (2, 2)}
+    if not args or args[0] not in arity or (stream and (args[0] != "screen" or live or png_path)):
         print(usage)
         return 1
     sub, rest = args[0], args[1:]
@@ -2697,8 +2851,14 @@ def flipper_command(args: Iterable[str]) -> int:
                     rpc.alert()
                 print("Flipper accepted the alert.")
                 return 0
+            if sub == "screen" and stream:
+                flipper_screen_stream(cli, seconds)
+                return 0
             if sub == "screen":
                 flipper_screen(cli, seconds if live else 5.0, live, png_path)
+                return 0
+            if sub == "listen":
+                flipper_listen(cli, rest, seconds)
                 return 0
             if sub == "info":
                 dev = parse_flipper_kv(cli.run("device_info"))
