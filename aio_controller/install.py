@@ -4223,8 +4223,8 @@ def restore_previous(path: str | Path) -> bool:
     is_config = Path(path) in (Path(CONFIG_PATH), Path(USER_CONFIG_PATH))
     if is_config:
         try:
-            if not isinstance(json.loads(data), dict):
-                return False
+            from .config import _decode_config
+            _decode_config(data)
         except (ValueError, RecursionError):
             return False
     _atomic_write(path, data, mode=mode, binary=True, strict_sync=True)

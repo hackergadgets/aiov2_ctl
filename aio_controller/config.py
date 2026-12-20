@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
 from enum import StrEnum
+import math
 import fcntl
 import time
 import stat
@@ -41,12 +42,31 @@ def load_install_meta() -> Any:
         return None
 
 
-def read_config_object(path: str | Path) -> dict[str, object]:
-    """Preserve unknown keys and reject non-object JSON before changing hardware."""
-    config = json.loads(Path(path).read_bytes())
+def _config_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate configuration key")
+    return values
+
+
+def _config_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite configuration number")
+    return value
+
+
+def _decode_config(raw: bytes | str) -> dict[str, object]:
+    config = json.loads(raw, object_pairs_hook=_config_pairs, parse_float=_config_number,
+                        parse_constant=_config_number)
     if not isinstance(config, dict):
         raise ValueError("system config must be a JSON object")
     return config
+
+
+def read_config_object(path: str | Path) -> dict[str, object]:
+    """Preserve unknown keys and reject ambiguous JSON before changing hardware."""
+    return _decode_config(Path(path).read_bytes())
 
 
 def _read_config(path: str | Path) -> dict[str, object] | None:
@@ -95,13 +115,17 @@ def _atomic_write_json(path: str | Path, config: dict[str, object]) -> None:
 def _save_config_with_backup(path: str | Path, config: dict[str, object]) -> None:
     """Keep the previous valid config and preserve damaged bytes before replacing them."""
     from .install import _backup_path, _atomic_write
+    # Validate the encoded form before rotating .prev, including keys that
+    # would collide after JSON converts numeric keys to strings.
+    _decode_config(json.dumps(config, allow_nan=False))
     try:
         previous = Path(path).read_bytes()
     except FileNotFoundError:
         previous = None
     if previous is not None:
         try:
-            valid = isinstance(json.loads(previous), dict)
+            _decode_config(previous)
+            valid = True
         except (ValueError, RecursionError):
             valid = False
         backup = _backup_path(path) if valid else os.fspath(path) + ".corrupt"
@@ -123,12 +147,12 @@ def save_config(config: dict[str, object], allow_user_fallback: bool = True) -> 
     except PermissionError:
         if not allow_user_fallback:
             return False
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
     try:
         _save_config_with_backup(USER_CONFIG_PATH, config)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
     print(
         f"Warning: could not write {CONFIG_PATH} (permission denied).\n"
