@@ -2831,6 +2831,16 @@ def build_panel(win, Switch):
             available = screen.availableGeometry().height() if screen else self.window().height()
             view.setMinimumHeight(min(available // 2, height + 2 * view.frameWidth()))
             super().showPopup()
+            # Qt's popup filter can commit a row on a secondary release.
+            # Install last so it only receives primary clicks and keyboard input.
+            view.viewport().installEventFilter(self)
+
+        def eventFilter(self, obj, event):
+            if (event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                                 QEvent.Type.MouseButtonDblClick)
+                    and event.button() != Qt.MouseButton.LeftButton):
+                return True
+            return super().eventFilter(obj, event)
 
         def wheelEvent(self, event):
             # A closed combo emits activated on wheel input, even when the
@@ -2983,6 +2993,11 @@ def build_panel(win, Switch):
                     event.accept()
                     return True
             return super().event(event)
+
+        def resizeEvent(self, event):
+            # A pixel no longer represents the same frequency on the resized plot.
+            self._press = self.pending_mhz = self._bw_drag = None
+            super().resizeEvent(event)
 
         def mousePressEvent(self, e):
             if self.show_help:

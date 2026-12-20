@@ -53,6 +53,49 @@ def test_closed_picker_does_not_activate_on_wheel(panel, picker, focused):
     assert activations == [1] and box.currentIndex() == 1
 
 
+@pytest.mark.parametrize("picker", ["preset", "band", "cb", "upconv"])
+def test_popup_only_primary_click_commits(panel, picker):
+    box = getattr(panel, picker)
+    box.activated.disconnect()
+    activations = []
+    box.activated.connect(activations.append)
+    box.setEnabled(True)
+    box.clear()
+    box.addItems(["First", "Second"])
+    box.showPopup()
+    widgets.QApplication.processEvents()
+    view = box.view()
+    point = view.visualRect(box.model().index(1, 0)).center()
+    try:
+        for button in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            QTest.mouseClick(view.viewport(), button, pos=point)
+            assert activations == [] and box.currentIndex() == 0
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        assert activations == [1] and box.currentIndex() == 1
+    finally:
+        box.hidePopup()
+
+
+def test_resize_drops_pending_chart_click(panel):
+    view = panel.view
+    tuned = []
+    view.on_click = tuned.append
+    view.on_bw_change = None
+    view.push(SimpleNamespace(freq_mhz=98.0, sample_rate=2000000, spectrum=[-55.0] * 128))
+    width = view.width()
+    point = QPoint(width // 3, view.height() * 3 // 5)
+    left = Qt.MouseButton.LeftButton
+    QTest.mousePress(view, left, pos=point)
+    assert view.pending_mhz is not None
+    panel.resize(1280, 480)
+    widgets.QApplication.processEvents()
+    assert width != view.width()
+    QTest.mouseRelease(view, left, pos=point)
+    assert tuned == []
+    QTest.mouseClick(view, left, pos=point)
+    assert tuned == [sdr_panel.x_to_mhz(point.x() / view.width(), 98.0, 2000000)]
+
+
 def test_preset_popup_allows_review_and_explicit_selection(panel):
     box = panel.preset
     box.activated.disconnect()
