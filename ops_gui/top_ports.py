@@ -61,7 +61,7 @@ def move(rows, index, centre):
     return result
 
 
-def preview_strip(read, write):
+def preview_strip(read, write, read_left=None, write_left=None):
     from PyQt6.QtCore import QRect, Qt
     from PyQt6.QtGui import QColor, QPainter
     from PyQt6.QtWidgets import QWidget
@@ -72,27 +72,55 @@ def preview_strip(read, write):
 
         def __init__(self):
             super().__init__()
-            self.setAccessibleName("Top sockets, left to right")
-            self.setFixedHeight(64)
+            self.setAccessibleName("Top and left sockets" if read_left else "Top sockets, left to right")
+            self.setFixedHeight(104 if read_left else 64)
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             self.setToolTip("Drag to position. Drop onto another socket to swap.")
 
         def centre(self, event):
             return round(event.position().x() * 1280 / max(1, self.width()))
 
+        def left_marker(self):
+            return QRect(4, 61, 204, 38)
+
         def mousePressEvent(self, event):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
             rows = read()
-            if event.button() == Qt.MouseButton.LeftButton and rows:
-                x = self.centre(event)
+            left = read_left() if read_left else None
+            x = self.centre(event)
+            if left and self.left_marker().contains(event.position().toPoint()):
+                self.drag = (rows, left, None, 0)
+            elif rows and event.position().y() < 60:
                 i = min(range(len(rows)), key=lambda j: abs(rows[j][1] - x))
                 if abs(rows[i][1] - x) <= 40:
-                    self.drag = (rows, i, rows[i][1] - x)
-                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.drag = (rows, left, i, rows[i][1] - x)
+            if self.drag:
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
         def mouseMoveEvent(self, event):
-            if self.drag:
-                rows, i, delta = self.drag
-                write(move(rows, i, self.centre(event) + delta))
+            if not self.drag:
+                return
+            rows, left, i, delta = self.drag
+            x = self.centre(event)
+            result = [row.copy() for row in rows]
+            if left:
+                side = left.copy()
+                target = None
+                if i is None and rows and 0 <= event.position().y() < 60:
+                    nearest = min(range(len(rows)), key=lambda j: abs(rows[j][1] - x))
+                    if abs(rows[nearest][1] - x) <= 40:
+                        target = nearest
+                elif i is not None and self.left_marker().contains(event.position().toPoint()):
+                    target = i
+                if target is not None:
+                    result[target][0], side[0] = side[0], result[target][0]
+                elif i is not None and event.position().y() < 60:
+                    result = move(rows, i, x + delta)
+                write_left(side)
+            else:
+                result = move(rows, i, x + delta)
+            write(result)
 
         def mouseReleaseEvent(self, event):
             if self.drag:
@@ -109,7 +137,7 @@ def preview_strip(read, write):
                 x = round(centre * self.width() / 1280)
                 gap = min([abs(r[1] - centre) for j, r in enumerate(rows) if i != j] or [1280])
                 wide = gap * self.width() >= 122 * 1280 and 59 <= x <= self.width() - 59
-                text = f"{i + 1} {LABELS[role]}" if wide else str(i + 1)
+                text = f"{i + 1} {LABELS.get(role, 'Unused')}" if wide else str(i + 1)
                 w = 114 if wide else min(46, int(self.width() / 22))
                 q.fillRect(x - 2, 0, 4, 17, QColor(tokens["text"]))
                 rect = QRect(x - w // 2, 14, w, 42)
@@ -119,6 +147,16 @@ def preview_strip(read, write):
                 q.setPen(QColor(tokens["text"]))
                 q.drawText(rect, Qt.AlignmentFlag.AlignCenter,
                            q.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, w - 4))
+            if read_left:
+                role, centre = read_left()
+                rect = self.left_marker()
+                q.fillRect(rect, QColor(tokens["panel"]))
+                q.setPen(QColor(COLOURS.get(role, tokens["text"])))
+                q.drawRect(rect)
+                q.setPen(QColor(tokens["text"]))
+                text = f"Left · {LABELS.get(role, 'Unused')} · {centre}"
+                q.drawText(rect, Qt.AlignmentFlag.AlignCenter,
+                           q.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, rect.width() - 4))
             q.end()
 
     return Strip()
@@ -132,8 +170,14 @@ def edit(win):
     proposal, detected = suggest(getattr(win, "snap", None) or {})
     stored = win.settings.get("edge_glow_top", proposal)
     rows = stored if valid(stored) else []
+
+    def valid_side(side):
+        return (isinstance(side, list) and len(side) == 2 and isinstance(side[0], str)
+                and side[0] in LABELS and type(side[1]) is int and 80 <= side[1] <= 136)
+
+    left = win.settings.get("edge_glow_left")
     box = QDialog(win)
-    box.setWindowTitle("Top antenna sockets")
+    box.setWindowTitle("Top and left antenna sockets")
     dialogs.opaque_panel(box)
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 4, 0, 6)
@@ -145,7 +189,7 @@ def edit(win):
     count = QComboBox()
     count.setAccessibleName("Mount size")
     for n in (0, 4, 7):
-        count.addItem(f"{n} sockets" if n else "Hidden", n)
+        count.addItem(f"{n} sockets" if n else "No top sockets", n)
     count.setCurrentIndex(count.findData(len(rows)))
     layout.addWidget(count)
     scroll = QScrollArea()
@@ -170,7 +214,28 @@ def edit(win):
             radio.setCurrentIndex(radio.findData(rows[i][0]))
         controls.append((name, radio, pos))
         for col, widget in enumerate(controls[-1]):
-            grid.addWidget(widget, i, col)
+            grid.addWidget(widget, i + 1, col)
+
+    side_radio = QComboBox()
+    side_radio.setAccessibleName("Left socket radio")
+    for role, label in LABELS.items():
+        side_radio.addItem(label, role)
+    side_pos = QSpinBox()
+    side_pos.setRange(80, 136)
+    side_pos.setSuffix(" / 480")
+    side_pos.setAccessibleName("Left socket centre from top in 480ths of height")
+    grid.addWidget(QLabel("Left"), 0, 0)
+    grid.addWidget(side_radio, 0, 1)
+    grid.addWidget(side_pos, 0, 2)
+
+    def read_left():
+        return [side_radio.currentData(), side_pos.value()]
+
+    def write_left(value):
+        side_radio.setCurrentIndex(side_radio.findData(value[0]))
+        side_pos.setValue(value[1])
+
+    write_left(left if valid_side(left) else ["", 100])
 
     def read():
         return [[radio.currentData(), pos.value()] for _, radio, pos in controls[:count.currentData()]]
@@ -180,7 +245,9 @@ def edit(win):
             radio.setCurrentIndex(radio.findData(role))
             pos.setValue(centre)
 
-    strip = preview_strip(read, write)
+    strip = preview_strip(read, write, read_left, write_left)
+    side_radio.currentIndexChanged.connect(lambda _: strip.update())
+    side_pos.valueChanged.connect(lambda _: strip.update())
     layout.insertWidget(0, strip)
     for _, radio, pos in controls:
         radio.currentIndexChanged.connect(lambda _: strip.update())
@@ -188,7 +255,6 @@ def edit(win):
 
     def resize_rows():
         strip.drag = None
-        strip.setVisible(bool(count.currentData()))
         strip.update()
         size = count.currentData()
         for i, widgets in enumerate(controls):
@@ -196,19 +262,22 @@ def edit(win):
                 widget.setVisible(i < size)
             if i < size:
                 widgets[2].setValue(rows[i][1] if size == len(rows) else CENTRES[size][i])
-        scroll.setVisible(bool(size))
         grid.activate()
-        box.resize(box.width(), min(win.height() - 20, 275 + size * 54))
+        box.resize(box.width(), min(win.height() - 20, 375 + size * 54))
 
     def save():
-        new = [[radio.currentData(), pos.value()] for _, radio, pos in controls[:count.currentData()]]
+        new = read()
+        side = read_left()
+        if not valid_side(side):
+            dialogs.info(box, "Choose a left socket and a centre between 80 and 136.")
+            return
         if not valid(new):
             dialogs.info(box, "Set centres from left to right, at least 64 pixels apart.")
             return
-        if not data.save_settings(dict(data.load_settings(), edge_glow_top=new)):
-            dialogs.info(box, "Cannot save top sockets. Check the settings file.")
+        if not data.save_settings(dict(data.load_settings(), edge_glow_top=new, edge_glow_left=side)):
+            dialogs.info(box, "Cannot save sockets. Check the settings file.")
             return
-        win.settings["edge_glow_top"] = new
+        win.settings.update(edge_glow_top=new, edge_glow_left=side)
         if getattr(win, "edge_overlay", None) is not None:
             win.refresh_edge_ports()
         box.accept()
@@ -226,6 +295,16 @@ def edit(win):
         count.setCurrentIndex(count.findData(len(proposal)))
         write(proposal)
 
+    def seven_left():
+        count.setCurrentIndex(count.findData(7))
+        roles = ("wifi", "gps", "lora", "", "wifi", "wifi", "bt")
+        write(list(zip(roles, CENTRES[7])))
+        write_left(["sdr", 100])
+
+    preset = QPushButton("7 top + left SDR")
+    preset.setAutoDefault(False)
+    preset.clicked.connect(seven_left)
+    actions.addWidget(preset)
     detect.clicked.connect(restore)
     actions.addWidget(detect)
     actions.addWidget(cancel)
