@@ -5947,6 +5947,7 @@ class ChannelEntry(TypedDict):
 
 
 class ChannelReport(TypedDict):
+    target: str | None
     version: int
     channel: str | None
     branch: str | None
@@ -5959,12 +5960,14 @@ class ChannelReport(TypedDict):
 
 
 def channel_report(branch: str | None, heads: Collection[str] | None, incoming: Iterable[str] | None,
-                   how: str | None, error: str = "", latest: str = "", link: str | None = None) -> ChannelReport:
+                   how: str | None, error: str = "", latest: str = "", link: str | None = None,
+                   target: str | None = None) -> ChannelReport:
     """The channels as data, for the ops app. `heads` is the branches the repository has, or None when it could
     not be reached; `incoming` is the waiting changes, one line each, or None when not known."""
     return {
         "version": 1,
         "channel": channel_of(branch),
+        "target": target,
         "branch": branch,
         "channels": [{"name": name, "branch": b, "available": heads is not None and b in heads,
                       "current": b == branch} for name, b in CHANNELS],
@@ -6062,26 +6065,32 @@ def repo_changes_link(repo: str | Path, branch: str, run: InstallerRun = _run_te
     return compare_link(web, base, branch)
 
 
-def channel_look(repo: str | Path, branch: str,
-                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str]:
-    """(heads or None, incoming lines or None, newest date, web link, error) from the repository. Fetches;
+def _channel_review(repo: str | Path, branch: str,
+                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str, str | None]:
+    """(heads or None, incoming lines or None, newest date, web link, error, reviewed commit) from the repository. Fetches;
     changes no file. The incoming lines are the readable changes, newest first, merge boilerplate left out."""
     rc, out, _ = run(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
     if rc != 0:
-        return None, None, "", None, "The repository could not be reached just now."
+        return None, None, "", None, "The repository could not be reached just now.", None
     heads = remote_heads(out)
     if branch not in heads:
-        return heads, None, "", None, ""
+        return heads, None, "", None, "", None
     try:
         target = fetch_update_target(repo, branch, timeout=120, run=run)
     except RuntimeError as exc:
-        return heads, None, "", None, str(exc)
+        return heads, None, "", None, str(exc), None
     rc, out, _ = run([*CHANGELOG_LOG, f"HEAD..{target}"], cwd=repo, timeout=60)
     if rc != 0:
-        return heads, None, "", None, ""
+        return heads, None, "", None, "", None
     records = changelog_records(out)
     latest = pretty_date(records[0]["date"]) if records else ""
-    return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), ""
+    return heads, changelog_lines(records), latest, repo_changes_link(repo, target, run), "", target
+
+
+def channel_look(repo: str | Path, branch: str,
+                 run: InstallerRun = _run_text) -> tuple[set[str] | None, list[str] | None, str, str | None, str]:
+    """Return the channel summary without the installer pin."""
+    return _channel_review(repo, branch, run)[:5]
 
 
 def channel_command(args: Iterable[str] | None = ()) -> int:
@@ -6095,11 +6104,11 @@ def channel_command(args: Iterable[str] | None = ()) -> int:
         repo, branch = _update_source()
         if not repo:
             return 1
-        heads, incoming, latest, link, error = channel_look(repo, branch)
+        heads, incoming, latest, link, error, target = _channel_review(repo, branch)
         how = None
         if rest:
             how = elevation(_run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
-        report = channel_report(branch, heads, incoming, how, error, latest=latest, link=link)
+        report = channel_report(branch, heads, incoming, how, error, latest=latest, link=link, target=target)
         print(json.dumps(report, indent=1) if rest else format_channel(report))
         return 0
     if len(rest) != 1 or rest[0].startswith("-"):
