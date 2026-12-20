@@ -9,6 +9,49 @@ from ops_agent import cli_geo
 from ops_agent.cli_geo import CliError
 
 
+@pytest.mark.parametrize("cache", ["fresh", "absent", "expired", "invalid"])
+def test_weather_without_ephem_uses_only_verified_cache(monkeypatch, tmp_path, cache):
+    from ops_agent import satlib, satpass
+    now = 1760000000
+    path = tmp_path / "weather.tle"
+    monkeypatch.setattr(satlib, "TLE_FILE", str(path))
+    monkeypatch.setattr(satlib, "have_ephem", lambda: False)
+    monkeypatch.setattr(satlib, "fetch_tle", lambda *a, **kw: pytest.fail("unexpected download"))
+    monkeypatch.setattr(satpass.TleCache, "refresh", lambda self: None)
+    epoch = now - 3 * 86400 if cache == "expired" else now
+    tle = satlib.made_up_tle("Meteor-M2 4", 59051, epoch)
+    monkeypatch.setattr(satpass.TleCache, "sats", lambda self: [tle])
+    if cache != "absent":
+        path.write_text("bad" if cache == "invalid" else "\n".join(tle) + "\n")
+    deps = _deps(satpass=satpass, satlib=satlib, now=lambda: now,
+                 acquire_fix=lambda *_: {"lat": 52, "lon": 0, "alt": 123})
+    result = cli_geo._do_satpasses({"hours": 12}, deps)
+    text = cli_geo.format_satpasses(result)
+    if cache != "fresh":
+        assert not result["passes"]
+        assert "python3-ephem" in text and "Meteor-M" in text
+        return
+    expected = satpass.passes(satpass.Satellite(*tle, use_package=False), 52, 0, start=now,
+                              hours=12, min_el=10, alt_m=123)
+    assert expected and [p["id"] for p in result["passes"]] == [p["id"] for p in expected]
+    assert "SGP4" in text and "LRPT" in text and "skipped" not in text
+    for row in result["passes"]:
+        assert row["freq"] == 137900000 and row["pipeline"] == "meteor_m2-x_lrpt"
+        assert row["day"] is None and "infrared" not in row["words"]
+
+
+def test_weather_keeps_ephem_results(monkeypatch):
+    from ops_agent import satlib
+    monkeypatch.setattr(satlib, "have_ephem", lambda: True)
+    monkeypatch.setattr(satlib, "fetch_tle", lambda: None)
+    monkeypatch.setattr(satlib, "read_tle", lambda path: {})
+    monkeypatch.setattr(satlib, "passes", lambda *a, **kw: [{"day": True}])
+    monkeypatch.setattr(satlib, "pass_words", lambda p, start: "daylight")
+    notes = []
+    rows = cli_geo._weather_passes(_deps(satlib=satlib), 52, 0, 1000, 12, notes)
+    assert rows == [{"day": True, "words": "daylight", "mode": "LRPT"}] and not notes
+
+
 # ---- argument parsing ----------------------------------------------------------------------------
 
 def test_parse_satpasses_defaults():

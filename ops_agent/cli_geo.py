@@ -4,7 +4,7 @@ This is receive only. It holds no DSP, opens no RTL-SDR dongle and imports no Qt
 already tested ops_agent backends rather than reimplementing any of them:
 
 * --satpasses drives ops_agent.satpass (amateur satellites, with the built in SGP4 so no package is
-  needed) and ops_agent.satlib (weather satellites, which need python3-ephem). The ground position
+  needed) and ops_agent.satlib (weather satellites, with a cached SGP4 fallback). The ground position
   comes from ops_agent.gps (gpsd), pumped for a few seconds until it has a live fix. With no fix the
   command degrades safely: it still lists the satellites and their downlink frequencies, but says it
   cannot work out pass times without a position.
@@ -26,6 +26,7 @@ test with no gpsd, no network and no chrony. Commands that return data take --js
 """
 
 import json
+import math
 
 from . import cli_common
 import os
@@ -323,12 +324,37 @@ def _amateur_passes(deps, lat, lon, alt_m, start, hours):
     return out
 
 
-def _weather_passes(deps, lat, lon, start, hours, notes):
-    """Weather passes from satlib, which needs python3-ephem. A missing package is a note, not a crash."""
+def _cached_weather(deps, lat, lon, alt_m, start, hours, notes):
+    """Use the Satellites tab's validated cache without a network fetch or a GUI import."""
+    satpass = deps.satpass
+    entries, detail = satpass.meteor_status(start)
+    if not entries:
+        notes.append(f"Weather satellites skipped: python3-ephem is not installed. {detail}")
+        return []
+    notes.append(f"Cached SGP4 predictions without python3-ephem. Daylight unknown. {detail}")
+    specs = {name: (freq, pipeline, note) for name, _, _, freq, pipeline, note in deps.satlib.SATS}
+    out = []
+    for tle in entries:
+        try:
+            sat = satpass.Satellite(*tle, use_package=False)
+            rows = satpass.passes(sat, lat, lon, start=start, hours=hours, min_el=10, alt_m=alt_m)
+        except (ValueError, ArithmeticError, IndexError):
+            notes.append(f"Cannot predict passes for {tle[0]}.")
+            continue
+        freq, pipeline, note = specs[tle[0]]
+        for row in rows:
+            direction = "north to south" if math.cos(math.radians(row["az_aos"])) > 0 else "south to north"
+            words = satpass.pass_words(row, start)
+            out.append(dict(row, words=words + ("; " + note if note else ""), mode="LRPT", freq=freq,
+                            pipeline=pipeline, note=note, day=None, dir=direction))
+    return out
+
+
+def _weather_passes(deps, lat, lon, start, hours, notes, alt_m=0.0):
+    """Use ephem when available and the validated Meteor cache otherwise."""
     satlib = deps.satlib
     if not satlib.have_ephem():
-        notes.append("Weather satellites skipped: python3-ephem is not installed.")
-        return []
+        return _cached_weather(deps, lat, lon, alt_m, start, hours, notes)
     try:
         satlib.fetch_tle()
     except Exception:
@@ -346,7 +372,7 @@ def _weather_passes(deps, lat, lon, start, hours, notes):
             p["mode"] = "LRPT"
             out.append(p)
     except ImportError:
-        notes.append("Weather satellites skipped: python3-ephem is not installed.")
+        return _cached_weather(deps, lat, lon, alt_m, start, hours, notes)
     except Exception:
         pass
     return out
@@ -368,7 +394,12 @@ def _do_satpasses(opts, deps):
     alt_m = fix.get("alt") or 0.0
     result["fix"] = {"lat": lat, "lon": lon, "alt_m": alt_m}
     passes = _amateur_passes(deps, lat, lon, alt_m, start, opts["hours"])
-    passes += _weather_passes(deps, lat, lon, start, opts["hours"], notes)
+    weather = _weather_passes(deps, lat, lon, start, opts["hours"], notes, alt_m)
+    if not deps.satlib.have_ephem():
+        # Never let an amateur catalogue entry bypass the weather cache age limit.
+        weather_ids = {entry[2] for entry in deps.satlib.SATS}
+        passes = [p for p in passes if p.get("norad") not in weather_ids]
+    passes += weather
     passes.sort(key=lambda p: p["aos"])
     result["passes"] = passes
     return result
