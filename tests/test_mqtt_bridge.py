@@ -2,6 +2,8 @@ import json
 import socket
 import threading
 
+import pytest
+
 from ops_agent import mqtt_bridge as mb
 
 
@@ -159,15 +161,33 @@ def test_update_fields_merges_and_validates():
     assert out["allow"]["mesh"] and base["host"] != "ha.local"          # untouched fields kept, source copied
 
 
-def test_update_fields_falls_back_and_clamps():
-    base = settings(host="keep", port=1883)
-    # None leaves a field alone; blank host falls back to the default; a bad or huge port is handled
+def test_update_fields_preserves_omitted_port_and_accepts_boundaries():
+    base = settings(host="keep", port=8883)
     assert mb.update_fields(base, host=None)["host"] == "keep"
     assert mb.update_fields(base, host="  ")["host"] == mb.DEFAULTS["host"]
-    assert mb.update_fields(base, port="not a number")["port"] == 1883
-    assert mb.update_fields(base, port="99999")["port"] == 65535
-    assert mb.update_fields(base, port="0")["port"] == 1
-    assert mb.update_fields(base, port="")["port"] == 1883              # blank keeps the current port
+    assert mb.update_fields(base, port=None)["port"] == 8883
+    assert mb.update_fields(base, port="1")["port"] == 1
+    assert mb.update_fields(base, port=65535)["port"] == 65535
+
+
+@pytest.mark.parametrize("port", ["", " ", "not a number", "65536", "0", "-1", "１８８３", "1_883", "9" * 100, True])
+def test_reject_invalid_input_instead_of_changing_destination(port):
+    with pytest.raises(ValueError, match="65535"):
+        mb.update_fields(settings(), port=port)
+
+
+@pytest.mark.parametrize("port", [False, True, 0, -1, 65536, 1883.0, "1883", None])
+def test_invalid_stored_port_never_falls_back_or_connects(tmp_path, port):
+    path = tmp_path / "mqtt.json"
+    original = json.dumps(dict(port=port, host="kit.local", password="fixture"))
+    path.write_text(original)
+    loaded = mb.load_settings(path)
+    assert loaded["port"] is None
+    bridge = mb.MqttBridge(loaded, client_factory=lambda cfg: pytest.fail("unexpected client"))
+    assert not bridge.start() and "port" in bridge.last_error
+    with pytest.raises(ValueError, match="65535"):
+        mb.save_settings(loaded, path)
+    assert path.read_text() == original
 
 
 def test_paho_does_not_report_ready_when_broker_refuses(monkeypatch):

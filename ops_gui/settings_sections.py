@@ -1049,7 +1049,8 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     mqtt_loaded = mqtt_bridge.load_settings()
 
     def mqtt_line(key, placeholder, secret=False):
-        e = QLineEdit(str(mqtt_loaded.get(key, "")))
+        value = mqtt_loaded.get(key, "")
+        e = QLineEdit("" if value is None else str(value))
         e.setPlaceholderText(placeholder)
         if secret:
             e.setEchoMode(QLineEdit.EchoMode.Password)
@@ -1095,6 +1096,12 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
 
     def save_mqtt():
         if win.flag("mqtt_bridge") is not True:
+            return None
+        try:
+            mqtt_bridge.parse_port(mqtt_fields["port"].text())
+        except ValueError:
+            mqtt_note.setText(mqtt_bridge.PORT_ERROR)
+            mqtt_fields["port"].setFocus()
             return None
         try:
             with cli_link._session("--mqtt") as session:

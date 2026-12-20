@@ -406,8 +406,20 @@ def test_mqtt_no_connection_on_stop_or_invalid_set():
     mqtt.stored["enabled"] = True
     assert cli_link.main(["--mqtt", "stop"], mqtt_module=mqtt, make_bridge=lambda s: pytest.fail()) == 0
     assert mqtt.saved["enabled"] is False
-    for port in ("0", "65536", "--json"):
+    for port in ("0", "65536", "--json", "１８８３", "1_883", ""):
         assert cli_link.main(["--mqtt", "set", "--port", port], mqtt_module=mqtt) == cli_link.EXIT_USAGE
+
+
+def test_mqtt_invalid_saved_port_requires_explicit_correction():
+    mqtt = FakeMqtt()
+    mqtt.stored.update(port=None, password="fixture")
+    for args in (["start"], ["set", "--host", "elsewhere"]):
+        errors = []
+        assert cli_link.main(["--mqtt", *args], mqtt_module=mqtt, make_bridge=lambda s: pytest.fail(),
+                             err=errors.append) == cli_link.EXIT_USAGE
+        assert "--port" in errors[0] and mqtt.saved is None
+    assert cli_link.main(["--mqtt", "set", "--port", "65535"], mqtt_module=mqtt) == cli_link.EXIT_OK
+    assert mqtt.saved["port"] == 65535 and not mqtt.saved["password"]
 
 
 def test_mqtt_only_publishes_allowed_readings(monkeypatch):
