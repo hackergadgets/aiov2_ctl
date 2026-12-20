@@ -1345,14 +1345,15 @@ def key_height(height):
     return 48 if height >= 520 else 40
 
 
-DEPTH_FACE_MIN = 28             # the pressable face a depth key keeps once its rim and drop are painted
+DEPTH_FACE_MIN = 26             # the compact 34 px keys spend 8 px on their rim and travel
+TUNER_KEY_WIDTH = 76            # leave four-letter captions room without stretching to a full column
 
 
 def depth_key_height(base):
     """How tall a depth key must be so its face is still a finger target: the painted keys spend part of
     their height on the drop and floor (ace_controls.depth_metrics), so the row grows by that much."""
     from .ace_controls import depth_metrics
-    h, face = base, min(DEPTH_FACE_MIN, base - 4)
+    h, face = base, min(28, base - 4)  # full-size keys retain their original face
     while True:
         u, _r, depth, _t = depth_metrics(h)
         if h - depth - u >= face or h >= base + 40:
@@ -1433,8 +1434,12 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
 
     hint_y = height - m - HINT_H
     y3 = hint_y - g - kh
-    y2 = y3 - g - kh
-    y1 = y2 - g - kh
+    tuner_h = kh
+    if depth:
+        from .ace_controls import COMPACT_HEIGHT
+        tuner_h = COMPACT_HEIGHT
+    y2 = y3 - g - tuner_h
+    y1 = y2 - g - tuner_h
     eh = max(EXTRA_H, int(extra_h))
     if depth:
         eh = depth_key_height(eh)
@@ -1443,16 +1448,24 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
     def key(y, i, n=1):
         x, w = span(i, n)
         if depth and y == y3 and n == 1:
-            from .ace_controls import COMPACT_HEIGHT
             return (x, y + (kh - COMPACT_HEIGHT) // 2, w, COMPACT_HEIGHT)
-        return (x, y, w, kh)
+        return (x, y, w, kh if y == y3 else tuner_h)
+
+    # Keep three distinct groups at wide sizes. Distribute the spare width
+    # between the strips rather than stretching seven short mode labels.
+    tuner_w = min(TUNER_KEY_WIDTH, (inner + g) // COLS - g)
+    spare = inner - COLS * tuner_w - (COLS - 1) * g
 
     def strip(start, count):
+        x = m + start * (tuner_w + g) + (spare // 2 if start else 0)
         if not depth:
-            return [key(y2, start + i) for i in range(count)]
-        x, width = span(start, count)
+            return [(x + i * (tuner_w + g), y2, tuner_w, tuner_h) for i in range(count)]
+        width = count * (tuner_w + g) - g
         cuts = [x + i * width // count for i in range(count + 1)]
-        return [(left, y2, right - left, kh) for left, right in zip(cuts, cuts[1:])]
+        return [(left, y2, right - left, tuner_h) for left, right in zip(cuts, cuts[1:])]
+
+    def end_key(y):
+        return (width - m - tuner_w, y, tuner_w, tuner_h)
 
     def extra(i, n):
         x, w = span(i, n)
@@ -1475,10 +1488,10 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
         "view": (m, m, inner, max(1, ye - m)),
         "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 2), "decoder": extra(7, 1), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
-        "upconv": key(y1, 9, 2), "ant": key(y1, 11),
+        "upconv": key(y1, 9, 2), "ant": end_key(y1),
         "modes": strip(0, 7),
         "steps": strip(7, 4),
-        "scan": key(y2, 11),
+        "scan": end_key(y2),
         "listen": switched(y3, 0),
         "vol_down": volume_key(2), "vol_value": key(y3, 3), "vol_up": volume_key(4),
         "squelch": switched(y3, 5),
@@ -4288,7 +4301,7 @@ def build_panel(win, Switch):
             self.entry.setPlaceholderText(PLACEHOLDER)
             self.entry.setToolTip(ENTRY_TIP)
             # #9e9e9e is the helper grey the app swaps for a darker one on the light theme (style.muted_sheet)
-            self.entry.setStyleSheet("placeholder-text-color: #9e9e9e;")
+            self.entry.setStyleSheet("min-height: 0px; placeholder-text-color: #9e9e9e;")
             self.entry.returnPressed.connect(self.enter_freq)
             self.entry.fix_hint()
             self.band = self.combo("Band")
@@ -4327,6 +4340,9 @@ def build_panel(win, Switch):
             self._cb_items = []                 # explicit CB picker rows for the plan currently shown
             self._cb_plan_shown = None
             self.ant_btn = self.button("ANT", lambda _=False: self.toggle_ant())
+            for button in (*self.mode_buttons.values(), *self.step_buttons, self.ant_btn, self.scan_btn):
+                button.setProperty("aceCompact", True)
+                button.setStyleSheet("min-height: 0px; padding: 0px 3px; font-size: 14px;")
             self.ant_btn.setCheckable(True)
             self.ant_btn.setToolTip(ANT_TIP + " Right-click for antenna A/B comparison.")
             self.ant_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -4439,7 +4455,8 @@ def build_panel(win, Switch):
         def combo(self, first):
             c = QComboBox(self)
             c.setView(QListView())                  # a plain list, so the rows below can be made finger sized
-            c.setStyleSheet("QComboBox QAbstractItemView::item { min-height: 36px; }")
+            c.setStyleSheet("QComboBox { min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
+                            "QComboBox QAbstractItemView::item { min-height: 36px; }")
             c.setMaxVisibleItems(8)
             if first:
                 c.addItem(first)
