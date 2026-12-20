@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I now report incomplete transcript searches while keeping valid matches. Invalid speech timestamps can no longer overwrite existing notes during transcription (#491).
+
 - I now close web access if I cannot confirm the adapter selection was saved. Retry save keeps access closed until you explicitly turn it back on (#479).
 
 - I now show how many damaged passes I skipped when reopening an occupancy recording and limit memory used by broken lines (#489).

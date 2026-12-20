@@ -336,3 +336,42 @@ def test_benchmark_empty_model_and_invalid_clock(tmp_path):
         tr.benchmark(recording, [tmp_path], which=lambda _: "fixture",
                      run=lambda *a, **kw: subprocess.CompletedProcess([], 0, WHISPER_OUT, ""),
                      clock=iter([1, float("nan")]).__next__)
+
+
+def test_search_missing_folder_is_not_a_clean_empty_search(tmp_path):
+    messages = []
+    assert tr.main(["--search", "weather", "--dir", str(tmp_path / "gone")],
+                   err=messages.append) == 1
+    assert "folder" in messages[0].lower()
+
+
+def test_search_reports_incomplete_results_and_keeps_good_lines(tmp_path):
+    _wav(tmp_path / "bad.wav")
+    (tmp_path / "bad.txt").write_bytes(b"\xff")
+    _wav(tmp_path / "unprocessed.wav")
+    _wav(tmp_path / "mixed.wav")
+    (tmp_path / "mixed.txt").write_text(
+        "[00:00:03.000 --> truncated\n"
+        "[00:99:02.000 --> 00:99:03.000] weather invalid\n"
+        "[00:00:03.000 --> 00:00:02.000] weather reversed\n"
+        "[" + "9" * 5000 + ":00:00.000 --> 00:00:02.000] weather oversized\n"
+        + WHISPER_OUT)
+    hits, errors = [], []
+    result = tr.main(["--search", "weather", "--dir", str(tmp_path)], hits.append, errors.append)
+    assert result == 1
+    assert len(hits) == 1 and hits[0].startswith("mixed.wav 00:00:05.000 Weather")
+    assert any("bad.wav" in error for error in errors)
+    assert any("mixed.wav: Skipped 4" in error for error in errors)
+    assert all("unprocessed" not in error and "weather" not in error.lower() for error in errors)
+    assert not tr.search("invalid", tmp_path)
+
+
+def test_invalid_timestamp_cannot_replace_notes(tmp_path):
+    rec = _wav(tmp_path / "voice.wav")
+    notes = tmp_path / "voice.txt"
+    notes.write_text("handwritten notes")
+    output = "[00:01:03.000 --> 00:00:01.000] inverted"
+    with pytest.raises(tr.TranscribeError):
+        tr.transcribe(rec, force=True, which=lambda _: "fixture", model="fixture",
+                      run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, output, ""))
+    assert notes.read_text() == "handwritten notes"

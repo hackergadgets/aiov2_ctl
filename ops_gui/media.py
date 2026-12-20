@@ -472,7 +472,9 @@ def _bind_transcript(box, transcribe_b, recording_at):
         transcribe_b.setText("Transcribing..." if action == "transcribe" else "Reading saved text...")
 
         def work():
-            return run_transcript_action(path, action)
+            warnings = []
+            result = run_transcript_action(path, action, warn=warnings.append)
+            return (*result, " ".join(warnings))
 
         def done(result):
             if sip.isdeleted(box):
@@ -568,14 +570,14 @@ def transcript_action(path):
     return "review"
 
 
-def run_transcript_action(path, action):
+def run_transcript_action(path, action, *, warn=None):
     """A click on saved text must never turn into a new recognition job."""
     from ops_agent import transcribe
     from ops_agent.files_store import FilesStore
     recording = FilesStore().recording_path(path)
     if action == "transcribe":
         return transcribe.transcribe(recording)
-    segments = transcribe.read_transcript(recording)
+    segments = transcribe.read_transcript(recording, warn=warn)
     if not segments:
         raise transcribe.TranscribeError(
             "Saved text is missing, older than the WAV or unreadable. Review the .txt beside the "
@@ -583,15 +585,19 @@ def run_transcript_action(path, action):
     return transcribe.transcript_path(recording), segments
 
 
-def transcript_dialog(parent, path, segments):
+def transcript_dialog(parent, path, segments, warning=""):
     """Search the local transcript without invoking the recogniser again."""
-    from PyQt6.QtWidgets import QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout
+    from PyQt6.QtWidgets import QDialog, QLabel, QLineEdit, QPlainTextEdit, QVBoxLayout
     from ops_agent.transcribe import format_transcript
     dialog = QDialog(parent)
     dialog.setWindowTitle(os.path.basename(path))
     dialog.resize(700, 350)
     layout = QVBoxLayout(dialog)
     query = QLineEdit()
+    if warning:
+        notice = QLabel("Partial results. " + warning)
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
     query.setPlaceholderText("Find words in this transcript...")
     query.setAccessibleName("Search transcript")
     query.setClearButtonEnabled(True)
