@@ -3355,8 +3355,20 @@ def _vdl2_package_preview() -> PackagePreview:
 def _missing_hfdl_packages() -> list[str]:
     missing = _missing_air_packages(HFDL_BUILD_PACKAGES, HFDL_BUILD_HEADERS)
     module = "soapysdr-module-rtlsdr"
-    if module not in missing and not any(path.is_file() for path in
-                                       Path("/usr/lib").glob("*/SoapySDR/modules*/librtlsdrSupport.so")):
+    pattern = "*/SoapySDR/modules*/librtlsdrSupport.so"
+    if any(path.is_file() for path in Path("/usr/lib").glob(pattern)):
+        return missing
+    if module in missing:
+        # A previous install may have only the versioned plugin, without
+        # Debian's wrapper. Installing the wrapper will not restore a lost
+        # file from a dependency that dpkg still considers installed.
+        code, owners, _ = _run_text(["dpkg-query", "-S", "/usr/lib/" + pattern], timeout=30)
+        if code == 0:
+            for line in owners.splitlines():
+                provider = re.match(r"(soapysdr[0-9]+[.][0-9]+-module-rtlsdr)(?::[a-z0-9-]+)?: /usr/lib/", line)
+                if provider and provider[1] not in missing and package_installed(provider[1]):
+                    missing.append(provider[1])
+    else:
         # The unversioned Debian package may only depend on the actual plugin.
         code, depends, _ = _run_text(["dpkg-query", "-W", "-f=${Depends}", module], timeout=30)
         provider = re.search(r"(?:^|,\s*)(soapysdr[0-9]+\.[0-9]+-module-rtlsdr)(?=[ ,:]|$)", depends)

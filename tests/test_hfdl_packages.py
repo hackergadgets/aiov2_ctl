@@ -77,3 +77,24 @@ def test_hfdl_approval_and_postcheck(packages, monkeypatch, case):
         packages.install.assert_called_once_with(command)
     else:
         packages.install.assert_not_called()
+
+
+@pytest.mark.parametrize("ownership,repair", [
+    ("soapysdr0.8-module-rtlsdr:arm64: /usr/lib/aarch64-linux-gnu/SoapySDR/modules0.8/librtlsdrSupport.so", True),
+    ("soapysdr0.8-module-rtlsdr: /usr/lib/x86_64-linux-gnu/SoapySDR/modules0.8/librtlsdrSupport.so", True),
+    ("other:arm64: /usr/lib/aarch64-linux-gnu/SoapySDR/modules0.8/librtlsdrSupport.so", False),
+    ("", False),
+])
+def test_missing_wrapper_does_not_hide_damaged_installed_plugin(packages, monkeypatch, ownership, repair):
+    wrapper = "soapysdr-module-rtlsdr"
+    packages.absent.add(wrapper)
+    packages.plugin = False
+    lookup = Mock(return_value=(0 if ownership else 1, ownership, ""))
+    monkeypatch.setattr(ctl, "_run_text", lookup)
+    report = ctl._missing_hfdl_packages()
+    assert report == [wrapper] + (["soapysdr0.8-module-rtlsdr"] if repair else [])
+    ctl._hfdl_package_preview()
+    argv, = packages.preview.call_args.args[0]
+    assert ("--reinstall" in argv) == repair
+    assert "--no-remove" in argv
+    packages.install.assert_not_called()
