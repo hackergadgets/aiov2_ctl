@@ -6,7 +6,7 @@ pip only puts Python files in place. The rest (apt packages, systemd units, udev
 installer, `aiov2_ctl --install`, under sudo, exactly as install.sh does for a checkout. It then writes the
 Ops app's start-menu entries and the bundled fonts as you, pointing them at this Python.
 
-    aiov2-ctl-setup                  keep your selection, or start with public features except IGA
+    aiov2-ctl-setup                  keep your selection, or start with public features except IGA and companion USB permissions
     aiov2-ctl-setup --all            all public features, including IGA
     aiov2-ctl-setup --dry-run        show the plan and change nothing (no root needed)
     aiov2-ctl-setup --only core,app  any other flags are passed on to: aiov2_ctl --install

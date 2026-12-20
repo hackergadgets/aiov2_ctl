@@ -32,7 +32,7 @@ Before running the controller, the script checks that it compiles as Python. It 
 sh install.sh --dry-run
 ```
 
-On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
+On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
 
 ## 2. Choose the features
 

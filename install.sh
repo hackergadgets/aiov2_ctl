@@ -1,7 +1,7 @@
 #!/bin/sh
 # Bootstrap for a fresh uConsole: fetch this tool and review the installation plan.
 #
-#   sh install.sh                      keep your selection, or start with public features except IGA
+#   sh install.sh                      keep your selection, or start with public features except IGA and companion USB permissions
 #   sh install.sh --yes                accept that plan without asking
 #   sh install.sh --dry-run            show the plan and change nothing (no root needed)
 #   sh install.sh --all                install all public features, including IGA
@@ -189,7 +189,7 @@ fi
 check_controller
 
 # A dry run or a checkout with local changes can still have an older controller.
-# Its plain install keeps recorded choices and leaves IGA off on a fresh machine.
+# Its plain install keeps recorded choices and leaves IGA and companion USB permissions off on a fresh machine.
 if [ "$chosen" -eq 0 ]; then
     if grep -Fq '"--bootstrap"' "$file"; then
         set -- "$@" --bootstrap
