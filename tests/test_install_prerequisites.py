@@ -176,13 +176,18 @@ class ReadinessReportTests(unittest.TestCase):
         return {row["key"]: row for row in parsed["features"]}
 
     def test_requested_partial_and_usable_are_distinct_without_completion_gating_runtime(self):
-        complete = dict(STATE, installed={"git", "python3-pyqt6", "fonts-spleen"},
+        complete = dict(STATE, installed={"git", "python3-pyqt6", "fonts-spleen", "python3-numpy", "qt6-wayland"},
                         present={"exe", "app-files", "gui-shortcut", "desktop-entry"})
         rows = self.report(complete, ["core", "app", "tray"])
         self.assertEqual(rows["core"]["installation"], "partly")
         self.assertTrue(rows["core"]["usable"])
         self.assertTrue(rows["app"]["usable"])
         self.assertEqual(rows["app"]["prerequisites_missing"], [])
+        for missing in ("python3-numpy", "qt6-wayland"):
+            partial = dict(complete, installed=complete["installed"] - {missing})
+            app = self.report(partial, ["core", "app"])["app"]
+            self.assertFalse(app["usable"])
+            self.assertEqual(features.action(app), "add")
         partial = dict(complete, installed={"git"})
         app = self.report(partial, ["core", "app"])["app"]
         self.assertTrue(app["installed"], "legacy switch/installation semantics remain compatible")

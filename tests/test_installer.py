@@ -236,6 +236,15 @@ def _check_plan_shard(shard):
 
 
 class PlanTests(unittest.TestCase):
+    def test_minimal_ops_startup_packages_do_not_depend_on_tray_media_or_console(self):
+        for selection in ("app", "core,app,browser"):
+            with self.subTest(selection=selection):
+                chosen = a.select_features(["--only", selection])
+                plan = a.install_plan(chosen, ALL_THERE, state())
+                step = next(s for s in plan if s["id"] == "app.apt")
+                self.assertTrue({"python3-numpy", "qt6-wayland"} <= set(step["packages"]) - set(step["optional"]))
+
+
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
         kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
                  "browser-on", "media-on", "terminal-on", "wifi-active-on", "wifi-active-sudoers",
@@ -678,7 +687,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(a.feature_installed("tray", state(installed={"python3-pyqt6"})), "no")
         self.assertEqual(a.feature_installed("tray", state(present={"desktop-entry"})), "partly")
         self.assertEqual(a.feature_installed("mesh", state()), "no")
-        self.assertEqual(a.feature_installed("app", state(installed={"git", "python3-pyqt6", "fonts-spleen"},
+        self.assertEqual(a.feature_installed("app", state(installed={"git", "python3-pyqt6", "fonts-spleen", "python3-numpy", "qt6-wayland"},
                                                           present={"app-files", "gui-shortcut"})), "yes")
         self.assertEqual(a.feature_installed("flipper", state(present={"udev"})), "yes")
 

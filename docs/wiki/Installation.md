@@ -104,7 +104,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Feature | Packages |
 |---|---|
 | Tray | `python3-pyqt6` |
-| App | `git`, `python3-pyqt6`, `fonts-spleen`; the bootstrap adds `fonts-terminus` and `fontconfig` |
+| App | `git`, `python3-pyqt6`, `fonts-spleen`, `python3-numpy`, `qt6-wayland`; the bootstrap adds `fonts-terminus` and `fontconfig` |
 | Console | `git`, `python3-textual`, `python3-numpy`, `python3-scipy` |
 | Wiki pictures | `qt6-image-formats-plugins` |
 | Browser | `python3-pyqt6.qtwebengine` |
