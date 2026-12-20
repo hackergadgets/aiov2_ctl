@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout,
                              QTabWidget, QVBoxLayout, QWidget)
 
 from . import ace_controls, data, focusnav, helpview, style
-from .tour_keys import size_tour_keys
+from .tour_keys import close_key, size_tour_keys
 
 SEEN_KEY = "guided_tour_seen"
 
@@ -263,11 +263,13 @@ class TourOverlay(QWidget):
         self.title = QLabel()
         self.title.setWordWrap(True)
         head.addWidget(self.title, 1)
-        self.exit_keys = TourCassette(self.card, "Skip", "X")
-        self.skip_button, self.dismiss_button = self.exit_keys.buttons
+        self.skip_button = TourButton("Skip", self.card)
+        self.dismiss_button = close_key(self.card)
         self.skip_button.setToolTip("Dismiss this tour")
         self.dismiss_button.setAccessibleName("Dismiss guided tour")
-        head.addWidget(self.exit_keys)
+        head.addWidget(self.skip_button)
+        head.addSpacing(12)
+        head.addWidget(self.dismiss_button)
         layout.addLayout(head)
         self.description = QLabel()
         self.description.setWordWrap(True)
@@ -317,7 +319,7 @@ class TourOverlay(QWidget):
         title_font.setBold(True)
         self.title.setFont(title_font)
         self.title.setStyleSheet("font-size: 24px; font-weight: bold;")
-        self.exit_keys.fit_labels()
+        size_tour_keys(self.skip_button)
         self.nav.fit_labels()
         self.spotlight = resolve_target(self.win, self.steps[self.index]).adjusted(-4, -4, 4, 4)
         self.spotlight = self.spotlight.intersected(self.rect())

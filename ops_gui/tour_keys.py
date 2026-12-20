@@ -25,6 +25,16 @@ def size_tour_keys(*buttons):
         button.setFixedSize(width + 2 * SIDE_PADDING, height)
 
 
+def close_key(parent):
+    """A standalone top-right control, outside any cassette."""
+    button = ace_controls.DepthButton("X", parent)
+    button.setAccessibleName("Close")
+    button.setToolTip("Close (Esc)")
+    size_tour_keys(button)
+    button.setFixedWidth(ace_controls.COMPACT_HEIGHT)
+    return button
+
+
 def guidance_choice(win, name, index):
     """Keep Close and Escape equivalent, with the optional section and general tours on one strip."""
     from PyQt6.QtCore import Qt
@@ -34,17 +44,27 @@ def guidance_choice(win, name, index):
 
     box = QDialog(win)
     box.setWindowTitle(name)
+    box.setWindowFlag(Qt.WindowType.FramelessWindowHint)
     dialogs.opaque_panel(box)
     layout = QVBoxLayout(box)
     layout.setContentsMargins(18, 16, 18, 16)
     layout.setSpacing(16)
+    header = QHBoxLayout()
+    title = QLabel(name)
+    title.setTextFormat(Qt.TextFormat.PlainText)
+    title.setObjectName("title")
+    header.addWidget(title, 1)
+    close = close_key(box)
+    close.clicked.connect(box.reject)
+    header.addWidget(close)
+    layout.addLayout(header)
     purpose, keys = helpview.tab_guidance(name, index)
     message = QLabel(f"{purpose}\n\n{keys}")
     message.setTextFormat(Qt.TextFormat.PlainText)
     message.setWordWrap(True)
     layout.addWidget(message)
 
-    choices = [("Close", None)]
+    choices = []
     if section_available(win, name):
         choices.append(("Tour this section", name))
     choices.append(("General tour", GENERAL))
@@ -54,16 +74,16 @@ def guidance_choice(win, name, index):
     buttons = []
     for i, (text, _) in enumerate(choices):
         button = ace_controls.DepthButton(text, box)
-        if style.DEPTH_CONTROLS:
+        if style.DEPTH_CONTROLS and len(choices) > 1:
             button._ace_shoulder = "first" if i == 0 else "last" if i == len(choices) - 1 else "middle"
-        button.clicked.connect(lambda checked=False, result=i: box.done(result))
+        button.clicked.connect(lambda checked=False, result=i + 1: box.done(result))
         row.addWidget(button)
         buttons.append(button)
     size_tour_keys(*buttons)
     layout.addLayout(row)
     layout.setAlignment(row, Qt.AlignmentFlag.AlignHCenter)
-    buttons[0].setDefault(True)
-    buttons[0].setFocus()
+    close.setDefault(True)
+    close.setFocus()
     result = box.exec()
     box.deleteLater()
-    return choices[result][1] if 0 < result < len(choices) else None
+    return choices[result - 1][1] if 0 < result <= len(choices) else None
