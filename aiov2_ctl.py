@@ -12637,16 +12637,30 @@ def _backup_path(path: str | Path) -> str:
     return os.fspath(path) + BACKUP_SUFFIX
 
 
+def _recovery_copy(source: Path, *, backing_up: bool) -> tuple[bytes, int] | None:
+    """Read bytes and mode from the same regular file, never through a final link."""
+    try:
+        info = source.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        if backing_up:
+            raise OSError(f"cannot back up non-regular file: {source}")
+        return None
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(info, current):
+            raise OSError(f"{source} changed while opening it for recovery")
+        return f.read(), current.st_mode & 0o777
+
+
 def _keep_previous(path: str | Path) -> bool:
     """A new installation needs no backup. An upgrade must secure its rollback copy first."""
-    try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            raise OSError(f"cannot back up non-regular file: {path}")
-        with open(path, "rb") as f:
-            data = f.read()
-            mode = os.fstat(f.fileno()).st_mode & 0o777
-    except FileNotFoundError:
+    copy = _recovery_copy(Path(path), backing_up=True)
+    if copy is None:
         return False
+    data, mode = copy
     if Path(path) == Path(INSTALLED_PATH) and not _valid_controller(data):
         # A repair must not destroy the last usable rollback copy.
         _atomic_write(os.fspath(path) + ".corrupt", data, mode=0o600, binary=True, strict_sync=True)
@@ -12670,12 +12684,10 @@ def restore_previous(path: str | Path) -> bool:
     """Put the one kept previous copy of a file back in place, atomically. Only ever called when a person asks
     for it explicitly (never during an install or at boot). Returns True when a copy was restored, False when
     there is none to restore."""
-    backup = _backup_path(path)
-    if os.path.islink(backup) or not os.path.isfile(backup):
+    copy = _recovery_copy(Path(_backup_path(path)), backing_up=False)
+    if copy is None:
         return False
-    with open(backup, "rb") as f:
-        data = f.read()
-        mode = os.fstat(f.fileno()).st_mode & 0o777
+    data, mode = copy
     if Path(path) == Path(INSTALLED_PATH) and not _valid_controller(data):
         return False
     is_config = Path(path) in (Path(CONFIG_PATH), Path(USER_CONFIG_PATH))
@@ -12723,7 +12735,7 @@ def restore_command(args: Iterable[str] | None, euid: int | None = None,
         say(f"Could not lock the installer for restoration: {exc}. Nothing was restored.")
         return 1
     try:
-        if not os.path.isfile(_backup_path(path)):
+        if not Path(_backup_path(path)).is_file():
             say(f"There is no kept previous copy of {label} to restore.")
             return 1
         if not restore_previous(path):
@@ -12741,12 +12753,25 @@ def restore_command(args: Iterable[str] | None, euid: int | None = None,
 def _write_system_file(path: str | Path, text: str, mode: int = 0o644) -> bool:
     """Write a file root owns, in a folder root owns, atomically: a temp in the same folder, flushed and renamed
     into place, so an interruption leaves the old file whole rather than half written. True when it changed."""
-    if _file_is(path, text):
-        os.chmod(path, mode)
-        if path == INSTALL_META_PATH:
-            _fsync_dir(str(Path(path).parent), strict=True)
-        return False
-    _atomic_write(path, text, mode, strict_sync=path == INSTALL_META_PATH)
+    target = Path(path)
+    metadata = target == Path(INSTALL_META_PATH)
+    # Compare and chmod the same descriptor. Replace a link atomically just like
+    # any other non-matching entry, even when its referent has matching bytes.
+    try:
+        regular = stat.S_ISREG(target.lstat().st_mode)
+    except FileNotFoundError:
+        regular = False
+    if regular:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd) as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"{target} changed while opening it for installation")
+            if f.read() == text:
+                os.fchmod(fd, mode)
+                if metadata:
+                    _fsync_dir(str(target.parent), strict=True)
+                return False
+    _atomic_write(path, text, mode, strict_sync=metadata)
     return True
 
 
