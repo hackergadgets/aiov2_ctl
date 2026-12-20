@@ -1096,6 +1096,7 @@ def build_settings(win, Bridge_signals):
         report = features.parse_report(text)
         feat["report"] = report
         feat["buttons"] = []
+        feat["targets"] = {}
         clear_layout(feat_rows)
         update_note.setText(features.update_note(report["pending"]) if report else "")
         update_note.setVisible(bool(report and report["unfinished"]))
@@ -1162,6 +1163,7 @@ def build_settings(win, Bridge_signals):
                 feat["buttons"].append(b)
                 line.addWidget(b, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             feat_rows.addWidget(frame)
+            feat["targets"][row["key"]] = (frame, b if what == "add" else None)
         apply_reading()
 
     def start_preview(what, row):
@@ -1350,6 +1352,29 @@ def build_settings(win, Bridge_signals):
     # The tool index only needs the installer report. Do not run the update check or rebuild Settings.
     win.refresh_tool_index = lambda: run_text("tool_index_features", features.REPORT_ARGS)
 
+    def show_decoder_feature(key):
+        """Reveal the matching row. Only an explicit Add can start a package preview."""
+        if apt_busy() or "Settings" not in win.names:
+            win.say("Feature settings are unavailable or busy.", 6)
+            return
+        feat["reveal"] = key
+        win.goto_settings("Features")
+
+    win.show_decoder_feature = show_decoder_feature
+
+    def reveal_feature():
+        key = feat.pop("reveal", None)
+        if not key or not feat_scroll.isVisible():
+            return
+        target = feat.get("targets", {}).get(key)
+        if not target:
+            win.say("This installer does not offer the selected decoder.", 6)
+            return
+        frame, add = target
+        if add is not None and add.isEnabled():
+            add.setFocus()
+        feat_scroll.ensureWidgetVisible(frame, 0, 12)
+
     def on_features(key, value):
         if key in ("features_json", "tool_index_features"):
             win.features_report = features.parse_report(value)
@@ -1360,6 +1385,8 @@ def build_settings(win, Bridge_signals):
             keep = feat.pop("keep_note", False)
             note = feat_note.text()
             show_features(value)
+            if feat.get("reveal"):
+                QTimer.singleShot(0, reveal_feature)
             if keep and feat["report"] is not None:
                 feat_note.setText(note)
                 feat_note.show()

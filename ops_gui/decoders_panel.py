@@ -1498,10 +1498,20 @@ def build_panel(win, Switch=None):
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
             return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
 
+        def setup_available(self):
+            return (self.spec.key in ("wxsat", "adsb") and not self.ready
+                    and callable(getattr(win, "show_decoder_feature", None)))
+
+        def action_caption(self):
+            return "Stop" if self.running() else "Set up" if self.setup_available() else "Start"
+
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
             if self.btn is not None:
-                self.btn.setEnabled(self.ready or self.running())
+                self.btn.setEnabled(self.ready or self.running() or self.setup_available())
+                if self.spec.key in ("wxsat", "adsb"):
+                    self.btn.setText(self.action_caption())
+                    self.btn.setToolTip("Review this decoder in Settings > Features" if self.setup_available() else "")
                 if self.freq_btn is not None and not self.running():
                     self.update_tuning_note()
             self.chip()
@@ -1548,6 +1558,13 @@ def build_panel(win, Switch=None):
             self.state.setText(self.message)
 
         def toggle(self):
+            if self.setup_available() and not self.running():
+                # Leaving this page stops receivers. Keep a live recording in place.
+                if any(card.running() for card in cards):
+                    win.say("Stop the running decoder before opening setup.", 6)
+                    return
+                win.show_decoder_feature(self.spec.key)
+                return
             if self.running():
                 self.adapter.stop()
                 self.message = "Stopped"
@@ -1612,7 +1629,7 @@ def build_panel(win, Switch=None):
                     bar.setValue(bar.maximum())
             self.sync_freq()
             if self.btn is not None:
-                self.btn.setText("Stop" if self.running() else "Start")
+                self.btn.setText(self.action_caption())
                 self.state.setText(self.message)
             self.chip()
             self.update()
