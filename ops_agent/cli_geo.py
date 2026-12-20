@@ -329,7 +329,7 @@ def _cached_weather(deps, lat, lon, alt_m, start, hours, notes):
     satpass = deps.satpass
     entries, detail = satpass.meteor_status(start)
     if not entries:
-        notes.append(f"Weather satellites skipped: python3-ephem is not installed. {detail}")
+        notes.append(f"Weather satellites skipped: python3-ephem is unavailable. {detail}")
         return []
     notes.append(f"Cached SGP4 predictions without python3-ephem. Daylight unknown. {detail}")
     specs = {name: (freq, pipeline, note) for name, _, _, freq, pipeline, note in deps.satlib.SATS}
@@ -353,28 +353,36 @@ def _cached_weather(deps, lat, lon, alt_m, start, hours, notes):
 def _weather_passes(deps, lat, lon, start, hours, notes, alt_m=0.0):
     """Use ephem when available and the validated Meteor cache otherwise."""
     satlib = deps.satlib
-    if not satlib.have_ephem():
+    try:
+        available = satlib.have_ephem()
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        available = False
+    if not available:
         return _cached_weather(deps, lat, lon, alt_m, start, hours, notes)
+
+    def validate(text):
+        orbits, reason = deps.satpass.meteor_orbits(text, start)
+        if not orbits:
+            raise ValueError(reason)
+
     try:
-        satlib.fetch_tle()
-    except Exception:
+        satlib.fetch_tle(path=satlib.TLE_FILE, validate=validate)
+    except (OSError, ValueError):
         pass
-    try:
-        tles = satlib.read_tle(satlib.TLE_FILE)
-    except Exception:
-        notes.append("Weather satellites skipped: no orbit data on disk yet.")
+    entries, detail = deps.satpass.meteor_status(start)
+    if not entries:
+        notes.append(f"Weather satellites skipped: {detail}")
         return []
+    tles = {tle[0]: tle for tle in entries}
     out = []
     try:
-        for p in satlib.passes(tles, lat, lon, start=start, hours=hours):
+        for p in satlib.passes(tles, lat, lon, start=start, hours=hours, alt=alt_m):
             p = dict(p)
             p["words"] = satlib.pass_words(p, start)
             p["mode"] = "LRPT"
             out.append(p)
-    except ImportError:
+    except (ImportError, OSError, ValueError, ArithmeticError, RuntimeError, AttributeError, TypeError):
         return _cached_weather(deps, lat, lon, alt_m, start, hours, notes)
-    except Exception:
-        pass
     return out
 
 
@@ -395,10 +403,9 @@ def _do_satpasses(opts, deps):
     result["fix"] = {"lat": lat, "lon": lon, "alt_m": alt_m}
     passes = _amateur_passes(deps, lat, lon, alt_m, start, opts["hours"])
     weather = _weather_passes(deps, lat, lon, start, opts["hours"], notes, alt_m)
-    if not deps.satlib.have_ephem():
-        # Never let an amateur catalogue entry bypass the weather cache age limit.
-        weather_ids = {entry[2] for entry in deps.satlib.SATS}
-        passes = [p for p in passes if p.get("norad") not in weather_ids]
+    # The amateur catalogue cannot bypass weather validation or duplicate a Meteor pass.
+    weather_ids = {entry[2] for entry in deps.satlib.SATS}
+    passes = [p for p in passes if p.get("norad") not in weather_ids]
     passes += weather
     passes.sort(key=lambda p: p["aos"])
     result["passes"] = passes

@@ -43,8 +43,8 @@ def test_weather_without_ephem_uses_only_verified_cache(monkeypatch, tmp_path, c
 def test_weather_keeps_ephem_results(monkeypatch):
     from ops_agent import satlib
     monkeypatch.setattr(satlib, "have_ephem", lambda: True)
-    monkeypatch.setattr(satlib, "fetch_tle", lambda: None)
-    monkeypatch.setattr(satlib, "read_tle", lambda path: {})
+    monkeypatch.setattr(satlib, "fetch_tle", lambda **kw: None)
+    monkeypatch.setattr(_FakeSatMod, "meteor_status", lambda self, now: ([("Meteor", "1", "2")], ""), raising=False)
     monkeypatch.setattr(satlib, "passes", lambda *a, **kw: [{"day": True}])
     monkeypatch.setattr(satlib, "pass_words", lambda p, start: "daylight")
     notes = []
