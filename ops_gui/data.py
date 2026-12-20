@@ -863,14 +863,20 @@ def _corrupt_path(path):
 
 
 def _parse_settings(raw):
-    """Reject non-standard constants and finite-looking exponents that overflow a float."""
+    """Reject repeated keys and non-finite numbers before trusting a settings snapshot."""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("repeated setting key")
+        return result
+
     def finite(token):
         number = float(token)
         if not math.isfinite(number):
             raise ValueError("non-finite setting")
         return number
 
-    values = json.loads(raw, parse_constant=finite, parse_float=finite)
+    values = json.loads(raw, object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
     if not isinstance(values, dict):
         raise ValueError("expected a settings object")
     return values
@@ -934,6 +940,8 @@ def save_settings(values, path=None):
     path = os.fspath(path or settings_path())
     try:
         raw = json.dumps(values, allow_nan=False)
+        # Distinct Python keys such as 1 and "1" can encode as the same JSON key.
+        _parse_settings(raw)
         atomic_write_text(path, raw)
     except (OSError, TypeError, ValueError, RecursionError):
         return False
