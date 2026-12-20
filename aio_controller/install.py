@@ -120,7 +120,7 @@ def disable_autostart():
 def read_os_release() -> dict[str, str]:
     info = {}
     try:
-        with open("/etc/os-release") as f:
+        with Path("/etc/os-release").open() as f:
             for line in f:
                 if "=" not in line:
                     continue
@@ -157,8 +157,7 @@ def meshtastic_repo_dir(info: Mapping[str, str] | None = None,
     # Unknown codename: fall back to the base version. Testing and Kali report
     # a name there ("trixie/sid", "kali-rolling"), not a number.
     try:
-        with open(debian_version_path) as f:
-            text = f.read().strip().lower()
+        text = Path(debian_version_path).read_text().strip().lower()
     except OSError:
         return f"{prefix}_13"
     head = text.split(".")[0]
@@ -276,6 +275,14 @@ PYGPSCLIENT_CONFIG = """{
 """
 
 
+def _optional_app_mode(path: Path, *, follow: bool = True) -> int:
+    """Missing or inaccessible files fail the old exists/isfile checks even on Python 3.11."""
+    try:
+        return path.stat(follow_symlinks=follow).st_mode
+    except (OSError, ValueError):
+        return 0
+
+
 def prepare_pygpsclient_profile(warn: bool = False) -> None:
     """
     The pygpsclient package's installer appends a PATH line to the login
@@ -292,13 +299,12 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
     profiles = zsh_profiles + ((".profile", ".bash_profile", ".bashrc", ".bash_login") if warn else ())
     shadows_python = False
     for name in profiles:
-        path = os.path.join(home, name)
-        if not os.path.isfile(path):
+        path = Path(home) / name
+        if not stat.S_ISREG(_optional_app_mode(path)):
             continue
 
         try:
-            with open(path) as f:
-                lines = f.read().split("\n")
+            lines = path.read_text().split("\n")
         except OSError:
             continue
 
@@ -352,8 +358,7 @@ def prepare_pygpsclient_profile(warn: bool = False) -> None:
 
         if changed:
             print(f"Making {path} safe to source from sh…")
-            with open(path, "w") as f:
-                f.write("\n".join(out))
+            path.write_text("\n".join(out))
 
     if warn and shadows_python:
         print("PyGPSClient puts its virtualenv first on PATH. If the tray cannot import PyQt6, "
@@ -371,40 +376,39 @@ def finalize_pygpsclient() -> None:
     if not home:
         return
 
-    venv = os.path.join(home, ".pygpsclient")
-    src = os.path.join(venv, "bin", "pygpsclient")
-    link = "/usr/local/bin/pygpsclient"
+    venv = Path(home) / ".pygpsclient"
+    src = venv / "bin" / "pygpsclient"
+    link = Path("/usr/local/bin/pygpsclient")
 
-    if not os.path.isfile(src):
+    if not stat.S_ISREG(_optional_app_mode(src)):
         return
 
-    if not os.path.exists(link):
+    if not _optional_app_mode(link):
         print(f"Linking {link} → {src}")
         try:
-            os.symlink(src, link)
+            link.symlink_to(src)
         except OSError as exc:
             print(f"Could not create the pygpsclient launcher: {exc}")
 
     # A root-owned venv stops PyGPSClient's in-app updater installing into it.
     owner = pwd.getpwnam(user)
-    if os.stat(venv).st_uid != owner.pw_uid:
+    if venv.stat().st_uid != owner.pw_uid:
         print(f"Handing {venv} back to {user}…")
-        call_command(["chown", "-R", f"{owner.pw_uid}:{owner.pw_gid}", venv])
+        call_command(["chown", "-R", f"{owner.pw_uid}:{owner.pw_gid}", str(venv)])
 
     # With no config PyGPSClient preselects the first scanned port,
     # /dev/ttyACM0 — the uConsole keyboard. /dev/serial0 is the GPS UART and,
     # being a symlink, is left out of the scan, so as the user-defined port
     # it is listed first and selected.
-    config = os.path.join(home, "pygpsclient.json")
-    if not os.path.exists(config):
+    config = Path(home) / "pygpsclient.json"
+    if not _optional_app_mode(config):
         print(f"Pointing PyGPSClient at the GPS UART → {config}")
-        with open(config, "w") as f:
-            f.write(PYGPSCLIENT_CONFIG)
+        config.write_text(PYGPSCLIENT_CONFIG)
         os.chown(config, owner.pw_uid, owner.pw_gid)
 
 
 def readsb_json_present() -> bool:
-    return os.path.isfile("/run/readsb/aircraft.json")
+    return stat.S_ISREG(_optional_app_mode(Path("/run/readsb/aircraft.json")))
 
 
 def readsb_service_running() -> bool:
@@ -563,17 +567,16 @@ def ensure_sdr_driver() -> bool:
     `usb_claim_interface error -6`. Blacklisting it is a standard
     RTL-SDR setup step and this board is no exception.
     """
+    path = Path(SDR_BLACKLIST_PATH)
     try:
-        with open(SDR_BLACKLIST_PATH) as f:
-            current = f.read()
+        current = path.read_text()
     except OSError:
         current = None
 
     if current != SDR_BLACKLIST:
         print(f"Blacklisting the DVB-T driver → {SDR_BLACKLIST_PATH}")
-        with open(SDR_BLACKLIST_PATH, "w") as f:
-            f.write(SDR_BLACKLIST)
-        os.chmod(SDR_BLACKLIST_PATH, 0o644)
+        path.write_text(SDR_BLACKLIST)
+        path.chmod(0o644)
 
     ensure_sdr_udev_rules()
 
@@ -582,9 +585,9 @@ def ensure_sdr_driver() -> bool:
 
 def ensure_sdr_udev_rules() -> None:
     """Keep USB autosuspend away from the tuner."""
+    path = Path(SDR_UDEV_PATH)
     try:
-        with open(SDR_UDEV_PATH) as f:
-            current = f.read()
+        current = path.read_text()
     except OSError:
         current = None
 
@@ -592,9 +595,8 @@ def ensure_sdr_udev_rules() -> None:
         return
 
     print(f"Disabling USB autosuspend for the tuner → {SDR_UDEV_PATH}")
-    with open(SDR_UDEV_PATH, "w") as f:
-        f.write(SDR_UDEV_RULES)
-    os.chmod(SDR_UDEV_PATH, 0o644)
+    path.write_text(SDR_UDEV_RULES)
+    path.chmod(0o644)
 
     call_command(["udevadm", "control", "--reload-rules"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -667,10 +669,9 @@ def ensure_adsb_decoder() -> dict[str, str] | None:
     print("No SDR decoder running; running readsb net-only for the install…")
     print("(tar1090 only needs aircraft.json to exist to complete setup.)")
 
-    defaults = "/etc/default/readsb"
+    defaults = Path("/etc/default/readsb")
     try:
-        with open(defaults) as f:
-            original = f.read()
+        original = defaults.read_text()
     except OSError:
         print("Could not read /etc/default/readsb; skipping tar1090 setup.")
         return None
@@ -684,13 +685,12 @@ def ensure_adsb_decoder() -> dict[str, str] | None:
     if not count:
         patched = original.rstrip("\n") + '\nRECEIVER_OPTIONS="--net-only"\n'
 
-    with open(defaults, "w") as f:
-        f.write(patched)
+    defaults.write_text(patched)
 
     call_command(["systemctl", "restart", "readsb"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    handle = {"defaults": defaults, "original": original}
+    handle = {"defaults": str(defaults), "original": original}
 
     for _ in range(15):
         if readsb_service_running():
@@ -707,8 +707,7 @@ def stop_temp_decoder(handle: Mapping[str, str]) -> None:
         return
 
     try:
-        with open(handle["defaults"], "w") as f:
-            f.write(handle["original"])
+        Path(handle["defaults"]).write_text(handle["original"])
     except OSError as exc:
         print(f"Could not restore {handle['defaults']}: {exc}")
         return
@@ -727,17 +726,15 @@ def stop_temp_decoder(handle: Mapping[str, str]) -> None:
 
 def configure_meshtasticd_gpiochip() -> None:
     """Point meshtasticd's LoRa config at the RP1 gpiochip used on Pi 5 / CM5."""
-    yaml_path = "/etc/meshtasticd/config.yaml"
-    if not os.path.exists(yaml_path):
+    yaml_path = Path("/etc/meshtasticd/config.yaml")
+    if not _optional_app_mode(yaml_path):
         return
     try:
-        with open(yaml_path, "r") as f:
-            content = f.read()
+        content = yaml_path.read_text()
         if re.search(r"^[ \t]*gpiochip:", content, flags=re.MULTILINE):
             return
         content = re.sub(r"^([Ll]ora:.*)$", r"\1\n  gpiochip: 15", content, count=1, flags=re.MULTILINE)
-        with open(yaml_path, "w") as f:
-            f.write(content)
+        yaml_path.write_text(content)
         print(f"Configured {yaml_path}: added gpiochip: 15 under Lora:")
     except Exception as e:
         print(f"Warning: failed to configure {yaml_path}: {e}")
@@ -780,8 +777,8 @@ def is_pi_os(info: Mapping[str, str] | None = None) -> bool:
         return True
     if info.get("ID", "").lower() != "debian":
         return False
-    return os.path.exists("/etc/apt/sources.list.d/raspi.list") or os.path.exists(
-        "/etc/apt/sources.list.d/raspi.sources")
+    sources = Path("/etc/apt/sources.list.d")
+    return any(_optional_app_mode(sources / name) for name in ("raspi.list", "raspi.sources"))
 
 
 def add_apps() -> int:
@@ -887,6 +884,20 @@ def add_apps() -> int:
     return 1 if failed else 0
 
 
+def _remove_readsb_path(path: Path) -> None:
+    # Remove a link itself, even if dangling or pointing at a directory.
+    mode = _optional_app_mode(path, follow=False)
+    if not mode:
+        return
+    try:
+        if stat.S_ISDIR(mode):
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except Exception as e:
+        print(f"Warning: Failed to remove {path}: {e}")
+
+
 def remove_apps() -> int:
     from .cli import draw_header
     if os.geteuid() != 0:
@@ -936,19 +947,12 @@ def remove_apps() -> int:
         "/usr/local/bin/readsb-gain",
         "/usr/local/bin/readsb-set-location"
     ]:
-        if os.path.exists(path) or os.path.islink(path):
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
-            except Exception as e:
-                print(f"Warning: Failed to remove {path}: {e}")
+        _remove_readsb_path(Path(path))
 
     install_call(["systemctl", "daemon-reload"])
 
     uninstall_script = "/usr/local/share/tar1090/uninstall.sh"
-    if os.path.isfile(uninstall_script):
+    if stat.S_ISREG(_optional_app_mode(Path(uninstall_script))):
         print("Found tar1090 web interface. Running map uninstaller...")
         install_call(["/bin/bash", uninstall_script])
     else:
@@ -956,10 +960,10 @@ def remove_apps() -> int:
 
     print("=== Cleanup complete! readsb components have been removed. ===")
 
-    yaml_path = "/etc/meshtasticd/config.yaml"
-    if os.path.exists(yaml_path):
+    yaml_path = Path("/etc/meshtasticd/config.yaml")
+    if _optional_app_mode(yaml_path):
         try:
-            os.remove(yaml_path)
+            yaml_path.unlink()
             print(f"Removed {yaml_path}")
         except Exception as e:
             print(f"Warning: Failed to remove {yaml_path}: {e}")
@@ -994,32 +998,30 @@ def fix_sdr() -> int:
 
 def read_sysfs(path: str | Path) -> str | None:
     try:
-        with open(path) as f:
-            return f.read().strip()
+        return Path(path).read_text().strip()
     except OSError:
         return None
 
 
 def rtlsdr_sysfs() -> str | None:
     """sysfs directory of the on-board RTL2832U, or None."""
-    base = "/sys/bus/usb/devices"
+    base = Path("/sys/bus/usb/devices")
     try:
-        names = os.listdir(base)
+        devices = list(base.iterdir())
     except OSError:
         return None
 
-    for name in names:
-        dev = os.path.join(base, name)
-        if (read_sysfs(os.path.join(dev, "idVendor")) == "0bda"
-                and read_sysfs(os.path.join(dev, "idProduct")) in ("2832", "2838")):
-            return dev
+    for dev in devices:
+        if (read_sysfs(dev / "idVendor") == "0bda"
+                and read_sysfs(dev / "idProduct") in ("2832", "2838")):
+            return str(dev)
     return None
 
 
 def rtlsdr_high_speed() -> bool:
     """A wedged tuner re-enumerates at full speed (12M) or not at all."""
     dev = rtlsdr_sysfs()
-    return dev is not None and read_sysfs(os.path.join(dev, "speed")) == "480"
+    return dev is not None and read_sysfs(Path(dev) / "speed") == "480"
 
 
 def rtlsdr_in_use() -> bool:
@@ -1030,8 +1032,8 @@ def rtlsdr_in_use() -> bool:
 
     try:
         node = "/dev/bus/usb/%03d/%03d" % (
-            int(read_sysfs(os.path.join(dev, "busnum"))),
-            int(read_sysfs(os.path.join(dev, "devnum"))),
+            int(read_sysfs(Path(dev) / "busnum")),
+            int(read_sysfs(Path(dev) / "devnum")),
         )
         return command_status(
             ["fuser", "-s", node], timeout=5,
@@ -1082,7 +1084,7 @@ def readsb_stalled(grace: float = 150, stale: float = 90) -> bool:
         return True
 
     try:
-        with open("/run/readsb/stats.json") as f:
+        with Path("/run/readsb/stats.json").open() as f:
             stats = json.load(f)
         return (time.time() - stats["now"] >= stale
                 or stats["last1min"]["local"]["samples_processed"] == 0)
@@ -1506,23 +1508,34 @@ def ensure_sudo_path_link(dst: str | Path) -> None:
     except (subprocess.SubprocessError, OSError):
         return
 
-    bin_dir = os.path.dirname(dst)
-    if bin_dir in sudo_path:
+    target = Path(dst)
+    search = {Path(entry) for entry in sudo_path if entry}
+    if target.parent in search:
         return
 
-    for candidate in ("/usr/bin", "/usr/sbin"):
-        if candidate not in sudo_path:
+    for folder in SUDO_LINK_DIRS:
+        candidate = Path(folder)
+        if candidate not in search:
             continue
-        link = os.path.join(candidate, os.path.basename(dst))
-        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(dst):
+        link = candidate / target.name
+        # Create exclusively. A package or a local administrator may own an
+        # existing shortcut, including a temporarily dangling one.
+        try:
+            link.symlink_to(target)
+        except FileExistsError:
+            if not _controller_link(link, target):
+                print(f"Keeping existing {link}. Use sudo {target} to run this controller.")
             return
-        if os.path.exists(link) and not os.path.islink(link):
-            return
-        print(f"sudo does not search {bin_dir}; linking {link} → {dst}\n")
-        if os.path.islink(link):
-            os.remove(link)
-        os.symlink(dst, link)
+        print(f"sudo does not search {target.parent}; linked {link} → {target}\n")
         return
+
+
+def _controller_link(link: Path, target: Path) -> bool:
+    """Match the direct link written by the installer, even after target removal."""
+    try:
+        return link.readlink() == target
+    except (OSError, ValueError):
+        return False
 
 
 # ==============================
@@ -1541,7 +1554,7 @@ def ensure_sudo_path_link(dst: str | Path) -> None:
 # file. They run, as the user, from the same checkout this tool is installed from. They used to be a repository
 # of their own, cloned into a folder in the user's home; that folder is only recognised now, so that an install
 # or an uninstall can clear it away.
-APP_FILES = (os.path.join("ops_gui", "__main__.py"), "ops.py")
+APP_FILES = (str(Path("ops_gui") / "__main__.py"), "ops.py")
 OPS_REPO_NAME = "AceMedia/uConsole-AIO-OPS"
 OPS_CHECKOUT_NAME = "ops-agentic"
 FLIPPER_USB_ID = ("0483", "5740")
@@ -1857,8 +1870,8 @@ def usb_ids_present(base: str | Path | None = None) -> set[tuple[str, str]]:
     for name in names:
         if ":" in name:           # an interface such as 1-1:1.0, not a device
             continue
-        vid = read_sysfs(os.path.join(base, name, "idVendor"))
-        pid = read_sysfs(os.path.join(base, name, "idProduct"))
+        vid = read_sysfs(Path(base) / name / "idVendor")
+        pid = read_sysfs(Path(base) / name / "idProduct")
         if vid and pid:
             ids.add((vid.lower(), pid.lower()))
     return ids
@@ -2059,17 +2072,17 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
     unavailable = ({p for p in all_feature_packages() if p not in installed and not package_available(p, run)}
                    if lists else set())
     present = set()
-    if os.path.isfile(INSTALLED_PATH):
+    if stat.S_ISREG(_optional_app_mode(Path(INSTALLED_PATH))):
         present.add("exe")
-    if os.path.isfile(COMPLETION_PATH):
+    if stat.S_ISREG(_optional_app_mode(Path(COMPLETION_PATH))):
         present.add("completion")
-    if os.path.isfile(RAILS_BOOT_SERVICE_PATH):
+    if stat.S_ISREG(_optional_app_mode(Path(RAILS_BOOT_SERVICE_PATH))):
         present.add("rails-unit")
-    if os.path.isfile(SYSTEM_DESKTOP_PATH):
+    if stat.S_ISREG(_optional_app_mode(Path(SYSTEM_DESKTOP_PATH))):
         present.add("desktop-entry")
     if _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
         present.add("udev")
-    if os.path.isfile(SDR_RECOVERY_DROPIN_PATH):
+    if stat.S_ISREG(_optional_app_mode(Path(SDR_RECOVERY_DROPIN_PATH))):
         present.add("sdr-recovery")
     source = app_source(source_repo())
     old_checkout = False
@@ -2394,7 +2407,7 @@ def _hold_step(key: str) -> list[PlanStep]:
 # The wiki's pages come with the checkout (docs/wiki) and the ops app shows them in a Wiki tab. Its pictures do
 # not come with it: they are lossless WebP files kept in the project's GitHub wiki, listed in
 # docs/wiki/pictures.json with their size and SHA-256, and downloaded only for someone who picks 'wikipics'.
-WIKI_DIR = os.path.join("docs", "wiki")
+WIKI_DIR = str(Path("docs") / "wiki")
 PROJECT_REPO = "AceMedia/aiov2_ctl"
 WIKI_PICTURE_LIMIT = 4 << 20          # no single picture is anywhere near this
 _WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp")
@@ -2554,7 +2567,9 @@ def good_wiki_pictures(data: object) -> WikiPictures:
 def load_wiki_pictures(source: PlannerPath | None) -> WikiPictures:
     """The list of the wiki's pictures kept in the checkout, or {} when there is none."""
     try:
-        with open(os.path.join(source, WIKI_DIR, "pictures.json"), encoding="utf-8") as f:
+        if source is None:
+            return {}
+        with (Path(source) / WIKI_DIR / "pictures.json").open(encoding="utf-8") as f:
             return good_wiki_pictures(json.load(f))
     except (OSError, ValueError, TypeError):
         return {}
@@ -2627,7 +2642,7 @@ def wiki_pictures_command(args: Iterable[str] | None) -> int:
         return 2
     pictures = load_wiki_pictures(args[1])
     if not pictures:
-        print(f"No list of pictures in {os.path.join(args[1], WIKI_DIR)}.")
+        print(f"No list of pictures in {Path(args[1]) / WIKI_DIR}.")
         return 1
     fetched, already, failed = fetch_wiki_pictures(pictures, args[2], args[3])
     print(f"{len(fetched)} downloaded, {len(already)} already here, {len(failed)} failed.")
@@ -2651,7 +2666,7 @@ def _wiki_steps(key: str, state: PlannerState) -> list[PlanStep]:
     if key == "wiki":
         return [_step(key, "on", "wiki-on",
                       f"Switch on the Wiki tab in the ops app for {user}: an empty file, {folder}/enabled. The "
-                      f"pages are already here, in {os.path.join(source, WIKI_DIR)}, and are read offline.",
+                      f"pages are already here, in {Path(source) / WIKI_DIR}, and are read offline.",
                       False, f"Remove {folder}/enabled", path=folder)]
     info = state.get("wiki_pictures") or {}
     if not info.get("count"):
@@ -3050,7 +3065,7 @@ def lists_info(
     now = time.time() if now is None else now
     try:
         names = [n for n in listdir(path) if n.endswith("_Packages") or "_Packages." in n]
-        newest = max((getmtime(os.path.join(path, n)) for n in names), default=None)
+        newest = max((getmtime(str(Path(path) / n)) for n in names), default=None)
     except OSError:
         return {"present": False, "age": None}
     if newest is None:
@@ -4032,16 +4047,30 @@ def _backup_path(path: str | Path) -> str:
     return os.fspath(path) + BACKUP_SUFFIX
 
 
+def _recovery_copy(source: Path, *, backing_up: bool) -> tuple[bytes, int] | None:
+    """Read bytes and mode from the same regular file, never through a final link."""
+    try:
+        info = source.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        if backing_up:
+            raise OSError(f"cannot back up non-regular file: {source}")
+        return None
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(info, current):
+            raise OSError(f"{source} changed while opening it for recovery")
+        return f.read(), current.st_mode & 0o777
+
+
 def _keep_previous(path: str | Path) -> bool:
     """A new installation needs no backup. An upgrade must secure its rollback copy first."""
-    try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            raise OSError(f"cannot back up non-regular file: {path}")
-        with open(path, "rb") as f:
-            data = f.read()
-            mode = os.fstat(f.fileno()).st_mode & 0o777
-    except FileNotFoundError:
+    copy = _recovery_copy(Path(path), backing_up=True)
+    if copy is None:
         return False
+    data, mode = copy
     if Path(path) == Path(INSTALLED_PATH) and not _valid_controller(data):
         # A repair must not destroy the last usable rollback copy.
         _atomic_write(os.fspath(path) + ".corrupt", data, mode=0o600, binary=True, strict_sync=True)
@@ -4065,12 +4094,10 @@ def restore_previous(path: str | Path) -> bool:
     """Put the one kept previous copy of a file back in place, atomically. Only ever called when a person asks
     for it explicitly (never during an install or at boot). Returns True when a copy was restored, False when
     there is none to restore."""
-    backup = _backup_path(path)
-    if os.path.islink(backup) or not os.path.isfile(backup):
+    copy = _recovery_copy(Path(_backup_path(path)), backing_up=False)
+    if copy is None:
         return False
-    with open(backup, "rb") as f:
-        data = f.read()
-        mode = os.fstat(f.fileno()).st_mode & 0o777
+    data, mode = copy
     if Path(path) == Path(INSTALLED_PATH) and not _valid_controller(data):
         return False
     is_config = Path(path) in (Path(CONFIG_PATH), Path(USER_CONFIG_PATH))
@@ -4118,7 +4145,7 @@ def restore_command(args: Iterable[str] | None, euid: int | None = None,
         say(f"Could not lock the installer for restoration: {exc}. Nothing was restored.")
         return 1
     try:
-        if not os.path.isfile(_backup_path(path)):
+        if not Path(_backup_path(path)).is_file():
             say(f"There is no kept previous copy of {label} to restore.")
             return 1
         if not restore_previous(path):
@@ -4136,12 +4163,25 @@ def restore_command(args: Iterable[str] | None, euid: int | None = None,
 def _write_system_file(path: str | Path, text: str, mode: int = 0o644) -> bool:
     """Write a file root owns, in a folder root owns, atomically: a temp in the same folder, flushed and renamed
     into place, so an interruption leaves the old file whole rather than half written. True when it changed."""
-    if _file_is(path, text):
-        os.chmod(path, mode)
-        if path == INSTALL_META_PATH:
-            _fsync_dir(str(Path(path).parent), strict=True)
-        return False
-    _atomic_write(path, text, mode, strict_sync=path == INSTALL_META_PATH)
+    target = Path(path)
+    metadata = target == Path(INSTALL_META_PATH)
+    # Compare and chmod the same descriptor. Replace a link atomically just like
+    # any other non-matching entry, even when its referent has matching bytes.
+    try:
+        regular = stat.S_ISREG(target.lstat().st_mode)
+    except FileNotFoundError:
+        regular = False
+    if regular:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd) as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"{target} changed while opening it for installation")
+            if f.read() == text:
+                os.fchmod(fd, mode)
+                if metadata:
+                    _fsync_dir(str(target.parent), strict=True)
+                return False
+    _atomic_write(path, text, mode, strict_sync=metadata)
     return True
 
 
@@ -4433,7 +4473,7 @@ def _act_feature_switch_on(step: InstallStep, ctx: InstallContext, run: Installe
     if not user:
         return "failed", NO_USER_MESSAGE
     path = step["path"]
-    if os.path.isfile(os.path.join(path, "enabled")):
+    if stat.S_ISREG(_optional_app_mode(Path(path) / "enabled")):
         return "already", ""
     # Keep the filesystem work under the target uid, including when run by sudo.
     script = ("from pathlib import Path\n"
@@ -4488,7 +4528,7 @@ def _act_browser_on(step: InstallStep, ctx: InstallContext,
         reason = "could not write the IGA start-menu entry" + (f": {last[-1].strip()}" if last else "")
         if status == "done":
             # Roll back only a switch created by this attempt. Leave existing profiles alone.
-            marker = os.path.join(step["path"], "enabled")
+            marker = str(Path(step["path"]) / "enabled")
             cleanup, why = _un_user_file({"paths": (marker,)}, ctx, run)
             if cleanup == "failed":
                 return "failed", f"{reason}. Could not switch the tab back off: {why}"
@@ -4541,7 +4581,7 @@ def _shortcut_texts(home: str | Path, launcher: str | None = None) -> list[bytes
     selected = (OPS_SHORTCUTS[0 if launcher == "app" else 1],) if launcher else OPS_SHORTCUTS
     for _, name, _ in selected:
         try:
-            fd = os.open(os.path.join(home, ".local", "share", "applications", name),
+            fd = os.open(Path(home) / ".local" / "share" / "applications" / name,
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             try:
                 texts.append(os.read(fd, 1 << 16))
@@ -4586,16 +4626,16 @@ def _act_phone_services(step: InstallStep, ctx: InstallContext,
     """Install verified standalone scripts. Never run Python from a writable checkout as a root service."""
     import hashlib
     import json
-    settings = os.path.join(ctx["home"], ".config", "ops_gui", "settings.json")
+    settings = str(Path(ctx["home"]) / ".config" / "ops_gui" / "settings.json")
     arg = json.dumps(settings.replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
     files = {}
     for name, digest in PHONE_MODULES.items():
         module = "phone_" + name + ".py"
-        with open(os.path.join(step["path"], "ops_agent", module), encoding="utf-8") as stream:
+        with (Path(step["path"]) / "ops_agent" / module).open(encoding="utf-8") as stream:
             text = stream.read()
         if hashlib.sha256(text.encode()).hexdigest() != digest:
             return "failed", f"{module} does not match this controller. Update the checkout and controller together."
-        script = os.path.join(PHONE_DIR, module)
+        script = str(Path(PHONE_DIR) / module)
         files[script] = text
         files[f"/etc/systemd/system/aiov2-phone-{name}.service"] = (
             f"[Unit]\nDescription=Ops iPhone {name} service\nAfter=NetworkManager.service bluetooth.service\n"
@@ -4902,7 +4942,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         if staged:
             # A staged tree is only ever used by an update installing exactly the reviewed commit. It must be
             # one only root can change, with the controller in it, or we refuse before anything is installed.
-            if not is_trusted_dir(staged) or not os.path.isfile(os.path.join(staged, "aiov2_ctl.py")):
+            if not is_trusted_dir(staged) or not os.path.isfile(Path(staged) / "aiov2_ctl.py"):
                 say("The staged copy to install from is missing or not root-owned, so nothing was installed.")
                 return 1
 
@@ -6056,14 +6096,14 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
     state = state or {}
     selected = list(selected)
     user, home = state.get("user"), state.get("home")
-    apps = os.path.join(home, ".local", "share", "applications") if home else None
+    apps = str(Path(home) / ".local" / "share" / "applications") if home else None
     plan = []
     for key in selected:
         if key == "autostart":
             if home:
                 plan.append(_unstep(key, "entry", "user-file",
                                     f"Remove the tray's login entry, as {user}.", False,
-                                    paths=(os.path.join(home, ".config", "autostart", "aiov2_ctl.desktop"),)))
+                                    paths=(str(Path(home) / ".config" / "autostart" / "aiov2_ctl.desktop"),)))
             else:
                 plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the tray"),
                                     False, blocks=True))
@@ -6075,9 +6115,9 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                 plan.append(_unstep(key, "off", "user-file",
                                     f"Switch off the Wiki tab in the ops app, as {user}. The pages stay in "
                                     f"the checkout.", False,
-                                    paths=(os.path.join(wiki_home(home), "enabled"),)))
+                                    paths=(str(Path(wiki_home(home)) / "enabled"),)))
             else:
-                gone = os.path.join(wiki_home(home), "img")
+                gone = str(Path(wiki_home(home)) / "img")
                 plan.append(_unstep(key, "pictures", "wiki-pictures-gone",
                                     f"Remove the downloaded wiki pictures in {gone}, as {user}. The package "
                                     f"that shows them stays installed.", False, path=gone))
@@ -6089,7 +6129,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                 plan.append(_unstep(key, "off", "user-file",
                                     f"Switch off the Ghost hunt tab in the ops app, as {user}. Any sessions you "
                                     f"recorded stay in {ghost_home(home)} until you delete them.", False,
-                                    paths=(os.path.join(ghost_home(home), "enabled"),)))
+                                    paths=(str(Path(ghost_home(home)) / "enabled"),)))
         elif key == "browser":
             if not home:
                 plan.append(_unstep(key, "no-user", "note",
@@ -6099,8 +6139,8 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     f"Switch off the IGA tab in the ops app and remove its start-menu entry, as "
                                     f"{user}. Your bookmarks and browser data stay in {iga_home(home)} until you "
                                     f"delete them.", False,
-                                    paths=(os.path.join(iga_home(home), "enabled"),
-                                           os.path.join(apps, IGA_LAUNCHER_FILE))))
+                                    paths=(str(Path(iga_home(home)) / "enabled"),
+                                           str(Path(apps) / IGA_LAUNCHER_FILE))))
                 if purge_browser_profile:
                     plan.append(_unstep(key, "profile", "browser-profile-gone",
                                         "Delete your IGA browsing data, bookmarks and saved logins. Close IGA "
@@ -6115,7 +6155,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     f"Switch off the Media tab in the ops app, as {user}. Your media files are "
                                     f"left where they are; the package stays installed, remove it with apt if "
                                     f"you want it gone.", False,
-                                    paths=(os.path.join(media_home(home), "enabled"),)))
+                                    paths=(str(Path(media_home(home)) / "enabled"),)))
         elif key == "terminal":
             if not home:
                 plan.append(_unstep(key, "no-user", "note",
@@ -6124,7 +6164,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                 plan.append(_unstep(key, "off", "user-file",
                                     f"Switch off the Terminal tab in the ops app, as {user}. The package stays "
                                     f"installed, remove it with apt if you want it gone.", False,
-                                    paths=(os.path.join(terminal_home(home), "enabled"),)))
+                                    paths=(str(Path(terminal_home(home)) / "enabled"),)))
         elif key == "wifi-active":
             if not home:
                 plan.append(_unstep(key, "no-user", "note",
@@ -6134,7 +6174,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     f"Switch off the Wi-Fi+ tab in the ops app, as {user}. Your captures and "
                                     f"per-run logs stay in {wifi_active_home(home)} until you delete them. The "
                                     f"packages stay installed; remove them with apt if you want them gone.",
-                                    False, paths=(os.path.join(wifi_active_home(home), "enabled"),)))
+                                    False, paths=(str(Path(wifi_active_home(home)) / "enabled"),)))
                 plan.append(_unstep(key, "sudoers", "wifi-active-sudoers-off",
                                     f"Remove the scoped sudoers rule ({WIFI_ACTIVE_SUDOERS_PATH}): the "
                                     f"active-radio command will ask for a password again.", True))
@@ -6163,16 +6203,16 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                 continue
             plan.append(_unstep(key, "shortcut", "user-file",
                                 f"Remove the start-menu shortcut '{title}', as {user}.", False,
-                                paths=(os.path.join(apps, name),)))
+                                paths=(str(Path(apps) / name),)))
             if key == "app":
                 units = tuple(f"aiov2-phone-{name}.service" for name in PHONE_MODULES)
                 plan.append(_unstep(key, "phone-services", "units", "Remove optional phone services.", True,
                                     units=units, paths=tuple("/etc/systemd/system/" + unit for unit in units)
-                                    + tuple(os.path.join(PHONE_DIR, f"phone_{name}.py") for name in PHONE_MODULES)))
+                                    + tuple(str(Path(PHONE_DIR) / f"phone_{name}.py") for name in PHONE_MODULES)))
                 plan.append(_unstep(key, "startup", "user-file",
                                     f"Remove the file that opens the app in full screen at login, as {user}, if "
                                     f"Settings > General put one there.", False,
-                                    paths=(os.path.join(home, ".config", "autostart", OPS_STARTUP_FILE),)))
+                                    paths=(str(Path(home) / ".config" / "autostart" / OPS_STARTUP_FILE),)))
             src = state.get("app_source")
             if src:
                 what = "uConsole Ops app" if key == "app" else "Ops console"
@@ -6200,7 +6240,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
             plan.append(_unstep(key, "desktop-entry", "files",
                                 f"Remove the start-menu entries for the tray and the installer, and the "
                                 f"tray's icons.", True,
-                                paths=(SYSTEM_DESKTOP_PATH, INSTALLER_DESKTOP_PATH), trees=(os.path.join(ASSET_BASE, "img"),)))
+                                paths=(SYSTEM_DESKTOP_PATH, INSTALLER_DESKTOP_PATH), trees=(str(Path(ASSET_BASE) / "img"),)))
         elif key == "core":
             plan.append(_unstep(key, "firmware-gpio", "firmware-gpio",
                                 "Remove the managed GPIO settings from config.txt, keeping the original backup.", True))
@@ -6284,14 +6324,13 @@ def process_table(proc: str | Path = "/proc") -> list[InstallerProcess]:
     for name in names:
         if not name.isdigit():
             continue
-        base = os.path.join(proc, name)
+        base = Path(proc) / name
         try:
-            uid = os.stat(base).st_uid
-            with open(os.path.join(base, "cmdline"), "rb") as f:
-                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
-            with open(os.path.join(base, "stat")) as f:
-                parent = int(f.read().rsplit(")", 1)[1].split()[1])
-            cwd = os.readlink(os.path.join(base, "cwd"))
+            uid = base.stat().st_uid
+            argv = [a.decode("utf-8", "replace") for a in (base / "cmdline").read_bytes().split(b"\0") if a]
+            # A Linux task name may contain a closing parenthesis or non-UTF-8 bytes.
+            parent = int((base / "stat").read_bytes().rsplit(b")", 1)[1].split()[1])
+            cwd = os.readlink(base / "cwd")
         except (OSError, ValueError, IndexError):
             continue
         rows.append((int(name), uid, parent, argv, cwd))
@@ -6383,10 +6422,21 @@ def _remove_paths(paths: Iterable[str]) -> bool:
     return removed
 
 
+def _uninstall_entry_exists(path: str | Path) -> bool:
+    """A dangling link is still an entry that uninstall can remove."""
+    if not path:
+        return False
+    try:
+        Path(path).lstat()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _un_files(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     removed = _remove_paths(step.get("paths", ()))
     for tree in step.get("trees", ()):
-        if os.path.isdir(tree) and not os.path.islink(tree):
+        if stat.S_ISDIR(_optional_app_mode(Path(tree), follow=False)):
             shutil.rmtree(tree)
             removed = True
     return ("done" if removed else "already"), ""
@@ -6397,7 +6447,7 @@ def _un_user_file(step: Mapping[str, Any], ctx: Mapping[str, Any],
     user = ctx.get("user")
     if not user:
         return "failed", NO_USER_MESSAGE
-    there = [p for p in step["paths"] if os.path.lexists(p)]
+    there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
         return "already", ""
     rc, _, err = run(as_user(user, ["rm", "-f", "--", *there]), cwd="/", timeout=30)
@@ -6425,9 +6475,9 @@ def _un_wiki_pictures(step: Mapping[str, Any], ctx: Mapping[str, Any],
     user, home = ctx.get("user"), ctx.get("home")
     if not user or not home:
         return "failed", NO_USER_MESSAGE
-    if step["path"] != os.path.join(wiki_home(home), "img"):
+    if step["path"] != str(Path(wiki_home(home)) / "img"):
         return "failed", f"{step['path']} is not where the wiki's pictures go; nothing was removed"
-    if not os.path.lexists(step["path"]):
+    if not _uninstall_entry_exists(step["path"]):
         return "already", ""
     rc, _, err = run(as_user(user, ["rm", "-rf", "--", step["path"]]), cwd="/", timeout=60)
     if rc != 0:
@@ -6436,7 +6486,7 @@ def _un_wiki_pictures(step: Mapping[str, Any], ctx: Mapping[str, Any],
 
 
 def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    there = [p for p in step["paths"] if os.path.lexists(p)]
+    there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
         return "already", ""
     for unit in step.get("units", ()):
@@ -6447,7 +6497,7 @@ def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str
 
 
 def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    if not os.path.lexists(COMPANION_UDEV_PATH):
+    if not _uninstall_entry_exists(COMPANION_UDEV_PATH):
         return "already", ""
     if not _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
         return "note", f"{COMPANION_UDEV_PATH} is not as this tool wrote it, so it was left alone"
@@ -6457,7 +6507,7 @@ def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]
 
 
 def _un_sudoers_quiet(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    if not os.path.lexists(SUDOERS_PATH):
+    if not _uninstall_entry_exists(SUDOERS_PATH):
         return "already", ""
     with open(SUDOERS_PATH) as f:
         if "--wifi-listen" not in f.read():
@@ -6468,7 +6518,7 @@ def _un_sudoers_quiet(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
 
 
 def _un_wifi_active_sudoers(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
-    if not os.path.lexists(WIFI_ACTIVE_SUDOERS_PATH):
+    if not _uninstall_entry_exists(WIFI_ACTIVE_SUDOERS_PATH):
         return "already", ""
     if setup_wifi_active_sudoers(remove=True) != 0:
         return "failed", "the scoped rule could not be removed"
@@ -6483,16 +6533,33 @@ def _un_firmware_gpio(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
 
 def _un_exe(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     removed = False
+    target = Path(INSTALLED_PATH)
     for folder in SUDO_LINK_DIRS:
-        link = os.path.join(folder, os.path.basename(INSTALLED_PATH))
-        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(INSTALLED_PATH):
-            os.remove(link)
+        link = Path(folder) / target.name
+        if _controller_link(link, target):
+            link.unlink(missing_ok=True)
             removed = True
-    removed = _remove_paths(compiled_copies(INSTALLED_PATH)) or removed
+    # List and unlink relative to the same real directory. Never follow
+    # __pycache__ into a different installation, even if replaced mid-cleanup.
+    cache = target.parent / "__pycache__"
     try:
-        os.rmdir(os.path.join(os.path.dirname(INSTALLED_PATH), "__pycache__"))     # only when it is empty
-    except OSError:
+        fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
         pass
+    else:
+        try:
+            for entry in compiled_copies(INSTALLED_PATH, listdir=lambda _: os.listdir(fd)):
+                try:
+                    os.unlink(Path(entry).name, dir_fd=fd)
+                    removed = True
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(fd)
+        try:
+            cache.rmdir()
+        except OSError:
+            pass
     # Take the one kept previous copy with it: an uninstall removes what this tool wrote, backup included.
     removed = _remove_paths((_backup_path(INSTALLED_PATH),)) or removed
     return ("done" if _remove_paths((INSTALLED_PATH,)) or removed else "already"), ""
@@ -6500,14 +6567,15 @@ def _un_exe(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
 
 def compiled_copies(path: str, listdir: Callable[[str], list[str]] = os.listdir) -> list[str]:
     """The copies Python compiled of the program at `path` and left in __pycache__ beside it."""
-    cache = os.path.join(os.path.dirname(path), "__pycache__")
-    name = os.path.basename(path)
+    cache = str(Path(path).parent / "__pycache__")
+    # CPython emits both dotted and undotted tags for extensionless files.
+    # A shared prefix alone could select bytecode belonging to another script.
+    pattern = re.compile(re.escape(Path(path).name) + r"\.?cpython-[0-9]+t?(?:\.opt-[a-zA-Z0-9]+)?\.pyc")
     try:
         names = listdir(cache)
     except OSError:
         return []
-    return [os.path.join(cache, n) for n in sorted(names)
-            if n.endswith(".pyc") and (n.startswith(name + ".") or n.startswith(name + "cpython-"))]
+    return [str(Path(cache) / n) for n in sorted(names) if pattern.fullmatch(n)]
 
 
 def checkout_holds_nothing(path: str, user: str, run: InstallerTextRunner = _run_text) -> tuple[bool, str]:

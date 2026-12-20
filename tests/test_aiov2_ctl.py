@@ -13,6 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +24,7 @@ import aiov2_ctl as a  # noqa: E402
 
 def fake_sysfs(devices):
     """
-    Patch os.listdir/read_sysfs to present USB devices.
+    Patch Path.iterdir/read_sysfs to present USB devices.
     devices: {name: {"idVendor": ..., "idProduct": ..., "speed": ..., ...}}
     """
     base = "/sys/bus/usb/devices"
@@ -32,12 +33,12 @@ def fake_sysfs(devices):
         dev, attr = os.path.split(path)
         return devices.get(os.path.basename(dev), {}).get(attr)
 
-    def listdir(path):
-        assert path == base
-        return list(devices)
+    def iterdir(path):
+        assert str(path) == base
+        return iter(path / name for name in devices)
 
     return (
-        mock.patch.object(a.os, "listdir", side_effect=listdir),
+        mock.patch.object(Path, "iterdir", iterdir),
         mock.patch.object(a, "read_sysfs", side_effect=read),
     )
 
@@ -116,9 +117,9 @@ class ReadsbStalledTests(unittest.TestCase):
             return {"systemctl": pid, "ps": uptime, "journalctl": log}[cmd[0]]
 
         if stats_error:
-            opener = mock.patch("builtins.open", side_effect=stats_error)
+            opener = mock.patch.object(Path, "open", side_effect=stats_error)
         else:
-            opener = mock.patch("builtins.open", mock.mock_open(read_data=json.dumps(stats)))
+            opener = mock.patch.object(Path, "open", mock.mock_open(read_data=json.dumps(stats)))
 
         with mock.patch.object(a, "readsb_service_running", return_value=running), \
                 mock.patch.object(a.GpioController, "run", side_effect=run), \
@@ -667,20 +668,20 @@ class FinalizePygpsclientTests(unittest.TestCase):
         self.uid = os.getuid()
         self.owner = types.SimpleNamespace(pw_uid=self.uid, pw_gid=os.getgid())
         self.link_exists = True
-        real_exists = os.path.exists
+        real_mode = a._optional_app_mode
 
-        def exists(path):
-            if path == "/usr/local/bin/pygpsclient":
-                return self.link_exists
-            return real_exists(path)
+        def mode(path):
+            if str(path) == "/usr/local/bin/pygpsclient":
+                return 0o100755 if self.link_exists else 0
+            return real_mode(path)
 
         self.m = types.SimpleNamespace()
         for name, patcher in {
             "user": mock.patch.object(a, "target_user", return_value="kali"),
             "home": mock.patch.object(a, "target_home", return_value=self.home),
             "pwd": mock.patch.object(a.pwd, "getpwnam", side_effect=lambda u: self.owner),
-            "exists": mock.patch.object(a.os.path, "exists", side_effect=exists),
-            "symlink": mock.patch.object(a.os, "symlink"),
+            "mode": mock.patch.object(a, "_optional_app_mode", side_effect=mode),
+            "symlink": mock.patch.object(Path, "symlink_to", autospec=True),
             "chown": mock.patch.object(a.os, "chown"),
             "call": mock.patch.object(a, "command_status", return_value=0),
             "print": mock.patch("builtins.print"),
@@ -693,7 +694,7 @@ class FinalizePygpsclientTests(unittest.TestCase):
         with open(self.config) as f:
             config = json.load(f)
         self.assertEqual(config, {"userport_s": "/dev/serial0", "bpsrate_n": 9600})
-        self.m.chown.assert_called_once_with(self.config, self.owner.pw_uid, self.owner.pw_gid)
+        self.m.chown.assert_called_once_with(Path(self.config), self.owner.pw_uid, self.owner.pw_gid)
         self.m.home.assert_called_with("kali")
 
     def test_keeps_existing_config(self):
@@ -716,7 +717,7 @@ class FinalizePygpsclientTests(unittest.TestCase):
     def test_creates_missing_launcher(self):
         self.link_exists = False
         a.finalize_pygpsclient()
-        self.m.symlink.assert_called_once_with(self.launcher, "/usr/local/bin/pygpsclient")
+        self.m.symlink.assert_called_once_with(Path("/usr/local/bin/pygpsclient"), Path(self.launcher))
 
     def test_existing_launcher_kept_and_setup_still_runs(self):
         a.finalize_pygpsclient()
