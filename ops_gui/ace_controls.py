@@ -950,21 +950,30 @@ class DepthButton(QPushButton):
         painter.end()
 
 
-def cassette_group(layout):
-    """A dedicated strip of actions. Spacers inside a row deliberately separate actions."""
+def _button_runs(layout):
+    """Split an all-button row at each spacer, including stretches."""
     if not isinstance(layout, QHBoxLayout) or layout.property("aceCassette") is False:
         return []
-    items = [layout.itemAt(i) for i in range(layout.count())]
-    while items and items[0].spacerItem() is not None:
-        items.pop(0)
-    while items and items[-1].spacerItem() is not None:
-        items.pop()
-    buttons = [item.widget() for item in items]
-    if len(buttons) < 2 or not all(
-            (type(b) is QPushButton or isinstance(b, DepthButton)) and b.objectName() != "iconbtn"
-            and not b.property("aceCircle") and (b.text() or not b.icon().isNull()) for b in buttons):
-        return []
-    return buttons
+    runs, run = [], []
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        if item.spacerItem() is not None:
+            run = []
+            continue
+        b = item.widget()
+        if not ((type(b) is QPushButton or isinstance(b, DepthButton)) and b.objectName() != "iconbtn"
+                and not b.property("aceCircle") and (b.text() or not b.icon().isNull())):
+            return []
+        if not run:
+            runs.append(run)
+        run.append(b)
+    return runs
+
+
+def cassette_group(layout):
+    """Return the buttons only when the entire row is a single strip."""
+    runs = _button_runs(layout)
+    return runs[0] if len(runs) == 1 and len(runs[0]) >= 2 else []
 
 
 def transport_group(layout):
@@ -1066,8 +1075,9 @@ class SkinFilter(QObject):
                     button = layout.itemAt(index).widget()
                     if isinstance(button, QPushButton):
                         self.register_button(button, layout)
-            group = cassette_group(layout)
-            if group:
+            runs = _button_runs(layout)
+            if any(len(run) >= 2 for run in runs):
+                group = [button for run in runs for button in run]
                 self.rows[layout] = layout.spacing()
                 layout.setSpacing(0)
                 # Large, standalone primary/cancel pairs keep their existing height.
@@ -1091,8 +1101,12 @@ class SkinFilter(QObject):
     def shape_row(self, layout):
         if sip.isdeleted(layout):
             return
-        buttons = [layout.itemAt(i).widget() for i in range(layout.count())]
-        group = [b for b in buttons if b is not None and self.cassettes.get(b) is layout]
+        for run in _button_runs(layout):
+            group = [b for b in run if self.cassettes.get(b) is layout]
+            self.shape_group(layout, group)
+
+    @staticmethod
+    def shape_group(layout, group):
         visible = [b for b in group if not b.isHidden()]
         if layout.direction() == QHBoxLayout.Direction.RightToLeft:
             visible.reverse()
