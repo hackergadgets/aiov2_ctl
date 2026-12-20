@@ -349,7 +349,7 @@ def build_panel(win, Switch=None):
             self.signals.scan_done.connect(self.on_scan_done)
             self.signals.speed_done.connect(self.on_speed_done)
             self.runner, self.speeding = None, False
-            self.speed_link, self.speed_reading = None, None
+            self.speed_source = self.speed_link = self.speed_reading = None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
             # The three cards need more height than a 480px screen leaves for a page, so they sit in a scroller
@@ -664,11 +664,28 @@ def build_panel(win, Switch=None):
             self.fill()
             self.sync()
 
+        def speed_context(self):
+            # Keep the interface and addresses local. A lost carrier invalidates
+            # the measurement even if the OS still lists the old addresses.
+            if self.info and self.info.get("carrier"):
+                return self.info.get("name"), tuple(sorted(self.info.get("addresses") or ()))
+            return None
+
+        def speed_current(self):
+            if self.speed_source is not None and self.speed_source == self.speed_context():
+                return True
+            self.speed_source = self.speed_link = self.speed_reading = None
+            self.note.setText("Network changed. Check the connection and confirm a new speed test.")
+            self.sync()
+            return False
+
         def show_report(self):
             """Save and show existing results without starting any network activity."""
             from . import reports, style
             from PyQt6.QtWidgets import QDialog, QTextBrowser
             if self.speeding or self.runner is not None:
+                return
+            if self.speed_reading and not self.speed_current():
                 return
             if self.last_result is None and not self.speed_reading:
                 self.note.setText("Nothing to report yet: run a scan first or choose Speed test.")
@@ -715,7 +732,11 @@ def build_panel(win, Switch=None):
             except ValueError as exc:
                 self.note.setText(str(exc))
                 return
+            source = self.speed_context()
             if not win.ask(question):
+                return
+            self.speed_source = source
+            if not self.speed_current():
                 return
             self.speed_link = scan_link(self.info)[0]
             self.speed_reading = None
@@ -747,9 +768,9 @@ def build_panel(win, Switch=None):
                 self.note.setText("Speed test cancelled.")
                 self.sync()
                 return
+            if not self.speed_current():
+                return
             self.speed_reading = speed_measurement(r)
-            if self.speed_link != scan_link(self.info)[0]:
-                self.speed_link = None
             if self.speed_reading:
                 self.note.setText(speed_summary(r))
                 win.activity.add("speed test: %.1f Mbit/s" % (r.get("mbps") or 0))
@@ -801,8 +822,8 @@ def build_panel(win, Switch=None):
             if tag == "status":
                 rows = parse_json_list(text, "interfaces")
                 self.info = rows[0] if rows else None
-                if self.speed_link != scan_link(self.info)[0]:
-                    self.speed_link, self.speed_reading = None, None
+                if self.speed_source is not None and self.speed_source != self.speed_context():
+                    self.speed_source = self.speed_link = self.speed_reading = None
                 head, detail, level = link_summary(self.info)
                 self.title.setText(head)
                 self.detail.setText(detail)
