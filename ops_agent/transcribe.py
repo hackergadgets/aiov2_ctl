@@ -223,7 +223,7 @@ def _same_revision(before, after):
 
 
 def read_transcript(recording, *, warn=None):
-    """Segments from the transcript beside a recording, or [] when there is none."""
+    """Read a complete transcript, or salvage usable lines when given a warning callback."""
     path = transcript_path(recording)
     try:
         wav = os.stat(recording)
@@ -238,7 +238,10 @@ def read_transcript(recording, *, warn=None):
         with os.fdopen(fd, encoding="utf-8", errors=errors) as fh:
             if not _same_revision(saved, os.fstat(fd)):
                 return []
-            segments = parse_segments(fh, warn=warn)
+            problems = []
+            segments = parse_segments(fh, warn=warn if warn is not None else problems.append)
+            if problems:
+                return []  # A partial transcript is not a successful cache hit.
             # A long search can outlive either input. Never report matches from an obsolete pair.
             if (not _same_revision(saved, os.stat(path, follow_symlinks=False))
                     or not _same_revision(wav, os.stat(recording))):
@@ -374,7 +377,7 @@ def transcribe(recording, which=shutil.which, run=subprocess.run, model=None, th
         if not force:
             cached = read_transcript(recording)
             if not cached:
-                raise TranscribeError("existing text is stale or unreadable. Review it before using --force")
+                raise TranscribeError("existing text is stale, damaged or unreadable. Review it before using --force")
             return out_path, cached
     tool = find_tool(which)
     if not tool:
