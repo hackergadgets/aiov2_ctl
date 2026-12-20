@@ -724,7 +724,10 @@ def _doctor_groups() -> list[DoctorFinding]:
     from .install import target_user
     import grp
     import pwd
-    user = target_user() or pwd.getpwuid(os.getuid()).pw_name
+    try:
+        user = target_user() or pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError):
+        return [("warn", f"Groups: cannot identify the account for UID {os.getuid()}. Group checks skipped.")]
     existing = {g.gr_name for g in grp.getgrall()}
     try:
         entry = pwd.getpwnam(user)
