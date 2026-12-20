@@ -24,6 +24,8 @@ def meter_fraction(panel, engine, radio, now):
     frames = getattr(panel, "frames", None)
     if frames is None or frames.label(now) or getattr(engine, "pending_freq", None) is not None:
         return 0.0
+    if frames.capture is None or frames.capture is not getattr(engine, "panadapter_fd", None):
+        return 0.0
     if getattr(engine, "modulation", None) != "WFM" or abs(engine.freq_mhz - radio.mhz) > 0.005:
         return 0.0
     db = getattr(panel.view, "snr", None)
