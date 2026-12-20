@@ -337,3 +337,23 @@ def test_backup_changed_during_staging_stops_boot_update(config, change, capsys)
         assert not changed.exists()
     else:
         assert changed.read_bytes() == (original if change == "replaced" else b"separate backup")
+
+
+@pytest.mark.parametrize("saved, level", [({}, "dl"), ({"EXTRA": True}, "dh")])
+def test_firmware_uses_selected_profiles_own_rails(config, monkeypatch, saved, level):
+    boot, system = config
+    monkeypatch.setitem(a.BOARD_GPIO_PROFILES, "fixture", {"EXTRA": 2})
+    system.write_text(json.dumps({"board_profile": "fixture", "rails_on_boot": saved}))
+    assert a.sync_firmware_gpio_config(path=boot)
+    assert f"gpio=2=op,{level}" in boot.read_text()
+    assert "gpio=27=" not in boot.read_text()
+
+
+def test_firmware_rejects_rail_from_another_profile(config, monkeypatch):
+    boot, system = config
+    original = boot.read_bytes()
+    monkeypatch.setitem(a.BOARD_GPIO_PROFILES, "fixture", {"GPS": 2})
+    system.write_text(json.dumps({"board_profile": "fixture", "rails_on_boot": {"USB": True}}))
+    assert not a.sync_firmware_gpio_config(path=boot)
+    assert boot.read_bytes() == original
+    assert not list(boot.parent.glob("*.aio-gpio-backup-*"))

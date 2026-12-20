@@ -256,14 +256,20 @@ def _read_board_config() -> dict[str, object]:
 
 def _read_system_boot_config() -> dict[str, object]:
     config = _read_board_config()
+    _validated_boot_rails(config, GPIO_MAP)
+    return config
+
+
+def _validated_boot_rails(config: dict[str, object], mapping: dict[str, int]) -> dict[str, bool]:
+    """Validate against the same profile that will supply the pin numbers."""
     rails = config.get("rails_on_boot", {})
     if not isinstance(rails, dict):
         raise ValueError("rails_on_boot must be a JSON object")
-    if set(rails) - GPIO_MAP.keys():
+    if set(rails) - mapping.keys():
         raise ValueError("rails_on_boot contains an unknown rail")
     if any(type(state) is not bool for state in rails.values()):
         raise ValueError("rail states must be JSON booleans")
-    return config
+    return rails
 
 
 def read_boot_rail_config() -> dict[str, bool]:
@@ -330,13 +336,13 @@ def firmware_gpio_text(text: str, pins: dict[int, bool] | None = None) -> str:
 
 def firmware_gpio_pins() -> dict[int, bool]:
     """Use the selected system board profile and validated system boot rail settings."""
-    config = _read_system_boot_config()
-    rails = _rails_on_boot_from_config(config)
+    config = _read_board_config()
     profile = config.get("board_profile", "v2")
     if not isinstance(profile, str) or profile not in BOARD_GPIO_PROFILES:
         raise ValueError(f"unknown board profile: {profile!r}")
     mapping = BOARD_GPIO_PROFILES[profile]
-    return {pin: rails[feature] for feature, pin in mapping.items()}
+    rails = _validated_boot_rails(config, mapping)
+    return {pin: rails.get(feature, False) for feature, pin in mapping.items()}
 
 
 def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = None) -> bool:
