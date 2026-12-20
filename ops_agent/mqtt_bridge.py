@@ -416,7 +416,9 @@ class Discovery:
             "unique_id": uid,
             "object_id": uid,
             "state_topic": self.state_topic(group, obj),
-            "value_template": "{{ value_json.%s }}" % slug(key),
+            # A sibling update resets Home Assistant's expiry on this shared
+            # topic. Explicitly clear absent readings, preserving false and zero.
+            "value_template": "{{ value_json.%s | default('None') }}" % slug(key),
             "availability_topic": self.availability_topic,
             "expire_after": 30,
             "device": device or {"identifiers": [self.node], "name": "AIO v2 uConsole", "manufacturer": "AceMedia"},
@@ -533,7 +535,8 @@ class BridgeLogic:
         for k in fields_values:
             if k in SENSOR_UNITS:
                 unit, dc = SENSOR_UNITS[k]
-                fields.append((k, k.replace("_", " "), unit, dc, "measurement" if unit else None))
+                state_class = "total" if dc == "energy" else "measurement" if unit else None
+                fields.append((k, k.replace("_", " "), unit, dc, state_class))
         return self._emit("sensors433", device_key, fields_values, fields, dev)
 
     def mesh_node(self, node_id, name, values):
