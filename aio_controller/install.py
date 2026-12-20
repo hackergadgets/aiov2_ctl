@@ -3206,11 +3206,13 @@ def features_command(args: Iterable[str] | None = ()) -> int:
             state = install_state()
             report = plan_package_preview(install_plan([key], hardware_facts(), state), state)
         else:
-            policy = read_policy(list(feature_row(key)["apt"]))
+            policy = read_policy(_update_packages(key))
             if policy is None:
                 print(NOT_AVAILABLE)
                 return 1
-            report = update_package_preview(feature_update_plan(key, policy))
+            report = update_package_preview(_update_with_dependencies(key, policy))
+            if key in RADIO_TOOLS and report["unavailable"]:
+                report["errors"].append("Required decoder packages unavailable: " + ", ".join(report["unavailable"]))
         print(json.dumps(report))
         return int(bool(report["errors"]))
     if args and args[0] in ("packages", "update", "refresh"):
@@ -3391,6 +3393,33 @@ def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     return plan
 
 
+def _update_scope(key: str) -> list[str]:
+    """Radio updates maintain their receiver prerequisites, never unrelated features or services."""
+    if key not in RADIO_TOOLS:
+        return [key]
+    return [module for module in resolve_features([key]) if module in RADIO_TOOLS]
+
+
+def _update_packages(key: str) -> list[str]:
+    return list(dict.fromkeys(pkg for module in _update_scope(key) for pkg in feature_row(module)["apt"]))
+
+
+def _update_with_dependencies(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
+    plan = feature_update_plan(key, policy)
+    for parent in _update_scope(key):
+        if parent == key:
+            continue
+        packages = feature_packages(parent, policy)
+        plan["install"].extend(packages["missing"])
+        plan["unavailable"].extend(packages["unavailable"])
+        # A healthy shared receiver is not an invitation to upgrade it.
+        if not packages["missing"] and not packages["unavailable"]:
+            lost = _missing_decoder_tools(parent)
+            if lost:
+                plan.setdefault("repair", []).extend(_radio_repairs(parent, lost))
+    return plan
+
+
 def feature_simulation(argv: _planner.Sequence[str], run: PlannerRun = _run_text) -> AptChanges:
     """Resolve the exact install command against the local lists, without taking a lock or writing caches."""
     cmd = ["env", "LC_ALL=C", argv[0], "-s", "-o", "Dir::Cache::pkgcache=",
@@ -3496,7 +3525,10 @@ def package_preview(
         notes.append("Requested: " + " ".join(argv))
         for kind, name, old, new in sorted(transaction_rows(changes)):
             risky |= kind == "remove" or name.split(":")[0] in PROTECTED_PACKAGES or needs_restart(name.split(":")[0])
-            notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
+            if "--reinstall" in argv and old and old == new:
+                notes.append(f"Reinstall {name} {new}")
+            else:
+                notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
     space_errors, budget = package_space(transactions, run)
     errors.extend(space_errors)
     notes.extend(budget)
@@ -3739,11 +3771,11 @@ def packages_command(
             say("Package lists refreshed." if code == 0 else f"apt-get update did not finish (exit {code}).")
             return 0 if code == 0 else 1
         key = names[0]
-        policy = read_policy(list(feature_row(key)["apt"]), run)
+        policy = read_policy(_update_packages(key), run)
         if policy is None:
             say(NOT_AVAILABLE)
             return 1
-        plan = feature_update_plan(key, policy)
+        plan = _update_with_dependencies(key, policy)
         title = feature_row(key)["title"]
         if key in RADIO_TOOLS and plan["unavailable"]:
             say("Required decoder packages unavailable: " + ", ".join(plan["unavailable"]))
@@ -3780,7 +3812,7 @@ def packages_command(
             if code:
                 break
         if not code and key in RADIO_TOOLS:
-            missing_tools = _missing_decoder_tools(key)
+            missing_tools = [tool for module in _update_scope(key) for tool in _missing_decoder_tools(module)]
             if missing_tools:
                 say("Missing decoder tools: " + ", ".join(missing_tools))
                 return 1

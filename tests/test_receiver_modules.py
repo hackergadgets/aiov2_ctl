@@ -93,3 +93,63 @@ def test_library_repairs_are_specific_to_missing_module(key, tool, pkg):
         with patch.object(ctl, "package_installed", return_value=True), patch.object(ctl, "install_call", return_value=0):
             status, detail = ctl._act_apt(step, {})
             assert status == "failed" and tool in detail
+
+
+def test_update_scope_is_limited_to_the_chosen_receiver():
+    assert ctl._update_packages("wxalerts") == ["rtl-sdr", "python3-numpy", "python3-scipy"]
+    assert ctl._update_packages("iqfiles") == ["python3-numpy"]
+    assert ctl._update_packages("aprs") == ["rtl-sdr", "direwolf"]
+    assert ctl._update_packages("gps") == ["gpsd"]
+
+
+def test_update_reinstalls_lost_parent_and_installs_missing_library():
+    policy = {pkg: {"installed": "1", "candidate": "2"} for pkg in ctl._update_packages("wxalerts")}
+    policy["python3-numpy"]["installed"] = None
+    with patch.object(ctl, "_missing_decoder_tools", side_effect=lambda k: ["rtl_fm"] if k == "sdr" else []):
+        plan = ctl._update_with_dependencies("wxalerts", policy)
+        assert plan == {"upgrade": ["python3-scipy"], "install": ["python3-numpy"],
+                        "repair": ["rtl-sdr"], "unavailable": []}
+    with patch.object(ctl, "_missing_decoder_tools", return_value=[]):
+        plan = ctl._update_with_dependencies("wxalerts", policy)
+        assert "repair" not in plan and plan["upgrade"] == ["python3-scipy"]
+
+
+def test_update_stops_for_unavailable_prerequisite_and_checks_repair_result():
+    policy = {"direwolf": {"installed": "1", "candidate": "1"}}
+    calls, words = [], []
+
+    def update():
+        return ctl.packages_command(["update", "aprs", "--yes"], euid=0, isatty=False, lists={"present": False, "age": None},
+                                    call=lambda argv, **kw: calls.append(argv) or 0, say=words.append)
+
+    with patch.object(ctl, "read_policy", return_value=policy) as read, patch.object(
+            ctl, "_missing_decoder_tools", side_effect=lambda k: ["rtl_fm"] if k == "sdr" else []):
+        assert update() == 1
+        assert read.call_args.args[0] == ["rtl-sdr", "direwolf"]
+        assert "rtl-sdr" in words[-1] and not calls
+        policy["rtl-sdr"] = {"installed": "1", "candidate": "1"}
+        with patch.object(ctl, "install_readiness", return_value=([], [])), patch.object(
+                ctl, "feature_simulation", return_value={"install": [], "upgrade": [], "remove": []}):
+            assert update() == 1
+            assert calls == [ctl._decoder_repair_argv(["rtl-sdr"])]
+            assert "rtl_fm" in words[-1]
+
+
+def test_weather_preview_declines_unavailable_parent(capsys):
+    import json
+    policy = {"python3-scipy": {"installed": "1", "candidate": "1"},
+              "python3-numpy": {"installed": "1", "candidate": "1"}}
+    with patch.object(ctl, "read_policy", return_value=policy), patch.object(
+            ctl, "_missing_decoder_tools", return_value=[]), patch.object(ctl, "install_readiness", return_value=([], [])):
+        assert ctl.features_command(["preview", "update", "wxalerts"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["unavailable"] == ["rtl-sdr"]
+    assert report["transactions"] == [] and "rtl-sdr" in report["errors"][0]
+
+
+def test_preview_labels_a_same_version_repair():
+    with patch.object(ctl, "install_readiness", return_value=([], [])), patch.object(
+            ctl, "package_space", return_value=([], [])):
+        report = ctl.package_preview([ctl._decoder_repair_argv(["rtl-sdr"])],
+                                     run=lambda *a, **kw: (0, "Inst rtl-sdr [2] (2 stable [arm64])", ""))
+    assert "Reinstall rtl-sdr 2" in report["notes"]
