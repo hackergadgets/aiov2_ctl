@@ -752,12 +752,23 @@ def _libraries(kind):
     return ("numpy",) if kind in _ARRAY_KINDS else ()
 
 
-def _missing_libraries(kind):
+def _library_usable(kind, name):
+    # A discoverable package may still lack its compiled extensions.
+    if name == "numpy":
+        return callable(getattr(importlib.import_module(name), "asarray", None))
+    signal = importlib.import_module("scipy.signal")
+    required = ("lfilter", "firwin", "lfilter_zi") if kind == "rds" else ("lfilter",)
+    return all(callable(getattr(signal, fn, None)) for fn in required)
+
+
+def _missing_libraries(kind, *, load=False):
     missing = []
     for name in _libraries(kind):
         try:
             present = importlib.util.find_spec(name) is not None
-        except (ImportError, ValueError, OSError):
+            if present and load:
+                present = _library_usable(kind, name)
+        except (ImportError, ValueError, OSError, RuntimeError, AttributeError, SyntaxError):
             present = False
         if not present:
             missing.append("python3-" + name)
@@ -825,9 +836,9 @@ def main(argv):
     except DecodeError as exc:
         return cli_common.argument_error(exc, lambda message: print(message, file=sys.stderr))
     try:
-        absent = _missing_libraries(kind)
+        absent = _missing_libraries(kind, load=True)
         if absent:
-            raise DecodeError("Missing Python packages: " + ", ".join(absent), EXIT_MISSING_TOOL)
+            raise DecodeError("Missing or unusable Python packages: " + ", ".join(absent), EXIT_MISSING_TOOL)
         readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)

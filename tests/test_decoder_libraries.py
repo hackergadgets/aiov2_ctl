@@ -35,3 +35,28 @@ def test_broken_spec_reports_missing(monkeypatch, capsys):
     monkeypatch.setattr(cd, "_find_tool", lambda name: True)
     assert cd.main(["--check-tools", "rds"]) == cd.EXIT_MISSING_TOOL
     assert "python3-numpy, python3-scipy" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind,module,problem", [
+    ("same", "numpy", ValueError("ABI mismatch")),
+    ("morse", "scipy.signal", OSError("missing shared library")),
+    ("navtex", "scipy.signal", ImportError("incomplete scipy")),
+    ("rds", "scipy.signal", None),
+])
+def test_broken_library_rejected_before_receiver(kind, module, problem, monkeypatch, capsys):
+    import importlib
+    from types import SimpleNamespace
+
+    def load(name):
+        if name == module:
+            if problem:
+                raise problem
+            return SimpleNamespace(lfilter=lambda: None, firwin=lambda: None)
+        return SimpleNamespace(asarray=lambda: None)
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(importlib, "import_module", load)
+    monkeypatch.setattr(cd.KINDS[kind], "driver", lambda *args: pytest.fail("driver started"))
+    assert cd.main([kind, "--json"]) == cd.EXIT_MISSING_TOOL
+    output = capsys.readouterr()
+    assert not output.out and "python3-" + module.split(".")[0] in output.err
