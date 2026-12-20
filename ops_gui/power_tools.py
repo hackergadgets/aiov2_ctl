@@ -149,6 +149,10 @@ def reading_rows(report):
         wear = NA if bat.get("wear_percent") is None else f"{bat['wear_percent']}% worn, health {_na(bat.get('health'))}"
     else:
         battery = wear = NA
+    # A connected supply can power the board without charging the cells.
+    online = bat.get("charger_online")
+    charger = "connected" if online is True else "disconnected" if online is False else NA
+    input_limit = bat.get("input_limit_a") if online is True else None
     rails = r.get("rails")
     return [
         ("Governor", _na(cpu.get("governor"))),
@@ -159,6 +163,8 @@ def reading_rows(report):
         ("Battery", battery),
         ("Battery wear", wear),
         ("Charge limit", _na(bat.get("charge_limit_a"), "{:.2f} A")),
+        ("Charger", charger),
+        ("Input limit", "unplugged" if online is False else _na(input_limit, "{:.2f} A")),
         ("Brightness", NA if not light else f"{light['level']} of {_na(light.get('max'))}"),
         ("Wi-Fi power save", NA if wifi.get("power_save") is None else ("on" if wifi["power_save"] else "off")),
         ("Bluetooth", NA if bt.get("service") is None else ("on" if bt["service"] else "off")),
