@@ -16,7 +16,17 @@ import os
 import numpy as np
 
 from . import antenna_ab
-from ops_agent import fm_stations
+
+
+class _FmStations:
+    """The FM station names, loaded on first use so the panel imports nothing from the engine at load."""
+
+    def __getattr__(self, name):
+        import importlib
+        return getattr(importlib.import_module("ops_agent.fm_stations"), name)
+
+
+fm_stations = _FmStations()
 
 AB_CELL_CHARS = 27              # one station cell of the A/B table: '  88.100 +12.3 +14.0  +1.7'
 
