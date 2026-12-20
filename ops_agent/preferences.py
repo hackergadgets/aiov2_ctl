@@ -187,6 +187,7 @@ def save_preferences(data):
         return False
     try:
         with _preferences_lock(replacing=True):
+            _inspect_before_write()
             raw = _publish_preferences(data)
     except (OSError, TypeError, ValueError, RecursionError):
         return False
@@ -206,28 +207,32 @@ def _publish_preferences(data):
     return raw
 
 
-def _preferences_for_update():
-    """A display fallback after a read error is not permission to overwrite the file."""
+def _inspect_before_write():
+    """Return (present, parsed data). Preserve damaged bytes before any replacement."""
     try:
         with open(PREFERENCES_PATH, "rb") as handle:
             raw = handle.read()
     except FileNotFoundError:
-        raw = None
-    data = None
-    if raw is not None:
-        try:
-            data = _parse_preferences(raw.decode("utf-8"))
-        except (ValueError, RecursionError):
-            pass
-        if _valid_preferences(data):
-            return data
-        # Refuse the update if we cannot first preserve the damaged input.
+        return False, None
+    try:
+        data = _parse_preferences(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        data = None
+    if not _valid_preferences(data):
         atomic_write_bytes(_corrupt_path(), raw)
+    return True, data
+
+
+def _preferences_for_update():
+    """A display fallback after a read error is not permission to overwrite the file."""
+    present, data = _inspect_before_write()
+    if _valid_preferences(data):
+        return data
     try:
         with open(_last_good_path(), encoding="utf-8") as handle:
             backup = _parse_preferences(handle.read())
     except FileNotFoundError:
-        if raw is not None and not isinstance(data, dict):
+        if present and not isinstance(data, dict):
             raise ValueError("no usable preferences to update")
         backup = {}
     if not _valid_preferences(backup):
