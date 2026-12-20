@@ -97,6 +97,7 @@ def _run(ps=""):
 
 
 def test_runner_refuses_missing_and_busy(monkeypatch, tmp_path):
+    monkeypatch.setattr("ops_agent.acars_setup.local_binary", lambda: None)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     r = d.DecoderRunner(d.acars(), which=lambda p: None, run=_run())
     assert r.start() == (False, "Not installed: acarsdec")
@@ -159,16 +160,20 @@ def test_runner_lock_pipeline_and_events(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("source", ["path", "local", "missing"])
-@pytest.mark.parametrize("program", ["rs41mod", "dumpvdl2"])
+@pytest.mark.parametrize("program", ["rs41mod", "dumpvdl2", "acarsdec"])
 def test_runner_resolves_once_without_changing_commands(monkeypatch, tmp_path, source, program):
     if program == "rs41mod":
         from ops_agent import rs41_setup as setup
         decoder = d.sonde(403.5)
         expected = d.sonde_command(403.5)
-    else:
+    elif program == "dumpvdl2":
         from ops_agent import vdl2_setup as setup
         decoder = d.vdl2()
         expected = d.vdl2_command()
+    else:
+        from ops_agent import acars_setup as setup
+        decoder = d.acars()
+        expected = d.acars_command()
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     local = str(tmp_path / "local build" / program)
     lookups, started = [], []

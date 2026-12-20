@@ -40,7 +40,7 @@ def find_decoder(root, executable):
 
 
 def _url(name, revision):
-    return f"https://codeload.github.com/szpajder/{name}/tar.gz/{revision}"
+    return f"https://codeload.github.com/{'TLeconte' if name == 'acarsdec' else 'szpajder'}/{name}/tar.gz/{revision}"
 
 
 def review_packages(kind, label):
