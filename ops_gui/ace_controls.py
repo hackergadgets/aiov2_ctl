@@ -9,7 +9,8 @@ from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, 
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion, QTransform)
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
-                             QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton, QVBoxLayout)
+                             QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QToolButton,
+                             QVBoxLayout)
 
 from . import pixel, pixelicon, style
 
@@ -1058,7 +1059,9 @@ class SkinFilter(QObject):
                             for key in run:
                                 self.register_button(key, layout)
                         run.clear()
-            if mixed_row(layout):
+            if isinstance(layout, QFormLayout) or mixed_row(layout) or (
+                    isinstance(layout, QHBoxLayout) and any(
+                        isinstance(layout.itemAt(i).widget(), QLabel) for i in range(layout.count()))):
                 for index in range(layout.count()):
                     button = layout.itemAt(index).widget()
                     if isinstance(button, QPushButton):
