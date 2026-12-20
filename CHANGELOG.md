@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've kept usable GPS readings in the field log when a receiver sends malformed data. The log now warns when it cannot save an event as valid JSON (#304).
+
 - I now reject duplicate MQTT settings, filter malformed measurements before Home Assistant discovery and require a current GPS fix as well as permission to share coordinates (#465).
 
 - I now report incomplete transcript searches while keeping valid matches. Invalid speech timestamps can no longer overwrite existing notes during transcription (#491).

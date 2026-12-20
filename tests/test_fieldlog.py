@@ -205,3 +205,38 @@ class KernelRepeatTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_bad_satellite_data_keeps_the_usable_readings():
+    assert fl.sky_summary({"satellites": 7, "nSat": 4})["seen"] == 4
+    sky = {"satellites": [{"ss": float("inf"), "used": True}, {"ss": 30, "used": True},
+                          {"ss": 45, "used": "false"}, {"ss": True}, {"ss": 10**350}],
+           "hdop": float("nan"), "uSat": -1}
+    line = fl.gps_fields({"lat": 91, "lon": 5, "speed": float("inf")}, sky)
+    assert (line["used"], line["snr_used_mean"], line["snr_max"]) == (2, 30, 45)
+    assert line["lat"] is line["hdop"] is line["speed"] is None
+    assert line["lon"] == 5
+    json.dumps(line, allow_nan=False)
+
+
+def test_invalid_mode_does_not_change_fix_state():
+    watch = fl.FixWatch()
+    watch.update(True, 3, 1)
+    assert watch.update(True, "bad", 2) == []
+    assert watch.update(True, 3, 3) == []
+
+
+def test_invalid_event_reports_failure_without_corrupting_log(tmp_path):
+    log = fl.FieldLog(lambda: True, str(tmp_path), clock=lambda: 1795600000.0, reserve=0)
+    assert log.event("start")
+    path, = tmp_path.iterdir()
+    original = path.read_bytes()
+    circular = []
+    circular.append(circular)
+    for value in ([float("nan")], float("-inf"), circular):
+        assert not log.event("bad", private=value)
+        assert log.failure and "private" not in log.failure
+        assert path.read_bytes() == original
+    assert log.news()
+    assert log.event("end")
+    assert not log.failure

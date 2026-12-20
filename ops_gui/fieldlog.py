@@ -14,6 +14,7 @@ away so a flat battery loses nothing. A day's file stops growing at FILE_CAP.
 The helpers at the top are pure so they can be tested without a receiver or a window.
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -99,19 +100,40 @@ def newest(lines, cls):
     return found
 
 
+def _reading(value, low=-math.inf, high=math.inf):
+    """Keep finite gpsd numbers only, excluding flags and oversized JSON integers."""
+    try:
+        if type(value) in (int, float) and math.isfinite(value) and low <= value <= high:
+            return value
+    except OverflowError:
+        pass
+    return None
+
+
+def _mode(value):
+    return value if type(value) is int and 0 <= value <= 3 else None
+
+
 def sky_summary(sky):
     """Satellites seen and used, the dilution figures, and the signal of the ones in use. {} with no SKY report."""
-    if not sky:
+    if not isinstance(sky, dict) or not sky:
         return {}
-    sats = [s for s in sky.get("satellites") or [] if isinstance(s, dict)]
-    used = [s for s in sats if s.get("used")]
-    snr = [s["ss"] for s in used if isinstance(s.get("ss"), (int, float))]
-    all_snr = [s["ss"] for s in sats if isinstance(s.get("ss"), (int, float))]
-    out = {"seen": sky.get("nSat", len(sats)) if sats or sky.get("nSat") is not None else None,
-           "used": sky.get("uSat", len(used)) if sats or sky.get("uSat") is not None else None,
-           "hdop": sky.get("hdop"), "vdop": sky.get("vdop"), "pdop": sky.get("pdop")}
+    entries = sky.get("satellites")
+    sats = [s for s in entries if isinstance(s, dict)] if isinstance(entries, list) else []
+    used = [s for s in sats if s.get("used") is True]
+
+    def count(key, fallback):
+        value = sky.get(key)
+        if type(value) is int and _reading(value, 0) is not None:
+            return value
+        return fallback if sats else None
+
+    snr = [s["ss"] for s in used if _reading(s.get("ss"), 0) is not None]
+    all_snr = [s["ss"] for s in sats if _reading(s.get("ss"), 0) is not None]
+    out = {key: _reading(sky.get(key), 0) for key in ("hdop", "vdop", "pdop")}
+    out.update(seen=count("nSat", len(sats)), used=count("uSat", len(used)))
     if snr:
-        out["snr_used_max"], out["snr_used_mean"] = max(snr), round(sum(snr) / len(snr), 1)
+        out["snr_used_max"], out["snr_used_mean"] = max(snr), _reading(round(sum(snr) / len(snr), 1))
     if all_snr:
         out["snr_max"] = max(all_snr)
     return out
@@ -123,11 +145,13 @@ def gps_fields(tpv, sky):
     With no answer from gpsd at all, says so."""
     if not tpv and not sky:
         return {"answer": False}
-    t = tpv or {}
-    out = {"mode": t.get("mode", 0), "lat": t.get("lat"), "lon": t.get("lon"),
-           "alt_msl": t.get("altMSL", t.get("alt")), "alt_hae": t.get("altHAE"),
-           "speed": t.get("speed"), "track": t.get("track"), "climb": t.get("climb"),
-           "eph": t.get("eph"), "epv": t.get("epv"), "gps_time": t.get("time")}
+    t = tpv if isinstance(tpv, dict) else {}
+    out = {"mode": _mode(t.get("mode", 0)), "lat": _reading(t.get("lat"), -90, 90),
+           "lon": _reading(t.get("lon"), -180, 180),
+           "alt_msl": _reading(t.get("altMSL", t.get("alt"))), "alt_hae": _reading(t.get("altHAE")),
+           "speed": _reading(t.get("speed"), 0), "track": _reading(t.get("track"), 0, 360),
+           "climb": _reading(t.get("climb")), "eph": _reading(t.get("eph"), 0),
+           "epv": _reading(t.get("epv"), 0), "gps_time": t.get("time") if isinstance(t.get("time"), str) else None}
     out.update(sky_summary(sky))
     return out
 
@@ -150,6 +174,8 @@ class FixWatch:
         if self.on_since is None:
             self.on_since = now
             out.append(("gps_rail_on", {}))
+        if mode is not None and _mode(mode) is None:
+            return out
         fix = (mode or 0) >= 2
         if fix and not self.fixed:
             took = {"seconds_since_rail_on": round(now - self.on_since, 1), "mode": mode}
@@ -300,7 +326,7 @@ class FieldLog:
                 if self.full_said == path:
                     self._failed(full_reason(self.cap), now)
                     return False
-                line = json.dumps(record(kind, fields, now), separators=(",", ":"), default=str) + "\n"
+                line = json.dumps(record(kind, fields, now), separators=(",", ":"), default=str, allow_nan=False) + "\n"
                 # Charge the encoded bytes, including the separator after an incomplete line.
                 # Keep space for a single closing notice within the daily limit.
                 needed = len(line.encode("utf-8")) + int(not clean)
@@ -329,9 +355,9 @@ class FieldLog:
                     return False
                 self.ok_at, self.failure, self.failed_at = now, "", None
             return True
-        except (OSError, TypeError, ValueError, RecursionError) as exc:
-            if isinstance(exc, OSError):          # a line that could not be put into words is not a broken log
-                self._failed(write_reason(exc), now)
+        except (OSError, TypeError, ValueError, RecursionError, OverflowError) as exc:
+            reason = write_reason(exc) if isinstance(exc, OSError) else "The last event contained invalid data."
+            self._failed(reason, now)
             return False
 
 
