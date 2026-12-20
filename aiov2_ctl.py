@@ -18,11 +18,11 @@ from types import ModuleType
 from typing import Any
 from typing import Any, Callable, Collection, Iterable, Literal, TypedDict
 from typing import Any, Callable, Collection, Iterable, Mapping
+from typing import Any, NotRequired, Protocol
 from typing import Literal
 from typing import Literal, TypeAlias
 from typing import Literal, TypedDict
 from typing import NoReturn
-from typing import NotRequired
 from typing import Protocol, TypeAlias
 from typing import TypedDict
 import argparse
@@ -8180,7 +8180,18 @@ def power_findings(report: PowerReport) -> list[str]:
     return out
 
 
-def profile_plan(name, cpu, wifi_present=False):
+class ProfilePlan(TypedDict):
+    governor: str
+    min_khz: int
+    max_khz: int
+    wifi_power_save: bool | None
+
+
+ProfileResult = tuple[int, list[str], list[str]]  # exit code, changes, problems
+PowerSource = Literal["charging", "battery"]
+
+
+def profile_plan(name: str, cpu: CpuReading, wifi_present: bool = False) -> tuple[ProfilePlan, None] | tuple[None, str]:
     """(settings, error). settings: governor, min_khz, max_khz and wifi_power_save (on for battery, off for the
     others, None on a unit where it cannot be read or set, which is then left alone)."""
     if name not in POWER_PROFILES:
@@ -8237,12 +8248,13 @@ def match_profile(report: ProfileReadings) -> ProfileMatch:
     return {"name": "custom", "closest": closest, "differs": profile_differences(closest, report)}
 
 
-def _pt_write(path, text):
+def _pt_write(path: str | Path, text: str) -> None:
     with open(path, "w") as f:
         f.write(text)
 
 
-def apply_profile(name, root="", runner=pt_run, writer=_pt_write, iw=None):
+def apply_profile(name: str, root: str | Path = "", runner: PowerRunner = pt_run,
+                  writer: Callable[[str, str], None] = _pt_write, iw: str | None = None) -> ProfileResult:
     """Apply a profile now. (code, changed lines, problems). Only the CPU policy and Wi-Fi power save are touched."""
     cpu = read_cpu(root)
     iface = wifi_iface(root)
@@ -8363,8 +8375,11 @@ def power_report_command(args: Sequence[str], report_fn: Callable[[], PowerRepor
     return 0
 
 
-def power_profile_command(args, euid=None, report_fn=None, apply_fn=apply_profile, rule_path=None,
-                          last_path=None, source_fn=None):
+def power_profile_command(args: Sequence[str], euid: int | None = None,
+                          report_fn: Callable[[], ProfileReadings] | None = None,
+                          apply_fn: Callable[[str], ProfileResult] = apply_profile,
+                          rule_path: str | Path | None = None, last_path: str | Path | None = None,
+                          source_fn: Callable[[], PowerSource | None] | None = None) -> int:
     args = list(args)
     by = "hand"
     if "--by" in args:
@@ -8417,7 +8432,51 @@ BENCH_HISTORY_KEEP = 50
 BENCH_TESTS = ("cpu", "memory", "disk")
 
 
-def bench_work(n):
+class BenchmarkContext(TypedDict):
+    temperature_c: float | None
+    cur_khz: int | None
+    governor: str | None
+    throttled: str | None
+    battery_watts: float | None
+
+
+class BenchmarkResult(TypedDict, total=False):
+    """Each test adds its own readings, or a reason for skipping or failing."""
+    before: BenchmarkContext
+    after: BenchmarkContext
+    error: str
+    skipped: str
+    work: int
+    cores: int
+    single_seconds: float
+    multi_seconds: float
+    single_score: float | None
+    multi_score: float | None
+    openssl_sha256_mb_s: float | None
+    mb: int
+    rounds: int
+    seconds: float
+    copy_gb_s: float | None
+    folder: str
+    write_seconds: float
+    read_seconds: float
+    write_mb_s: float | None
+    read_mb_s: float | None
+    cache_dropped: bool
+    read_note: str
+
+
+class BenchmarkEntry(TypedDict):
+    time: int
+    profile: str | None
+    tests: dict[str, BenchmarkResult]
+
+
+class BenchmarkRunner(Protocol):
+    def __call__(self, which: str, *, folder: str | None, progress: Callable[[str], None]) -> BenchmarkEntry: ...
+
+
+def bench_work(n: int) -> int:
     """The fixed CPU workload: integer sums and remainders, the same on every unit."""
     s = 0
     for i in range(n):
@@ -8425,18 +8484,18 @@ def bench_work(n):
     return s
 
 
-def bench_state_dir(environ=None):
+def bench_state_dir(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
     base = env.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, "aiov2_ctl")
 
 
-def bench_cache_dir(environ=None):
+def bench_cache_dir(environ: Mapping[str, str] | None = None) -> str:
     env = os.environ if environ is None else environ
     return env.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
 
 
-def bench_context(root="", runner=pt_run):
+def bench_context(root: str | Path = "", runner: PowerRunner = pt_run) -> BenchmarkContext:
     """What the device was doing at one moment: for the before and after of each test."""
     cpu = read_cpu(root)
     bat = read_battery(root)
@@ -8446,7 +8505,7 @@ def bench_context(root="", runner=pt_run):
             "battery_watts": bat.get("watts") if bat.get("on_battery") else None}
 
 
-def parse_openssl_speed(text):
+def parse_openssl_speed(text: str | None) -> float | None:
     """sha256 throughput in MB/s at the largest block size from `openssl speed`, or None."""
     for line in (text or "").splitlines():
         if line.startswith("sha256"):
@@ -8456,7 +8515,9 @@ def parse_openssl_speed(text):
     return None
 
 
-def bench_cpu(work=BENCH_WORK, cores=None, clock=time.monotonic, runner=pt_run, which=shutil.which):
+def bench_cpu(work: int = BENCH_WORK, cores: int | None = None, clock: Callable[[], float] = time.monotonic,
+              runner: Callable[[list[str], int], tuple[int | None, str]] = pt_run,
+              which: Callable[[str], str | None] = shutil.which) -> BenchmarkResult:
     import multiprocessing
     cores = cores or os.cpu_count() or 1
     t = clock()
@@ -8466,18 +8527,21 @@ def bench_cpu(work=BENCH_WORK, cores=None, clock=time.monotonic, runner=pt_run, 
     with multiprocessing.Pool(cores) as pool:
         pool.map(bench_work, [work] * cores)
     multi = clock() - t
-    out = {"work": work, "cores": cores,
-           "single_seconds": round(single, 2), "single_score": round(work / single / 1e6, 2) if single > 0 else None,
-           "multi_seconds": round(multi, 2),
-           "multi_score": round(work * cores / multi / 1e6, 2) if multi > 0 else None,
-           "openssl_sha256_mb_s": None}
+    out: BenchmarkResult = {
+        "work": work, "cores": cores,
+        "single_seconds": round(single, 2), "single_score": round(work / single / 1e6, 2) if single > 0 else None,
+        "multi_seconds": round(multi, 2),
+        "multi_score": round(work * cores / multi / 1e6, 2) if multi > 0 else None,
+        "openssl_sha256_mb_s": None,
+    }
     if which("openssl"):
         rc, text = runner(["openssl", "speed", "-seconds", "3", "sha256"], 60)
         out["openssl_sha256_mb_s"] = parse_openssl_speed(text) if rc == 0 else None
     return out
 
 
-def bench_memory(mb=BENCH_MEM_MB, rounds=BENCH_MEM_ROUNDS, clock=time.monotonic):
+def bench_memory(mb: int = BENCH_MEM_MB, rounds: int = BENCH_MEM_ROUNDS,
+                 clock: Callable[[], float] = time.monotonic) -> BenchmarkResult:
     src = bytearray(mb << 20)
     dst = bytearray(mb << 20)
     t = clock()
@@ -8491,7 +8555,7 @@ def bench_memory(mb=BENCH_MEM_MB, rounds=BENCH_MEM_ROUNDS, clock=time.monotonic)
 MEMORY_FILESYSTEMS = ("tmpfs", "ramfs")
 
 
-def folder_fs_type(folder, mounts_path="/proc/mounts"):
+def folder_fs_type(folder: str | Path, mounts_path: str | Path = "/proc/mounts") -> str | None:
     """The file system type of the mount `folder` is on (the longest mount point that contains it), or None."""
     try:
         with open(mounts_path) as f:
@@ -8511,8 +8575,9 @@ def folder_fs_type(folder, mounts_path="/proc/mounts"):
     return kind
 
 
-def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None, mounts_path="/proc/mounts",
-               memory_backed=None):
+def bench_disk(folder: str, mb: int = BENCH_DISK_MB, clock: Callable[[], float] = time.monotonic,
+               free: int | None = None, mounts_path: str | Path = "/proc/mounts",
+               memory_backed: bool | None = None) -> BenchmarkResult:
     """Sequential write (fsync included in the time) then read of a temp file in `folder`, always deleted.
     `memory_backed` overrides the tmpfs/ramfs detection: None (the default) detects it from /proc/mounts,
     a bool forces it. The tests force it so they do not depend on where the temp dir happens to live."""
@@ -8567,13 +8632,19 @@ def bench_disk(folder, mb=BENCH_DISK_MB, clock=time.monotonic, free=None, mounts
                           "The read may come partly from memory (the page cache), so it can read high.")}
 
 
-def run_benchmark(which="all", folder=None, root="", runner=pt_run, progress=None, tests=None, now=time.time):
+def run_benchmark(which: str = "all", folder: str | None = None, root: str | Path = "", runner: PowerRunner = pt_run,
+                  progress: Callable[[str], None] | None = None,
+                  tests: Mapping[str, Callable[[], BenchmarkResult]] | None = None,
+                  now: Callable[[], float] = time.time) -> BenchmarkEntry:
     """Run the chosen tests, each wrapped in a before/after reading. Returns one history entry."""
     tests = tests or {"cpu": bench_cpu, "memory": bench_memory,
                       "disk": lambda: bench_disk(folder or bench_cache_dir())}
     names = BENCH_TESTS if which == "all" else (which,)
-    entry = {"time": round(now()), "profile": match_profile(power_report_light(root, runner)).get("name"),
-             "tests": {}}
+    entry: BenchmarkEntry = {
+        "time": round(now()),
+        "profile": match_profile(power_report_light(root, runner)).get("name"),
+        "tests": {},
+    }
     for name in names:
         if progress:
             progress(f"Running {name}...")
@@ -8594,11 +8665,11 @@ def power_report_light(root: str | Path = "", runner: PowerRunner = pt_run) -> P
     return {"cpu": read_cpu(root), "wifi": {"iface": iface, "power_save": read_wifi_powersave(iface, runner)}}
 
 
-def bench_history_path(environ=None):
+def bench_history_path(environ: Mapping[str, str] | None = None) -> str:
     return os.path.join(bench_state_dir(environ), "benchmark.jsonl")
 
 
-def load_bench_history(path):
+def load_bench_history(path: str | Path) -> list[dict[str, Any]]:
     rows = []
     try:
         with open(path) as f:
@@ -8614,8 +8685,9 @@ def load_bench_history(path):
     return rows
 
 
-def save_bench_entry(path, entry, keep=BENCH_HISTORY_KEEP):
-    rows = (load_bench_history(path) + [entry])[-keep:]
+def save_bench_entry(path: str, entry: Mapping[str, object],
+                     keep: int = BENCH_HISTORY_KEEP) -> list[Mapping[str, object]]:
+    rows: list[Mapping[str, object]] = (load_bench_history(path) + [entry])[-keep:]
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
@@ -8625,13 +8697,13 @@ def save_bench_entry(path, entry, keep=BENCH_HISTORY_KEEP):
     return rows
 
 
-def _ctx_text(c):
+def _ctx_text(c: BenchmarkContext) -> str:
     return (f"{_na(c.get('temperature_c'), '{:.1f} C')}, {_mhz(c.get('cur_khz'))}, {_na(c.get('governor'))}, "
             f"throttle {_na(c.get('throttled'))}"
             + (f", {c['battery_watts']:.2f} W from battery" if c.get("battery_watts") is not None else ""))
 
 
-def bench_entry_text(entry):
+def bench_entry_text(entry: Mapping[str, Any]) -> list[str]:
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.get("time") or 0))
     L = [f"Benchmark {when}, profile {entry.get('profile') or PT_NA}"]
     for name, r in (entry.get("tests") or {}).items():
@@ -8662,7 +8734,8 @@ def bench_entry_text(entry):
 BENCH_USAGE = "Usage: aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]"
 
 
-def benchmark_command(args, history_path=None, run=run_benchmark):
+def benchmark_command(args: Sequence[str], history_path: str | None = None,
+                      run: BenchmarkRunner = run_benchmark) -> int:
     json_out = "--json" in args
     rest = [x for x in args if x != "--json"]
     folder = None
@@ -8709,16 +8782,25 @@ def benchmark_command(args, history_path=None, run=run_benchmark):
 # tray and the ops app while they run, never by a system service: nothing new starts at boot. Who last set the
 # profile is kept in /run (cleared by a reboot, like the profile itself).
 
-POWER_AUTO_DEFAULT = {"enabled": False, "battery": "battery", "charging": "balanced"}
+class PowerRule(TypedDict):
+    enabled: bool
+    battery: str
+    charging: str
+
+
+PowerDecision = tuple[Literal["apply"], str, str] | tuple[Literal["none"], str | None, str]
+
+
+POWER_AUTO_DEFAULT: PowerRule = {"enabled": False, "battery": "battery", "charging": "balanced"}
 POWER_LAST_PATH = "/run/aiov2_ctl/power_profile.json"
 POWER_AUTO_STEADY = 5.0           # seconds the power source must hold before the rule acts
 POWER_AUTO_WHO = ("the tray (aiov2_ctl --gui) or the ops app is running; it is not a system service, "
                   "so nothing applies it at boot or when neither is open.")
 
 
-def read_power_auto(path=None):
+def read_power_auto(path: str | Path | None = None) -> PowerRule:
     """The rule, with the defaults filled in for anything missing or wrong."""
-    rule = dict(POWER_AUTO_DEFAULT)
+    rule: PowerRule = POWER_AUTO_DEFAULT.copy()
     try:
         with open(path or USER_CONFIG_PATH) as f:
             got = json.load(f).get("power_auto") or {}
@@ -8733,7 +8815,7 @@ def read_power_auto(path=None):
     return rule
 
 
-def write_power_auto(rule, path=None):
+def write_power_auto(rule: PowerRule, path: str | None = None) -> None:
     """Save the rule into the user config, keeping every other setting in it."""
     path = path or USER_CONFIG_PATH
     try:
@@ -8765,11 +8847,11 @@ def read_power_source(root: str | Path = "") -> Literal["charging", "battery"] |
     return None
 
 
-def source_text(source):
+def source_text(source: object) -> str:
     return {"charging": "on charge", "battery": "on battery"}.get(source, PT_NA)
 
 
-def read_power_last(path=POWER_LAST_PATH):
+def read_power_last(path: str | Path = POWER_LAST_PATH) -> dict[str, object] | None:
     try:
         with open(path) as f:
             got = json.load(f)
@@ -8778,7 +8860,8 @@ def read_power_last(path=POWER_LAST_PATH):
         return None
 
 
-def write_power_last(profile, by, source, path=POWER_LAST_PATH, now=time.time):
+def write_power_last(profile: str, by: str, source: PowerSource | None, path: str | Path = POWER_LAST_PATH,
+                     now: Callable[[], float] = time.time) -> None:
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
@@ -8788,7 +8871,8 @@ def write_power_last(profile, by, source, path=POWER_LAST_PATH, now=time.time):
         pass
 
 
-def power_auto_decision(rule, source, current, last=None):
+def power_auto_decision(rule: PowerRule | None, source: str | None, current: str | None,
+                        last: Mapping[str, object] | None = None) -> PowerDecision:
     """(action, profile, reason). action is 'apply' or 'none'. Pure: the rule, the power source now, the profile
     now (a name, 'custom' or None) and who last set it ({'by', 'source'} or None)."""
     if not (rule or {}).get("enabled"):
@@ -8810,13 +8894,13 @@ class SourceWatch:
     """Debounce for the power source: says a source once it has held for `steady` seconds and differs from the
     last one acted on. The first steady reading counts as a change, so the rule is applied once on start."""
 
-    def __init__(self, steady=POWER_AUTO_STEADY):
+    def __init__(self, steady: float = POWER_AUTO_STEADY) -> None:
         self.steady = steady
-        self.seen = None
-        self.since = None
+        self.seen: PowerSource | None = None
+        self.since: float | None = None
         self.acted = object()
 
-    def feed(self, source, now):
+    def feed(self, source: PowerSource | None, now: float) -> PowerSource | None:
         if source != self.seen:
             self.seen, self.since = source, now
             return None
@@ -8826,7 +8910,8 @@ class SourceWatch:
         return source
 
 
-def power_auto_status(rule, source, profile, last):
+def power_auto_status(rule: PowerRule, source: PowerSource | None, profile: ProfileMatch | None,
+                      last: Mapping[str, object] | None) -> list[str]:
     """The lines of --power-auto status (and the app's Automatically block), all plain words."""
     L = [f"Automatic rule:   {'on' if rule['enabled'] else 'off'}",
          f"  On battery:     {rule['battery']}",
@@ -8844,7 +8929,7 @@ def power_auto_status(rule, source, profile, last):
     return L
 
 
-def run_privileged_ctl(args, timeout=60):
+def run_privileged_ctl(args: Sequence[str], timeout: float = 60) -> tuple[int, str]:
     """aiov2_ctl through sudo -n (the installed copy, as the password-free rules allow). (code, output)."""
     try:
         r = subprocess.run(["sudo", "-n", INSTALLED_PATH, *args], text=True, capture_output=True, check=False, timeout=timeout)
@@ -8853,8 +8938,11 @@ def run_privileged_ctl(args, timeout=60):
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
 
 
-def power_auto_apply(root="", rule_path=None, last_path=POWER_LAST_PATH, euid=None, runner=pt_run,
-                     privileged=run_privileged_ctl, apply_fn=None, source=None):
+def power_auto_apply(root: str | Path = "", rule_path: str | Path | None = None,
+                     last_path: str | Path = POWER_LAST_PATH, euid: int | None = None,
+                     runner: PowerRunner = pt_run, privileged: Callable[[list[str]], tuple[int, str]] = run_privileged_ctl,
+                     apply_fn: Callable[[str], ProfileResult] | None = None,
+                     source: PowerSource | None = None) -> tuple[int, str]:
     """Apply the rule once. (code, message). Root applies directly; anyone else goes through sudo -n."""
     rule = read_power_auto(rule_path)
     source = read_power_source(root) if source is None else source
@@ -8876,7 +8964,9 @@ POWER_AUTO_USAGE = ("Usage: aiov2_ctl --power-auto status|on|off|apply\n"
                     "       aiov2_ctl --power-auto set battery=<profile> charging=<profile>   (either or both)")
 
 
-def power_auto_command(args, rule_path=None, root="", last_path=POWER_LAST_PATH, runner=pt_run, apply=None):
+def power_auto_command(args: Sequence[str], rule_path: str | None = None, root: str | Path = "",
+                       last_path: str | Path = POWER_LAST_PATH, runner: PowerRunner = pt_run,
+                       apply: Callable[[], tuple[int, str]] | None = None) -> int:
     what = args[0].lower() if args else "status"
     rule = read_power_auto(rule_path)
     if what == "status":

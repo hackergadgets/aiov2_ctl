@@ -355,6 +355,21 @@ class AutoTests(unittest.TestCase):
         put(self.root, "c.json", json.dumps({"power_auto": {"enabled": "yes", "battery": "turbo"}}))
         self.assertEqual(a.read_power_auto(os.path.join(self.root, "c.json")), a.POWER_AUTO_DEFAULT)
 
+    def test_automatic_profiles_are_independent_in_both_controller_forms(self):
+        from aio_controller import power
+
+        path = os.path.join(self.root, "c.json")
+        put(self.root, "c.json", json.dumps({"power_auto": self.RULE}))
+        for module in (power, a):
+            rule = module.read_power_auto(path)
+            self.assertEqual(rule, self.RULE)
+            self.assertEqual(module.power_auto_decision(rule, "charging", "battery")[:2],
+                             ("apply", "performance"))
+            rule["enabled"] = False
+            self.assertTrue(module.read_power_auto(path)["enabled"])
+            self.assertFalse(module.POWER_AUTO_DEFAULT["enabled"])
+            self.assertEqual(module.source_text(None), module.PT_NA)
+
     def test_power_source(self):
         uconsole(self.root, on_battery=True)
         self.assertEqual(a.read_power_source(self.root), "battery")
@@ -471,6 +486,18 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("division", entry["tests"]["memory"]["error"])
         text = "\n".join(a.bench_entry_text(entry))
         self.assertIn("throttled at the end", text)
+
+    def test_zero_elapsed_runs_keep_unknown_speed_in_both_controllers(self):
+        from aio_controller import power
+
+        for module in (power, a):
+            entry = module.run_benchmark(
+                "memory", root=self.root, runner=Runner(), now=lambda: 123,
+                tests={"memory": lambda: module.bench_memory(mb=1, rounds=1, clock=lambda: 10)})
+            self.assertIsNone(entry["tests"]["memory"]["copy_gb_s"])
+            self.assertEqual(entry["time"], 123)
+            self.assertIn(module.PT_NA, "\n".join(module.bench_entry_text(entry)))
+            self.assertEqual(json.loads(json.dumps(entry)), entry)
 
     def test_history_is_bounded(self):
         path = os.path.join(self.root, "state", "benchmark.jsonl")
