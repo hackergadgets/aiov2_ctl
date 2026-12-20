@@ -24,6 +24,7 @@ See build_panel's docstring and the WIRING note at the foot for exactly how the 
 """
 import math
 import os
+import stat
 import threading
 import time
 
@@ -69,7 +70,7 @@ def meteor_orbits(text, now):
     """Accept checksum-correct pairs for our two satellites that SGP4 can propagate."""
     names = {entry[2]: entry[0] for entry in satlib.SATS}
     fresh = {}
-    stale = False
+    ages, stale = {}, set()
     for _, l1, l2 in satpass.parse_tles(text):
         try:
             number = int(l1[2:7])
@@ -79,18 +80,24 @@ def meteor_orbits(text, now):
             if not math.isfinite(days):
                 continue
             if abs(days) > 2:
-                stale = True
+                stale.add(number)
+                continue
+            if number in ages and ages[number] <= abs(days):
                 continue
             tle = (names[number], l1, l2)
             position, _ = satpass.Satellite(*tle, use_package=False).position(now)
             if all(math.isfinite(v) for v in position):
                 fresh[number] = tle
+                ages[number] = abs(days)
         except (ValueError, ArithmeticError, IndexError):
             continue
     if not fresh:
         return [], "Meteor-M: epoch over 48 h from now" if stale else "Meteor-M: invalid or missing orbits"
-    age = max(abs(satlib.tle_epoch_age(tle[1], now)) for tle in fresh.values()) * 24
-    return list(fresh.values()), f"Meteor-M: {len(fresh)} of {len(names)} orbits · epoch within {math.ceil(age)} h"
+    age = math.ceil(max(ages.values()) * 24)
+    note = f"Meteor-M: {len(fresh)} of {len(names)} orbits · epoch within {age} h"
+    if stale.difference(fresh):
+        note += " · other epoch beyond 48 h"
+    return list(fresh.values()), note
 
 
 def meteor_status(now):
@@ -269,7 +276,7 @@ def build_panel(win, Switch=None):
     load without it.
     """
     from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
-    from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+    from PyQt6.QtGui import QColor, QFont, QImageReader, QPainter, QPen, QPixmap
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QListWidget,
                                  QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout,
                                  QWidget)
@@ -442,7 +449,7 @@ def build_panel(win, Switch=None):
 
         def reload(self, now=None, force=False):
             now = time.time() if now is None else now
-            if not force and now - self._read_at < PICTURES_EVERY_S:
+            if not force and 0 <= now - self._read_at < PICTURES_EVERY_S:
                 self.paint()
                 return
             self._read_at = now
@@ -487,13 +494,23 @@ def build_panel(win, Switch=None):
             for b in (self.prev_b, self.next_b):
                 b.setEnabled(len(pics) > 1)
             path = pics[min(self.index, len(pics) - 1)] if pics else None
+            # SatDump may replace a preview in place. Qt's filename pixmap cache
+            # can still return the old picture even after a same-size replacement.
+            revision = None
+            if path:
+                try:
+                    info = os.stat(path, follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode):
+                        revision = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                except OSError:
+                    pass
             if path is None:
                 self._shown = None
                 self.image.setPixmap(QPixmap())
                 self.image.setText(empty if empty or not g else picture_caption(g, 0))
-            elif (path != self._shown or self._shown_size != self.image.size()
+            elif (revision != self._shown or self._shown_size != self.image.size()
                   or self.image.pixmap() is None or self.image.pixmap().isNull()):
-                pm = QPixmap(path)
+                pm = QPixmap.fromImage(QImageReader(path).read()) if revision else QPixmap()
                 if pm.isNull():
                     self.image.setPixmap(QPixmap())
                     self.image.setText("That picture could not be read.")
@@ -501,7 +518,7 @@ def build_panel(win, Switch=None):
                     self.image.setPixmap(pm.scaled(self.image.contentsRect().size(),
                                                    Qt.AspectRatioMode.KeepAspectRatio,
                                                    Qt.TransformationMode.SmoothTransformation))
-                self._shown = path
+                self._shown = revision
                 self._shown_size = self.image.size()
             self.caption.setText(picture_caption(g, self.index) if g else "")
             recording = bool(g and g.get("recording"))

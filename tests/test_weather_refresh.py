@@ -101,3 +101,13 @@ def test_manual_refresh_runs_off_thread_without_ephem_or_receiver(weather, tmp_p
         deactivate()
         widget.close()
         widget.deleteLater()
+
+
+def test_duplicate_weather_orbits_keep_nearest_epoch_and_warn_on_stale_second_satellite():
+    now = 1760000000
+    recent, older = orbit(now), orbit(now - 86400)
+    expired = orbit(now - 3 * 86400, 57166)
+    for pair in (recent + older, older + recent):
+        entries, note = panel.meteor_orbits((pair + expired).decode(), now)
+        assert len(entries) == 1 and entries[0][1] == recent.decode().splitlines()[1]
+        assert "1 of 2" in note and "48 h" in note
