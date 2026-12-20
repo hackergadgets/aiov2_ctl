@@ -89,6 +89,7 @@ def usage_text():
         "Receive and classify radio readings. Kinds:\n" +
         "\n".join("  %-14s %s" % (kind, KINDS[kind].summary) for kind in sorted(KINDS)),
         [("--check-tools [KIND]", "Check tools and Python libraries without using the receiver."),
+         ("--verify-imports", "With --check-tools, load the required NumPy and SciPy functions."),
          ("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
          ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
 
@@ -778,23 +779,25 @@ def _missing_libraries(kind, *, load=False):
 def check_tools(argv):
     """Check PATH and the local HFDL installation. No drivers, subprocesses, imports of backends or device locks."""
     as_json, args = cli_common.take_flag(argv, "--json")
-    if args.count("--check-tools") != 1 or argv.count("--json") > 1:
+    verify, args = cli_common.take_flag(args, "--verify-imports")
+    if args.count("--check-tools") != 1 or argv.count("--json") > 1 or argv.count("--verify-imports") > 1:
         raise DecodeError("duplicate option in tool check", EXIT_USAGE)
     args.remove("--check-tools")
     if len(args) > 1 or (args and args[0] not in KINDS):
-        raise DecodeError("--check-tools accepts only an optional decoder kind and --json", EXIT_USAGE)
+        raise DecodeError("--check-tools accepts an optional decoder kind, --verify-imports and --json", EXIT_USAGE)
     rows = []
     for kind in args or sorted(KINDS):
         tools = KINDS[kind].tools
         # A pipe separates interchangeable executable names in one requirement.
         missing = [tool for tool in tools if not any(_find_tool(name) for name in tool.split("|"))]
         tools = (*tools, *("python3-" + name for name in _libraries(kind)))
-        missing.extend(_missing_libraries(kind))
+        missing.extend(_missing_libraries(kind, load=verify))
         rows.append({"kind": kind, "tools": tools, "missing": missing})
     if as_json:
         print(json.dumps(rows, indent=2))
     else:
-        print("Checking PATH and local AIS/HFDL setup. Python libraries are checked by name only. No receiver or decoder was started.")
+        scope = "Python imports checked." if verify else "Python libraries are checked by name only."
+        print("Checking PATH and local AIS/HFDL setup.", scope, "No receiver or decoder was started.")
         for row in rows:
             status = "missing" if row["missing"] else "found"
             names = ", ".join(row["missing"] or row["tools"]).replace("|", " or ")

@@ -60,3 +60,31 @@ def test_broken_library_rejected_before_receiver(kind, module, problem, monkeypa
     assert cd.main([kind, "--json"]) == cd.EXIT_MISSING_TOOL
     output = capsys.readouterr()
     assert not output.out and "python3-" + module.split(".")[0] in output.err
+
+
+def test_deep_check_loads_filters_only_when_requested(monkeypatch, capsys):
+    import importlib
+
+    calls = []
+
+    def broken(name):
+        calls.append(name)
+        raise OSError("incompatible module")
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(cd, "_find_tool", lambda name: True)
+    monkeypatch.setattr(cd, "_acquire_dongle", lambda *args: pytest.fail("receiver claimed"))
+    monkeypatch.setattr(cd.KINDS["rds"], "driver", lambda *args: pytest.fail("driver started"))
+    args = ["--check-tools", "rds", "--json"]
+    assert cd.main(args) == cd.EXIT_OK
+    assert not calls
+    quick = json.loads(capsys.readouterr().out)
+    assert cd.main([*args, "--verify-imports"]) == cd.EXIT_MISSING_TOOL
+    result = capsys.readouterr()
+    quick[0]["missing"] = ["python3-numpy", "python3-scipy"]
+    assert calls == ["numpy", "scipy.signal"]
+    assert json.loads(result.out) == quick and not result.err
+    assert cd.main(["--check-tools", "--verify-imports", "--verify-imports"]) == cd.EXIT_USAGE
+    assert cd.main(["rds", "--verify-imports"]) == cd.EXIT_USAGE
+    assert "--verify-imports" in cd.usage_text()

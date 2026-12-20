@@ -18,7 +18,10 @@ tools and any missing ones. A vertical bar separates alternatives. Exit code 0 m
 were found on PATH or in local AIS or HFDL installations, 3 means a tool was missing and 2 means the arguments were invalid.
 
 This check does not run the executables, import decoder backends, take a receiver lock or test hardware.
-It does not verify Python dependencies, tool versions or reception.
+The quick check looks up Python package names. To load the required NumPy and SciPy functions too,
+run `aiov2_ctl --decode --check-tools rds --verify-imports --json`. Omit `rds` to check all kinds.
+Missing and unusable libraries appear in the same missing list as commands and return code 3.
+Timed captures check these imports before requesting the receiver. Tool versions and reception still need a separate check.
 
 ## Installing the tools
 
