@@ -5476,6 +5476,7 @@ def percent_from_voltage(volts: float | None, amps: float | None = 0.0,
 
 FULL_GAUGE: int = 99                      # a gauge at or above this is saying "full"
 FULL_CHARGE_AMPS: float = 0.3               # a battery that really is full takes less charge than this
+STUCK_FULL_MAX: int = 95                  # a "full" gauge is not believed on discharge once the voltage says this or less
 
 
 def gauge_unbelievable(gauge: int | None, estimate: int | None, tolerance: int = GAUGE_TOLERANCE,
@@ -5694,6 +5695,10 @@ def choose_capacity(gauge: int | None, volts: float | None,
         return estimate, "voltage"
     if gauge >= FULL_GAUGE and (amps or 0.0) <= 0.05 and estimate < CONFIDENT_FULL_MIN:
         return estimate, "voltage"
+    # A gauge still saying full under a real discharge is stuck. Seen in the field: 100% shown for a quarter of
+    # an hour at 12 W, then flipping between 100% and 79% as the estimate crossed the line above.
+    if gauge >= FULL_GAUGE and (amps or 0.0) <= -FULL_CHARGE_AMPS and estimate <= STUCK_FULL_MAX:
+        return estimate, "voltage"
     return gauge, "gauge"
 
 
@@ -5781,6 +5786,18 @@ def cutout_decision(volts_min: float | None, peak_draw: float | None, charging: 
     if dropped:
         return "under"
     return None
+
+
+def cutout_text(percent: int | None, estimated: bool, volts_min: float | None, peak_draw: float | None) -> str:
+    """Why the unit is about to cut out although charge is left. The percentage is how full the cell is; the
+    cut-out is the voltage it can hold at this draw, and a part-full pack still sags under a heavy load. Without
+    this the warning reads as a contradiction beside a level of 60%."""
+    volts = f"{volts_min} V" if isinstance(volts_min, (int, float)) else "too low a voltage"
+    floor = cutout_floor_for(peak_draw)
+    left = (f"{level_text(percent, estimated)} is left, but the" if isinstance(percent, int) and percent > BATTERY_CRITICAL_PCT
+            else "The")
+    return (f"{left} cell sags to {volts} at this draw and the unit cuts out near {floor:.2f} V. Switch off rails "
+            "you are not using or plug in the charger now, or save your work and shut down.")
 
 
 def moving_average(samples: Sequence[tuple[float, float | None]], now: float,
@@ -5887,8 +5904,8 @@ class BatteryGuard:
             if not self.cutout and (reading == "now" or now - self.under_since >= CUTOUT_HOLD_S):
                 self.cutout = True
                 events.append(guard_event("cutout", "Battery about to cut out",
-                                          f"The cell is at {t['volts_min']} V under load. Plug in the charger "
-                                          "now, or save your work and shut down.", "hot"))
+                                          cutout_text(t["percent"], t["estimated"], t["volts_min"], peak_draw),
+                                          "hot"))
 
         # A periodic card sync at critical or cut-out is ON by default: it needs no sudo and cannot hurt, and a
         # brown-out mid-write is what corrupts the card.

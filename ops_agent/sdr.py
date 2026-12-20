@@ -2168,6 +2168,7 @@ class SDR:
         # and is untouched by this.
         chunk = bytes(self._iq_buf[-need:])
 
+        _require_numpy()                 # an engine reached without the usual start path must not crash each tick
         iq = np.frombuffer(chunk, dtype=np.uint8).astype(np.float32)
         iq = iq - 127.5
         i = iq[0::2]
@@ -3030,6 +3031,7 @@ class SDR:
             if not chunk:
                 continue
 
+            _require_numpy()
             iq_u8 = np.frombuffer(chunk, dtype=np.uint8).astype(np.float32)
             iq_u8 -= 127.5
             i = iq_u8[0::2]
