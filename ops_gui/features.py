@@ -295,7 +295,9 @@ def parse_channel(text):
     channel = data.get("channel")
     root = data.get("root")
     link = data.get("link")
-    return {"channel": channel if isinstance(channel, str) else None, "branch": data["branch"],
+    target = data.get("target")
+    return {"target": target if isinstance(target, str) and re.fullmatch("[0-9a-f]{40}", target) else None,
+            "channel": channel if isinstance(channel, str) else None, "branch": data["branch"],
             "channels": channels, "incoming": incoming, "root": root if root in ("sudo", "pkexec") else None,
             "latest": data.get("latest") if isinstance(data.get("latest"), str) else "",
             "link": link if isinstance(link, str) else None,
@@ -402,6 +404,8 @@ def job_confirm_text(what, ch=None, name=""):
         text += "\n\nChanges in this update"
     if ch:
         parts = []
+        if ch.get("target"):
+            parts.append("Reviewed commit " + ch["target"][:12])
         newest = newest_text(ch)
         if newest:
             parts.append(newest)
@@ -432,6 +436,19 @@ def job_argv(what, name="", terminal=False):
     if terminal:
         return ["x-terminal-emulator", "-e", " ".join(words)]
     return [*words, "--yes"]
+
+
+def reviewed_job_argv(what, name, ch, report):
+    """Return the command and whether the terminal must handle confirmation."""
+    target = (ch or {}).get("target")
+    terminal = job_root(ch, report) is None
+    if what == "update":
+        # Older controllers cannot bind an unattended update to this preview.
+        if not isinstance(target, str) or not re.fullmatch("[0-9a-f]{40}", target):
+            terminal = True
+        if not terminal:
+            return [*job_argv(what), "--expected-target", target], False
+    return job_argv(what, name, terminal=terminal), terminal
 
 
 def job_start_text(what, name=""):

@@ -955,9 +955,10 @@ def build_settings(win, Bridge_signals):
         name = other["name"] if what == "switch" and other else ""
         if what == "switch" and not name:
             return
-        if features.job_root(ch, report) is None:
-            # No way to root from here: a terminal can ask for the password, and it asks its own question.
-            subprocess.Popen(features.job_argv(what, name, terminal=True), start_new_session=True,
+        argv, terminal = features.reviewed_job_argv(what, name, ch, report)
+        if terminal:
+            # The terminal reviews its own target and can ask for the password.
+            subprocess.Popen(argv, start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         question = features.job_confirm_text(what, ch, name)
@@ -980,7 +981,6 @@ def build_settings(win, Bridge_signals):
         feat_note.show()
         feat_log.hide()
         feat_scroll.verticalScrollBar().setValue(0)
-        argv = features.job_argv(what, name)
         started = time.time()
 
         run_settings_job(argv, "job_done", Bridge_signals.text.emit,
