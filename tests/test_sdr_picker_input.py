@@ -1,0 +1,73 @@
+"""Exercise the four tuning pickers without starting a receiver."""
+from types import SimpleNamespace
+
+import pytest
+
+from ops_gui import sdr_panel
+
+widgets = pytest.importorskip("PyQt6.QtWidgets")
+from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtTest import QTest
+
+
+@pytest.fixture
+def panel(monkeypatch, tmp_path):
+    for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(key, str(tmp_path))
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    page, _, _ = sdr_panel.build_panel(SimpleNamespace(theme="dark"), widgets.QCheckBox)
+    page.sched_timer.stop()
+    page.resize(800, 480)
+    page.show()
+    page.activateWindow()
+    app.processEvents()
+    try:
+        yield page
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+@pytest.mark.parametrize("picker", ["preset", "band", "cb", "upconv"])
+@pytest.mark.parametrize("focused", [False, True])
+def test_closed_picker_does_not_activate_on_wheel(panel, picker, focused):
+    box = getattr(panel, picker)
+    box.activated.disconnect()
+    activations = []
+    box.activated.connect(activations.append)
+    box.setEnabled(True)
+    box.clear()
+    box.addItems(["First", "Second", "Third"])
+    panel.entry.setEnabled(True)
+    (box if focused else panel.entry).setFocus()
+    assert box.hasFocus() == focused
+    point = box.rect().center()
+    event = QWheelEvent(QPointF(point), QPointF(box.mapToGlobal(point)), QPoint(), QPoint(0, -120),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    widgets.QApplication.sendEvent(box, event)
+    assert activations == [] and box.currentIndex() == 0
+    assert box.hasFocus() == focused
+    box.setFocus()
+    QTest.keyClick(box, Qt.Key.Key_Down)
+    assert activations == [1] and box.currentIndex() == 1
+
+
+def test_preset_popup_allows_review_and_explicit_selection(panel):
+    box = panel.preset
+    box.activated.disconnect()
+    activations = []
+    box.activated.connect(activations.append)
+    box.setEnabled(True)
+    box.addItems(["One", "Two"])
+    box.setFocus()
+    box.showPopup()
+    QTest.keyClick(box.view(), Qt.Key.Key_Home)
+    QTest.keyClick(box.view(), Qt.Key.Key_Down)
+    QTest.keyClick(box.view(), Qt.Key.Key_Escape)
+    assert activations == [] and box.currentIndex() == 0
+    box.showPopup()
+    QTest.keyClick(box.view(), Qt.Key.Key_Home)
+    QTest.keyClick(box.view(), Qt.Key.Key_Down)
+    QTest.keyClick(box.view(), Qt.Key.Key_Return)
+    assert activations == [1] and box.currentIndex() == 1

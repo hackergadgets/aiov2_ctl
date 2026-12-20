@@ -2795,6 +2795,12 @@ def build_panel(win, Switch):
         ready = pyqtSignal(object)
         bias = pyqtSignal(object)
 
+    class TuningPicker(QComboBox):
+        def wheelEvent(self, event):
+            # A closed combo emits activated on wheel input, even when the
+            # frequency field has focus. Leave scrolling to the open list.
+            event.ignore()
+
     class Entry(QLineEdit):
         """The frequency box. The app hands every widget a plain palette when the theme changes, which leaves
         the hint text dark grey on the dark field, so the hint colour is put back each time."""
@@ -4427,7 +4433,8 @@ def build_panel(win, Switch):
             return lab
 
         def combo(self, first):
-            c = QComboBox(self)
+            c = TuningPicker(self)
+            c.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             c.setView(QListView())                  # a plain list, so the rows below can be made finger sized
             c.setStyleSheet("QComboBox QAbstractItemView::item { min-height: 36px; }")
             c.setMaxVisibleItems(8)
