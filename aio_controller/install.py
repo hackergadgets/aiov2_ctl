@@ -236,7 +236,11 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
                             r"\n?", previous):
             raise ValueError(f"Unexpected package source in {source}")
 
-    current = previous == wanted and before[key] is not None and bool(before[key][0])
+    # APT reads the scoped public key as _apt. Never widen permissions on
+    # unknown key bytes or reuse a key that another account could write.
+    scoped = before[key]
+    current = (previous == wanted and scoped is not None and bool(scoped[0])
+               and scoped[1] in (0o444, 0o644))
     after = dict(before)
     if not current:
         print(f"Pointing Meshtastic repo at {repo_dir}…")
@@ -252,6 +256,9 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
         if not dearmoured:
             raise ValueError("Meshtastic signing key is empty")
         after[key] = (dearmoured, 0o644)
+        after[source] = (wanted.encode(), 0o644)
+    elif before[source] is not None and before[source][1] not in (0o444, 0o644):
+        # Regenerate only the recognised stanza. A healthy key needs no download.
         after[source] = (wanted.encode(), 0o644)
     after[legacy] = after[old_key] = None
     if after == before:
