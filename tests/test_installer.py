@@ -123,6 +123,18 @@ class SelectionTests(unittest.TestCase):
         chosen, _ = a.plain_selection({"features": ["core"]}, state())
         self.assertNotIn("flipper", chosen)
 
+    def test_leftover_rule_does_not_override_an_explicit_upgrade_selection(self):
+        st = state(present={"exe", "udev"})
+        meta = {"features": ["core"]}
+        chosen, _ = a.plain_selection(meta, st)
+        self.assertNotIn("flipper", a.FeaturePicker(chosen, st, NOTHING_THERE).keys)
+        self.assertNotIn("Flipper", a.format_features(st, NOTHING_THERE, recorded=chosen))
+        report = a.features_report(st, meta, NOTHING_THERE)
+        self.assertNotIn("flipper", [row["key"] for row in report["features"]])
+        self.assertIn("flipper", a.FeaturePicker(chosen, st, ALL_THERE).keys)
+        self.assertIn("Flipper", a.format_features(st, NOTHING_THERE, show_hidden=True))
+        self.assertEqual(a.uninstall_selection(["flipper"]), ["flipper"])
+
     def test_no_flag_gives_the_defaults(self):
         self.assertEqual(a.select_features([], ALL_THERE),
                          ["core", "tray", "app", "console", "wiki", "media", "terminal", "gps", "mesh", "sdr",

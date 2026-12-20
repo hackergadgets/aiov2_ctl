@@ -11087,11 +11087,11 @@ def _offer_feature(feature: Mapping[str, Any], state: Mapping[str, Any] | None,
                    facts: Mapping[str, bool] | None, chosen: Iterable[str] = ()) -> bool:
     """Only suggest companion permissions for attached or deliberately selected devices."""
     key = feature["key"]
-    if not feature.get("hidden") and key != "flipper":
-        return True
-    if key in chosen or (state and feature_installed(key, state) != "no"):
-        return True
-    return key == "flipper" and (facts or {}).get("flipper") is True
+    if key == "flipper":
+        # Legacy installs without a feature list already recover their choices from markers.
+        # A leftover rule must not override an explicit selection that omitted this feature.
+        return key in chosen or (facts or {}).get(key) is True
+    return not feature.get("hidden") or key in chosen or bool(state and feature_installed(key, state) != "no")
 
 
 def _valid_feature_hint() -> str:
@@ -12689,9 +12689,16 @@ def read_policy(packages: _planner.Collection[str], run: PlannerRun = _run_text)
     return parse_apt_policy(out)
 
 
+def _package_keys(meta: object = None) -> list[str]:
+    """Package reports need no device detection. Include companion permissions only if selected."""
+    recorded = meta.get("features") if isinstance(meta, dict) else None
+    return [key for key in feature_keys() if key != "flipper" or (isinstance(recorded, list) and key in recorded)]
+
+
 def packages_report(policy: AptPolicy | None, lists: AptLists, keys: Iterable[str] | None = None) -> PackagesReport:
     """--features packages as data. `policy` None means not available."""
-    keys = feature_keys() if keys is None else keys
+    if keys is None:
+        keys = _package_keys()
     if policy is None:
         return {"version": 1, "available": False, "error": NOT_AVAILABLE, "lists": lists, "features": []}
     return {"version": 1, "available": True, "error": "", "lists": lists,
@@ -13076,9 +13083,9 @@ def packages_command(
             return 2
     lists = lists_info() if lists is None else lists
     if word == "packages":
-        keys = names or None
+        keys = names or _package_keys(load_install_meta())
         pkgs = []
-        for k in (keys or feature_keys()):
+        for k in keys:
             pkgs += [p for p in feature_row(k)["apt"] if p not in pkgs]
         report = packages_report(read_policy(pkgs, run), lists, keys)
         say(json.dumps(report, indent=1) if want_json else format_packages(report))

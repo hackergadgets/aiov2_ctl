@@ -154,6 +154,17 @@ class FeatureCommandTests(unittest.TestCase):
                                       call=lambda argv, **kw: calls.append((argv, kw)) or 0, say=said)
         return code, said.text(), calls
 
+    def test_optional_companion_stays_out_of_unrequested_package_lists(self):
+        with mock.patch.object(a, "hardware_facts", side_effect=AssertionError("unexpected probe")), \
+                mock.patch.object(a, "load_install_meta", return_value={"features": ["core"]}) as meta:
+            for args in (["packages"], ["packages", "--json"]):
+                code, text, calls = self.run_cmd(args, euid=1000)
+                self.assertEqual((code, calls), (0, []))
+                self.assertNotIn("flipper", text.lower())
+            self.assertIn("Flipper", self.run_cmd(["packages", "flipper"])[1])
+            meta.return_value = {"features": ["core", "flipper"]}
+            self.assertIn("Flipper", self.run_cmd(["packages"])[1])
+
     def test_packages_reads_and_changes_nothing(self):
         code, out, calls = self.run_cmd(["packages", "gps"], euid=1000)
         self.assertEqual(code, 0)
