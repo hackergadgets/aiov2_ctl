@@ -466,10 +466,6 @@ def _bind_transcript(box, transcribe_b, recording_at):
         from PyQt6.QtWidgets import QMessageBox
         from ops_agent import speech_setup
         packages = speech_setup.missing_packages()
-        if packages:
-            QMessageBox.information(box, "Speech build tools",
-                                    "Install these build tools first: " + ", ".join(packages))
-            return
         answer = QMessageBox.question(
             box, "Set up offline speech",
             "Download whisper.cpp 1.8.2 from GitHub and Tiny English from Hugging Face (about 81 MiB)?"
@@ -490,7 +486,43 @@ def _bind_transcript(box, transcribe_b, recording_at):
                 "Offline speech is ready. Select a WAV and choose Transcribe offline.")
             QMessageBox.information(box, "Offline speech", message)
 
-        in_background(speech_setup.install, finished)
+        def reviewed(result):
+            if sip.isdeleted(box):
+                return
+            if isinstance(result, Exception):
+                finished(result)
+                return
+            details, command = result
+            from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
+            review = QDialog(box)
+            review.setWindowTitle("Review speech build tools")
+            layout = QVBoxLayout(review)
+            layout.addWidget(QLabel("Install these system packages before building Whisper?"))
+            view = QPlainTextEdit(details)
+            view.setReadOnly(True)
+            layout.addWidget(view)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+            apply = buttons.addButton("Approve changes", QDialogButtonBox.ButtonRole.AcceptRole)
+            apply.setAutoDefault(False)
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+            buttons.accepted.connect(review.accept)
+            buttons.rejected.connect(review.reject)
+            layout.addWidget(buttons)
+            review.resize(560, 320)
+            accepted = review.exec() == QDialog.DialogCode.Accepted
+            review.deleteLater()
+            if not accepted:
+                transcribe_b.setEnabled(True)
+                sync()
+                return
+            transcribe_b.setText("Setting up speech…")
+            in_background(lambda: speech_setup.install_reviewed(command), finished)
+
+        if packages:
+            transcribe_b.setText("Checking packages…")
+            in_background(speech_setup.package_review, reviewed)
+        else:
+            in_background(speech_setup.install, finished)
 
     def transcribe_recording():
         from PyQt6 import sip
