@@ -7,6 +7,7 @@ These need a Unix pty, so they are skipped elsewhere.
 """
 import io
 import os
+import select
 import sys
 import threading
 import unittest
@@ -45,7 +46,11 @@ class FakeFlipper:
 
     def _serve(self):
         buf = b""
+        poller = select.poll()
+        poller.register(self.master, select.POLLIN)
         while not self._stop:
+            if not poller.poll(25):
+                continue
             try:
                 chunk = os.read(self.master, 1024)
             except OSError:
@@ -64,12 +69,33 @@ class FakeFlipper:
                 os.write(self.master, f"{cmd}\r\n{reply}\r\n>: ".encode())
 
     def close(self):
+        # A subsequent test can reuse the same descriptor numbers immediately.
+        # Finish the reader before returning either descriptor to the OS.
         self._stop = True
+        self.thread.join(timeout=2)
+        if self.thread.is_alive():
+            raise AssertionError("Simulated serial reader did not stop")
         for fd in (self.master, self.slave):
             try:
                 os.close(fd)
             except OSError:
                 pass
+
+
+@unittest.skipUnless(hasattr(os, "openpty"), "needs a Unix pty")
+class TerminalLifetimeTests(unittest.TestCase):
+    def test_close_stops_idle_reader_before_releasing_descriptors(self):
+        fake = FakeFlipper()
+        close = os.close
+        seen = []
+
+        def record(fd):
+            seen.append((fd, fake.thread.is_alive()))
+            close(fd)
+
+        with mock.patch.object(os, "close", record):
+            fake.close()
+        self.assertEqual(seen, [(fake.master, False), (fake.slave, False)])
 
 
 @unittest.skipUnless(hasattr(os, "openpty"), "needs a Unix pty")
