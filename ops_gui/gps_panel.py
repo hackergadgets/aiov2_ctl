@@ -506,14 +506,19 @@ def build_panel(win, Switch=None):
                 act.setData(name)
             picked = menu.exec(self.serve_b.mapToGlobal(self.serve_b.rect().bottomLeft()))
             if picked is not None and picked.data():
-                self.toggle_serve_adapter(picked.data())
+                self.toggle_serve_adapter(picked.data(), chosen)
 
-        def toggle_serve_adapter(self, name):
+        def toggle_serve_adapter(self, name, reviewed):
             if self._gpstime_busy or not self.gpstime_apply_on():
                 return
             from ops_agent.preferences import load_preferences, save_preferences
             try:
-                saved = save_preferences(gpstime.toggle_adapter(load_preferences(), name))
+                prefs = load_preferences()
+                if gpstime.chosen_adapters(prefs) != reviewed:
+                    self.show_serve_networks(self._gpstime_nets)
+                    self.show_gpstime("NTP selection changed. Review the current adapter and try again.")
+                    return
+                saved = save_preferences(gpstime.toggle_adapter(prefs, name))
             except Exception:
                 saved = False
             self.show_serve_networks(self._gpstime_nets)
@@ -608,8 +613,11 @@ def build_panel(win, Switch=None):
             self.serve_b.setEnabled(False)
             self.gpstime_apply_b.setEnabled(False)
             def work():
+                # A failed address check must not keep advertising the old client networks.
+                current = {} if chosen else reviewed
                 try:
-                    current = gpstime.read_adapter_networks() if chosen else {}
+                    if chosen:
+                        current = gpstime.read_adapter_networks()
                     if pps and gpstime.detect_pps() != pps:
                         raise ValueError("PPS input changed. Review and apply again.")
                     fragment = gpstime.checked_fragment(chosen, reviewed, current, pps)
@@ -627,7 +635,7 @@ def build_panel(win, Switch=None):
                     except Exception:
                         message += " Refresh to check the clock."
                 self.gpstime_signals.ready.emit(message, snapshot)
-                self.gpstime_signals.networks.emit(reviewed)
+                self.gpstime_signals.networks.emit(current)
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 

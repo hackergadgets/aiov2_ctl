@@ -154,7 +154,9 @@ def test_apply_is_gated_confirmed_and_rechecked(monkeypatch, tmp_path):
     nets = {"usb0": ["10.0.0.0/8"]}
     live.apply_gpstime()
     assert not calls and "changed" in live.gpstime_label.text()
-    live.show_serve_networks(nets)
+    assert "192.168.4.0/24" not in live.serve_label.text()
+    assert "10.0.0.0/8" in live.serve_label.text()
+    assert live._gpstime_nets == nets
     live.apply_gpstime()
     assert len(calls) == 1 and "allow 10.0.0.0/8" in calls[0]
     assert "binddevice usb0" in calls[0]
@@ -326,6 +328,40 @@ def test_clock_snapshot_expires_without_polling_or_erasing_errors(tmp_path, monk
         page.refresh_gpstime()
         page.show_gpstime("failed")
         assert not page.gpstime_expiry.isActive()
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+def test_adapter_menu_rejects_stale_selection(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication, QCheckBox, QMenu
+    from ops_gui import gps_panel
+    from ops_agent import preferences
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    win = types.SimpleNamespace(theme="dark", snap=None, flag=lambda key: True)
+    prefs = {g.SERVE_PREF: ["usb0"]}
+    saved = []
+    monkeypatch.setattr(preferences, "load_preferences", lambda: prefs.copy())
+    monkeypatch.setattr(preferences, "save_preferences", lambda value: saved.append(value) or True)
+    monkeypatch.setattr(g, "read_fragment", lambda: None)
+
+    def pick(menu, point):
+        action = next(a for a in menu.actions() if a.data() == "usb0")
+        assert action.isChecked()
+        prefs[g.SERVE_PREF] = ["eth0"]
+        return action
+
+    monkeypatch.setattr(QMenu, "exec", pick)
+    panel, _, _ = gps_panel.build_panel(win, QCheckBox)
+    try:
+        live = panel.live
+        live.show_serve_networks({"usb0": ["192.168.4.0/24"], "eth0": ["192.168.5.0/24"]})
+        live.pick_serve_adapter()
+        assert not saved
+        assert "changed" in live.gpstime_label.text()
+        assert "eth0" in live.serve_label.text() and "usb0" not in live.serve_label.text()
     finally:
         panel.deleteLater()
         app.processEvents()
