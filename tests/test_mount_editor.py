@@ -52,7 +52,7 @@ def test_preset_and_drag_both_ways(editor, height):
         qt.QApplication.processEvents()
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
         side = control(box, "Left socket radio")
-        top, left = QPoint(64, 28), strip.left_marker().center()
+        top, left = QPoint(32, 28), strip.left_marker().center()
         for src, dst, role in [(top, left, "bt"), (left, top, "sdr")]:
             QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=src)
             QTest.mouseMove(strip, dst)
@@ -147,19 +147,19 @@ def test_drag_wide_marker_edges_and_swap_without_moving_centres(editor):
         qt.QApplication.processEvents()
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
         scale = strip.width() / 1280
-        start = QPoint(round(243 * scale) + 47, 28)
+        start = QPoint(round(208 * scale) + 47, 28)
         end = start + QPoint(40, 0)
         drag(strip, start, end)
-        expected = 243 + round(end.x() / scale) - round(start.x() / scale)
+        expected = 208 + round(end.x() / scale) - round(start.x() / scale)
         assert control(box, "Socket 2 centre").value() == expected
         drag(strip, strip.left_marker().center(), end)
         assert control(box, "Left socket radio").currentData() == "bt"
-        drag(strip, end, QPoint(round(410 * scale) + 46, 28))
+        drag(strip, end, QPoint(round(384 * scale) + 46, 28))
         click(box, "Save layout")
 
     run(720, action)
     assert saved["edge_glow_left"] == ["bt", 100]
-    assert saved["edge_glow_top"][1:3] == [["wifi", 283], ["sdr", 410]]
+    assert saved["edge_glow_top"][1:3] == [["wifi", 248], ["sdr", 384]]
 
 
 def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
@@ -176,7 +176,7 @@ def test_crossing_top_marker_then_cancelling_preserves_saved_layout(editor):
         side = control(box, "Left socket radio")
         second = control(box, "Socket 2 radio")
         QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=start)
-        QTest.mouseMove(strip, QPoint(243, 28))
+        QTest.mouseMove(strip, QPoint(208, 28))
         assert side.currentData() == "bt"
         QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=start + QPoint(0, 10))
         assert side.currentData() == "sdr" and second.currentData() == "bt"
@@ -200,15 +200,15 @@ def test_secondary_release_does_not_drop_a_primary_drag(editor, secondary):
         strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "left_marker"))
         side = control(box, "Left socket radio")
         second = control(box, "Socket 2 radio")
-        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(243, 28))
+        QTest.mousePress(strip, Qt.MouseButton.LeftButton, pos=QPoint(208, 28))
         QTest.mouseClick(strip, getattr(Qt.MouseButton, secondary), pos=strip.left_marker().center())
         assert second.currentData() == "bt" and side.currentData() == "sdr"
-        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(410, 28))
+        QTest.mouseRelease(strip, Qt.MouseButton.LeftButton, pos=QPoint(384, 28))
         assert not saved
         click(box, "Save layout")
 
     run(480, action)
-    assert saved["edge_glow_top"][1:3] == [["wifi", 243], ["bt", 410]]
+    assert saved["edge_glow_top"][1:3] == [["wifi", 208], ["bt", 384]]
     assert saved["edge_glow_left"] == ["sdr", 100]
 
 
@@ -341,3 +341,21 @@ def test_save_reachable_while_scrolling_all_sockets(editor, height, depth):
     finally:
         style.set_depth_controls(previous[0])
         style.switch(app, previous[1], previous[2], save=False)
+
+
+def test_drag_corner_markers_independently(editor):
+    from PyQt6.QtCore import QPoint
+
+    _, saved, run = editor
+
+    def action(box):
+        click(box, "7 top + left SDR")
+        qt.QApplication.processEvents()
+        strip = next(w for w in box.findChildren(qt.QWidget) if hasattr(w, "top_marker"))
+        for x, delta in ((32, 40), (1248, -60)):
+            drag(strip, QPoint(x, 28), QPoint(x + delta, 28))
+        click(box, "Save layout")
+
+    run(480, action)
+    assert [x for _, x in saved["edge_glow_top"]] == [72, 208, 384, 560, 736, 992, 1188]
+    assert saved["edge_glow_left"] == ["sdr", 100]

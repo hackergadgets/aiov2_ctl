@@ -3,7 +3,7 @@
 LABELS = {"": "Unused", "wifi": "Wi-Fi", "gps": "GPS", "lora": "LoRa", "sdr": "SDR", "bt": "Bluetooth"}
 COLOURS = {"wifi": "#3fe0d0", "gps": "#62e06b", "lora": "#ffbc4c", "sdr": "#c995ef", "bt": "#6ab5ff"}
 # Suggested centres only, measured from the left of the screen in landscape.
-CENTRES = {4: (160, 480, 800, 1120), 7: (64, 243, 410, 576, 755, 960, 1203)}
+CENTRES = {4: (160, 480, 800, 1120), 7: (32, 208, 384, 560, 736, 992, 1248)}
 for _count in (1, 2, 3, 5, 6):
     CENTRES[_count] = tuple(round((i + 0.5) * 1280 / _count) for i in range(_count))
 SEVEN = ("bt", "bt", "wifi", "wifi", "wifi", "lora", "gps")
