@@ -387,9 +387,15 @@ def build_settings(win, Bridge_signals):
     from . import home_panel
 
     def save_value(key, value):
-        """Keep a non-switch setting in the shared settings, as the waterfall ramp does."""
+        """Only apply confirmed changes. Refreshing these controls does not trigger a save."""
+        if data.save_settings(dict(data.load_settings(), **{key: value})) is False:
+            if key == "start_screen":
+                refresh_start_screen()
+            else:
+                refresh_home_tiles()
+            win.say("Could not confirm the Home preferences were saved. Please try again.", 10)
+            return
         win.settings[key] = value
-        data.save_settings(dict(data.load_settings(), **{key: value}))
 
     start_screen = QComboBox()
     start_screen.setFocusPolicy(Qt.FocusPolicy.NoFocus)

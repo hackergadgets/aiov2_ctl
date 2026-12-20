@@ -144,7 +144,7 @@ def _codec(components):
 def parse_mux_json(data, channel):
     """welle-cli's mux.json (text or already decoded) -> (ensemble label, ensemble id, [Station]).
 
-    Returns ("", None, []) for anything unreadable, so a channel that has not locked yet just looks empty.
+    Keep a known ensemble identity even before the service list arrives. Unreadable data looks empty.
     Data services with no audio component are left out of the station list.
     """
     if isinstance(data, (bytes, str)):
@@ -159,8 +159,12 @@ def parse_mux_json(data, channel):
     ens_id = parse_sid(ens.get("id")) if isinstance(ens, dict) else None
     stations = []
     services = data.get("services")
+    # Before lock welle-cli can report an empty mux with a zero placeholder.
+    # Do not adopt that as the expected identity for an older saved station.
+    if ens_id == 0 and not ens_label and not services:
+        ens_id = None
     if not isinstance(services, list):
-        return "", None, []
+        return ens_label, ens_id, []
     for svc in services:
         if not isinstance(svc, dict):
             continue

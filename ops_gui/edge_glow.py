@@ -6,7 +6,7 @@ from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import QWidget
 
-from . import port_activity, style, top_activity, top_ports
+from . import bt_indicator, port_activity, style, top_activity, top_ports
 
 # Approximate centres projected onto the visible LCD, in 480ths of its height.
 # ClockworkPi side view (GIGAZINE 2022/10/26, image 04) and HackerGadgets
@@ -111,6 +111,8 @@ class EdgeGlow(QWidget):
         self.setGeometry(parent.rect())
         from .port_tab import PortTab
         self._tab = PortTab(self)
+        self._bt = bt_indicator.Monitor(self)
+        self._bt.changed.connect(self._bt_changed)
         self._cursor = None
         self._settings = getattr(parent, "settings", {})
         parent.setAttribute(Qt.WidgetAttribute.WA_Hover)
@@ -149,6 +151,17 @@ class EdgeGlow(QWidget):
                 self.update()
         return super().eventFilter(obj, event)
 
+    def _bt_changed(self):
+        if self.activity is None:
+            return
+        if self._bt.flags is None:
+            self.activity.pop("bt", None)
+        else:
+            self.activity["bt"] = self._bt.flags
+        self._invalidate()
+        self._sync_motion()
+        self._inspect(self._cursor)
+
     def refresh_ports(self, settings, power):
         expansion = settings.get("edge_glow_v2", True)
         routes = settings.get("edge_glow_usb")
@@ -169,7 +182,10 @@ class EdgeGlow(QWidget):
                 win = self.parentWidget()
                 rails = (getattr(win, "snap", None) or {}).get("rails", {}) if power is not None else {}
                 current.update(top_activity.sample(win, rails or {}))
+        self._bt.request(self._scaled and expansion and any(p.get("id") == "bt" for p in self._ports))
         states = port_activity.activity(self.previous, current)
+        if self._bt.flags is not None:
+            states["bt"] = self._bt.flags
         self.previous = current
         if isinstance(power, dict) and power.get("source") == "AC":
             states["charge"] = {"in"}
@@ -247,8 +263,8 @@ class EdgeGlow(QWidget):
             length = rect.height() if vertical else rect.width()
             linked = self.activity is None or name in self.activity
             directions = (self.activity or {}).get(name, ())
-            # top_activity only includes these receivers when their rails are on.
-            powered = self.activity is not None and linked and name in ("charge", "gps", "lora", "sdr")
+            # The UART adapter reports its own power state independently of the rails.
+            powered = self.activity is not None and linked and name in ("charge", "gps", "lora", "sdr", "bt")
             traffic = self._traffic(name)
             if powered or traffic:
                 key = (edge, length, colour)

@@ -236,3 +236,19 @@ def test_top_power_without_traffic_is_steady(window, skin, monkeypatch):
     image = window.grab().toImage()
     for x in (480, 800, 1120):
         assert image.pixelColor(x, 12) == QColor("black")
+
+
+def test_edge_power_only_uses_current_snapshots(monkeypatch):
+    from types import SimpleNamespace
+
+    from ops_gui import app
+
+    win = SimpleNamespace(refresh_seconds=5, snap={"power": {"charging": True}})
+    monkeypatch.setattr(app.time, "monotonic", lambda: 100)
+    assert app.edge_power(win) is None
+    for stamp in (89, 101, -float("inf")):
+        win._edge_snapshot_time = stamp
+        assert app.edge_power(win) is None
+    for stamp in (90, 100):
+        win._edge_snapshot_time = stamp
+        assert app.edge_power(win) == {"charging": True}
