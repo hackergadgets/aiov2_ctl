@@ -2144,12 +2144,20 @@ def package_available(pkg: str, run: Callable[..., tuple[int, str, str]] = _run_
     return rc == 0 and apt_candidate(out) is not None
 
 
-def package_lists_present(listdir: Callable[[str], list[str]] = os.listdir,
+def _apt_list_names(path: str | Path) -> list[str]:
+    return [entry.name for entry in Path(path).iterdir()]
+
+
+def _apt_index(name: str) -> bool:
+    return name.endswith("_Packages") or "_Packages." in name
+
+
+def package_lists_present(listdir: Callable[[str | Path], Iterable[str]] = _apt_list_names,
                           path: str | Path = "/var/lib/apt/lists") -> bool:
     """True when apt has fetched its package lists. A fresh system image often has none, and then apt knows
     of no package at all, which says nothing about what its sources hold."""
     try:
-        return any(n.endswith("_Packages") or "_Packages." in n for n in listdir(path))
+        return any(_apt_index(n) for n in listdir(path))
     except OSError:
         return False
 
@@ -3211,14 +3219,18 @@ def feature_packages(key: str, policy: AptPolicy) -> FeaturePackages:
             "unavailable": [r["name"] for r in rows if r["state"] == "unavailable"]}
 
 
+def _apt_list_mtime(path: str) -> float:
+    return Path(path).stat().st_mtime
+
+
 def lists_info(
-        listdir: Callable[[PlannerPath], Iterable[str]] = os.listdir,
-        getmtime: Callable[[str], float] = os.path.getmtime, now: float | None = None,
+        listdir: Callable[[PlannerPath], Iterable[str]] = _apt_list_names,
+        getmtime: Callable[[str], float] = _apt_list_mtime, now: float | None = None,
         path: PlannerPath = APT_LISTS_DIR) -> AptLists:
     """{'present': bool, 'age': seconds since the package lists were last fetched, or None}."""
     now = time.time() if now is None else now
     try:
-        names = [n for n in listdir(path) if n.endswith("_Packages") or "_Packages." in n]
+        names = [n for n in listdir(path) if _apt_index(n)]
         newest = max((getmtime(str(Path(path) / n)) for n in names), default=None)
     except OSError:
         return {"present": False, "age": None}
@@ -3756,9 +3768,18 @@ def _simulate(full: bool, run: PlannerRun = _run_text) -> str | None:
     return out if rc == 0 else None
 
 
+def _reboot_marker_exists(path: str) -> bool:
+    """Follow links and treat a missing or inaccessible marker as absent."""
+    try:
+        Path(path).stat()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def read_system_updates(
         run: PlannerRun = _run_text, lists: AptLists | None = None,
-        exists: Callable[[str], bool] = os.path.exists, on_battery: bool | None = None) -> SystemUpdatesReport:
+        exists: Callable[[str], bool] = _reboot_marker_exists, on_battery: bool | None = None) -> SystemUpdatesReport:
     lists = lists_info() if lists is None else lists
     sim = _simulate(False, run)
     return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
@@ -3774,7 +3795,7 @@ def charger_on_battery(ac_online: bool | None = None) -> bool | None:
 def system_updates_command(
         args: Iterable[str], run: PlannerRun = _run_text, lists: AptLists | None = None,
         euid: int | None = None, ask: PlannerAsk = input, isatty: bool | None = None,
-        call: PlannerCall | None = None, exists: Callable[[str], bool] = os.path.exists,
+        call: PlannerCall | None = None, exists: Callable[[str], bool] = _reboot_marker_exists,
         battery: Callable[[], bool | None] = charger_on_battery, say: PlannerSay = print) -> int:
     """aiov2_ctl --system-updates [--json] | apply [--full] [--on-battery] [--yes]."""
     args = list(args)
