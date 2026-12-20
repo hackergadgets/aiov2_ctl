@@ -13,7 +13,7 @@ const assert=require('node:assert/strict'), fs=require('fs');
  await page.evaluate(()=>{
    window.fetch=async()=>({ok:true,status:200,json:async()=>({
      ok:true,window_left:120,display_grant:'test-only',
-     display_state:{reduce_motion:true,edge_glow:false,high_contrast:true},
+     display_state:{reduce_motion:true,edge_glow:false,high_contrast:true,depth_controls:false,edge_glow_theme:true},
      battery:{percent:45,estimated:true,volts:3.72,amps:0.95,watts:3.53,runtime_minutes:109,charging:false},
      health:{uptime_seconds:93780,gauge_ignored:2,gauge_taken:8,volts_min:3.65,
        predicted_min_volts:3.19,cutout_floor:3.25,under_floor:true},
@@ -52,9 +52,22 @@ const assert=require('node:assert/strict'), fs=require('fs');
  assert.equal(await page.locator('#glow-on').getAttribute('aria-pressed'),'false');
  assert.equal(await page.locator('#contrast-on').getAttribute('aria-pressed'),'true');
  assert.equal(await page.locator('#contrast-off').getAttribute('aria-pressed'),'false');
- for (const width of [320,375,480,720]) {
+ const checkPrefs=async(depth,theme)=>{
+   for (const [id,value] of [['depth',depth],['theme',theme]]) {
+     for (const option of ['on','off']) {
+       const button=page.locator('#'+id+'-'+option);
+       const selected=value===(option==='on');
+       assert.equal(await button.getAttribute('aria-pressed'),value===null?null:String(selected));
+       assert.equal(await button.evaluate(b=>getComputedStyle(b,'::before').content.includes('✓')),selected);
+     }
+   }
+ };
+ await checkPrefs(false,true);
+ for (const width of [280,320,375,480,720]) {
    await page.setViewportSize({width,height:640});
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+   assert.equal(await page.locator('.pref button').evaluateAll(buttons=>buttons.length===10 &&
+     buttons.every(b=>b.offsetWidth>=44 && b.offsetHeight>=44 && b.scrollWidth<=b.clientWidth)),true);
    await page.locator('#health-link').click();
    assert.equal(await page.evaluate(()=>{
      const box=document.querySelector('#health').getBoundingClientRect();
@@ -70,10 +83,28 @@ const assert=require('node:assert/strict'), fs=require('fs');
      return {status:202};
    };
    document.querySelector('#contrast-off').click();
+   document.querySelector('#depth-on').click();
+   document.querySelector('#theme-off').click();
  });
- assert.deepEqual(await page.evaluate(()=>window.changes),[['/api/display/high-contrast','false','test-only']]);
+ assert.deepEqual(await page.evaluate(()=>window.changes),[
+   ['/api/display/high-contrast','false','test-only'],
+   ['/api/display/depth-controls','true','test-only'],
+   ['/api/display/glow-theme','false','test-only']
+ ]);
  // A queued request must not change the tick before the kit reports back.
  assert.equal(await page.locator('#contrast-on').getAttribute('aria-pressed'),'true');
+ await checkPrefs(false,true);
+ await page.evaluate(async()=>{
+   const stalled=window.fetch;
+   window.fetch=async()=>({ok:true,status:200,json:async()=>({
+     ok:true,window_left:90,display_grant:'test-only',health:{uptime_seconds:30},
+     display_state:{depth_controls:true,edge_glow_theme:false,high_contrast:false,reduce_motion:true}
+   })});
+   await tick();
+   window.fetch=stalled;
+ });
+ await checkPrefs(true,false);
+ assert.equal(await page.locator('#health').isVisible(),true);
  await page.clock.fastForward(16000);
  assert.equal(await page.locator('#health').isVisible(),false);
  assert.equal(await page.locator('#health-link').isVisible(),false);
@@ -83,8 +114,9 @@ const assert=require('node:assert/strict'), fs=require('fs');
  assert.equal(await page.locator('#display').isVisible(),false);
  assert.equal(await page.locator('#motion-on').getAttribute('aria-pressed'),null);
  assert.equal(await page.locator('#contrast-on').getAttribute('aria-pressed'),null);
- await page.evaluate(()=>document.querySelector('#contrast-on').click());
- assert.equal(await page.evaluate(()=>window.changes.length),1);
+ await checkPrefs(null,null);
+ await page.evaluate(()=>['contrast-on','depth-off','theme-on'].forEach(id=>$(id).click()));
+ assert.equal(await page.evaluate(()=>window.changes.length),3);
  // Advance each clock independently, without timer callbacks between a wake and the first tap.
  const scenarios=await page.evaluate(async()=>{
    let wall=100000,mono=10000,left=120,delay=0,sends=0;
@@ -94,7 +126,7 @@ const assert=require('node:assert/strict'), fs=require('fs');
      if(options.method==='POST'){sends++;return {status:202};}
      return {ok:true,status:200,json:async()=>{
        wall-=delay;mono+=delay;
-       return {ok:true,window_left:left,display_grant:'fixture',display_state:{edge_glow:true}};
+       return {ok:true,window_left:left,display_grant:'fixture',display_state:{edge_glow:true,depth_controls:true,edge_glow_theme:false}};
      }};
    };
    const state=()=>[$('left').textContent,$('display').hidden,$('access-mode').textContent,
@@ -111,7 +143,10 @@ const assert=require('node:assert/strict'), fs=require('fs');
    left=4;
    await tick();
    mono+=4100;wall-=30000;
+   $('depth-off').click();
+   $('theme-on').click();
    $('glow-off').click();
+   const expiredTicks=document.querySelectorAll('.pref [aria-pressed]').length;
    const expired=state();
    left=120;delay=16000;
    await tick();
@@ -121,18 +156,19 @@ const assert=require('node:assert/strict'), fs=require('fs');
    const recovered=state();
    window.fetch=async()=>{mono+=16000;wall-=30000;return {status:202};};
    await changeDisplay('/api/display/edge-glow',false);
-   return {rollback,stale,sleep,expired,late,recovered,afterReply:state(),message:$('requested').textContent};
+   return {expiredTicks,rollback,stale,sleep,expired,late,recovered,afterReply:state(),message:$('requested').textContent};
  });
  const unavailable=['Waiting for fresh status',true,'Read only',null,0];
  assert.deepEqual(scenarios.rollback,['Closes in 1:57',false,'Kit display enabled','true',0]);
  assert.deepEqual(scenarios.stale,unavailable);
  assert.deepEqual(scenarios.sleep,unavailable);
+ assert.equal(scenarios.expiredTicks,0);
  assert.deepEqual(scenarios.expired,['Access expired',true,'Read only',null,0]);
  assert.deepEqual(scenarios.late,unavailable);
  assert.deepEqual(scenarios.recovered,['Closes in 2:00',false,'Kit display enabled','true',0]);
  assert.deepEqual(scenarios.afterReply,unavailable);
  assert.equal(scenarios.message,'');
  assert.deepEqual(errors,[]);
- console.log('Offline Chromium: 4 widths, Health navigation, load and runtime, clock rollback, sleep, stale replies and permission expiry passed');
+ console.log('Offline Chromium: 5 widths, display requests and confirmed ticks, Health navigation, load and runtime, clock rollback, sleep, stale replies and permission expiry passed');
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

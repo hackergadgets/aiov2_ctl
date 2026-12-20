@@ -405,6 +405,8 @@ def build_panel(win, Switch=None):
             self.display_requested.connect(self.apply_display, Qt.ConnectionType.QueuedConnection)
             self.wa.on_display = self.display_requested.emit
             self.allow = QCheckBox("Allow display changes this session")
+            self.allow.setToolTip("Allow paired browsers to change motion, edge glow, glow colours, "
+                                  "contrast and depth controls until access closes.")
             self.allow.setEnabled(False)
             self.display_timer = QTimer(self)
             self.display_timer.timeout.connect(self.sample_display)
@@ -415,7 +417,16 @@ def build_panel(win, Switch=None):
             if not self.wa.display_allowed() or not flag_on():
                 self.display_timer.stop()
                 return
-            self.wa.sample_display(win.flag)
+
+            def effective(key):
+                # Use the desktop default only for absent preferences. Do not
+                # turn damaged or unsupported values into a confirmed setting.
+                value = win.flag(key)
+                if value is None and key not in getattr(win, "settings", {}):
+                    return key in ("edge_glow", "edge_glow_theme")
+                return value
+
+            self.wa.sample_display(effective)
 
         def grant_display(self, enabled):
             self.wa.allow_display(enabled and flag_on() and callable(getattr(win, "set_flag", None)))
@@ -432,8 +443,10 @@ def build_panel(win, Switch=None):
                 return
             if key == "reduce_motion":
                 win.set_flag("reduce_motion", value)
-            elif key == "edge_glow":
-                win.set_flag("edge_glow", value)
+            elif key in ("edge_glow", "edge_glow_theme"):
+                win.set_flag(key, value)
+            elif key == "depth_controls" and callable(getattr(win, "set_depth_controls", None)):
+                win.set_depth_controls(value)
             elif key == "high_contrast" and callable(getattr(win, "set_contrast", None)):
                 win.set_contrast(value)
             self.sample_display()

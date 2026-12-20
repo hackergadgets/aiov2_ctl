@@ -14,7 +14,7 @@ The security layer is Stephen Paul's from Spectral's digi-phone-web, kept as he 
     with a /cert install-help page;
   * a Host header check against the address being served.
 Added here: a CSRF check (every POST must carry a matching Origin, or Sec-Fetch-Site same-origin), a
-per-IP rate limit on every request and a stricter one on /pair/start. The app can separately allow three
+per-IP rate limit on every request and a stricter one on /pair/start. The app can separately allow five
 display preferences for one window. The headless service has no display callback and stays read only.
 
 Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
@@ -605,7 +605,9 @@ def default_snapshot():
 
 # ------------------------------------------------------------------ the HTTP layer
 DISPLAY_PATHS = {"/api/display/reduce-motion": "reduce_motion", "/api/display/edge-glow": "edge_glow",
-                 "/api/display/high-contrast": "high_contrast"}
+                 "/api/display/high-contrast": "high_contrast",
+                 "/api/display/depth-controls": "depth_controls",
+                 "/api/display/glow-theme": "edge_glow_theme"}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
