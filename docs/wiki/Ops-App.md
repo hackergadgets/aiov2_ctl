@@ -427,6 +427,16 @@ model. To compare models use the same question with a cleared conversation.
 If the question and selected readings alone exceed the prompt budget, shorten
 the question or deselect a reading. Ops keeps the draft.
 
+Choose **Display suggestion** beside a local question and ask to turn
+**Reduce motion** or **Edge glow**
+on or off. Only this question is used, without earlier messages or readings.
+If the entire reply matches one of those four choices, a review
+button appears for 30 seconds. Review the setting, then choose **Apply once**
+or cancel. Starting a draft or changing models clears the offer. A remote
+reply or an exchange with readings cannot offer a change. The setting uses
+the same save path as Settings. Check for a save warning before relying on
+it after a restart.
+
 Replies are plain text and cannot operate the
 shell, network or rails. Power warnings or stale battery readings block new requests
 and stop a running reply. Performance on the uConsole still needs measurement.
