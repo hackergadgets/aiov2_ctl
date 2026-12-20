@@ -103,7 +103,7 @@ echo '{"power":{"capacity":73,"direction":"unknown","current":1e999,"voltage":"p
     for cfg in configs:
         assert cfg["availability_topic"] == "kit/status"
         key, = states[cfg["state_topic"]]
-        assert cfg["value_template"] == "{{ value_json.%s }}" % key
+        assert cfg["value_template"] == "{{ value_json.%s | default('None') }}" % key
 
 
 @pytest.mark.skipif(not shutil.which("openssl", path="/usr/bin:/bin"), reason="needs openssl")
