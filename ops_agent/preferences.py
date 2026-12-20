@@ -6,7 +6,8 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 
-from .persistence import atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text, sync_directory
+from .persistence import (atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text,
+                          regular_file_opener, sync_directory)
 
 
 PREFERENCES_DIR = os.path.expanduser("~/.config/ops-agent")
@@ -107,7 +108,7 @@ def _keep_last_good(raw=None):
     """Best effort, without truncating an earlier valid recovery copy."""
     try:
         if raw is None:
-            with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
+            with open(PREFERENCES_PATH, "r", encoding="utf-8", opener=regular_file_opener) as handle:
                 raw = handle.read()
         if not _valid_preferences(_parse_preferences(raw)):
             return False
@@ -121,7 +122,7 @@ def _keep_last_good(raw=None):
 
 def _recover_preferences():
     try:
-        with open(_last_good_path(), "r", encoding="utf-8") as handle:
+        with open(_last_good_path(), "r", encoding="utf-8", opener=regular_file_opener) as handle:
             return coerce_preferences(_parse_preferences(handle.read()))
     except (OSError, ValueError, RecursionError):
         return {}
@@ -155,7 +156,7 @@ def load_preferences():
 
 def _load_preferences(*, refresh):
     try:
-        with open(PREFERENCES_PATH, "rb") as handle:
+        with open(PREFERENCES_PATH, "rb", opener=regular_file_opener) as handle:
             raw_bytes = handle.read()
     except OSError:
         return _recover_preferences()
@@ -210,7 +211,7 @@ def _publish_preferences(data):
 def _inspect_before_write():
     """Return (present, parsed data). Preserve damaged bytes before any replacement."""
     try:
-        with open(PREFERENCES_PATH, "rb") as handle:
+        with open(PREFERENCES_PATH, "rb", opener=regular_file_opener) as handle:
             raw = handle.read()
     except FileNotFoundError:
         return False, None
@@ -229,7 +230,7 @@ def _preferences_for_update():
     if _valid_preferences(data):
         return data
     try:
-        with open(_last_good_path(), encoding="utf-8") as handle:
+        with open(_last_good_path(), encoding="utf-8", opener=regular_file_opener) as handle:
             backup = _parse_preferences(handle.read())
     except FileNotFoundError:
         if present and not isinstance(data, dict):
