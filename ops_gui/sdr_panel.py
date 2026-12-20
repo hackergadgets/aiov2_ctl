@@ -2828,11 +2828,23 @@ def build_panel(win, Switch):
             screen = self.screen()
             limit = screen.availableGeometry().width() if screen else self.window().width()
             view.setMinimumWidth(min(limit, max(self.width(), view.sizeHintForColumn(0) + 32)))
-            # Some Qt styles reserve scroll arrows inside the last row.
-            rows = min(self.count(), self.maxVisibleItems())
-            height = sum(view.sizeHintForRow(i) for i in range(rows))
-            available = screen.availableGeometry().height() if screen else self.window().height()
-            view.setMinimumHeight(min(available // 2, height + 2 * view.frameWidth()))
+            # Budget complete rows on the roomier side of the picker. Qt clips
+            # the last row on a short screen if it has to shrink the popup.
+            height = 0
+            rows = 0
+            room = self.window().height() // 2
+            if screen:
+                area = screen.availableGeometry()
+                top = self.mapToGlobal(self.rect().topLeft()).y()
+                room = max(top - area.top(), area.bottom() + 1 - top - self.height())
+            for i in range(min(self.count(), 8)):
+                row = view.sizeHintForRow(i)
+                if height + row > room - 32:  # borders and style-specific scroll arrows
+                    break
+                rows += 1
+                height += row
+            self.setMaxVisibleItems(max(1, rows))
+            view.setMinimumHeight(height + 2 * view.frameWidth())
             super().showPopup()
             # Qt's popup filter can commit a row on a secondary release.
             # Install last so it only receives primary clicks and keyboard input.
