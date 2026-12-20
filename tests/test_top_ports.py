@@ -43,6 +43,7 @@ def test_socket_editor_saves_a_seven_position_mount(monkeypatch):
     win.resize(1280, 480)
     win.settings = {}
     saved = {}
+    monkeypatch.setattr(top_ports, "suggest", lambda snap: (top_ports.DEFAULT, []))
     monkeypatch.setattr(data, "load_settings", lambda: {"theme": "dark"})
     monkeypatch.setattr(data, "save_settings", lambda s: saved.update(s) or True)
 
