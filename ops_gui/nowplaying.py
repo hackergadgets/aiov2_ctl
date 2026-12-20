@@ -232,7 +232,7 @@ class NowPlayingDrawer(QWidget):
     def target(self):
         from PyQt6.QtCore import QPoint
         return QPoint(0 if getattr(self, "expanded", False) else -self.WIDTH,
-                      max(0, min(round(self.parentWidget().height() * 0.45) - 50,
+                      max(0, min(round(self.parentWidget().height() * 0.42) - 50,
                                  self.parentWidget().height() - self.HEIGHT - 32)))
 
     def reposition(self):

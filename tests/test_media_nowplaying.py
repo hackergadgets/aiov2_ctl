@@ -247,6 +247,9 @@ def test_tucked_activity_clears_upper_left_and_usb(height):
         edge = drawer.tab
         top = edge.mapTo(win, edge.rect().topLeft()).y()
         assert top > 162 and top + edge.height() < round(282 * height / 480)
+        # Keep the hover lip above the first SDR caption on short screens.
+        edge.set_extent(drawer.PEEK)
+        assert top + edge.height() <= height - 238
         state = {"frequency": 98.0, "playing": True}
         radio = SimpleNamespace(now_playing_state=lambda: state)
         drawer.sync(None, radio, "Home")
