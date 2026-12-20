@@ -301,6 +301,7 @@ class Runner:
         self.block_start = False
         self.meteor_ready = False
         self.meteor = None
+        self.meteor_deadline = None
 
     @staticmethod
     def recorder_for(engine, job):
@@ -321,7 +322,7 @@ class Runner:
                 self.stop_meteor("Receiver no longer available.")
             elif code is not None and code != 124:
                 self.stop_meteor("SatDump exited early (status %s)." % code)
-            elif code == 124 or now >= job.stop_ts:
+            elif code == 124 or now >= job.stop_ts or self.mono() >= self.meteor_deadline:
                 self.stop_meteor()
         # A cancellation or damaged schedule cannot leave the recorder running.
         # The elapsed-time limit also holds if the wall clock is set backwards.
@@ -353,6 +354,9 @@ class Runner:
         self.schedule.prune(now)
 
     def begin_meteor(self, job, now):
+        # Bound receiver ownership even if the wall clock moves backwards
+        # and the external timeout has not yet reported an exit.
+        deadline = self.mono() + (job.stop_ts - now)
         try:
             decoder = meteor_capture.Meteor(job.stop_ts - now)
         except (OSError, ValueError, RuntimeError) as err:
@@ -364,6 +368,7 @@ class Runner:
             if saved is None:
                 raise OSError("The scheduled pass changed or disappeared.")
             self.meteor = (Job.from_dict(asdict(saved)), decoder)
+            self.meteor_deadline = deadline
         except Exception:
             decoder.stop()
             raise
@@ -375,6 +380,7 @@ class Runner:
             return
         job, decoder = self.meteor
         self.meteor = None
+        self.meteor_deadline = None
         decoder.stop()
         if note:
             self._complete(job, replace(job, state="failed", note=note),
