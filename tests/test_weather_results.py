@@ -25,10 +25,11 @@ def test_weather_readings_are_bounded_and_saved_only_on_request(folders):
         adapter.event({"serial": "secret", "lat": 53.17, "lon": -3.45, "alt": i, "temp_c": -12.5,
                        "humidity": 60, "type": "private", "text": "raw"})
     assert not (folders / "notes").exists()
-    assert "Saved in Files" in panel.save_weather_note("sonde", adapter.weather_rows())
+    assert "Saved in Files" in panel.save_weather_note("sonde", *adapter.weather_snapshot())
     store = files_store.FilesStore()
     note, = store.listing("notes")
     text = store.read_text("notes", note["name"])
+    assert "Older entries omitted: 1." in text
     assert text.count("-12.5 °C") == panel.MAX_LINES and "60 % RH" in text
     assert "UTC  0 m" not in text and "UTC  200 m" in text
     assert all(word not in text for word in ("private", "secret", "53.17", "-3.45", "raw"))
@@ -80,3 +81,16 @@ def test_weather_card_reports_failed_save_without_starting_receiver(folders, mon
         page.close()
         page.deleteLater()
         QCoreApplication.processEvents()
+
+
+def test_pass_index_marks_changes_and_counts_omissions(folders, monkeypatch):
+    from ops_gui import files_panel
+    groups = [{"name": f"Meteor-{i:08}", "pictures": ["image"], "recording": i == 0} for i in range(4)]
+    monkeypatch.setattr(panel, "MAX_LINES", 2)
+    monkeypatch.setattr(files_panel, "picture_groups", lambda store: groups)
+    assert "Saved in Files" in panel.save_weather_note("wxsat")
+    store = files_store.FilesStore()
+    note, = store.listing("notes")
+    text = store.read_text("notes", note["name"])
+    assert "Latest 2 shown. Older entries omitted: 2." in text
+    assert "Meteor-00000002" not in text and text.count("count may change") == 1
