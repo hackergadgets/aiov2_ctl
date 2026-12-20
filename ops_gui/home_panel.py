@@ -168,6 +168,30 @@ def rack_slots(rows, flipper=None, chars=36):
     return out + [None] * (len(rows) - len(out))
 
 
+def _power_block(win, now, width, ticks, safe):
+    """Only animate current readings. display_snapshot retains the last good board for layout."""
+    snap = win.snap or {}
+    pct, state, watts = pixel.battery_summary(snap)
+    if pct is None:
+        if not snap and win.display_snapshot().get("power"):
+            state = "STALE"
+        return None, state, "", "dim", False, False, 0, safe
+    colour = "good" if pct >= 30 else "warn" if pct >= 15 else "hot"
+    estimated = appdata.battery_estimated(snap)
+    est = getattr(win, "runtime", None)
+    if est is not None:
+        watts = pixel.power_line(watts, runtime.short_options(est.estimate(now)),
+                                 pixel.power_chars(width, pct, estimated, pixel.battery_size()[0] + pixel.BATTERY_GAP))
+    charging = appdata.is_charging(snap.get("power"))
+    return pct, state, watts, colour, estimated, charging, ticks if charging else 0, safe
+
+
+def _ticker_power(block):
+    """Use exactly the same reading and charging indication as the Home battery."""
+    pct, state, _, _, _, charging, _, _ = block
+    return {"pct": pct, "state": state, "charging": charging}
+
+
 def safe_shutdown_state():
     """Whether safe shutdown is on now, read through the one shared helper the Settings toggle also uses."""
     from . import battery_guard
@@ -498,17 +522,7 @@ def build_panel(win):
             self.set_mode(win.theme if getattr(win, "theme", None) in ("light", "dark") else "dark")
             now = time.time()
             new["clock"] = (pixel.clock_text(now, int(now) % 2 == 0), pixel.date_text(now), self.host)
-            pct, state, watts = pixel.battery_summary(snap)
-            colour = "good" if (pct or 0) >= 30 else "warn" if (pct or 0) >= 15 else "hot"
-            est = getattr(win, "runtime", None)
-            if est is not None and pct is not None:     # time left goes after the watts when there is room
-                watts = pixel.power_line(watts, runtime.short_options(est.estimate(now)),
-                                         pixel.power_chars(self.lay["power"][2], pct, appdata.battery_estimated(snap),
-                                                           pixel.battery_size()[0] + pixel.BATTERY_GAP))
-            charging = appdata.is_charging(snap.get("power"))
-            new["power"] = (pct, state, watts, colour if pct is not None else "dim", appdata.battery_estimated(snap),
-                            charging, self.ticks if charging else 0,     # the tick moves the charging sweep along
-                            self.safe_shutdown)                          # the SAFE toggle's state, drawn in the block
+            new["power"] = _power_block(win, now, self.lay["power"][2], self.ticks, self.safe_shutdown)
             wifi, hist = self.wifi_info()
             names = getattr(win, "names", ())
             # The Flipper: the app's own detection decides (its tab is only there while one is plugged in).
@@ -557,7 +571,7 @@ def build_panel(win):
                 mode, sats = gps if gps else (None, None)
                 gps_msg = ({3: "3D FIX", 2: "2D FIX"}.get(mode, "NO FIX" if mode is not None else "WAITING"),
                            f"{sats} SATELLITES USED" if sats else "SEARCHING", "good" if mode in (2, 3) else "warn")
-            ctx = {"pct": pct, "charging": "CHARG" in state and "DISCH" not in state, "state": state,
+            ctx = {**_ticker_power(new["power"]),
                    "temp": (stats or {}).get("temp"), "throttled": self.throttle_warning,
                    "gps": gps_msg, "wifi": wifi, "sdr": f"{sdr_mhz:.3f}M" if sdr_mhz else None,
                    "lora": bool(mesh_up) if (snap.get("rails") or {}).get("LORA") == "on" else None,
