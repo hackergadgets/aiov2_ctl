@@ -94,7 +94,7 @@ class ClickTests(unittest.TestCase):
         self.assertEqual(self.counts, [0, 0])
 
     def test_second_right_click_ignores_action_then_stock_ball_selects_once(self):
-        from PyQt6.QtCore import QTimer
+        from PyQt6.QtCore import QPoint, QTimer
         from PyQt6.QtWidgets import QMenu
         from ops_gui import style
         self.win.tabs = type("Tabs", (), {"tabBar": lambda _: self.tabs})()
@@ -108,6 +108,10 @@ class ClickTests(unittest.TestCase):
             if isinstance(menu, QMenu):
                 action = menu.actions()[0]
                 pos = menu.actionGeometry(action).center()
+                # Move from the popup origin onto the first row. Qt 6.8 discards
+                # a release at the opening position until the pointer has moved.
+                for x in range(2, pos.x(), 2):
+                    QTest.mouseMove(menu, QPoint(x, pos.y()))
                 menu.setActiveAction(action)
                 QTest.mouseClick(menu, Qt.MouseButton.RightButton, pos=pos)
                 before_ball.append(menu.isVisible())
