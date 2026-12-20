@@ -443,8 +443,10 @@ def build(win, settings):
             return False
 
     centre = Center(config(settings))
-    centre._watcher = ResizeWatcher(win)
-    win.installEventFilter(centre._watcher)
+    # Sound-only consumers do not need a Qt window.
+    if isinstance(win, QObject):
+        centre._watcher = ResizeWatcher(win)
+        win.installEventFilter(centre._watcher)
 
     def trim():
         while len(stack) > 3:
