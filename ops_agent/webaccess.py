@@ -534,7 +534,12 @@ def default_snapshot():
                 battery[field] = value
         if power.get("direction") in ("charging", "discharging", "idle"):
             battery["charging"] = power["direction"] == "charging"
-    return make_snapshot(battery=battery, rails=states)
+    snap = make_snapshot(battery=battery, rails=states)
+    firmware = status.get("firmware_power")
+    if isinstance(firmware, dict):
+        snap["supply"] = {key: firmware[key] for key in ("undervoltage_now", "undervoltage_since_boot")
+                          if type(firmware.get(key)) is bool}
+    return snap
 
 
 # ------------------------------------------------------------------ the HTTP layer

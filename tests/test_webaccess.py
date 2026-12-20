@@ -430,3 +430,12 @@ def test_missing_and_unreadable_adapter_choices_are_distinct(tmp_path):
         access.set_adapters(["eth1"])
     assert access.adapter_error and not access.window.is_open()
     assert source.read_text() == '{"adapters":["eth0"]}'
+
+
+def test_phone_distinguishes_live_and_historical_power_warning(monkeypatch):
+    firmware = {"undervoltage_now": False, "undervoltage_since_boot": True, "other": "private"}
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: json.dumps({"firmware_power": firmware}))
+    snap = wa.default_snapshot()
+    assert snap["supply"] == {"undervoltage_now": False, "undervoltage_since_boot": True}
+    firmware.update(undervoltage_now="no", undervoltage_since_boot=1)
+    assert wa.default_snapshot()["supply"] == {}
