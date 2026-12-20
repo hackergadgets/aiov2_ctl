@@ -32,8 +32,8 @@ def build_edge_glow(win, layout, onoff, choices, setting):
         win.set_flag("edge_glow_v2", v2)
         refresh()
 
-    board, boards = choices(((False, "Stock"), (True, "AIO v2")), choose_board)
-    setting(layout, "Port layout", "AIO v2 adds left USB-C and Ethernet.", board)
+    board, boards = choices(((False, "Stock"), (True, "AIO / custom")), choose_board)
+    setting(layout, "Port layout", "Choose AIO for v1, v2 or a custom antenna layout. Map only sockets you have.", board)
 
     def learn(port):
         from . import dialogs, port_activity
@@ -62,7 +62,16 @@ def build_edge_glow(win, layout, onoff, choices, setting):
             win.refresh_edge_ports()
         refresh()
 
-    mapping, sockets = choices((("usb-a", "Right USB-A"), ("usb-c", "Left USB-C"), (None, "Clear")), learn)
+    from PyQt6.QtWidgets import QVBoxLayout, QWidget
+    names = {"usb-a": "Right USB-A", "usb-c": "Left USB-C", "internal-usb-c": "Internal USB-C"}
+    mapping = QWidget()
+    stack = QVBoxLayout(mapping)
+    stack.setContentsMargins(0, 0, 0, 0)
+    first, sockets = choices(tuple(names.items())[:2], learn)
+    second, more = choices((("internal-usb-c", names["internal-usb-c"]), (None, "Clear")), learn)
+    stack.addWidget(first)
+    stack.addWidget(second)
+    sockets.update(more)
     for button in sockets.values():
         button.setCheckable(False)
         button.setProperty("aceCompact", True)
@@ -85,9 +94,9 @@ def build_edge_glow(win, layout, onoff, choices, setting):
         for mode, button in boards.items():
             button.setChecked(mode == expansion)
         sockets["usb-c"].setEnabled(expansion)
+        sockets["internal-usb-c"].setEnabled(expansion)
         routes = win.flag("edge_glow_usb")
-        for port in ("usb-a", "usb-c"):
-            label = "Right USB-A" if port == "usb-a" else "Left USB-C"
+        for port, label in names.items():
             sockets[port].setText(label + (" ✓" if isinstance(routes, dict) and port in routes else ""))
         use_theme = win.flag("edge_glow_theme") is not False
         for mode, button in buttons.items():
