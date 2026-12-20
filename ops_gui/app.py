@@ -1433,14 +1433,21 @@ def build_window(plugin_registry=None):
 
         def set_background(self, choice):
             """The window's background: the dotted gradient, one flat colour or solid black."""
-            self.settings["background"] = style.background(choice)
-            data.save_settings(dict(data.load_settings(), background=self.settings["background"]))
+            background = style.background(choice)
+            if data.save_settings(dict(data.load_settings(), background=background)) is False:
+                self.say("Could not confirm the background was saved. Keeping the current background.", 10)
+                return
+            self.settings["background"] = background
             self.update()
 
         def set_font_family(self, family):
             """A font from this computer in place of the app's own; an empty name goes back to the app's own."""
-            self.settings["font"] = style.set_font(family) or ""
-            data.save_settings(dict(data.load_settings(), font=self.settings["font"]))
+            # Match style.set_font without changing the application-wide override before the save.
+            font = (family or "").replace('"', "").replace(";", "").strip()
+            if data.save_settings(dict(data.load_settings(), font=font)) is False:
+                self.say("Could not confirm the font was saved. Keeping the current font.", 10)
+                return
+            self.settings["font"] = style.set_font(font) or ""
             self.set_theme()
             style.crisp_fonts(self)
 
