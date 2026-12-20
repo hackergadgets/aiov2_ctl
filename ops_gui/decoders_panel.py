@@ -1801,6 +1801,7 @@ def build_panel(win, Switch=None):
             super().__init__()
             self.text = text
             self.number = number
+            self.ready_count = 0
             self.setAccessibleName(text)
             self.setFixedHeight(30 if number else 36)
 
@@ -1822,7 +1823,7 @@ def build_panel(win, Switch=None):
             x = w + 10
             right = self.width() - 8
             if not self.number:
-                count = f"{sum(bool(c.ready) for c in cards)} / {len(cards)} READY"
+                count = f"{self.ready_count} / {len(cards)} READY"
                 size = metrics.horizontalAdvance(count)
                 p.setPen(QColor(t["text"]))
                 p.drawText(QRectF(right - size, 0, size, self.height()), Qt.AlignmentFlag.AlignCenter, count)
@@ -1910,6 +1911,8 @@ def build_panel(win, Switch=None):
     def refresh():
         for card in cards:
             card.refresh()
+        intro.ready_count = sum(bool(card.ready) for card in cards)
+        intro.setAccessibleDescription(f"{intro.ready_count} of {len(cards)} decoders ready")
         intro.update()
 
     def rescan():
