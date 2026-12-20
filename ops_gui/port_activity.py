@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-USB = ("usb-a", "usb-c")
+USB = ("usb-a", "usb-c", "internal-usb-c")
 _SOCKET = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
 
 
@@ -55,6 +55,30 @@ def _net_counters(counters, net, generation):
         pass
 
 
+def _m2(ports, root):
+    """Only a unique native PCIe NVMe controller, never a USB enclosure or network volume."""
+    controllers = [p for p in _children(root / "class/nvme")
+                   if re.fullmatch(r"nvme[0-9]+", p.name) and _read(p / "transport") == "pcie"]
+    if len(controllers) != 1:
+        return
+    controller = controllers[0]
+    if _read(controller / "state") != "live":
+        return
+    ports["m2"] = {}
+    for disk in _children(root / "class/block"):
+        if not re.fullmatch(controller.name + r"n[0-9]+", disk.name) or (disk / "partition").exists():
+            continue
+        target = _target(disk)
+        if target is None or _target(controller) not in target.parents:
+            continue
+        generation = _read(disk / "diskseq")
+        try:
+            fields = _read(disk / "stat").split()
+            ports["m2"][disk.name, generation or target.stat().st_ino] = (int(fields[2]), int(fields[6]))
+        except (ValueError, IndexError, OSError):
+            pass
+
+
 def sample(routes, expansion, root=Path("/sys")):
     """Map connected sockets to local counters. An empty dict means link only."""
     ports = {}
@@ -68,6 +92,7 @@ def sample(routes, expansion, root=Path("/sys")):
             if device is not None:
                 interfaces.append((path, device))
     if expansion:
+        _m2(ports, root)
         # Only a unique physical, non-USB Ethernet device. Never count Wi-Fi, tunnels or docks.
         wired = [path for path, device in interfaces
                  if not any(re.fullmatch(r"usb[0-9]+", part) or _SOCKET.fullmatch(part) for part in device.parts)

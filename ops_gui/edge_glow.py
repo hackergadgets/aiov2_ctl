@@ -20,6 +20,9 @@ STOCK_PORT_MAP = [
 UCONSOLE_PORT_MAP = STOCK_PORT_MAP + [
     {"id": "usb-c", "edge": "left", "offset": 282, "length": 54, "role": "data-in", "colour": "#3fe0d0"},
     {"id": "ethernet", "edge": "left", "offset": 391, "length": 74, "role": "data-in", "colour": "#6ab5ff"},
+    # Internal connectors projected onto the lower edge in 1280ths of screen width.
+    {"id": "internal-usb-c", "edge": "bottom", "offset": 122, "length": 64, "role": "data-in", "colour": "#3fe0d0"},
+    {"id": "m2", "edge": "bottom", "offset": 1094, "length": 64, "role": "data-out", "colour": "#ffbc4c"},
 ]
 
 _ROLE_TOKENS = {"power-in": "toast_good", "data-out": "accent2", "data-in": "toast_info"}
@@ -106,11 +109,40 @@ class EdgeGlow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setGeometry(parent.rect())
+        from .port_tab import PortTab
+        self._tab = PortTab(self)
+        self._cursor = None
+        self._settings = getattr(parent, "settings", {})
+        parent.setAttribute(Qt.WidgetAttribute.WA_Hover)
         parent.installEventFilter(self)
+
+    def _inspect(self, point):
+        self._cursor = point
+        if point is not None and self.isVisible():
+            for port in self._ports:
+                edge = port["edge"]
+                if not self.expansion and edge in ("left", "bottom", "top"):
+                    continue
+                rect = self._geometry(port)
+                if not rect.contains(point):
+                    continue
+                distance = {"left": point.x(), "top": point.y(), "bottom": self.height()-1-point.y(),
+                            "right": self.width()-1-point.x()}[edge]
+                if distance < 12:
+                    tokens = style.TOKENS[style.theme()]
+                    colour = tokens[_ROLE_TOKENS.get(port["role"], "accent")] if self._use_theme else port["colour"]
+                    self._tab.display(port, rect, colour, self.activity, self._settings)
+                    return
+        self._tab.hide()
 
     def eventFilter(self, obj, event):
         if obj is self.parentWidget():
-            if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            if event.type() in (QEvent.Type.HoverMove, QEvent.Type.HoverEnter):
+                self._inspect(event.position().toPoint())
+            elif event.type() in (QEvent.Type.HoverLeave, QEvent.Type.WindowDeactivate):
+                self._inspect(None)
+            elif event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+                self._inspect(None)
                 self.setGeometry(obj.rect())
                 self.raise_()
             elif event.type() == QEvent.Type.StyleChange:
@@ -118,13 +150,15 @@ class EdgeGlow(QWidget):
         return super().eventFilter(obj, event)
 
     def refresh_ports(self, settings, power):
+        self._settings = settings
         expansion = settings.get("edge_glow_v2", True)
         routes = settings.get("edge_glow_usb")
         current = port_activity.sample(routes if isinstance(routes, dict) else {}, expansion)
         if self._scaled:
             top = top_ports.ports(settings.get("edge_glow_top", top_ports.DEFAULT)) if expansion else ()
             left = left_ports(settings.get("edge_glow_left")) if expansion else ()
-            layout = tuple(UCONSOLE_PORT_MAP) + top + left
+            extra = top_ports.unassigned(settings) if expansion else ()
+            layout = tuple(UCONSOLE_PORT_MAP) + top + left + extra
             if self._ports != layout:
                 self._invalidate()
                 self._ports = layout
@@ -145,6 +179,7 @@ class EdgeGlow(QWidget):
             self._reduced = reduced
             self._invalidate()
         self._sync_motion()
+        self._inspect(self._cursor)
 
     def _geometry(self, port):
         edge = port["edge"]
@@ -173,7 +208,7 @@ class EdgeGlow(QWidget):
                    and not getattr(parent, "presentation_suspended", False)
                    and not getattr(parent, "settings", {}).get("reduce_motion")
                    and any(self._traffic(p.get("id")) for p in self._ports
-                           if self.expansion or p["edge"] != "left"))
+                           if self.expansion or p["edge"] not in ("left", "bottom")))
         if animate and not self._pulse.isActive():
             self._pulse.start()
         elif not animate:
@@ -188,6 +223,7 @@ class EdgeGlow(QWidget):
 
     def hideEvent(self, event):
         self._pulse.stop()
+        self._inspect(None)
         super().hideEvent(event)
 
     def showEvent(self, event):
@@ -200,7 +236,7 @@ class EdgeGlow(QWidget):
         for i, port in enumerate(self._ports):
             name = port.get("id")
             edge = port["edge"]
-            if not self.expansion and edge == "left":
+            if not self.expansion and edge in ("left", "bottom"):
                 continue
             rect = self._geometry(port)
             if rect.isEmpty() or not event.region().intersects(rect):

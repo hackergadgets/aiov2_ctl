@@ -41,6 +41,10 @@ def test_default_ports(window, skin):
         x = 0 if port["edge"] == "left" else 1279
         start, length = port["offset"], port["length"]
         expected = QColor(tokens[role_tokens[port["role"]]])
+        if port["edge"] == "bottom":
+            assert image.pixelColor(start, 479) == expected
+            assert image.pixelColor(start + length - 1, 479) == expected
+            continue
         assert image.pixelColor(x, start) == expected
         assert image.pixelColor(x, start + length - 1) == expected
         assert image.pixelColor(x, start - 1) == QColor("black")
