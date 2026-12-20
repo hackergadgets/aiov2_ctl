@@ -245,7 +245,7 @@ class ProductionPanelTests(unittest.TestCase):
                                _measurement_context=None, _noise_rise_db=None, view=view(),
                                seeker=SimpleNamespace(active=False, scanning=False, describe=lambda: ''),
                                band_test=SimpleNamespace(active=False, ended=False), hunt=SimpleNamespace(active=False), note_text='', note_until=0,
-                               say=mock.Mock(), _aid_signature=lambda engine: (120, 'manual', 20, 0, 0),
+                               say=mock.Mock(), update_decoder_suggestion=mock.Mock(), _aid_signature=lambda engine: (120, 'manual', 20, 0, 0),
                                noise_rise=mock.Mock(wraps=sp.NoiseRise()),
                                peak_hold=mock.Mock(wraps=sp.PeakHold()), ant_meter=mock.Mock(wraps=sp.AntennaMeter()),
                                ant_btn=mock.Mock(), ant_length_cm=None, sq_level=10, active_raster=lambda: None,

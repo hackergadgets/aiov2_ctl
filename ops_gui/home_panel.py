@@ -255,6 +255,16 @@ def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_co
     return tuple(tile for tile in tiles if tile[0] in names)
 
 
+def deliver_slow(bridge, result):
+    """A background sample may finish after Qt destroys its receiver."""
+    from PyQt6 import sip
+    try:
+        bridge.got.emit(result)
+    except RuntimeError:
+        if not sip.isdeleted(bridge):
+            raise
+
+
 def build_panel(win):
     from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, QTimer, Qt, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPixmap, QPolygon
@@ -266,6 +276,28 @@ def build_panel(win):
         """Expose the Home control to assistive technology. The Home panel paints its face."""
         def paintEvent(self, _event):
             pass
+
+    class PaintCommands:
+        """Record the original raster painter calls, including their order."""
+        def __init__(self, painter):
+            self.painter = painter
+            self.commands = []
+            self.cacheable = True
+
+        def __getattr__(self, name):
+            method = getattr(self.painter, name)
+            if name not in ("fillRect", "drawPixmap", "setFont", "setPen",
+                            "setBrush", "drawPolygon", "drawText"):
+                # A new painter operation must be explicitly supported before
+                # replaying this block. Queries are used only to build commands.
+                if name not in ("fontMetrics", "pen"):
+                    self.cacheable = False
+                return method
+
+            def record(*args):
+                self.commands.append((name, args))
+                return method(*args)
+            return record
 
     class Slow(QObject):
         got = pyqtSignal(object)
@@ -282,6 +314,9 @@ def build_panel(win):
             self.leds = {}
             self.scan = None
             self.fonts = {}
+            self.paint_cache = {}
+            self.switch_cache = {}
+            self.panel_geometry = {}
             self.available = set(QFontDatabase.families())
             self.host = socket.gethostname()
             self.content = {}
@@ -412,7 +447,8 @@ def build_panel(win):
                 if full:
                     out["addrs"] = pixel.parse_ip_addr(run(["ip", "-4", "-o", "addr"]))
                     out["nm"] = pixel.parse_nmcli_dev(run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"]))
-                self.slow.got.emit(out)
+                if not getattr(win, "_closing", False):
+                    deliver_slow(self.slow, out)
 
             threading.Thread(target=work, daemon=True).start()
 
@@ -694,7 +730,7 @@ def build_panel(win):
                 f.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
                 f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
                 self.fonts[size] = f
-            return self.fonts[size]
+            return QFont(self.fonts[size])
 
         def text(self, p, x, y, s, px, colour, align="left", width=0):
             f = self.font(px)
@@ -723,8 +759,15 @@ def build_panel(win):
             x, y, w, h = rect
             c = 8
             if part != "marks":
-                poly = QPolygon([QPoint(x + c, y), QPoint(x + w - 1, y), QPoint(x + w - 1, y + h - 1 - c),
-                                 QPoint(x + w - 1 - c, y + h - 1), QPoint(x, y + h - 1), QPoint(x, y + c)])
+                geometry = getattr(self, "panel_geometry", {})
+                poly = geometry.get(rect)
+                if poly is None:
+                    poly = QPolygon([QPoint(x + c, y), QPoint(x + w - 1, y), QPoint(x + w - 1, y + h - 1 - c),
+                                     QPoint(x + w - 1 - c, y + h - 1), QPoint(x, y + h - 1), QPoint(x, y + c)])
+                    if len(geometry) >= 128:
+                        geometry.clear()
+                    geometry[rect] = poly
+                poly = QPolygon(poly)
                 p.setPen(QColor(line or self.pal["line"]))
                 p.setBrush(QColor(fill or self.pal["panel"]))
                 pen = p.pen()
@@ -770,17 +813,58 @@ def build_panel(win):
 
         def segments(self, p, x, y, w, h, percent, colour, n=20):
             gap = 3
+            on_colour, off_colour = QColor(colour), QColor(self.pal["off"])
             sw = (w - gap * (n - 1)) // n
             lit = pixel.lit_segments(percent, n)
             for i in range(n):
-                p.fillRect(x + i * (sw + gap), y, sw, h, QColor(colour if i < lit else self.pal["off"]))
+                p.fillRect(x + i * (sw + gap), y, sw, h, on_colour if i < lit else off_colour)
 
         def pixel_switch(self, p, x, y, on, busy):
             """The same slide switch as every panel's (slideswitch.py), drawn at x, y.
             Amber while its rail is still switching."""
+            cache = getattr(self, "switch_cache", {})
+            key = (x, y, on, busy, self.paint_theme())
+            commands = cache.get(key)
+            if commands is None:
+                # Coalesce horizontal runs of opaque ink, retaining cell order.
+                # A translated QPicture can shift a scaled switch by a pixel, so
+                # use the original absolute coordinates on the target painter.
+                cells = []
+                for cx, cy, w, h, colour in slideswitch.cells(on, busy=busy):
+                    if cells:
+                        lx, ly, lw, lh, ink = cells[-1]
+                        if (ly, lh, ink, lx + lw) == (cy, h, colour, cx):
+                            cells[-1] = (lx, ly, lw + w, lh, ink)
+                            continue
+                    cells.append((cx, cy, w, h, colour))
+                u = slideswitch.UNIT
+                colours = {}
+                commands = []
+                for cx, cy, w, h, colour in cells:
+                    if colour not in colours:
+                        colours[colour] = QColor(colour)
+                    commands.append((x + cx * u, y + cy * u, w * u, h * u, colours[colour]))
+                commands = tuple(commands)
+                if len(cache) >= 64:
+                    cache.clear()
+                cache[key] = commands
+            for command in commands:
+                p.fillRect(*command)
+
+        def draw_switch(self, p, x, y, on, busy):
             u = slideswitch.UNIT
+            colours = {}
             for cx, cy, w, h, colour in slideswitch.cells(on, busy=busy):
-                p.fillRect(x + cx * u, y + cy * u, w * u, h * u, QColor(colour))
+                if colour not in colours:
+                    colours[colour] = QColor(colour)
+                p.fillRect(x + cx * u, y + cy * u, w * u, h * u, colours[colour])
+
+        def paint_theme(self):
+            return (self.mode, style.theme(), style.DEPTH_CONTROLS,
+                    tuple(sorted(self.pal.items())),
+                    tuple(sorted(style.TOKENS["dark"].items())),
+                    tuple(sorted(style.TOKENS["light"].items())),
+                    tuple(sorted(pixel.palette("dark").items())))
 
         def flipper_block(self, p, x, y, w, h, lines, level):
             """The Flipper's block inside its rack row: a frame in the feature colour with the usual orange tick,
@@ -806,7 +890,8 @@ def build_panel(win):
             p.fillRect(x + 1, y + 1, w - 2, h - 2, c)
 
         def led(self, level):
-            if level not in self.leds:
+            key = (level, self.paint_theme())
+            if key not in self.leds:
                 pm = QPixmap(36, 36)
                 pm.fill(Qt.GlobalColor.transparent)
                 q = QPainter(pm)
@@ -821,8 +906,10 @@ def build_panel(win):
                 q.fillRect(4, 4, 28, 28, QColor(self.pal["line"]))
                 q.fillRect(6, 6, 24, 24, col)
                 q.end()
-                self.leds[level] = pm
-            return self.leds[level]
+                if len(self.leds) >= 32:
+                    self.leds.clear()
+                self.leds[key] = pm
+            return QPixmap(self.leds[key])
 
         # ---- the static layer: drawn once
         def build_static(self):
@@ -894,6 +981,7 @@ def build_panel(win):
             p.end()
             self.static = pm
             self.static_depth = style.DEPTH_CONTROLS
+            self.static_theme = self.paint_theme()
 
         def scanlines(self, size):
             if self.scan is None or self.scan.size() != size:
@@ -904,12 +992,13 @@ def build_panel(win):
                     q.fillRect(0, y, size.width(), 1, QColor(0, 0, 0, 64))
                 q.end()
                 self.scan = pm
-            return self.scan
+            return QPixmap(self.scan)
 
         # ---- the dynamic blocks
         def paintEvent(self, event):
             if (self.static is None or self.static.size() != self.size()
-                    or self.static_depth != style.DEPTH_CONTROLS):
+                    or self.static_depth != style.DEPTH_CONTROLS
+                    or getattr(self, "static_theme", None) != self.paint_theme()):
                 self.build_static()
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -934,18 +1023,50 @@ def build_panel(win):
             if not self.content:
                 p.end()
                 return
-            rect_by_key = {key: self.rect_of(key) for key in self.content}
+            # Depth keys are painted together above. There is no separate block
+            # to redraw for any of them.
+            rect_by_key = {key: self.rect_of(key) for key in self.content
+                           if not (style.DEPTH_CONTROLS and isinstance(key, tuple) and key[0] == "key")}
             blocks = [(key, r) for key, r in rect_by_key.items() if r is not None]
             geoms = [(key, (r.x(), r.y(), r.width(), r.height())) for key, r in blocks]
             for key in dirty_blocks(region_rects, geoms):
                 if isinstance(key, tuple) and key[0] == "key":
-                    self.draw_block(p, key, self.content[key], rect_by_key[key])
+                    self.paint_block(p, key, self.content[key], rect_by_key[key])
                 else:
                     p.save()
                     p.scale(1, self.dashboard_scale)
-                    self.draw_block(p, key, self.content[key], self.rect_of(key, drawing=True))
+                    self.paint_block(p, key, self.content[key], self.rect_of(key, drawing=True))
                     p.restore()
             p.end()
+
+        def paint_block(self, p, key, st, rect):
+            # QPicture changes text rasterisation under dashboard scaling. Replay
+            # the original painter calls directly so text and translucent ink keep
+            # exactly the same rasterisation and composition.
+            if style.DEPTH_CONTROLS and isinstance(key, tuple) and key[0] == "link" and key[1] < 3:
+                # Depth faces have their own geometry caches and painter state.
+                self.draw_block(p, key, st, rect)
+                return
+            cache = getattr(self, "paint_cache", {})
+            hover = self.hover_level.get(key, 0)
+            if isinstance(key, tuple) and key[0] == "rack":
+                hover = self.hover_level.get(("row", key[1]), 0)
+            pressed_target = ("interface", key[1]) if isinstance(key, tuple) and key[0] == "link" else key
+            device = p.device()
+            signature = (rect.getRect(), st, hover, self.paint_theme(), self.dashboard_scale,
+                         self.pressed == pressed_target, device.logicalDpiX(), device.logicalDpiY(),
+                         device.devicePixelRatioF())
+            entry = cache.get(key)
+            if entry is not None and entry[0] == signature:
+                for method, args in entry[1]:
+                    getattr(p, method)(*args)
+                return
+            recorder = PaintCommands(p)
+            self.draw_block(recorder, key, st, rect)
+            if recorder.cacheable:
+                cache[key] = (signature, tuple(recorder.commands))
+            else:
+                cache.pop(key, None)
 
         def draw_block(self, p, key, st, rect):
             pal = self.pal
@@ -1174,6 +1295,12 @@ def build_panel(win):
             target = getattr(self, "nav_target", None)
             if target is not None:
                 self.activate(target)
+
+        def open_rails(self):
+            """Show the rack for the Rails key and Steam Link hint without switching power."""
+            win.goto(win.names.index("Home"))
+            if self.tiles_view:
+                self.activate(("view", 0))
 
         def activate(self, target):
             kind, n = target

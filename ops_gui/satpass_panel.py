@@ -22,10 +22,13 @@ pictures at all it says so plainly.
 
 See build_panel's docstring and the WIRING note at the foot for exactly how the app registers this.
 """
+import math
 import os
+import threading
 import time
 
-from ops_agent import satpass
+from ops_agent import capture_schedule, satlib, satpass
+from ops_gui import sat_doppler
 from ops_agent.satpass import compass, countdown  # noqa: F401 (re-exported for callers and tests)
 
 TICK_MS = 1000             # how often the countdowns and the "on now" highlight refresh
@@ -60,6 +63,68 @@ def pass_row(p, now=None):
         "id": p["id"],
         "norad": p.get("norad"),
     }
+
+
+def meteor_orbits(text, now):
+    """Accept checksum-correct pairs for our two satellites that SGP4 can propagate."""
+    names = {entry[2]: entry[0] for entry in satlib.SATS}
+    fresh = {}
+    stale = False
+    for _, l1, l2 in satpass.parse_tles(text):
+        try:
+            number = int(l1[2:7])
+            if number not in names or number != int(l2[2:7]):
+                continue
+            days = satlib.tle_epoch_age(l1, now)
+            if not math.isfinite(days):
+                continue
+            if abs(days) > 2:
+                stale = True
+                continue
+            tle = (names[number], l1, l2)
+            position, _ = satpass.Satellite(*tle, use_package=False).position(now)
+            if all(math.isfinite(v) for v in position):
+                fresh[number] = tle
+        except (ValueError, ArithmeticError, IndexError):
+            continue
+    if not fresh:
+        return [], "Meteor-M: epoch over 48 h from now" if stale else "Meteor-M: invalid or missing orbits"
+    age = max(abs(satlib.tle_epoch_age(tle[1], now)) for tle in fresh.values()) * 24
+    return list(fresh.values()), f"Meteor-M: {len(fresh)} of {len(names)} orbits · epoch within {math.ceil(age)} h"
+
+
+def meteor_status(now):
+    """Use only the local weather cache when opening the tab or scheduling."""
+    try:
+        with open(satlib.TLE_FILE, "rb") as stream:
+            data = stream.read(satlib.MAX_DOWNLOAD + 1)
+    except FileNotFoundError:
+        return [], "Meteor-M: no saved orbits"
+    except OSError:
+        return [], "Meteor-M: cannot read saved orbits"
+    if len(data) > satlib.MAX_DOWNLOAD:
+        return [], "Meteor-M: orbit file too large"
+    return meteor_orbits(data.decode("ascii", "replace"), now)
+
+
+def cached_meteor(now):
+    return meteor_status(now)[0]
+
+
+def refresh_weather(opener=None):
+    """Fetch public orbits only. No coordinates or radio actions are involved."""
+    reason = "Download failed"
+
+    def validate(text):
+        nonlocal reason
+        entries, detail = meteor_orbits(text, time.time())
+        if not entries:
+            reason = detail
+            raise ValueError("no usable Meteor-M orbits")
+        reason = "Could not save orbits"
+
+    _, _, result = satlib.fetch_tle(path=satlib.TLE_FILE, max_age=0, opener=opener, validate=validate)
+    return "" if result == "fetched" else reason
 
 
 def downlink_hz(p):
@@ -124,6 +189,42 @@ def tune_message(p, mhz, has_sdr, sdr_active):
     return True, "Tuned to %s on %.3f MHz." % (name, mhz)
 
 
+def schedule_pass(schedule, p, now, kind="iq", pad_s=capture_schedule.PASS_PAD_S):
+    """Add a capture covering pass dict p to the schedule. Returns (ok, message) for the status line."""
+    try:
+        job = schedule.add(capture_schedule.jobs_from_pass(p, downlink_hz(p), kind, pad_s), now)
+    except capture_schedule.ScheduleError as err:
+        return False, str(err)
+    except OSError as err:
+        return False, "Could not save the schedule: %s" % err
+    if kind == "meteor":
+        return True, "Meteor-M scheduled. Keep the app open, SDR power on and the receiver free."
+    return True, ("Capture scheduled: %s %.3f MHz from %s to %s. The SDR tab records it."
+                  % (job.label, job.freq_mhz, time.strftime("%H:%M", time.localtime(job.start_ts)),
+                     time.strftime("%H:%M", time.localtime(job.stop_ts))))
+
+
+def recording_block(engine, schedule, now):
+    """Protect manual recordings and the scheduler's tuning window before a writer opens."""
+    if any(getattr(engine, key, None) is not None for key in ("audio_recorder", "iq_recorder")):
+        return "SDR recording in progress."
+    jobs = schedule.list()
+    if schedule.read_error:
+        return "Cannot verify the capture schedule."
+    if any(job.state == "running" or (job.live and job.start_ts <= now < job.stop_ts) for job in jobs):
+        return "SDR reserved for a scheduled capture."
+    return ""
+
+
+def carried_offset_hz(follow_pass_id, offset_hz, new_pass_id):
+    """The manual offset a new follow starts with: kept when the same pass is tuned again (a retap of
+    Tune), reset to zero for a different pass, since an offset dialled in for one bird's drift is wrong
+    for the next."""
+    if follow_pass_id is not None and follow_pass_id == new_pass_id:
+        return float(offset_hz)
+    return 0.0
+
+
 def short_sat(name):
     return str(name or "").replace("Meteor-M2 ", "M2-")
 
@@ -167,7 +268,7 @@ def build_panel(win, Switch=None):
     deactivate() stops the timer and is safe to call twice. Qt is imported here so the pure helpers above
     load without it.
     """
-    from PyQt6.QtCore import QRectF, QSize, Qt, QTimer
+    from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
     from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QListWidget,
                                  QListWidgetItem, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout,
@@ -410,13 +511,25 @@ def build_panel(win, Switch=None):
                                      % (t["field"] if theme() == "dark" else t["card"], t["muted"], t["border"]))
 
     class SatPass(QWidget):
+        weather_ready = pyqtSignal(str)
+
         def __init__(self):
             super().__init__()
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._cache = satpass.TleCache()
+            self._weather = []
+            self._weather_error = ""
+            self.weather_ready.connect(self._weather_done)
             self._passes = []
             self._compute_key = None
             self._last_compute = 0.0
+            self.schedule = capture_schedule.Schedule()
+            self._sat_by_norad = {}
+            self._follow = None                         # sat_doppler.DopplerFollow while a pass is followed
+            self._follow_name = ""
+            self._last_offset = 0.0
+            self._follow_engine = None
+            self._follow_id = None                      # the pass id being followed, so the offset resets per pass
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
             self._build()
@@ -459,11 +572,29 @@ def build_panel(win, Switch=None):
 
             self.status = QLabel("")
             self.status.setWordWrap(True)
-            root.addWidget(self.status)
+            info = QHBoxLayout()
+            info.addWidget(self.status, 1)
+            self.weather_note = QLabel()
+            self.weather_note.setWordWrap(True)
+            info.addWidget(self.weather_note, 1)
+            self.weather_b = compact_key("Fetch Meteor orbits", self._fetch_weather)
+            self.weather_b.setToolTip("Download public weather orbits from CelesTrak. Your position stays local.")
+            info.addWidget(self.weather_b)
+            root.addLayout(info)
 
             keys = QHBoxLayout()
             self.tune_b = compact_key("Tune to pass", self._tune)
             keys.addWidget(self.tune_b)
+            self.sched_b = compact_key("Schedule capture", self._schedule)
+            self.sched_b.setToolTip("Record this pass as I/Q from a minute before it rises to a minute after it "
+                                    "sets. Key: S.")
+            keys.addWidget(self.sched_b)
+            self.off_down_b = compact_key("Offset -", lambda: self._nudge(-1))
+            self.off_up_b = compact_key("Offset +", lambda: self._nudge(1))
+            self.stop_b = compact_key("Stop follow", self._stop_follow)
+            for button in (self.off_down_b, self.off_up_b, self.stop_b):
+                button.setEnabled(False)
+                keys.addWidget(button)
             keys.addStretch(1)
             for button in (self.pictures.prev_b, self.pictures.next_b, self.pictures.files_b):
                 keys.addWidget(button)
@@ -473,31 +604,68 @@ def build_panel(win, Switch=None):
             self._on_pick()
 
         # ---- working out the passes
-        def _recompute(self, now):
+        def _fetch_weather(self):
+            if not self.weather_b.isEnabled():
+                return
+            self.weather_b.setEnabled(False)
+            self.weather_note.setText("Fetching Meteor-M orbits from CelesTrak…")
+
+            def work():
+                try:
+                    reason = refresh_weather()
+                except Exception:
+                    reason = "Download failed"
+                try:
+                    self.weather_ready.emit(reason)
+                except RuntimeError:
+                    pass  # the window was closed during the download
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _weather_done(self, reason):
+            self.weather_b.setEnabled(True)
+            self._weather_error = reason
+            self._recompute(time.time(), refresh_amateur=False)
+            self._refresh_passes()
+
+        def _recompute(self, now, refresh_amateur=True):
             fix = gps_fix()
-            try:
-                self._cache.refresh()
-            except Exception:
-                pass                                    # a failed fetch keeps the last file; sats() copes
-            sats = self._cache.sats()
-            if fix is None or not sats:
+            if refresh_amateur:
+                try:
+                    self._cache.refresh()
+                except Exception:
+                    pass                                # a failed fetch keeps the last file
+            self._weather, detail = meteor_status(now)
+            if self.weather_b.isEnabled():
+                error = self._weather_error
+                self.weather_note.setText(f"{error} · {detail}" if error and error != detail else detail)
+            # Never let an old entry in the amateur catalogue bypass the weather age limit.
+            weather_ids = {str(entry[2]) for entry in satlib.SATS}
+            sats = [tle for tle in self._cache.sats() if tle[1][2:7] not in weather_ids] + self._weather
+            if fix is None:
                 self._passes = []
+                self._sat_by_norad = {}
                 self._compute_key = None
                 self._last_compute = now
                 return
             lat, lon = fix["lat"], fix["lon"]
             alt_m = fix.get("alt") or 0.0
             found = []
+            by_norad = {}
             for name, l1, l2 in sats:
                 try:
                     sat = satpass.Satellite(name, l1, l2)
-                    found.extend(satpass.passes(sat, lat, lon, start=now, hours=PASS_HOURS,
-                                                min_el=PASS_MIN_EL, alt_m=alt_m))
+                    mine = satpass.passes(sat, lat, lon, start=now, hours=PASS_HOURS,
+                                          min_el=PASS_MIN_EL, alt_m=alt_m)
+                    found.extend(mine)
+                    for p in mine:
+                        by_norad[p.get("norad")] = sat
                 except satpass.SatError:
                     continue                            # deep space or decayed: skip, keep the rest
                 except Exception:
                     continue
             self._passes = found
+            self._sat_by_norad = by_norad
             self._compute_key = (round(lat, 2), round(lon, 2), int(now // 86400))
             self._last_compute = now
 
@@ -513,13 +681,13 @@ def build_panel(win, Switch=None):
             live = upcoming(self._passes, now)
             shown = visible_passes(live, now, self.filter.currentData(), self.sort.currentData())
             rows = [pass_row(p, now) for p in shown]
-            empty = empty_state_text(gps_fix() is not None, bool(self._cache.sats()), bool(live))
+            empty = empty_state_text(gps_fix() is not None, bool(self._weather or self._cache.sats()), bool(live))
             if live and not shown:
                 empty = "No passes match the downlink filter."
             changed = self.list.set_rows(rows, empty)
             if changed:
                 self._on_pick()
-            self.age.setText("%d of %d passes  |  %s" % (len(rows), len(live), self._cache.words()))
+            self.age.setText("%d of %d passes  |  %s" % (len(rows), len(live), "Amateur: " + self._cache.words()))
 
         def tick(self):
             now = time.time()
@@ -530,11 +698,13 @@ def build_panel(win, Switch=None):
             self.age.setStyleSheet("color: %s;" % t["muted"])
             self.status.setStyleSheet("color: %s;" % t["muted"])
             self.pictures.reload(now)
+            self._follow_tick(now)
 
         def _on_pick(self):
             row = self.list.selected_row()
             mhz = downlink_mhz(row) if row else None
             self.tune_b.setEnabled(mhz is not None)
+            self.sched_b.setEnabled(mhz is not None)
             if row is None:
                 self.status.setText("Select a pass to see its downlink.")
             elif mhz is None:
@@ -551,8 +721,110 @@ def build_panel(win, Switch=None):
             eng = sdr()
             mhz = downlink_mhz(row)
             did, msg = tune_message(row, mhz, eng is not None, bool(getattr(eng, "active", False)))
-            if did:
+            if not did:
+                self.status.setText(msg)
+                return
+            now = time.time()
+            blocked = recording_block(eng, self.schedule, now)
+            if blocked:
+                self.status.setText(blocked)
+                return
+            follow = self._make_follow(row)
+            if follow is None:                          # no orbit or fix to hand: the plain one shot tune
+                self._stop_follow()
                 eng.request_tune(mhz, recenter=True)
+                self.status.setText(msg)
+                return
+            try:
+                hz = follow.step(now)
+            except (satpass.SatError, ValueError, ArithmeticError):
+                self.status.setText("Cannot calculate the Doppler shift for this pass.")
+                return
+            if hz is None:
+                self.status.setText("This pass has ended.")
+                return
+            eng.request_tune(hz / 1e6, recenter=True)
+            self._follow, self._follow_name, self._follow_id = follow, row["name"], row.get("id")
+            self._follow_engine = eng
+            self._last_offset = follow.offset_hz
+            self._follow_buttons()
+            self.status.setText(follow.words(row["name"]))
+
+        def _make_follow(self, row):
+            sat = self._sat_by_norad.get(row.get("norad"))
+            fix = gps_fix()
+            hz = downlink_hz(row)
+            if sat is None or fix is None or hz is None:
+                return None
+            p = next((q for q in self._passes if q.get("id") == row.get("id")), None)
+            if p is None:
+                return None
+            offset = carried_offset_hz(self._follow_id, self._last_offset, row.get("id"))
+            return sat_doppler.DopplerFollow(sat, hz, fix["lat"], fix["lon"], fix.get("alt") or 0.0,
+                                             aos=p.get("aos"), los=p.get("los"), offset_hz=offset)
+
+        def _follow_buttons(self):
+            on = self._follow is not None
+            for button in (self.off_down_b, self.off_up_b, self.stop_b):
+                button.setEnabled(on)
+
+        def _follow_tick(self, now):
+            f = self._follow
+            if f is None:
+                return
+            if f.finished(now):
+                self.status.setText("%s has set; stopped following." % self._follow_name)
+                self._follow, self._follow_id, self._follow_engine = None, None, None
+                self._follow_buttons()
+                return
+            eng = sdr()
+            if eng is not self._follow_engine or not getattr(eng, "active", False):
+                self._stop_follow()
+                self.status.setText("Receiver unavailable. Press Tune to resume.")
+                return
+            blocked = recording_block(eng, self.schedule, now)
+            if blocked:
+                # The scheduler may have moved the receiver. Reacquire once it releases it.
+                f.tuned_hz = None
+                self.status.setText("Follow paused. " + blocked)
+                return
+            try:
+                hz = f.step(now)
+            except (satpass.SatError, ValueError, ArithmeticError):
+                self.status.setText("Cannot update Doppler. Keeping the last tune.")
+                return
+            if hz is not None:
+                eng.request_tune(hz / 1e6, recenter=False)
+            self.status.setText(f.words(self._follow_name))
+
+        def _nudge(self, steps):
+            if self._follow is None:
+                return
+            self._last_offset = self._follow.nudge(steps)
+            self._follow.tuned_hz = None                # retune on the next step with the new offset
+            self._follow_tick(time.time())
+
+        def _stop_follow(self):
+            if self._follow is None:
+                return
+            self._follow, self._follow_engine = None, None
+            self._follow_buttons()
+            self.status.setText("Stopped following; the receiver stays where it is.")
+
+        def _schedule(self):
+            row = self.list.selected_row()
+            raw = next((p for p in self._passes if row and p["id"] == row["id"]), None)
+            if raw is None:
+                self.status.setText("Pick a pass first.")
+                return
+            kind = "iq"
+            if raw.get("norad") in (59051, 57166):
+                from . import dialogs
+                kind = dialogs.menu(self, [("Record I/Q", "iq"), ("Decode Meteor-M", "meteor")],
+                                    title="Schedule pass", text="SatDump requires an idle receiver and the SDR rail on.")
+                if not kind:
+                    return
+            _ok, msg = schedule_pass(self.schedule, raw, time.time(), kind)
             self.status.setText(msg)
 
         def keyPressEvent(self, e):
@@ -567,6 +839,15 @@ def build_panel(win, Switch=None):
                 self.pictures.step(1 if k == Qt.Key.Key_Right else -1)
             elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
                 self._tune()
+            elif k == Qt.Key.Key_S:
+                self._schedule()
+            elif k in (Qt.Key.Key_Minus, Qt.Key.Key_BracketLeft):
+                self._nudge(-1)
+            elif k in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_BracketRight):
+                self._nudge(1)
+            elif k == Qt.Key.Key_0 and self._follow is not None:
+                self._follow.reset_offset()
+                self._nudge(0)
             else:
                 super().keyPressEvent(e)
 
@@ -581,13 +862,13 @@ def build_panel(win, Switch=None):
 
         def deactivate(self):
             self.timer.stop()                           # idempotent: QTimer.stop() on a stopped timer is fine
+            self._stop_follow()                         # no ticks off-tab, so a frozen follow would only mislead
 
     panel = SatPass()
     return panel, panel.activate, panel.deactivate
 
 
-# =================================================================================================
-# WIRING (for the shared-file register pass, not done here so no existing file is edited)
+# ==========================================================================================# WIRING (for the shared-file register pass, not done here so no existing file is edited)
 # -------------------------------------------------------------------------------------------------
 # 1. Register beside the Radio tab in ops_gui/app.py, the same eager way as radio_tuner/sdr_panel:
 #        from . import satpass_panel

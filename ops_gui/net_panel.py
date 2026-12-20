@@ -10,6 +10,7 @@ The helpers at the top are pure so they can be tested without a cable.
 import json
 import subprocess
 import threading
+import time
 
 
 LISTEN_ARGS = ["sudo", "-n", "aiov2_ctl", "--net", "listen", "--seconds", "30", "--json"]
@@ -198,9 +199,9 @@ def scan_summary(result):
 
 def report_meta(tier, link, gentle, folder=None):
     """What the draft report says about the scan it came from, and the scan folder report.html goes in."""
-    import time
     from ops_agent import netscan
-    return {"tier": netscan.TIER_TITLE.get(tier, tier), "net": (link or {}).get("net"), "gentle": bool(gentle),
+    return {"iface": (link or {}).get("iface"), "tier": netscan.TIER_TITLE.get(tier, tier),
+            "net": (link or {}).get("net"), "gentle": bool(gentle),
             "when": time.strftime("%Y-%m-%d %H:%M"), "folder": folder}
 
 
@@ -208,11 +209,53 @@ def report_saved_text(path):
     return ("Draft report saved to %s." % path) if path else "Draft report shown, but report.html could not be saved."
 
 
+def speed_consent(server, url):
+    """Show the destination without exposing credentials or query strings."""
+    import re
+    from urllib.parse import urlsplit
+
+    if server:
+        if not re.fullmatch(r"[a-zA-Z0-9:][a-zA-Z0-9.:-]{0,252}", server):
+            raise ValueError("Enter an iperf3 hostname or IP address.")
+        action = f"Run iperf3 against {server} for ten seconds? This can use a lot of data."
+    else:
+        try:
+            address = urlsplit(url)
+            valid = (address.scheme == "https" and address.hostname and address.username is None
+                     and re.fullmatch(r"[a-zA-Z0-9.:\[\]-]+", address.netloc)
+                     and address.port != 0 and not any(c.isspace() for c in url))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Enter an HTTPS download address without credentials.")
+        action = f"Download up to 25 MB from {address.netloc}?"
+    return (action + " The server sees your IP address. Data charges may apply. "
+            "The system chooses the connection. Continue only if this is your network "
+            "and you have permission to test this server.")
+
+
+def speed_measurement(result):
+    """Keep only a local timestamp and measured values, never the URL or a server response."""
+    if not isinstance(result, dict) or result.get("method") not in ("http", "iperf3"):
+        return None
+    values = {"method": result["method"]}
+    for key in ("mbps", "seconds", "jitter_ms", "first_byte_ms"):
+        value = result.get(key)
+        if value is None and key in ("jitter_ms", "first_byte_ms"):
+            continue
+        if type(value) not in (int, float) or not 0 <= value <= 1e12:
+            return None
+        values[key] = value
+    if not values["seconds"]:
+        return None
+    return time.strftime("%Y-%m-%d %H:%M") + " · " + speed_summary(values)
+
+
 def speed_summary(r):
     """One line from ops_agent.netscan.speed_test's result, or its error text."""
     if isinstance(r, str):
         return "Speed test failed: %s" % r
-    text = "Download %.1f Mbit/s over %.0f s (%s)" % (r.get("mbps") or 0, r.get("seconds") or 0, r.get("method"))
+    text = "Download %.1f Mbit/s over %g s (%s)" % (r.get("mbps") or 0, r.get("seconds") or 0, r.get("method"))
     if r.get("jitter_ms") is not None:
         text += ", jitter %.1f ms" % r["jitter_ms"]
     if r.get("first_byte_ms") is not None:
@@ -259,6 +302,25 @@ def mqtt_text(flag, settings, bridge=None):
     return f"MQTT bridge on, broker {where}, not connected" + (f": {err}." if err else ".")
 
 
+def tether_row(on, state, why="", paused=False):
+    """The read-only iPhone tether line: the keeper's state and what it is waiting on. power_tools words the
+    off and paused cases; the switch itself lives on the Power tab and in Settings."""
+    from ops_gui.power_tools import tether_text
+    if not on or paused:
+        return "iPhone tether: " + tether_text(on, state, why, paused)
+    words = f"iPhone tether: {state or 'keeper not running yet'}"
+    why = (why or "").strip()
+    return f"{words}. {why[:1].upper()}{why[1:]}" if why else words
+
+
+def tether_status(win):
+    from ops_gui.power_tools import read_tether
+    try:
+        return tether_row(win_flag(win, "tether_keeper"), *read_tether())
+    except Exception:
+        return "iPhone tether: unknown."
+
+
 def build_panel(win, Switch=None):
     from .panel_widgets import no_focus_button as button
     from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
@@ -287,6 +349,7 @@ def build_panel(win, Switch=None):
             self.signals.scan_done.connect(self.on_scan_done)
             self.signals.speed_done.connect(self.on_speed_done)
             self.runner, self.speeding = None, False
+            self.speed_link, self.speed_reading = None, None
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
             # The three cards need more height than a 480px screen leaves for a page, so they sit in a scroller
@@ -394,11 +457,20 @@ def build_panel(win, Switch=None):
             el.addLayout(trow)
             self.traffic_note = QLabel("")
             self.traffic_note.setWordWrap(True)
+            self.conversation_note = QLabel("")
+            self.conversation_note.setTextFormat(Qt.TextFormat.PlainText)
+            self.conversation_note.setWordWrap(True)
+            self.conversation_note.hide()
             self.mqtt_note = QLabel("")
             self.mqtt_note.setWordWrap(True)
-            for lab in (self.traffic_note, self.mqtt_note):
+            self.tether_note = QLabel("")
+            self.tether_note.setWordWrap(True)
+            for lab in (self.traffic_note, self.mqtt_note, self.tether_note):
                 lab.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
-                el.addWidget(keep_height(lab))
+            el.addWidget(keep_height(self.traffic_note))
+            el.addWidget(keep_height(self.conversation_note))
+            el.addWidget(keep_height(self.mqtt_note))
+            el.addWidget(keep_height(self.tether_note))
             root.addWidget(extra)
             self.note = QLabel("Listening and the neighbour list only read. Sweep and Check ports ask first.")
             self.note.setWordWrap(True)
@@ -448,6 +520,8 @@ def build_panel(win, Switch=None):
             super().hideEvent(event)
             self.timer.stop()
             self.stop_traffic()
+            if self.speeding:
+                self.speed()
 
         # ---- passive traffic and the MQTT readout
         def toggle_traffic(self):
@@ -480,6 +554,8 @@ def build_panel(win, Switch=None):
             if self.capture is not None:
                 self.capture.stop()
                 self.capture = None
+            self.conversation_note.clear()
+            self.conversation_note.hide()
 
         def sync_extra(self):
             flag = win_flag(win, TRAFFIC_FLAG)
@@ -490,9 +566,16 @@ def build_panel(win, Switch=None):
             self.traffic_b.setText("Stop listening" if running else "Start listening")
             self.traffic_b.setEnabled(running or traffic_ready(flag, self.info)[0])
             if running:
-                self.traffic_note.setText("\n".join(self.traffic_mod.summary(self.capture.traffic.state())))
+                state = self.capture.traffic.state()
+                self.traffic_note.setText("\n".join(self.traffic_mod.summary(state)))
+                conversations = [f"{a} <-> {b} ({n})" for a, b, n in state["convs"]]
+                self.conversation_note.setText("Conversations (packets)\n" +
+                                               "\n".join(conversations or ["No conversations yet."]))
             elif not flag:
                 self.traffic_note.setText(traffic_ready(False, self.info)[1])
+            if not running:
+                self.conversation_note.clear()
+            self.conversation_note.setVisible(running)
             from ops_agent import mqtt_bridge
             try:
                 mqtt_settings = mqtt_bridge.load_settings()
@@ -500,6 +583,7 @@ def build_panel(win, Switch=None):
                 mqtt_settings = {}
             self.mqtt_note.setText(mqtt_text(win_flag(win, MQTT_FLAG), mqtt_settings,
                                              getattr(win, "mqtt_bridge", None)))
+            self.tether_note.setText(tether_status(win))
 
         def sync(self):
             self.sync_extra()
@@ -513,8 +597,11 @@ def build_panel(win, Switch=None):
             self.scan_b.setEnabled(scanning or ok)
             self.tier.setEnabled(not scanning)
             self.gentle.setEnabled(not scanning)
-            self.speed_b.setEnabled(not self.speeding and bool(self.info and self.info.get("carrier")))
-            self.report_b.setEnabled(not scanning and self.last_result is not None)
+            self.speed_b.setText("Cancel test" if self.speeding else "Speed test")
+            self.speed_b.setEnabled(not self.speed_cancel.is_set() if self.speeding else
+                                    bool(self.info and self.info.get("carrier")))
+            self.report_b.setEnabled(not scanning and not self.speeding and
+                                     (self.last_result is not None or self.speed_reading is not None))
 
         # ---- the nmap scan and the speed test, through ops_agent.netscan
         def scan(self):
@@ -548,6 +635,8 @@ def build_panel(win, Switch=None):
                 self.note.setText("Scan not started: %s." % e)
                 return
             self.runner = runner
+            if self.speed_link != link:
+                self.speed_reading = None
             self.last_meta = report_meta(tier, link, gentle, getattr(runner, "outdir", None))
             win.activity.add("%s started" % netscan.TIER_TITLE[tier].lower())
             self.progress.setText("Starting...")
@@ -576,21 +665,28 @@ def build_panel(win, Switch=None):
             self.sync()
 
         def show_report(self):
-            """Write the draft report of the last scan to report.html in the scan folder and show it."""
+            """Save and show existing results without starting any network activity."""
             from . import reports, style
             from PyQt6.QtWidgets import QDialog, QTextBrowser
-            if self.last_result is None:
-                self.note.setText("Nothing to report yet: run a scan first.")
+            if self.speeding or self.runner is not None:
                 return
-            path = reports.save_net_report(
-                reports.net_report_html(self.last_result, self.last_meta, both=style.TOKENS),
-                self.last_meta.get("folder"))
+            if self.last_result is None and not self.speed_reading:
+                self.note.setText("Nothing to report yet: run a scan first or choose Speed test.")
+                return
+            # Do not attribute an independent speed test to a different interface or subnet.
+            link = {key: self.last_meta.get(key) for key in ("iface", "net")}
+            standalone = self.last_result is None or bool(self.speed_reading and self.speed_link != link)
+            result = None if standalone else self.last_result
+            meta = {} if standalone else self.last_meta
+            html = reports.net_report_html(result, meta, both=style.TOKENS, speed=self.speed_reading)
+            path = (reports.save_net_report(html, None, speed_only=True) if standalone
+                    else reports.save_net_report(html, meta.get("folder")))
             view = QDialog(self)
-            view.setWindowTitle("Network scan: draft report")
+            view.setWindowTitle("Speed test report" if standalone else "Network scan: draft report")
             lay = QVBoxLayout(view)
             text = QTextBrowser()
             text.setOpenLinks(False)
-            text.setHtml(reports.net_report_html(self.last_result, self.last_meta,
+            text.setHtml(reports.net_report_html(result, meta, speed=self.speed_reading,
                                                  tokens=style.TOKENS[style.theme()]))
             lay.addWidget(text)
             saved = QLabel(report_saved_text(path))
@@ -604,29 +700,61 @@ def build_panel(win, Switch=None):
 
         def speed(self):
             if self.speeding:
+                self.speed_cancel.set()
+                self.note.setText("Cancelling speed test, waiting for any pending read...")
+                self.sync()
+                return
+            if not self.info or not self.info.get("carrier"):
                 return
             from ops_agent import netscan
             st = getattr(win, "settings", {}) or {}
             server = (st.get("speedtest_server") or "").strip() or None
             url = (st.get("speedtest_url") or "").strip() or netscan.DEFAULT_SPEED_URL
+            try:
+                question = speed_consent(server, url)
+            except ValueError as exc:
+                self.note.setText(str(exc))
+                return
+            if not win.ask(question):
+                return
+            self.speed_link = scan_link(self.info)[0]
+            self.speed_reading = None
+            self.speed_cancel = threading.Event()
             self.speeding = True
             self.note.setText("Running a speed test, about ten seconds...")
             self.sync()
 
             def work():
                 try:
-                    r = netscan.speed_test(server=server, url=url)
+                    r = netscan.speed_test(server=server, url="" if server else url, cancel=self.speed_cancel)
                 except Exception as e:
-                    r = str(e) or e.__class__.__name__
+                    # Never print arbitrary server responses or signed URLs.
+                    if isinstance(e, TimeoutError):
+                        r = "timed out"
+                    elif isinstance(e, OSError) and str(e) in (
+                            "iperf3 is not installed", "no measurable iperf3 result",
+                            "no measurable download", "the download redirected to another address"):
+                        r = str(e)
+                    else:
+                        r = "check iperf3 and the server" if server else "check the HTTPS address and connection"
                 self.signals.speed_done.emit(r)
 
             threading.Thread(target=work, daemon=True).start()
 
         def on_speed_done(self, r):
             self.speeding = False
-            self.note.setText(speed_summary(r))
-            if not isinstance(r, str):
+            if self.speed_cancel.is_set():
+                self.note.setText("Speed test cancelled.")
+                self.sync()
+                return
+            self.speed_reading = speed_measurement(r)
+            if self.speed_link != scan_link(self.info)[0]:
+                self.speed_link = None
+            if self.speed_reading:
+                self.note.setText(speed_summary(r))
                 win.activity.add("speed test: %.1f Mbit/s" % (r.get("mbps") or 0))
+            else:
+                self.note.setText(speed_summary(r if isinstance(r, str) else "no usable measurement"))
             self.sync()
 
         def run(self, tag, args, timeout):
@@ -673,6 +801,8 @@ def build_panel(win, Switch=None):
             if tag == "status":
                 rows = parse_json_list(text, "interfaces")
                 self.info = rows[0] if rows else None
+                if self.speed_link != scan_link(self.info)[0]:
+                    self.speed_link, self.speed_reading = None, None
                 head, detail, level = link_summary(self.info)
                 self.title.setText(head)
                 self.detail.setText(detail)

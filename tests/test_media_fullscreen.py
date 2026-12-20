@@ -115,7 +115,7 @@ class FullscreenPolicyTests(unittest.TestCase):
     def test_native_gamepad_actions_stay_in_fullscreen_media(self):
         media_action = mock.Mock()
         page = SimpleNamespace(fullscreen_active=lambda: True, fullscreen_action=media_action)
-        win = SimpleNamespace(saver_wake=lambda: False, pad_to_dialog=lambda action: False,
+        win = SimpleNamespace(iga_showing=lambda: False, saver_wake=lambda: False, pad_to_dialog=lambda action: False,
                               shortcuts_live=lambda: True, media_page=lambda: page)
         for name in ("dpad", "nav_press", "primary", "back", "refresh", "toggle_fullscreen"):
             setattr(win, name, mock.Mock())
@@ -130,7 +130,7 @@ class FullscreenPolicyTests(unittest.TestCase):
     def test_native_gamepad_keeps_dialog_and_inactive_app_guards(self):
         for dialog, active in ((True, True), (False, False)):
             media_action = mock.Mock()
-            win = SimpleNamespace(saver_wake=lambda: False, pad_to_dialog=lambda action: dialog,
+            win = SimpleNamespace(iga_showing=lambda: False, saver_wake=lambda: False, pad_to_dialog=lambda action: dialog,
                                   shortcuts_live=lambda: active,
                                   media_page=lambda: SimpleNamespace(fullscreen_active=lambda: True,
                                                                      fullscreen_action=media_action))
@@ -138,7 +138,7 @@ class FullscreenPolicyTests(unittest.TestCase):
             media_action.assert_not_called()
 
     def test_native_gamepad_uses_regular_navigation_outside_fullscreen(self):
-        win = SimpleNamespace(saver_wake=lambda: False, pad_to_dialog=lambda action: False,
+        win = SimpleNamespace(iga_showing=lambda: False, saver_wake=lambda: False, pad_to_dialog=lambda action: False,
                               shortcuts_live=lambda: True, media_page=lambda: None, dpad=mock.Mock())
         production("act", path="ops_gui/app.py", owner="Window")(win, "left")
         win.dpad.assert_called_once_with("left")
@@ -255,6 +255,12 @@ class BrowsingTests(unittest.TestCase):
                    order=[{"path": "/hidden.wav"}], search=SimpleNamespace(text=lambda: "no matches"),
                    play_path=play)()
         play.assert_not_called()
+
+    def test_visible_iq_selection_takes_priority_over_loaded_audio(self):
+        play = mock.Mock()
+        production("toggle", state={"path": "/song.wav"}, selected_path=lambda: "/capture.cu8",
+                   play_path=play)()
+        play.assert_called_once_with("/capture.cu8")
 
     def test_file_labels_drop_only_the_extension(self):
         self.assertEqual(media.browse_label("01 The track.FLAC"), "01 The track")

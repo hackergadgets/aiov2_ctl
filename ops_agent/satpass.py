@@ -33,6 +33,8 @@ C_KMS = 299792.458
 
 # NORAD number: (shown name, downlink in Hz, mode). Well known receivable downlinks.
 DOWNLINKS = {
+    59051: ("Meteor-M2 4", 137900000, "LRPT"),
+    57166: ("Meteor-M2 3", 137900000, "LRPT"),
     25544: ("ISS", 145800000, "FM voice and SSTV"),
     27607: ("SO-50", 436795000, "FM"),
     43017: ("AO-91", 145960000, "FM"),

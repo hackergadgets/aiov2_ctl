@@ -73,6 +73,9 @@ class FakeRpcFlipper:
                     self.events.append("stop")
                     rpc = False
                     os.write(self.master, b"\r\n>: ")
+                elif 38 in msg:
+                    self.events.append(("alert", msg[38][0]))
+                    self.send(cid, getattr(self, "alert_status", 0))
                 elif 24 in msg:
                     path = a.pb_parse(msg[24][0])[1][0].decode()
                     exists = path in self.files or path in self.dirs
@@ -153,6 +156,32 @@ class TransferTests(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(data)
         return path
+
+    def test_alert_requires_confirmation_before_opening_serial(self):
+        rc, out = self.run_cmd("alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("--yes", out)
+        self.assertEqual(self.fake.events, [])
+
+    def test_alert_skips_busy_serial(self):
+        fd = a.acquire_device_lock(self.fake.path)
+        self.addCleanup(a.release_device_lock, fd)
+        rc, out = self.run_cmd("alert", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("in use", out)
+        self.assertEqual(self.fake.events, [])
+
+    def test_alert_sends_empty_request_and_ends_session(self):
+        rc, out = self.run_cmd("alert", "--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.fake.events, ["start", ("alert", b""), "stop"])
+
+    def test_alert_reports_rpc_error_and_ends_session(self):
+        self.fake.alert_status = 3
+        rc, out = self.run_cmd("alert", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Error:", out)
+        self.assertEqual(self.fake.events, ["start", ("alert", b""), "stop"])
 
     def test_put_spans_chunks_and_verifies(self):
         data = os.urandom(1300)  # three chunks

@@ -35,6 +35,22 @@ class Folder(unittest.TestCase):
 
 
 class PrivateWriteTests(Folder):
+    def test_short_write_retries_remaining_bytes_including_split_utf8(self):
+        write = os.write
+        with mock.patch.object(a.os, "write", lambda fd, data: write(fd, data[:1])):
+            a.write_private_file(self.status, "99 °C")
+        with open(self.status, encoding="utf-8") as stream:
+            self.assertEqual(stream.read(), "99 °C")
+
+    def test_zero_progress_preserves_previous_status(self):
+        a.write_private_file(self.status, "previous")
+        before = set(os.listdir(self.home))
+        with mock.patch.object(a.os, "write", return_value=0), self.assertRaises(OSError):
+            a.write_private_file(self.status, "replacement")
+        with open(self.status) as stream:
+            self.assertEqual(stream.read(), "previous")
+        self.assertEqual(set(os.listdir(self.home)), before)
+
     def test_the_mark_and_the_status_are_written_whole_and_leave_nothing_behind(self):
         self.assertTrue(a.mark_rails_changed(self.mark, now=5.0))
         self.assertTrue(a.write_shared_status({"rails": {}}, 5.0, self.status))

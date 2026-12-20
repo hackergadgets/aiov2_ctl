@@ -76,19 +76,19 @@ class RtlsdrUsbTests(unittest.TestCase):
 
     def test_in_use_checks_the_usbfs_node(self):
         self.sysfs({"1-1.3": SDR})
-        with mock.patch.object(a.subprocess, "call", return_value=0) as call:
+        with mock.patch.object(a, "command_status", return_value=0) as call:
             self.assertTrue(a.rtlsdr_in_use())
         self.assertEqual(call.call_args[0][0], ["fuser", "-s", "/dev/bus/usb/001/017"])
 
     def test_not_in_use_when_fuser_finds_nothing(self):
         self.sysfs({"1-1.3": SDR})
-        with mock.patch.object(a.subprocess, "call", return_value=1):
+        with mock.patch.object(a, "command_status", return_value=1):
             self.assertFalse(a.rtlsdr_in_use())
 
-    def test_not_in_use_when_fuser_is_missing(self):
+    def test_unknown_use_when_fuser_is_missing_is_treated_as_busy(self):
         self.sysfs({"1-1.3": SDR})
-        with mock.patch.object(a.subprocess, "call", side_effect=FileNotFoundError):
-            self.assertFalse(a.rtlsdr_in_use())
+        with mock.patch.object(a, "command_status", side_effect=FileNotFoundError):
+            self.assertTrue(a.rtlsdr_in_use())
 
     def test_wait_for_rtlsdr_uses_custom_check(self):
         check = mock.Mock(side_effect=[False, False, True])
@@ -111,7 +111,7 @@ class ReadsbStalledTests(unittest.TestCase):
     NOW = 1_000_000.0
 
     def stalled(self, stats=None, running=True, pid="1234", uptime="600", stats_error=None,
-                log="rtlsdr: tuner gain set to 49.6 dB"):
+                log="rtlsdr: tuner gain set to 49.6 dB", args="readsb\0--device-type\0rtlsdr"):
         def run(cmd):
             return {"systemctl": pid, "ps": uptime, "journalctl": log}[cmd[0]]
 
@@ -123,6 +123,7 @@ class ReadsbStalledTests(unittest.TestCase):
         with mock.patch.object(a, "readsb_service_running", return_value=running), \
                 mock.patch.object(a.GpioController, "run", side_effect=run), \
                 mock.patch.object(a.time, "time", return_value=self.NOW), \
+                mock.patch.object(a, "read_sysfs", return_value=args), \
                 opener:
             return a.readsb_stalled()
 
@@ -158,22 +159,43 @@ class ReadsbStalledTests(unittest.TestCase):
     def test_unreadable_journal_falls_back_to_stats(self):
         self.assertFalse(self.stalled(self.stats(), log=None))
 
-    def test_unreadable_stats(self):
-        self.assertTrue(self.stalled(stats_error=OSError("gone")))
+    def test_net_only_decoder_has_no_local_samples_by_design(self):
+        self.assertFalse(self.stalled(self.stats(samples=0), args="readsb\0--net-only"))
 
-    def test_malformed_stats(self):
-        self.assertTrue(self.stalled({"now": self.NOW}))
+    def test_unknown_process_state_does_not_trigger_recovery(self):
+        self.assertFalse(self.stalled(self.stats(samples=0), args=None))
+        self.assertFalse(self.stalled(self.stats(samples=0), uptime="unknown"))
+
+    def test_unreadable_stats(self):
+        for error in (OSError("gone"), json.JSONDecodeError("partial", "{", 1)):
+            self.assertFalse(self.stalled(stats_error=error))
+
+    def test_incomplete_stats_even_when_old(self):
+        self.assertFalse(self.stalled({"now": self.NOW - 120}))
+
+    def test_invalid_timestamp_even_with_zero_samples(self):
+        for stamp in (None, True, "0", 0, -1, float("nan"), float("inf"), self.NOW + 1):
+            with self.subTest(stamp=stamp):
+                self.assertFalse(self.stalled(dict(self.stats(samples=0), now=stamp)))
+
+    def test_invalid_count_even_with_old_report(self):
+        for samples in (None, False, "0", -1, 0.5, float("nan")):
+            with self.subTest(samples=samples):
+                self.assertFalse(self.stalled(self.stats(age=120, samples=samples)))
+
+    def test_tuner_error_still_triggers_without_stats(self):
+        self.assertTrue(self.stalled(stats_error=OSError("gone"), log="No supported tuner found"))
 
 
 class SdrRecoveryTests(unittest.TestCase):
     def setUp(self):
         patches = {
-            "get_gpio": mock.patch.object(a.GpioController, "get_gpio", return_value=True),
+            "get_gpio": mock.patch.object(a, "measured_sdr_state", return_value=True),
             "cycle": mock.patch.object(a, "cycle_sdr_rail", return_value=True),
             "wait": mock.patch.object(a, "wait_for_rtlsdr", return_value=True),
             "in_use": mock.patch.object(a, "rtlsdr_in_use", return_value=False),
             "stalled": mock.patch.object(a, "readsb_stalled", return_value=False),
-            "call": mock.patch.object(a.subprocess, "call", return_value=0),
+            "call": mock.patch.object(a, "command_status", return_value=0),
             "env": mock.patch.dict(a.os.environ, {}, clear=False),
             "print": mock.patch("builtins.print"),
         }
@@ -182,6 +204,8 @@ class SdrRecoveryTests(unittest.TestCase):
             setattr(self.m, name, patcher.start())
             self.addCleanup(patcher.stop)
         a.os.environ.pop("SERVICE_RESULT", None)
+        for name in ("RECEIVER_OPTIONS", "DECODER_OPTIONS", "NET_OPTIONS", "JSON_OPTIONS"):
+            a.os.environ.pop(name, None)
 
     def test_rail_switched_off_is_left_alone(self):
         self.m.get_gpio.return_value = False
@@ -192,7 +216,7 @@ class SdrRecoveryTests(unittest.TestCase):
         self.m.cycle.assert_not_called()
         self.m.wait.assert_not_called()
         self.m.call.assert_not_called()
-        self.m.get_gpio.assert_called_with(a.GPIO_MAP["SDR"])
+        self.m.get_gpio.assert_called_with()
 
     def test_prestart_waits_for_high_speed(self):
         self.assertEqual(a.sdr_recovery("prestart"), 0)
@@ -202,6 +226,24 @@ class SdrRecoveryTests(unittest.TestCase):
     def test_prestart_never_fails_the_unit(self):
         self.m.wait.return_value = False
         self.assertEqual(a.sdr_recovery("prestart"), 0)
+
+    def test_hooks_leave_network_only_and_other_receivers_alone(self):
+        a.os.environ["SERVICE_RESULT"] = "exit-code"
+        for receiver in ("--net-only", "--device-type=none", "--device-type modesbeast"):
+            a.os.environ["RECEIVER_OPTIONS"] = receiver
+            for stage in ("prestart", "poststop"):
+                self.assertEqual(a.sdr_recovery(stage), 0)
+        self.m.wait.assert_not_called()
+        self.m.cycle.assert_not_called()
+
+    def test_hooks_leave_network_only_in_net_options_alone(self):
+        a.os.environ["SERVICE_RESULT"] = "exit-code"
+        a.os.environ["RECEIVER_OPTIONS"] = "--device-type rtlsdr"
+        a.os.environ["NET_OPTIONS"] = "--net --net-only"
+        for stage in ("prestart", "poststop"):
+            self.assertEqual(a.sdr_recovery(stage), 0)
+        self.m.wait.assert_not_called()
+        self.m.cycle.assert_not_called()
 
     def test_poststop_after_clean_stop_does_nothing(self):
         for result in (None, "success"):
@@ -239,10 +281,29 @@ class SdrRecoveryTests(unittest.TestCase):
         order.attach_mock(self.m.cycle, "cycle")
         self.assertEqual(a.sdr_recovery("check"), 0)
         self.assertEqual(order.mock_calls, [
-            mock.call.call(["systemctl", "stop", "readsb"]),
+            mock.call.call(["systemctl", "stop", "readsb"], timeout=120),
             mock.call.cycle(),
-            mock.call.call(["systemctl", "start", "readsb"]),
+            mock.call.call(["systemctl", "start", "readsb"], timeout=120),
         ])
+
+    def test_check_does_not_cycle_if_stop_fails(self):
+        self.m.stalled.return_value = True
+        self.m.call.return_value = 1
+        a.sdr_recovery("check")
+        self.m.cycle.assert_not_called()
+        self.m.call.assert_called_once_with(["systemctl", "stop", "readsb"], timeout=120)
+
+    def test_check_does_not_cycle_if_another_program_takes_the_tuner(self):
+        self.m.stalled.return_value = True
+        self.m.in_use.return_value = True
+        a.sdr_recovery("check")
+        self.m.cycle.assert_not_called()
+
+    def test_check_respects_rail_switched_off_during_stop(self):
+        self.m.stalled.return_value = True
+        self.m.get_gpio.side_effect = [True, False]
+        a.sdr_recovery("check")
+        self.m.cycle.assert_not_called()
 
 
 class UnitFileTests(unittest.TestCase):
@@ -302,7 +363,7 @@ class SdrBiasteeTests(unittest.TestCase):
             mock.patch.object(a, "RTL_BIAST", self.biast),
             mock.patch.object(a, "SDR_BIASTEE_DROPIN", "[Service]\nExecStartPre=+rtl_biast -b 1\n"),
             mock.patch.object(a.os, "geteuid", return_value=0),
-            mock.patch.object(a.subprocess, "call", side_effect=call),
+            mock.patch.object(a, "command_status", side_effect=call),
             mock.patch.object(a, "rtlsdr_present", return_value=True),
             mock.patch.object(a, "rtlsdr_in_use", return_value=False),
             mock.patch("builtins.print"),
@@ -399,7 +460,7 @@ class WifiMonitorTests(unittest.TestCase):
             "path": mock.patch.object(a, "WIFI_MONITOR_CONF_PATH", self.conf),
             "euid": mock.patch.object(a.os, "geteuid", return_value=0),
             "which": mock.patch.object(a.shutil, "which", return_value="/usr/bin/nmcli"),
-            "call": mock.patch.object(a.subprocess, "call",
+            "call": mock.patch.object(a, "command_status",
                                       side_effect=lambda cmd, **kw: self.calls.append(cmd) or 0),
             "print": mock.patch("builtins.print"),
         }.items():
@@ -559,6 +620,44 @@ class PygpsclientProfileTests(unittest.TestCase):
         a.prepare_pygpsclient_profile()
         self.assertEqual(self.read(".zprofile"), original)
 
+    def test_warns_about_installer_path_without_rewriting_bash_profiles(self):
+        for line in (self.INSTALLER_LINE, a.PYGPSCLIENT_PATH_LINE):
+            original = line + "\n"
+            self.write(".bash_profile", original)
+            with mock.patch("builtins.print") as say:
+                a.prepare_pygpsclient_profile(warn=True)
+            self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+            self.assertEqual(self.read(".bash_profile"), original)
+
+    def test_custom_zsh_path_keeps_system_python_first(self):
+        original = 'export PATH="$PATH:$HOME/.pygpsclient/bin:/opt/apps/bin"\n'
+        self.write(".zshrc", original)
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        say.assert_not_called()
+        self.assertEqual(self.read(".zshrc"), original)
+
+    def test_custom_prepend_warns_without_losing_other_paths(self):
+        original = 'PATH="$HOME/.pygpsclient/bin:/opt/apps/bin:${PATH}"\n'
+        self.write(".zprofile", original)
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+        self.assertEqual(self.read(".zprofile"), original)
+
+    def test_warns_after_rewriting_zsh_profile(self):
+        self.write(".zprofile", self.INSTALLER_LINE + "\n")
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        self.assertIn("virtualenv first on PATH", say.call_args.args[0])
+        self.assertEqual(self.read(".zprofile"), a.PYGPSCLIENT_PATH_LINE + "\n")
+
+    def test_no_warning_for_unrelated_profile(self):
+        self.write(".bashrc", '# export PATH="$HOME/.pygpsclient/bin:$PATH"\n')
+        with mock.patch("builtins.print") as say:
+            a.prepare_pygpsclient_profile(warn=True)
+        say.assert_not_called()
+
     def test_path_line_expands_to_the_venv(self):
         out = subprocess.run(
             ["sh", "-c", a.PYGPSCLIENT_PATH_LINE + '; echo "$PATH"'],
@@ -597,7 +696,7 @@ class FinalizePygpsclientTests(unittest.TestCase):
             "exists": mock.patch.object(a.os.path, "exists", side_effect=exists),
             "symlink": mock.patch.object(a.os, "symlink"),
             "chown": mock.patch.object(a.os, "chown"),
-            "call": mock.patch.object(a.subprocess, "call", return_value=0),
+            "call": mock.patch.object(a, "command_status", return_value=0),
             "print": mock.patch("builtins.print"),
         }.items():
             setattr(self.m, name, patcher.start())
@@ -622,7 +721,7 @@ class FinalizePygpsclientTests(unittest.TestCase):
     def test_hands_root_owned_venv_back_to_user(self):
         self.owner = types.SimpleNamespace(pw_uid=self.uid + 1, pw_gid=4242)
         a.finalize_pygpsclient()
-        self.m.call.assert_called_once_with(["chown", "-R", f"{self.uid + 1}:4242", self.venv])
+        self.m.call.assert_called_once_with(["chown", "-R", f"{self.uid + 1}:4242", self.venv], timeout=120)
 
     def test_user_owned_venv_left_alone(self):
         a.finalize_pygpsclient()
@@ -681,10 +780,67 @@ class SaveConfigAtomicTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_damaged_config_keeps_previous_valid_copy_and_warns(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        backup = self.path + a.BACKUP_SUFFIX
+        with open(backup) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+        damaged = b'{"mesh_on_boot": \xff'
+        with open(self.path, "wb") as f:
+            f.write(damaged)
+        with mock.patch("sys.stderr") as stderr:
+            self.assertEqual(a.load_system_config(), {})
+            self.assertIn(backup, str(stderr.write.call_args_list))
+        self.assertTrue(a.save_config({"rails_on_boot": []}))
+        with open(self.path + ".corrupt", "rb") as f:
+            self.assertEqual(f.read(), damaged)
+        with open(backup) as f:
+            self.assertEqual(json.load(f), {"mesh_on_boot": True})
+
+    def test_non_object_system_config_defaults_safely(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        with open(self.path, "w") as f:
+            f.write("null")
+        self.assertEqual(a.load_system_config(), {})
+
+    def test_directory_sync_failure_is_reported(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        real_fsync = os.fsync
+        def sync(fd):
+            if a.stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("directory sync failed")
+            real_fsync(fd)
+        with mock.patch.object(a.os, "fsync", side_effect=sync):
+            self.assertFalse(a.save_config({"mesh_on_boot": False}))
+        self.assertEqual(a.load_system_config(), {"mesh_on_boot": True})
+
     def test_round_trip(self):
         self.assertTrue(a.save_config({"rails_on_boot": ["GPS"]}))
         with open(self.path) as f:
             self.assertEqual(json.load(f), {"rails_on_boot": ["GPS"]})
+
+    def test_bad_backup_cannot_replace_current_config(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        for bad in (b"{", b"[]", b"[" * 2000):
+            with open(a._backup_path(self.path), "wb") as handle:
+                handle.write(bad)
+            said = []
+            self.assertEqual(a.restore_command(["config"], euid=0, say=said.append), 1)
+            self.assertIn("damaged", said[-1])
+            self.assertEqual(a.load_system_config(), {"mesh_on_boot": False})
+
+    def test_a_damaged_config_keeps_the_last_good_copy_for_explicit_recovery(self):
+        self.assertTrue(a.save_config({"mesh_on_boot": True}))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        with open(self.path, "w") as handle:
+            handle.write("{")
+        with mock.patch("sys.stderr") as stderr:
+            self.assertEqual(a.load_system_config(), {})
+        self.assertIn("A previous configuration is available", str(stderr.write.call_args_list))
+        self.assertTrue(a.save_config({"mesh_on_boot": False}))
+        self.assertTrue(a.restore_previous(self.path))
+        self.assertEqual(a.load_system_config(), {"mesh_on_boot": True})
 
     def test_failed_save_keeps_old_file(self):
         self.assertTrue(a.save_config({"mesh_on_boot": True}))
@@ -701,6 +857,20 @@ class SaveConfigAtomicTests(unittest.TestCase):
             self.assertFalse(a.save_config({"mesh_on_boot": False}))
         leftovers = [n for n in os.listdir(os.path.dirname(self.path)) if n.endswith(".tmp")]
         self.assertEqual(leftovers, [])
+
+
+class PinctrlParsingTests(unittest.TestCase):
+    def test_pin_levels(self):
+        for output, level in (
+            ("17: op dh pu | hi // GPIO17", "hi"),
+            ("17: op dl pd | lo // GPIO17", "lo"),
+            ("17: no    pn | -- // GPIO17", "--"),
+            ("unknown pin", None),
+            ("highlight low", None),
+            ("", None),
+        ):
+            with self.subTest(output=output):
+                self.assertEqual(a.parse_pinctrl_level(output), level)
 
 
 if __name__ == "__main__":

@@ -239,6 +239,25 @@ class CassetteTests(unittest.TestCase):
             self.assertEqual(media.next_visualiser(visualisers.keys()[-1]), media.CASSETTE_KEY)
             self.assertEqual(media.next_visualiser(media.CASSETTE_KEY), visualisers.NONE_KEY)
 
+    def check_iq_transport(self, panel, home):
+        from unittest.mock import patch
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QDialog, QPushButton, QTreeWidget
+        from ops_agent import recorder
+        from ops_agent.files_store import FilesStore
+        with recorder.IQWriter(99e6, 8192, folder=home, min_free_bytes=0) as writer:
+            writer.write(bytes(8192))
+        with patch.object(media, "_sdr_recordings", return_value=recorder.list_recordings(home)), \
+             patch.object(FilesStore, "root_of", return_value=(home, "", False)), \
+             patch.object(QDialog, "exec", return_value=0) as opened:
+            next(b for b in panel.findChildren(QPushButton) if b.text() == "Refresh").click()
+            tree = panel.findChild(QTreeWidget)
+            rows = tree.findItems("[I/Q]", Qt.MatchFlag.MatchRecursive | Qt.MatchFlag.MatchContains)
+            tree.setCurrentItem(rows[0])
+            panel.toggle()
+            opened.assert_called_once()
+            self.assertEqual(panel.now_playing_state()["status"], "Stopped")
+
     def test_cassette_panel_and_transport_offscreen(self):
         from unittest.mock import patch
         try:
@@ -378,7 +397,16 @@ class CassetteTests(unittest.TestCase):
                                 self.assertFalse(stop.isVisible())
                                 self.assertFalse(vis.timer.isActive())
                                 self.assertEqual(panel.now_playing_state()["kind"], "video")
+                                self.assertTrue(panel.pip_start())
+                                self.assertTrue(panel.pip_active())
+                                self.assertTrue(panel.now_playing_state()["playing"])
+                                panel.play_next()
+                                self.assertFalse(panel.pip_active())
+                                self.assertEqual(panel.now_playing_state()["kind"], "audio")
+                                panel.stop_playback()
+                                self.assertEqual(panel.now_playing_state()["status"], "Stopped")
                                 media.save_visualiser(media.CASSETTE_KEY, folder)
+                                self.check_iq_transport(panel, home)
                                 panel.stop()
                                 win.close()
                                 win.deleteLater()

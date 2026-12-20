@@ -21,7 +21,8 @@ import os
 import time
 
 from ops_agent import wardrive16
-from ops_agent.files_store import Denied, FilesStore, clean_note_name, default_roots
+from ops_agent.files_store import VAULT_KEY, Denied, FilesStore, FLASH_WARNING, NOTE_SUFFIX, clean_note_name, default_roots
+from ops_agent.vault import AGE_HINT, Vault, VaultError
 
 TAB = "Files"
 TICK_MS = 2000             # how often the list re-reads the folder and repaints in the live palette
@@ -153,11 +154,23 @@ def rename_file(store, key, old_name, new_name):
         return (False, "Folders cannot be renamed here.", None)
     if not os.path.exists(src):
         return (False, "That file is already gone.", None)
-    if os.path.exists(dst):
+    if os.path.lexists(dst) or os.path.lexists(dst + NOTE_SUFFIX):
         return (False, "A file with that name is already there.", None)
     try:
-        os.replace(src, dst)
-    except OSError as exc:
+        attached = os.path.lexists(src + NOTE_SUFFIX)
+        if attached:
+            old_note = store.safe_path(key, old_name + NOTE_SUFFIX)
+            new_note = store.safe_path(key, new + NOTE_SUFFIX)
+            if not os.path.isfile(old_note):
+                raise Denied("The field note is not a file.")
+            os.rename(old_note, new_note)
+        try:
+            os.rename(src, dst)
+        except OSError:
+            if attached:
+                os.rename(new_note, old_note)
+            raise
+    except (Denied, OSError) as exc:
         return (False, "it could not be renamed: %s" % str(exc)[:60], None)
     return (True, "Renamed to %s" % os.path.basename(dst), os.path.basename(dst))
 
@@ -166,9 +179,57 @@ def delete_file(store, key, name):
     """Shred (overwrite and delete) one file through the store. Returns (ok, message, result)."""
     try:
         result = store.shred(key, name)
-    except Denied as exc:
+    except (Denied, OSError) as exc:
         return (False, str(exc), None)
     return (True, result.get("note") or "Deleted.", result)
+
+
+def vault_state(vault):
+    """The vault's one line state for the label: (text, unlocked)."""
+    s = vault.status()
+    if not s["age"]:
+        return ("Vault unavailable: install age", False)
+    count = "%d file%s" % (s["files"], "" if s["files"] == 1 else "s")
+    return (("Vault unlocked, %s" if s["unlocked"] else "Vault locked, %s") % count, s["unlocked"])
+
+
+def unlock_vault(vault, store, passphrase):
+    """Unlock and show the vault as a folder. Returns (ok, message)."""
+    try:
+        vault.unlock(passphrase)
+    except VaultError as exc:
+        return (False, str(exc))
+    except OSError as exc:
+        return (False, "the vault could not be opened: %s" % str(exc)[:60])
+    store.register_vault(vault.work_dir)
+    return (True, "Vault unlocked. It locks again when you lock it or close the app.")
+
+
+def lock_vault(vault, store):
+    """Encrypt changes and shred the plaintext, then hide the Vault folder. Returns (ok, message)."""
+    try:
+        done = vault.lock()
+    except VaultError as exc:
+        return (False, "The vault is still unlocked: %s" % exc)
+    except OSError as exc:
+        return (False, "The vault is still unlocked: %s" % str(exc)[:60])
+    store.unregister_vault()
+    return (True, "Vault locked: %d saved, %d removed, plaintext shredded." % (done["saved"], done["removed"]))
+
+
+def move_to_vault(vault, store, key, name):
+    """Encrypt one file from folder `key` into the vault and shred the original. Returns (ok, message)."""
+    if key == VAULT_KEY:
+        return (False, "That file is already in the vault.")
+    try:
+        p = store.safe_path(key, name)
+        result = vault.add(p)
+    except (Denied, VaultError) as exc:
+        return (False, str(exc))
+    except OSError as exc:
+        return (False, "it could not be moved: %s" % str(exc)[:60])
+    tail = "" if result["overwritten"] else " The original could not be overwritten first."
+    return (True, "Moved %s into the vault.%s" % (result["name"], tail))
 
 
 def is_picture(name):
@@ -185,6 +246,8 @@ def _pictures_under(base, depth=PICTURE_DEPTH):
             dirs[:] = []
         for f in files:
             p = os.path.join(here, f)
+            if os.path.islink(p):
+                continue
             try:
                 newest = max(newest, os.stat(p).st_mtime)
             except OSError:
@@ -256,8 +319,8 @@ def build_panel(win, Switch=None):
     pure helpers above load without a screen.
     """
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-                                 QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+                                 QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
     from . import style
 
@@ -271,6 +334,7 @@ def build_panel(win, Switch=None):
         def __init__(self):
             super().__init__()
             self.store = FilesStore(store_roots())
+            self.vault = Vault()
             self._folders = []
             self._rows = []
             self.timer = QTimer(self)
@@ -309,13 +373,30 @@ def build_panel(win, Switch=None):
 
             keys = QHBoxLayout()
             for text, slot in (("Open", self._open), ("Rename", self._rename),
-                               ("Delete", self._delete), ("New note", self._new_note)):
+                               ("Delete", self._delete), ("Field note", self._field_note), ("New note", self._new_note)):
                 b = QPushButton(text)
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 b.clicked.connect(slot)
                 keys.addWidget(b)
             keys.addStretch(1)
             root.addLayout(keys)
+
+            # The vault row: reachable with the arrow keys and pressed with Enter, so no tapping is needed.
+            vault_keys = QHBoxLayout()
+            self.vault_label = QLabel("")
+            vault_keys.addWidget(self.vault_label)
+            vault_keys.addStretch(1)
+            self.vault_buttons = {}
+            for text, slot in (("Unlock vault", self._unlock), ("Lock vault", self._lock),
+                               ("Move to vault", self._move_to_vault)):
+                b = QPushButton(text)
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                b.setAutoDefault(True)
+                b.clicked.connect(slot)
+                vault_keys.addWidget(b)
+                self.vault_buttons[text] = b
+            root.addLayout(vault_keys)
+            self._vault_paint()
 
         # ---- helpers
         def _current_key(self):
@@ -350,8 +431,9 @@ def build_panel(win, Switch=None):
             if not self._folders:
                 self._load_folders()
             key = self._current_key()
+            selected = self._current_row()
             self._rows = file_rows(self.store, key) if key else []
-            keep = self.list.currentRow()
+            keep = next((i for i, row in enumerate(self._rows) if selected and row["name"] == selected["name"]), 0)
             self.list.clear()
             for row in self._rows:
                 self.list.addItem(QListWidgetItem(row["label"]))
@@ -369,10 +451,12 @@ def build_panel(win, Switch=None):
                 % (t["field"], t["text"], t["border"], t["accent"], t["bg"]))
             self.heading.setStyleSheet("color: %s;" % t["muted"])
             self.note.setStyleSheet("color: %s;" % t["muted"])   # keep the notification in step with the skin
+            self._vault_paint()
 
         def _preview(self):
             row = self._current_row()
             if row is None or not openable(row):
+                self.view.clear()
                 return
             key = self._current_key()
             try:
@@ -411,10 +495,53 @@ def build_panel(win, Switch=None):
             if row.get("dir"):
                 self._say("This removes files, not folders.")
                 return
+            def identity():
+                path = self.store.safe_path(key, row["name"])
+                note_path = path + NOTE_SUFFIX
+                def stamp(name):
+                    st = os.stat(name, follow_symlinks=False)
+                    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+                return stamp(path), stamp(note_path) if os.path.lexists(note_path) else None
+
+            try:
+                before = identity()
+            except (Denied, OSError) as exc:
+                self._say(str(exc))
+                return
+            target = row["name"] + (" and its field note" if before[1] else "")
+            choice = QMessageBox.StandardButton
+            if QMessageBox.question(self, "Delete file", f"Delete {target}?\n\n{FLASH_WARNING}",
+                                    choice.Yes | choice.No, choice.No) != choice.Yes:
+                return
+            try:
+                if identity() != before:
+                    self._say("The selection changed. Review it before deleting.")
+                    return
+            except (Denied, OSError) as exc:
+                self._say(str(exc))
+                return
             good, msg, _ = delete_file(self.store, key, row["name"])
             self.view.clear()
-            self._say(msg)
             self.refresh()
+            self._say(msg)
+
+        def _field_note(self):
+            key, row = self._current_key(), self._current_row()
+            if not row or row["dir"] or key == "notes" or row["name"].endswith(NOTE_SUFFIX):
+                self._say("Select a capture for a field note.")
+                return
+            name = row["name"]
+            try:
+                previous = self.store.read_field_note(key, name)
+                text, ok = QInputDialog.getMultiLineText(self, "Field note", name, previous)
+                if not ok or not text.strip():
+                    return
+                self.store.write_field_note(key, name, text)
+            except (Denied, OSError) as exc:
+                self._say("Could not save field note: %s" % exc)
+                return
+            self.refresh()
+            self._say("Field note saved beside %s" % name)
 
         def _new_note(self):
             name, ok = QInputDialog.getText(self, "New note", "A name for the note:")
@@ -432,6 +559,82 @@ def build_panel(win, Switch=None):
                         self.folder.setCurrentIndex(i)
                         break
             self.refresh()
+
+        # ---- vault
+        def _vault_paint(self):
+            text, unlocked = vault_state(self.vault)
+            self.vault_label.setText(text)
+            self.vault_label.setStyleSheet("color: %s;" % (style.good_colour(theme()) if unlocked
+                                                           else tok()["muted"]))
+            self.vault_buttons["Unlock vault"].setEnabled(not unlocked)
+            self.vault_buttons["Lock vault"].setEnabled(unlocked)
+            self.vault_buttons["Move to vault"].setEnabled(unlocked)
+
+        def _vault_changed(self, show_vault):
+            self._folders = []
+            self._load_folders()
+            if show_vault:
+                self.show_folder(VAULT_KEY)
+            else:
+                self.refresh()
+            self._vault_paint()
+
+        def _unlock(self):
+            if not self.vault.age_ready():
+                self._say(AGE_HINT)
+                self._vault_paint()
+                return
+            text, ok = QInputDialog.getText(self, "Unlock vault", "Passphrase (a new vault uses this one):",
+                                            QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+            if not os.path.exists(self.vault.vault_dir) and text:
+                repeat, ok = QInputDialog.getText(self, "New vault", "Confirm passphrase:",
+                                                 QLineEdit.EchoMode.Password)
+                if not ok or repeat != text:
+                    self._say("Passphrases did not match.")
+                    return
+            good, msg = unlock_vault(self.vault, self.store, text)
+            text = None
+            self._say(msg)
+            if good:
+                self._vault_changed(True)
+
+        def lock_for_exit(self):
+            if not self.vault.unlocked:
+                return True
+            good = self._lock()
+            if not good:
+                QMessageBox.warning(self, "Vault still open",
+                                    "Could not save and lock the vault. Check Files before closing.")
+            return good
+
+        def _lock(self):
+            self.view.clear()
+            good, msg = lock_vault(self.vault, self.store)
+            self._say(msg)
+            if good:
+                self._vault_changed(False)
+            return good
+
+        def _move_to_vault(self):
+            row = self._current_row()
+            key = self._current_key()
+            if row is None or key is None:
+                return
+            if row.get("dir"):
+                self._say("Only single files can be moved into the vault.")
+                return
+            choice = QMessageBox.StandardButton
+            if QMessageBox.question(self, "Move to vault",
+                                    f"Encrypt {row['name']} and remove the original? Stop recording first.\n\n{FLASH_WARNING}",
+                                    choice.Yes | choice.No, choice.No) != choice.Yes:
+                return
+            good, msg = move_to_vault(self.vault, self.store, key, row["name"])
+            self.view.clear()
+            self._say(msg)
+            self.refresh()
+            self._vault_paint()
 
         def show_folder(self, key):
             """Choose folder `key` in the folder list (for another screen's "open logs"). False if unknown."""

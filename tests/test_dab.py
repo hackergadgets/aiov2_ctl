@@ -67,6 +67,9 @@ def test_parse_log_line(line, expected):
 def test_commands():
     assert dab.welle_scan_command("11d", 8000, 30) == ["welle-cli", "-c", "11D", "-w", "8000", "-g", "30.0"]
     assert dab.welle_play_command("12B", "BBC Radio 4") == ["welle-cli", "-c", "12B", "-p", "BBC Radio 4"]
+    assert dab.audio_url(7979, 0xC224) == "http://127.0.0.1:7979/mp3/0xc224"
+    assert dab.pick_audio_player(lambda n: None) is None
+    assert dab.pick_audio_player(lambda n: n == "mpv")[0] == "mpv"
     assert dab.dablin_play_command("12B", 0xC224) == ["dablin", "-d", "dab2eti", "-c", "12B", "-s", "0xC224"]
     assert dab.slide_url(7979, 0xC224) == "http://127.0.0.1:7979/slide/0xc224"
     assert dab.pick_tool(lambda n: None) is None
@@ -184,11 +187,19 @@ def test_scan_reports_tool_exit():
 
 
 def test_play_and_dls_from_tool_output():
-    r, calls = make_runner(lambda u: b"jpeg", [FakeProc(stdout=["DLS: Track one", "SNR: 9.0"])])
+    import threading
+    still_running = threading.Event()
+
+    def out():                      # the tool keeps running (stdout open) until the test stops it
+        yield "DLS: Track one"
+        yield "SNR: 9.0"
+        still_running.wait(5)
+
+    r, calls = make_runner(lambda u: b"jpeg", [FakeProc(stdout=out()), FakeProc()])
     r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
     ok, msg = r.play("12B|0xC224")
     assert ok and "BBC Radio 4" in msg
-    assert calls[-1] == ["welle-cli", "-c", "12B", "-p", "BBC Radio 4"]
+    assert calls[0] == ["welle-cli", "-c", "12B", "-w", str(r.port)]   # web mode: slideshow can load
     import time
     for _ in range(50):
         if r.stations.get("12B|0xC224").dls == "Track one":
@@ -197,6 +208,7 @@ def test_play_and_dls_from_tool_output():
     assert r.stations.get("12B|0xC224").dls == "Track one"
     assert r.fetch_slide("12B|0xC224") == b"jpeg"
     r.stop()
+    still_running.set()
     assert r.playing is None and r.lock_fd is None and r.status == "Stopped"
     assert r.play("nope")[0] is False
 
@@ -211,3 +223,299 @@ def test_play_falls_back_to_dablin_and_missing_tool():
     r.which = lambda n: None
     ok, msg = r.play("12B|0xC221")
     assert not ok and "welle.io" in msg
+
+
+def test_play_during_scan_keeps_player_and_lock():
+    """Pressing play mid-scan: the scan gives way, and its cleanup must not kill the player or drop its lock."""
+    import threading
+    import time
+    in_scan, release, blocker = threading.Event(), threading.Event(), threading.Event()
+
+    class Out:
+        def __iter__(self):
+            blocker.wait(5)
+            return iter(())
+
+    scan_proc, play_proc = FakeProc(), FakeProc()
+    play_proc.stdout = Out()
+
+    def fetch(url):
+        in_scan.set()
+        release.wait(2)
+        return b"{}"
+
+    procs = [scan_proc, play_proc, FakeProc()]          # last: the stream player
+
+    def popen(argv, **kw):
+        return procs.pop(0)
+
+    r = dab.DabRunner(popen=popen, run=lambda *a, **k: Ps(""), fetch=fetch, sleep=lambda s: None,
+                      clock=time.monotonic, which=lambda n: n)
+    r._gain = lambda: None
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    scanner = threading.Thread(target=lambda: r.scan(["11D"], dwell_s=0.3), daemon=True)
+    scanner.start()
+    assert in_scan.wait(2)
+    result = {}
+    player = threading.Thread(target=lambda: result.setdefault("p", r.play("12B|0xC224")), daemon=True)
+    player.start()
+    time.sleep(0.05)
+    release.set()
+    player.join(3)
+    scanner.join(3)
+    try:
+        assert result["p"][0], result
+        assert r.proc is play_proc and play_proc.code is None      # player not killed by scan cleanup
+        assert r.lock_fd is not None                                 # and the dongle lock is still held
+        assert r.playing == "12B|0xC224"
+    finally:
+        blocker.set()
+        r.stop()
+
+
+def test_player_exit_clears_playing_status():
+    r, calls = make_runner(lambda u: b"", [FakeProc(stdout=[], code=0)])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    assert r.play("12B|0xC224")[0]
+    import time
+    for _ in range(100):
+        if r.playing is None:
+            break
+        time.sleep(0.01)
+    assert r.playing is None and r.lock_fd is None
+    assert not r.status.startswith("Playing")
+
+
+def test_web_playback_streams_audio_and_refreshes_slide():
+    """welle-cli ignores -p with -w, so playback runs web mode and a stream player takes /mp3/SID."""
+    import time
+    mux = json.loads(json.dumps(MUX))
+    for svc in mux["services"]:
+        svc["mot"] = {"time": 5, "lastchange": 42}
+        svc["dls"] = {"label": "Now: News"}
+    welle, audio = FakeProc(stdout=[]), FakeProc()
+    blocker = __import__("threading").Event()
+
+    class Out:
+        def __iter__(self):
+            blocker.wait(5)
+            return iter(())
+    welle.stdout = Out()
+    r, calls = make_runner(lambda u: json.dumps(mux) if u.endswith("mux.json") else b"jpeg", [welle, audio])
+    r.sleep = lambda s: time.sleep(0.01)
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    try:
+        assert r.play("12B|0xC224")[0]
+        assert "-p" not in calls[0] and calls[0][3:5] == ["-w", str(r.port)]
+        for _ in range(200):
+            if len(calls) > 1 and r.stations.get("12B|0xC224").slide_changed == 42:
+                break
+            time.sleep(0.01)
+        assert calls[1][0] == "mpg123" and calls[1][-1] == dab.audio_url(r.port, 0xC224)
+        st = r.stations.get("12B|0xC224")
+        assert st.has_slide and st.slide_changed == 42 and st.dls == "Now: News"
+        assert r.fetch_slide("12B|0xC224") == b"jpeg"
+    finally:
+        blocker.set()
+        r.stop()
+    assert audio.code is not None and r.audio_proc is None
+
+
+def test_queued_play_does_not_start_after_stop():
+    r, calls = make_runner(lambda u: b"", [FakeProc()])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    import threading
+    out = {}
+    with r._op_lock:                                   # as if a scan were still cleaning up
+        t = threading.Thread(target=lambda: out.setdefault("p", r.play("12B|0xC224")), daemon=True)
+        t.start()
+        import time
+        time.sleep(0.05)
+        r.stop()                                       # user leaves the tab before the scan finishes
+    t.join(2)
+    assert out["p"][0] is False and calls == [] and r.lock_fd is None
+
+
+def test_stop_during_claim_does_not_start_playback():
+    r, calls = make_runner(lambda u: b"", [FakeProc()])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    claim = r._claim
+
+    def claim_then_stop():
+        ok = claim()
+        r.stop()                                       # user leaves the tab mid-claim
+        return ok
+    r._claim = claim_then_stop
+    ok, _ = r.play("12B|0xC224")
+    assert not ok and calls == [] and r.lock_fd is None
+
+
+def test_failing_audio_player_gives_up_and_frees_dongle():
+    import time
+    welle = FakeProc()
+    blocker = __import__("threading").Event()
+
+    class Out:
+        def __iter__(self):
+            blocker.wait(5)
+            return iter(())
+    welle.stdout = Out()
+    procs = [welle] + [FakeProc(code=1) for _ in range(dab.AUDIO_RETRIES)]
+    r, calls = make_runner(lambda u: b"{}", procs)
+    r.sleep = lambda s: time.sleep(0.005)
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    try:
+        assert r.play("12B|0xC224")[0]
+        for _ in range(300):
+            if r.playing is None:
+                break
+            time.sleep(0.01)
+        assert r.playing is None and r.lock_fd is None and "could not play" in r.status
+        assert welle.code is not None
+    finally:
+        blocker.set()
+        r.stop()
+
+
+def test_stop_before_worker_runs_voids_play_ticket():
+    r, calls = make_runner(lambda u: b"", [FakeProc()])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    ticket = r.begin_play()        # GUI thread
+    r.stop()                       # user leaves the tab before the worker thread starts
+    ok, _ = r.play("12B|0xC224", ticket)
+    assert not ok and calls == [] and r.lock_fd is None
+
+
+def test_decoder_exit_takes_audio_player_down():
+    r, calls = make_runner(lambda u: b"", [])
+    audio = FakeProc()
+    proc = FakeProc(stdout=[], code=1)
+    r.proc, r.audio_proc, r.playing = proc, audio, "12B|0xC224"
+    r._read_stdout(proc, "welle-cli")
+    assert audio.code is not None and r.audio_proc is None and r.playing is None
+
+
+def test_headless_deadline_caps_lock_extension_and_releases_receiver():
+    r, calls = make_runner(lambda url: json.dumps(MUX), [FakeProc()])
+    ok, message = r.scan(["12B", "11D"], dwell_s=4, max_seconds=2)
+    assert ok, message
+    assert len(calls) == 1 and r.clock() == 2 and r.lock_fd is None
+    assert len(r.stations.rows()) == 2
+
+
+def test_immediate_decoder_exit_does_not_revive_web_playback(monkeypatch):
+    class InlineThread:
+        def __init__(self, target, args, daemon):
+            self.run = lambda: target(*args)
+
+        def start(self):
+            self.run()
+
+    monkeypatch.setattr(dab.threading, "Thread", InlineThread)
+    r, calls = make_runner(lambda u: None, [FakeProc(code=1)])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    r.play("12B|0xC224")
+    assert len(calls) == 1
+    assert not r.web and r.playing is None and r.lock_fd is None
+
+
+def test_player_exit_keeps_station_until_receiver_released(monkeypatch):
+    from threading import Event
+
+    r, _ = make_runner(lambda u: b"", [FakeProc(stdout=[], code=0)])
+    r.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    releasing, proceed, released = Event(), Event(), Event()
+    drop = r._drop_lock
+
+    def delayed_release():
+        if r.lock_fd is not None:
+            releasing.set()
+            proceed.wait(5)
+            drop()
+            released.set()
+
+    monkeypatch.setattr(r, "_drop_lock", delayed_release)
+    try:
+        assert r.play("12B|0xC224")[0]
+        assert releasing.wait(3)
+        assert r.playing == "12B|0xC224"
+        assert r.lock_fd is not None
+    finally:
+        proceed.set()
+        r.stop()
+    assert released.is_set()
+    assert r.lock_fd is None and r.playing is None
+
+
+def test_slide_request_must_match_playback_session():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.web = True
+    runner.proc = FakeProc()
+    runner.playing = "12B|0xC221"
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        runner.proc = FakeProc()  # retuned to the same station on a new decoder
+        return b"old picture"
+
+    runner.fetch = fetch
+    assert runner.fetch_slide("12B|0xC224") is None
+    assert not calls
+    runner.playing = "12B|0xC224"
+    assert runner.fetch_slide(runner.playing) is None
+    assert calls == [dab.slide_url(runner.port, 0xC224)]
+
+
+def test_no_current_mot_removes_old_slide_but_lookup_failure_does_not():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.web = True
+    runner.proc = FakeProc()
+    runner.playing = "12B|0xC224"
+    station = runner.stations.get(runner.playing)
+    runner._ensure_audio = lambda *_: False
+    runner.fetch = lambda _: b"unavailable"
+    runner._watch(runner.proc, station.key, "mpg123")
+    assert station.has_slide
+    runner.fetch = lambda _: dict(MUX, services=[dict(MUX["services"][0], mot={"time": 0})])
+    runner._watch(runner.proc, station.key, "mpg123")
+    assert not station.has_slide
+
+
+def test_replaced_decoder_cannot_change_current_text_signal_or_errors():
+    runner, _ = make_runner(None, [])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.playing = "12B|0xC224"
+    station = runner.stations.get(runner.playing)
+    station.set_dls("Current track")
+    runner.snr = 12.5
+    current = runner.proc = FakeProc()
+    runner._audio_starts = 2
+    previous = FakeProc(stdout=["DLS: Old track"], stderr=["SNR: 2.0", "old error"], code=1)
+    runner._read_stderr(previous)
+    runner._read_stdout(previous, "welle-cli")
+    runner._watch(previous, runner.playing, ["mpg123"])
+    assert runner.proc is current and station.dls == "Current track"
+    assert runner.snr == 12.5 and not runner._stderr_tail
+    assert runner._audio_starts == 2
+
+
+def test_decoder_exit_during_metadata_fetch_cannot_restart_audio_or_publish_slide():
+    runner, calls = make_runner(None, [FakeProc()])
+    runner.stations.merge("12B", *dab.parse_mux_json(MUX, "12B"))
+    runner.playing = "12B|0xC224"
+    station = runner.stations.get(runner.playing)
+    proc = runner.proc = FakeProc()
+    runner.web = True
+
+    def fetch(_):
+        proc.code = 1
+        return dict(MUX, services=[dict(MUX["services"][0], mot={"time": 0})])
+
+    runner.fetch = fetch
+    runner._watch(proc, runner.playing, ["mpg123"])
+    assert not calls and station.has_slide
+    proc.code = None
+    assert runner.fetch_slide(runner.playing) is None

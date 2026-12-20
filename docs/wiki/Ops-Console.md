@@ -20,6 +20,17 @@ Started this way, it goes through the rails that are on and asks whether to keep
 | `--debug` | Show a debug panel beside the others. |
 | `--upconverter off` / `ham-it-up` / a number of MHz | Set and remember an upconverter offset for the SDR. |
 
+## SSH and assistants
+
+Use the existing SSH service on the uConsole (controlled from Settings > System in the Ops app) for authorised headless discovery and operations, for example:
+
+```sh
+ssh MY-UCONSOLE 'aiov2_ctl --status --json'
+ssh MY-UCONSOLE 'aiov2_ctl --features --json'
+```
+
+The console itself needs an interactive terminal. Use `python3 ops.py --no-prompts` from the checkout to preserve rail states on entry and exit. A local AI Console tab in the graphical app starts an installed Claude Code or Codex CLI explicitly. There is also a separate read-only MCP discovery adapter over SSH stdio for external assistants. AIO has no in-app MCP server. See the [agent guide](https://github.com/AceMedia/aiov2_ctl/blob/main/docs/agent-guide.md) for remote discovery.
+
 ## What it shows
 
 A panel for each rail that is on (GPS, SDR, LoRa), a Flipper panel when a Flipper is plugged in, a Wi-Fi panel when there is a Wi-Fi radio, and a status panel. A rail that is off has no panel and its keys do nothing.

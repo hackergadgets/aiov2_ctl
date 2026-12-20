@@ -1,54 +1,61 @@
 # Transmit
 
-This kit is receive-first. Transmit is the one gated, audited path, it is off by default, and there is no transmit-capable radio fitted yet.
+The kit is receive-first. Enable the Transmit tab in **Settings > Transmit** to use the HAM key, frame previews and setup guide.
 
-Every send on this project goes through one checked path, [ops_agent.txguard](SDR). The Transmit tab is a thin screen over that path: it builds a frame, shows the gating state, and runs a dry-run preview. Nothing here opens a radio.
+The HAM key can open a transmit radio and stream samples while held. Frame previews build and validate data and log the intent without sending any RF.
 
-## The one gated path
+<!-- Screenshot: Transmit tab with the HAM key, scope and safety checks. -->
 
-Every mode (APRS, the signalling modes, the remote-key builders, the RDS bench tone) hands its built samples to `txguard.send()`. That function checks every rail **before** a radio is ever opened, so nothing half-formed can reach an antenna. A request that breaks a rail raises a refusal and is logged; it is never transmitted.
+## Compatible transmit radios
 
-The rails `send()` enforces:
+The backend uses the first SoapySDR device it finds with a transmit channel. It needs a driver that supports channel 0, complex float (CF32) streaming, the requested frequency and gain, and a sample rate of 1 MS/s for the HAM key and these frame builders.
 
-- **Frequency guard.** A typo guard, not an authorisation gate. It allows the ISM centres and the UK amateur allocations, and nothing else, so a mistyped frequency cannot land in an aviation, marine or public-safety band. It also checks the edges of a wide signal, not just the centre.
-- **Time and byte caps.** No single run transmits for longer than 30 seconds, a send is a bounded burst of at most 20 frames (never a continuous carrier), and synthesis is capped by both sample count and bytes so it cannot exhaust memory.
-- **Low default power.** Gain starts at the bottom; raising it is a deliberate act.
-- **Radio lock.** One transmission at a time, taken and given back under a lock, so two senders cannot key up together.
-- **Audit log.** Every emission, and every dry run, is written as one line to the on-kit audit log, so a report can cite exactly what left the antenna. The log lives at `~/.local/state/aiov2/tx-audit.log`.
-- **Refuse before radio.** A malformed or disallowed request raises a refusal before any radio is opened, so nothing partial is emitted.
+- [LimeSDR Micro](https://limemicro.com/sdr/limesdr-micro/) is the M.2 PCIe radio the HAM backend was designed around. Its transmit range starts at 30 MHz.
+- [LimeSDR Mini 2.0](https://limemicro.com/sdr/limesdr-mini-2-0/) is a compact USB option for portable VHF/UHF use, with the SoapyLMS driver.
+- [LimeSDR USB](https://limemicro.com/sdr/limesdr-usb/) is a USB option for bench work, with the SoapyLMS driver.
 
-## Dry run
+These are candidates for the generic SoapySDR path. Actual RF operation has yet to be verified on this kit. Check the driver and sample rate support for your hardware before buying or transmitting. Receive-only SDRs cannot send.
 
-`dry_run=True` validates every rail and logs the intent without transmitting. This is how the tests and the Transmit tab exercise the path: with no transmit radio fitted, the preview builds the frame, runs every rail and writes the log line, all without opening a radio. The tab's only button is **Preview (dry run)**; there is no ungated path on the screen.
+## How to set it up
 
-A real send refuses when no transmit-capable radio is present, which is the normal state of this kit.
+1. Fit the radio and install its firmware, host driver, SoapySDR Python bindings and NumPy. For the USB Lime radios see [Lime Suite NG](https://github.com/myriadrf/LimeSuiteNG). Use a suitable dummy load for initial bench tests. Stop other software holding the radio.
+2. In **Settings > Transmit**, enable the Transmit tab and enter your station callsign (`tx_callsign`). You need a valid amateur licence for the band and mode you use. The callsign check validates the identifier format.
+3. Open Transmit and check that the **TX radio** rail shows a radio. Reopen the tab after connecting hardware to refresh discovery (the device list is cached for ten seconds).
+4. Pick the frequency and mode. The HAM key supports narrow FM (NFM), USB, LSB and CW on amateur bands from 30 MHz upwards. AM and WFM are receive-only choices. HF remains blocked by the HAM backend even with a radio that covers HF.
+5. Once ready, turn on **Allow sending**. This starts off and resets when you leave the HAM page. The key enables only when the band, mode, callsign, transmitter lock and radio checks pass.
+6. Hold the key to send and release it to stop. The desktop HAM key currently supplies no microphone input to the streaming backend, so its voice modes carry silence. CW uses the held key.
 
-## The callsign gate for ham bands
+<!-- Screenshot: Setup and devices, with the hardware links. -->
 
-A transmission on an amateur band is refused outright when no station callsign is configured. The amateur bands are the UK Ofcom allocations (so 2 m ends at 146.0 MHz, 70 cm is 430 to 440 MHz, and 4 m at 70 MHz exists). An ISM centre that also sits inside a ham band, such as 433.92 MHz in 70 cm, is treated as ISM, so the callsign gate does not apply to it.
+## Safety checks
 
-The callsign is the station identifier (one to six letters or digits, with an optional 0 to 15 SSID). This exists because transmitting on an amateur band requires a licence for that band, and the station must identify itself. Set the callsign in **Settings > Transmit** (`tx_callsign`); the tab shows the callsign rail before any send.
+The HAM key uses `txstream.Stream` and the shared `txguard` transmitter lock. The backend rechecks the amateur band, 30 MHz floor, mode, callsign and gain before opening the stream. Only one transmission may hold the shared lock. Gain defaults to 0 dB and is capped at 40 dB by the guard. Output power depends on the radio.
 
-## Single target, no broadcast
+The key is momentary. Releasing it, leaving the page, changing mode or losing window focus stops the stream. A heartbeat is sent while the key is held. The backend dead-man ends the stream if the heartbeat is missing for 1.5 seconds. Each press is capped at 180 seconds. The end of each over is logged.
 
-Every send names a single recipient. A broadcast or wildcard target (`ALL`, `QST`, `CQ`, `*`, the all-ones MAC, an empty target) is refused, so a transmission cannot be aimed at everyone by accident.
+## Frame preview
 
-## UK and Europe defaults
+The **Frame preview** page builds APRS status, CCIR selective calling, DTMF, POCSAG pager messages, Security+ and KeeLoq remote frames, and RDS for bench testing. Select a mode, enter the frequency and target, and fill in any payload. **Preview (dry run)** runs the builder and `txguard.send(dry_run=True)`, showing the result and recent audit entries. The preview works without a TX radio.
 
-- **APRS** defaults to **144.800 MHz**, the UK APRS channel (not the North American 144.390 MHz).
-- The ISM centres are **315, 390, 433.92, 868.3 and 915 MHz**; the signalling and remote modes default to **433.92 MHz**, the common European ISM channel.
-- The RDS bench tone uses the FM broadcast band (88 to 108 MHz) under its own guard.
-- Set your Meshtastic region separately; see [LoRa Mesh](LoRa-Mesh).
+<!-- Screenshot: Frame preview showing the three checks and audit log. -->
 
-## Off by default, and how to enable it
+The bounded send path checks:
 
-Transmit is off by default. Even when switched on, every send still passes every rail above, and with no transmit radio fitted a real send still refuses. To enable it, set your station callsign and options in **Settings > Transmit**.
+- Frequency and signal edges against the UK amateur allocations and ISM centre windows, with a separate FM bench guard for RDS.
+- Callsign on amateur frequencies. The callsign is one to six letters or digits, with an optional SSID from 0 to 15.
+- Single target. Broadcast or wildcard targets such as ALL, CQ or * are refused. RDS has an explicit FM-only broadcast exception.
+- Gain, finite sample values, sample count and byte limits, and a maximum of 30 seconds per burst (up to 20 repeated frames).
 
-## The law and your responsibility
+The frequency determines whether the callsign gate applies. ISM centres such as 433.92 MHz are treated as ISM even where they fall inside an amateur allocation. APRS defaults to 144.800 MHz and signalling and remote frames default to 433.920 MHz. The RDS carrier guard allows 88.1 to 107.9 MHz for bench testing.
 
-Transmitting on the amateur bands requires a valid amateur licence for the band you use, and you must identify your station with your callsign. The frequency guard and the callsign gate reduce accidents; they do not grant permission. Staying within your licence, your region's regulations and the law is your responsibility.
+Dry runs log intent without opening the radio. Real bounded sends require a transmit radio and the shared lock. The audit file is `~/.local/state/aiov2/tx-audit.log`.
+
+## Your licence
+
+The frequency and callsign checks reduce mistakes. You are responsible for operating within your licence, regional regulations and permitted power levels.
 
 ## See also
 
 - [SDR](SDR) for the receive side.
-- [LoRa Mesh](LoRa-Mesh) for the mesh radio and its own send controls.
+- [LoRa Mesh](LoRa-Mesh) for mesh radio and its own Allow sending control.
+- [Troubleshooting](Troubleshooting) for device and driver problems.

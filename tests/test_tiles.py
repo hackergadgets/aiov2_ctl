@@ -220,3 +220,63 @@ def test_lonlat_round_trip():
     x, y = tiles.lonlat_to_tile(-1.47, 53.38, 14)
     lon, lat = tiles.tile_to_lonlat(x + 0.5, y + 0.5, 14)
     assert abs(lon + 1.47) < 0.02 and abs(lat - 53.38) < 0.02
+
+
+def test_area_server_rules(tmp_path):
+    for url in ('https://A.tile.openstreetmap.org./{z}/{x}/{y}', 'file:///tmp/{z}', 'https://[broken'):
+        assert not tiles.TileCache(str(tmp_path), upstream=url).bulk_allowed()
+    req = tiles.urllib.request.Request('https://example.org/1/2/3.png')
+    with pytest.raises(tiles.urllib.error.HTTPError):
+        tiles._AreaRedirect().redirect_request(req, None, 302, 'Found', {},
+                                               'https://tile.openstreetmap.org/1/2/3.png')
+
+
+def test_area_does_not_claim_a_failed_write(cache, monkeypatch):
+    monkeypatch.setattr(cache, '_store', lambda *args: None)
+    result = cache.download_area((0, 0, 0, 0), [0])
+    assert result.failed == 1 and result.fetched == 0
+
+
+def test_walk_renders_saved_zoom_without_network(tmp_path, monkeypatch):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from types import SimpleNamespace
+    from ops_gui import mapview, walkmap
+
+    def unexpected(*a, **kw):
+        pytest.fail('walk playback must never request a network tile')
+
+    monkeypatch.setattr(tiles.TileCache, 'get', unexpected)
+    win = SimpleNamespace(theme='dark', settings={'map_cache_dir': str(tmp_path)})
+    cache = mapview.shared_cache(win.settings)
+    view = walkmap.build_view(win)
+    view.resize(640, 360)
+    track = [{'lat': 53.38, 'lon': -1.47, 't': 1}]
+    view.show_walk(track, [])
+    blank = view.grab().toImage()
+    x, y = tiles.lonlat_to_tile(-1.47, 53.38, 12)
+    assert cache.put(12, x, y, png1x1([250, 30, 50, 255]))
+    view.show_walk(track, [])
+    saved = view.grab().toImage()
+    assert saved.pixelColor(280, 150) != blank.pixelColor(280, 150)
+    assert saved.pixelColor(280, 150).red() > 100
+    view.close()
+
+
+def test_changed_area_requires_a_fresh_estimate(tmp_path):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from types import SimpleNamespace
+    from ops_gui import tiles_panel
+
+    panel, activate, deactivate = tiles_panel.build_panel(
+        SimpleNamespace(settings={'map_cache_dir': str(tmp_path)}))
+    activate()
+    try:
+        before = panel.estimate.text()
+        panel.z1.setValue(4)
+        panel.download_btn.click()
+        assert panel._thread is None
+        assert panel.estimate.text() != before
+        assert 'Estimate updated' in panel.status.text()
+    finally:
+        deactivate()
+        panel.close()

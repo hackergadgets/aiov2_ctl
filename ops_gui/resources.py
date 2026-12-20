@@ -61,6 +61,9 @@ CONSUMERS = {
     "Offline maps": Need(),
     "Web access": Need(),
     "Tool index": Need(),
+    # Occupancy runs rtl_power itself under the shared SDR dongle lock, taken on Start, so opening the tab
+    # claims nothing; a recording keeps going while you look elsewhere.
+    "Occupancy": Need(),
 }
 
 # Only these resources may linger in the background once you leave the consumer that started them.
@@ -239,9 +242,10 @@ def plan(target_consumer, target_needs, held, background_users,
                 p.prompts.append({"kind": "handover", "resource": resource,
                                   "text": _handover_text(target_consumer, resource, holder)})
         else:
-            # The target does not need it. Let background-capable resources linger (nothing kills
-            # itself); tear everything else down.
-            if keepable(resource):
+            # Background activity may keep a powered rail in use, but cannot request power
+            # for a resource the target does not need.
+            rail = rail_for(resource)
+            if keepable(resource) and (rail is None or rail_state.get(rail)):
                 p.keep.add(resource)
             else:
                 p.stop.add(resource)

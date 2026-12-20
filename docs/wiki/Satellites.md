@@ -13,14 +13,30 @@ Each row is one upcoming pass, soonest first:
 - The bearing it rises and sets at, so you know where to look and where to point an antenna.
 - Its downlink frequency, when one is known, drawn from the built-in list in `ops_agent/satpass.py`.
 
-The passes are worked out on the uConsole from orbital data (TLEs), with the helpers in `ops_agent/satlib.py`. While the list is open it keeps the TLE cache fresh, fetching new orbital data from Celestrak when the cached copy is more than about a day old; a failed fetch just keeps the last file, so it still works offline once the cache is warm.
+The passes are worked out on the uConsole from orbital data (TLEs), with the helpers in `ops_agent/satlib.py`. While the list is open it keeps the amateur TLE cache fresh, fetching new orbital data from Celestrak when the cached copy is more than about a day old; a failed fetch just keeps the last file, so it still works offline once the cache is warm.
+
+## Meteor-M passes
+
+Choose **Fetch Meteor orbits** to download public weather satellite orbits from CelesTrak. Your position stays on the device. The button does not start a recording or tune the receiver. With a GPS fix, the tab predicts passes using SGP4, even without `python3-ephem` or SatDump. SatDump is needed to decode pictures.
+
+The tab shows how many Meteor-M orbits it can use. It rejects bad checksums, mismatched satellite numbers and orbital epochs more than 48 hours away from the device clock. If the refresh fails, the previous file stays in place. Check the clock and connection before trying again.
 
 ## Tune to a pass
 
-Choose a pass with a known downlink and the tab hands that frequency to the SDR. It sets the frequency only; it does not change the demodulation mode, so pick a mode that suits the satellite on the SDR side. The dongle has a single owner, so tuning a pass takes the receiver the same as the SDR tab does; see [SDR](SDR) for what that means. The actual decoding of a weather-satellite picture is a separate step on the SDR side.
+Start the [SDR](SDR) and choose a suitable mode first. In Satellites, select a pass and press **Tune to pass**. With a fix and orbit data I follow the shifting downlink once a second. Before the pass I tune to the predicted frequency at rise. Without that data I can still tune once to a listed downlink. Doppler updates never switch rails or change demodulation mode. The app may ask to power a rail when opening the tab.
+
+Use **Offset -** and **Offset +** or the bracket keys to adjust by 500 Hz. Press **0** to clear the offset. I keep it for the same pass. **Stop follow**, leaving the tab, losing the receiver or reaching the end of a pass stops the updates.
+
+I pause following during manual and scheduled recordings. **Schedule capture** or **S** queues a fixed-frequency I/Q recording with a minute either side of the pass. Check the recording schedule in SDR.
 
 ## What it cannot do
 
-- It cannot point an antenna or track a pass for you; it only tells you when and where to look.
+- It cannot point an antenna for you.
 - It cannot transmit, so it never answers a satellite or uplinks anything.
 - A pass with no known downlink is still listed for timing, but there is nothing to tune to.
+
+## Pictures
+
+The Satellites tab also browses the pictures from saved passes, grouped by pass. I show the pass name, picture number and filename, with a recording marker while a pass is being captured. Record a Meteor-M LRPT pass using SatDump on the [Decoders](Decoders) tab. When SatDump produces the images, they appear here.
+
+<!-- image: satellite-pictures.png - pictures grouped by recorded satellite pass -->

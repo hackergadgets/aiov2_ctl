@@ -14,7 +14,7 @@ person turns it on. British English throughout; receive only, nothing here trans
 from . import tool_index
 
 
-def grouped_rows(query="", report=None):
+def grouped_rows(query="", report=None, tabs=()):
     """The pure helper the GUI paints and the tests check: the index rows for `query`, bucketed into the
     display groups in tool_index.GROUPS order, with empty groups dropped.
 
@@ -25,7 +25,9 @@ def grouped_rows(query="", report=None):
     """
     titles = {k: t for k, t, _ in tool_index.GROUPS}
     buckets = {k: [] for k in tool_index.GROUP_KEYS}
-    for row in tool_index.rows(query, report=report):
+    for row in tool_index.rows(query, report=report, tabs=tabs):
+        if row["tab"] in ("Flipper", "Marauder") and row["tab"] not in (tabs or ()):
+            continue
         buckets[row["group"]].append(row)
     return [(k, titles[k], buckets[k]) for k in tool_index.GROUP_KEYS if buckets[k]]
 
@@ -173,7 +175,7 @@ def build_panel(win, Switch=None):
 
     def rebuild():
         previous = current_row()
-        groups = grouped_rows(search.text(), report=features_report())
+        groups = grouped_rows(search.text(), report=features_report(), tabs=getattr(win, "names", ()))
         selected = selected_row(groups, previous["key"] if previous else None)
         tools.blockSignals(True)
         try:
@@ -196,6 +198,9 @@ def build_panel(win, Switch=None):
 
     def activate():
         rebuild()
+        refresh = getattr(win, "refresh_tool_index", None)
+        if callable(refresh):
+            refresh()
 
     def deactivate():
         pass
@@ -203,6 +208,12 @@ def build_panel(win, Switch=None):
     search.textChanged.connect(rebuild)
     tools.currentItemChanged.connect(show_detail)
     go.clicked.connect(open_tab)
+    def find_tool(query):
+        search.setText(query)
+        search.setFocus()
+
+    root_widget.find_tool = find_tool
+    root_widget.refresh_index = rebuild
     root_widget.recolour = recolour
     rebuild()
     return root_widget, activate, deactivate

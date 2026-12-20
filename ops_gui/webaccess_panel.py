@@ -1,5 +1,5 @@
 """
-Phone web access control: open or close the read-only phone page, pick adapters, and show the pairing code.
+Phone web access control: open or close the phone status page, pick adapters, and show the pairing code.
 
 Thin widget over ops_agent.webaccess.WebAccess. The pure helpers at the top (start, stop, clock_text,
 panel_state) hold the logic and are tested without Qt or a network. Nothing serves until Turn on is pressed,
@@ -87,7 +87,7 @@ def panel_state(wa, cands=None):
 
 
 try:
-    from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+    from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
     from PyQt6.QtGui import QPixmap
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
                                  QScrollArea, QVBoxLayout, QWidget)
@@ -99,6 +99,7 @@ if QWidget is not None:
     class WebAccessPanel(QWidget):
         """Open/close switch, duration, adapter ticks, open badge, timer, URL and the pairing code."""
         code_changed = pyqtSignal()
+        access_changed = pyqtSignal()
 
         def __init__(self, wa=None, parent=None):
             super().__init__(parent)
@@ -119,7 +120,8 @@ if QWidget is not None:
             lay.addWidget(heading)
             intro = QLabel("View the AIO's status dashboard on a phone or laptop on the same network. "
                            "See battery, power rails, GPS and recent decoder events. "
-                           "The browser is read-only; you cannot control the AIO or change its settings.")
+                           "Read only unless you allow paired, signed-in browsers to save Reduce motion "
+                           "and Edge glow settings for this app.")
             intro.setWordWrap(True)
             lay.addWidget(intro)
 
@@ -251,6 +253,7 @@ if QWidget is not None:
             self.refresh(rescan=True)
 
         def _forget(self):
+            self.wa.allow_display(False)
             self.wa.passes.forget_all()
             self.refresh()
 
@@ -303,10 +306,50 @@ if QWidget is not None:
                                        "Kit password: create on first login (8+ characters)")
             self.paired_lbl.setText("Paired devices: %d" % st["paired"])
             self.forget.setEnabled(st["paired"] > 0)
+            self.access_changed.emit()
+
+        def shutdown(self):
+            self.tick.stop()
+            if self.wa.window.is_open() or self.wa.serving():
+                stop(self.wa)
+            self.access_changed.emit()
 
         def closeEvent(self, e):
-            self.tick.stop()
+            self.shutdown()
             super().closeEvent(e)
+
+
+    class AccessBadge(DepthButton):
+        """Keep the countdown and a close-only action available outside the network tab."""
+
+        def __init__(self, panel):
+            super().__init__("Close web access")
+            self.setProperty("aceCompact", True)
+            self.panel = panel
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.sync)
+            self.clicked.connect(self.end_access)
+            panel.access_changed.connect(self.sync)
+            self.sync()
+
+        def sync(self):
+            wa = self.panel.wa
+            if not wa.window.is_open():
+                self.timer.stop()
+                self.hide()
+                return
+            state = "Web open" if wa.serving() else "Web open, no adapter"
+            if wa.display_allowed():
+                state += " • Display changes allowed"
+            self.setText(f"{state}  {clock_text(wa.window.left())}   •   Close web access")
+            self.show()
+            if not self.timer.isActive():
+                self.timer.start(TICK_MS)
+
+        def end_access(self):
+            # Never use the panel toggle here. Expiry between paint and click must not reopen access.
+            stop(self.panel.wa)
+            self.sync()
 
 
 def build_panel(win, Switch=None):
@@ -336,6 +379,32 @@ def build_panel(win, Switch=None):
     class GatedWebAccessPanel(WebAccessPanel):
         """WebAccessPanel that honours the win.flag("webaccess_enabled") gate and follows the live skin."""
 
+        display_requested = pyqtSignal(str, str, str, bool)
+
+        def __init__(self):
+            super().__init__()
+            self.display_requested.connect(self.apply_display, Qt.ConnectionType.QueuedConnection)
+            self.wa.on_display = self.display_requested.emit
+            self.allow = QCheckBox("Allow display changes this session")
+            self.allow.setEnabled(False)
+            self.allow.clicked.connect(self.grant_display)
+            self.layout().insertWidget(2, self.allow)
+
+        def grant_display(self, enabled):
+            self.wa.allow_display(enabled and flag_on() and callable(getattr(win, "set_flag", None)))
+            self.allow.setChecked(self.wa.display_allowed())
+            self.access_changed.emit()
+
+        @pyqtSlot(str, str, str, bool)
+        def apply_display(self, grant, digest, key, value):
+            # The request may have arrived just before expiry, unpairing or a local revoke.
+            if not (flag_on() and self.allow.isChecked() and self.wa.can_apply_display(grant, digest)):
+                return
+            if key == "reduce_motion":
+                win.set_flag("reduce_motion", value)
+            elif key == "edge_glow":
+                win.set_flag("edge_glow", value)
+
         def _toggle(self):
             # Fail closed: never start a listener while the feature flag is off.
             if not self.wa.window.is_open() and not flag_on():
@@ -351,6 +420,10 @@ def build_panel(win, Switch=None):
             if off and not self.wa.window.is_open():
                 self.badge.setText("Off in Settings")
             self.toggle.setEnabled(not off or self.wa.window.is_open())
+            if hasattr(self, "allow"):
+                self.allow.setEnabled(not off and self.wa.tls and self.wa.window.is_open()
+                                      and callable(getattr(win, "set_flag", None)))
+                self.allow.setChecked(self.wa.display_allowed())
             self._restyle()
 
         def _restyle(self):
@@ -376,32 +449,5 @@ def build_panel(win, Switch=None):
     def deactivate():
         panel.tick.stop()                         # idempotent: stopping a stopped QTimer is fine
 
+    deactivate()  # constructing a hidden tab must not run its refresh loop
     return panel, activate, deactivate
-
-
-# =================================================================================================
-# WIRING (for the shared-file register pass, not done here so no existing file is edited)
-# -------------------------------------------------------------------------------------------------
-# 1. Register beside the Network tab in ops_gui/app.py, the same eager way as radio_tuner/satpass_panel:
-#        from . import webaccess_panel
-#        wa_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
-#        self.pages["Web access"] = wa_widget
-#    and drive webaccess_on()/webaccess_off() from the currentChanged handler like sdr_on()/sdr_off().
-#    The tab is opt in: show it only when self.flag("webaccess_enabled") is true, exactly as the other
-#    gated tabs are read in read_optional_tabs()/sync_optional_tabs(). The Platform Settings toggle that
-#    writes "webaccess_enabled" already exists (settings_sections.PLATFORM_TOGGLES); another agent owns
-#    settings_*.py. The panel fails closed on its own, so a missing win.flag() is treated as off.
-#
-# 2. resources.CONSUMERS needs an entry: "Web access": Need(). It owns no exclusive radio and nothing to
-#    keep running in the background; it serves over the network only while its own access window is open,
-#    so it is not background=True.
-#
-# 3. data.TAB_ICONS: reuse an existing bitmap, "Web access": "server" (the Network tab's icon; phone web
-#    access is a local-network service, so the server bitmap reads right and no new art is needed).
-#
-# 4. helpview.TAB_PURPOSE: "Web access": "Open a read only status page a paired phone can reach over the
-#    local network."
-#
-# 5. Both skins for free: every colour is read live from style.TOKENS[theme()] and style.good_colour()
-#    in GatedWebAccessPanel._restyle on each refresh, so style.switch(app, look_id) repaints the badge,
-#    timer, code, URL and paired count in the Spectral palette on the next tick with no change here.

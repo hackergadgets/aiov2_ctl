@@ -152,10 +152,10 @@ def set_feature(feature_name, on):
 
 def get_aio_status():
     try:
-        out = subprocess.check_output(
-            ["aiov2_ctl", "--status"],
-            text=True
-        )
+        out = subprocess.run(
+            ["aiov2_ctl", "--status"], check=True, timeout=RAIL_TIMEOUT,
+            stdout=subprocess.PIPE, text=True,
+        ).stdout
         debug("aiov2_ctl --status OK")
     except Exception as e:
         debug(f"aiov2_ctl status failed: {e}")

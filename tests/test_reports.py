@@ -9,6 +9,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from ops_gui import reports  # noqa: E402
+from ops_agent import selfcheck
 
 
 class ReportTests(unittest.TestCase):
@@ -125,6 +126,74 @@ class ReportTests(unittest.TestCase):
         self.assertIn("title=Hi+there", url)
         self.assertLess(len(url), 1000)
 
+    def test_report_includes_selfcheck_and_saved_crash(self):
+        items = [
+            {"key": "morse", "label": "Morse", "status": "pass", "ok": True},
+            {"key": "rds", "label": "RDS", "status": "fail", "ok": False},
+            {"key": "vor", "label": "VOR", "status": "skipped", "ok": None},
+        ]
+        reports.save_crash(ValueError, ValueError("boom"), None)
+        with mock.patch.object(reports, "_run", return_value="test output"), \
+                mock.patch.object(selfcheck, "run_all", return_value=items) as run:
+            text = reports.build_report(["Home"])
+        run.assert_called_once_with()
+        self.assertIn("## No-radio self-check", text)
+        self.assertIn("1 passed / 1 failed / 1 skipped", text)
+        self.assertIn("1 of 3 FAILED: RDS", text)
+        self.assertIn("## Crash reports on disk", text)
+        self.assertIn("ValueError: boom", text)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_session_build_marker_is_private_and_matches_the_crash(tmp_path, monkeypatch):
+    from ops_gui import fieldlog
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    sha = "a7" * 32
+    version = f"aiov2_ctl 0.1.0.dev0 (controller SHA-256 {sha})"
+    commands = []
+
+    def run(args, timeout=20):
+        commands.append(args)
+        return {"git": "da3db33f", "aiov2_ctl": version}.get(args[0], "")
+
+    monkeypatch.setattr(reports, "_run", run)
+    log = mock.Mock()
+    log.enabled.return_value = False
+    fieldlog.start_session(log)
+    assert not commands and not reports.tail_log()
+    log.event.assert_not_called()
+    log.enabled.return_value = True
+    with mock.patch.object(fieldlog.subprocess, "run", return_value=mock.Mock(stdout="private field value")):
+        fieldlog.start_session(log)
+    assert ["aiov2_ctl", "--version"] in commands
+    assert log.event.call_args.kwargs["session"] == reports.SESSION_ID
+    assert log.event.call_args.kwargs["controller_sha256"] == sha
+    assert log.event.call_args.kwargs["kernel"] == "private field value"
+    assert "private field value" not in reports.tail_log()
+    assert reports.SESSION_ID in reports.tail_log()
+    reports.save_crash(ValueError, ValueError("test"), None)
+    _, crash = reports.latest_crash()
+    assert reports.SESSION_ID in crash
+    assert reports.crash_signature(crash) == reports.crash_signature("ValueError: test")
+    with mock.patch.object(selfcheck, "run_all", return_value=[]):
+        report = reports.build_report()
+    assert "Controller SHA-256: " + sha in report
+    assert "Controller version: 0.1.0.dev0" in report
+    assert "ops_gui revision: da3db33f" in report
+
+
+def test_missing_build_tools_never_copy_stderr_into_identifiers(monkeypatch):
+    monkeypatch.setattr(reports, "_run", lambda *a: "fatal: private repository /tmp/private")
+    assert set(reports.build_info().values()) == {"unknown"}
+
+
+def test_labelled_json_secrets_and_coordinates_are_removed():
+    import json
+    values = {"password": 'secret "inside" here', "SSID": "private home", "access_code": "123456",
+              "lat": -12.34567, "longitude": 1e-6, "token": "abc"}
+    result = json.loads(reports.redact(json.dumps(dict(values, capacity=62))))
+    assert result.pop("capacity") == 62
+    assert result == {key: "<redacted>" for key in values}

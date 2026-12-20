@@ -49,7 +49,10 @@ class ThrottledUiTests(unittest.TestCase):
         monitor = statusbar.ThrottledMonitor(clock=lambda: 100.0)
         win = self.window(monitor)
         update = self.update()
-        with mock.patch.object(statusbar.subprocess, "run", side_effect=command) as process, \
+        # A global subprocess.run mock also counts unrelated Qt worker probes.
+        process = mock.Mock(side_effect=command)
+        firmware = SimpleNamespace(run=process, SubprocessError=statusbar.subprocess.SubprocessError)
+        with mock.patch.object(statusbar, "subprocess", firmware), \
              mock.patch.object(statusbar, "read_stats", side_effect=self.stats):
             try:
                 update(win)                        # this must return before the blocked subprocess finishes
@@ -75,6 +78,23 @@ class ThrottledUiTests(unittest.TestCase):
             self.assertEqual(home.throttled, win.throttled)
             self.assertEqual(home.throttle_warning, "under voltage, throttled")
             self.assertEqual(process.call_count, 1)
+        monitor.close()
+
+    def test_stats_poll_routes_ethernet_loss_to_warning_notifications(self):
+        monitor = statusbar.ThrottledMonitor(reader=lambda: 0)
+        now = [100.0]
+        win = self.window(monitor)
+        win.ethernet_watch = notify.EthernetWatcher(clock=lambda: now[0])
+        update = self.update()
+        with mock.patch.object(notify, "ethernet_carriers", side_effect=[
+                {"eth0": True}, {"eth0": False}, {"eth0": False}, {"eth0": False}]), \
+                mock.patch.object(statusbar, "read_stats", side_effect=self.stats):
+            for _ in range(4):
+                update(win)
+                now[0] += 2
+        win.notify_user.assert_called_once_with("warnings", "Ethernet link lost",
+                                               "eth0: a cable or antenna may have come loose. Try switching to Wi-Fi.",
+                                               "warn")
         monitor.close()
 
     def test_hidden_power_chip_still_warns_and_failed_check_does_not_clear_warning(self):

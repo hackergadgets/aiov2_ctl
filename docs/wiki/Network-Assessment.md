@@ -63,3 +63,9 @@ See also [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [CLI Usage](CLI-Usage).
 On Network, enable the passive traffic monitor in Settings > Platform and start listening on your authorised private wired subnet. Traffic summaries are shown live; no packet capture is saved. The same Network tab shows MQTT bridge connection status. Broker settings are in Settings > Platform.
 
 See [CLI Usage](CLI-Usage) for headless tools.
+
+## Network scan report
+
+After running a scan on the Network tab, press **Report** to open a draft report of the last result. I include the scan details and results and save the HTML as `report.html` in the scan's output folder. Review it before sharing.
+
+<!-- image: network-scan-report.png - the draft HTML network scan report -->

@@ -25,7 +25,19 @@ def icon_for(repo, name, fallback, isfile=os.path.isfile):
     """What a launcher's Icon line says: the project's own icon, by its full path, when this checkout has it
     (img/ in the repository, drawn by tools/icons.py), otherwise a name from the desktop's icon theme."""
     path = os.path.join(repo, "img", name)
+    if isfile(path):
+        return path
+    # A pip install keeps img/ inside the package, as ops_gui/_assets/img.
+    path = os.path.join(repo, "ops_gui", "_assets", "img", name)
     return path if isfile(path) else fallback
+
+
+def launcher_python(repo, executable=None):
+    """The Python a launcher runs: the system one for a checkout, as always, but the interpreter this is running
+    under for a pip install (a venv or ~/.local), since only that one can import the package."""
+    if os.path.exists(os.path.join(repo, ".git")):
+        return "/usr/bin/python3"
+    return executable or sys.executable or "/usr/bin/python3"
 
 
 def entries(repo, python="/usr/bin/python3", isfile=os.path.isfile):
@@ -35,14 +47,14 @@ def entries(repo, python="/usr/bin/python3", isfile=os.path.isfile):
     console_icon = icon_for(repo, "ops-console.png", "utilities-terminal", isfile)
     gui = (
         "[Desktop Entry]\nType=Application\nName=uConsole Ops\n"
-        "Comment=Rails, radios, GPS, LoRa, SDR and the Flipper in one window\n"
-        f"Exec={python} -m ops_gui\nPath={repo}\nIcon={app_icon}\nTerminal=false\n"
+        "Comment=Rails, radios, GPS, LoRa and SDR in one window\n"
+        f"Exec={quote(python)} -m ops_gui\nPath={repo}\nIcon={app_icon}\nTerminal=false\n"
         "Categories=System;Utility;\nStartupNotify=false\n"
     )
     cli = (
         "[Desktop Entry]\nType=Application\nName=uConsole Ops Console\n"
         "Comment=The same tools in a terminal\n"
-        f"Exec={python} {quote(os.path.join(repo, 'ops.py'))}\nPath={repo}\nIcon={console_icon}\nTerminal=true\n"
+        f"Exec={quote(python)} {quote(os.path.join(repo, 'ops.py'))}\nPath={repo}\nIcon={console_icon}\nTerminal=true\n"
         "Categories=System;Utility;ConsoleOnly;\nStartupNotify=false\n"
     )
     return {GUI_FILE: gui, CLI_FILE: cli}
@@ -55,7 +67,7 @@ def iga_entry(repo, python="/usr/bin/python3", isfile=os.path.isfile):
     return (
         "[Desktop Entry]\nType=Application\nName=IGA browser\n"
         "Comment=A small web browser for the uConsole\n"
-        f"Exec={python} -m ops_gui --iga %u\nPath={repo}\nIcon={icon}\nTerminal=false\n"
+        f"Exec={quote(python)} -m ops_gui --iga %u\nPath={repo}\nIcon={icon}\nTerminal=false\n"
         "Categories=Network;WebBrowser;\nStartupNotify=false\n"
     )
 
@@ -66,12 +78,10 @@ def install_iga(repo, target=None, python="/usr/bin/python3"):
         raise PermissionError("Run this as your own user, not root: the launcher belongs to your menu.")
     if not os.path.isdir(os.path.join(repo, "ops_gui")):
         raise FileNotFoundError(f"{repo} does not look like the Ops checkout.")
+    from ops_agent.persistence import atomic_write_text
     target = target or applications_dir()
-    os.makedirs(target, exist_ok=True)
     path = os.path.join(target, IGA_FILE)
-    with open(path, "w") as f:
-        f.write(iga_entry(repo, python))
-    os.chmod(path, 0o755)
+    atomic_write_text(path, iga_entry(repo, python), mode=0o755)
     return path
 
 
@@ -84,7 +94,7 @@ def refresh_iga(repo):
     except FileNotFoundError:
         return
     if "Exec=/usr/bin/python3 -m ops_gui --tab IGA\n" in current and ("Path=" + os.path.realpath(repo) + "\n") in current:
-        install_iga(repo)
+        install_iga(repo, python=launcher_python(repo))
 
 
 def remove_iga(target=None):
@@ -146,13 +156,13 @@ def command(argv, repo=None):
                 if at + 1 >= len(argv):
                     raise ValueError("--only needs app or console")
                 only = argv[at + 1]
-            for path in install(repo, only=only):
+            for path in install(repo, python=launcher_python(repo), only=only):
                 print(f"Wrote {path}")
             title = "uConsole Ops" if only == "app" else "uConsole Ops Console" if only == "console" else "uConsole Ops and uConsole Ops Console"
             print(f"Find {'it' if only else 'them'} in the start menu under Applications > System: {title}.")
             return 0
         if "--install-iga-launcher" in argv:
-            print(f"Wrote {install_iga(repo)}")
+            print(f"Wrote {install_iga(repo, python=launcher_python(repo))}")
             return 0
         if argv == ["--purge-iga-profile"]:
             from .iga import purge_profile

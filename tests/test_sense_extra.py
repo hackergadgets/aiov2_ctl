@@ -127,3 +127,210 @@ def test_read_accel(tmp_path):
         (d / ("in_accel_%s_raw" % ax)).write_text(v)
     (d / "in_accel_scale").write_text("0.00980665")
     assert abs(sx.read_accel(str(tmp_path)) - 1.0) < 1e-6
+
+
+def test_quiet_band_step_reaches_presence_without_faking_motion(monkeypatch):
+    # Isolate the median path from motion-band power, using five readings a second.
+    monkeypatch.setattr(dsp.LinkSense, "update", lambda self: None)
+    for delta, expected in [(1.9, False), (2.0, True), (-2.0, True)]:
+        engine = sense.Engine()
+        events = []
+        for i in range(401):
+            t = i / 5
+            engine.add("ap", t, -60 + (delta if t >= 70 else 0))
+            events.extend(engine.step(t))
+        assert ("presence_start" in events) == expected
+        assert "movement_start" not in events
+        assert engine.db == 0
+        for i in range(401, 501):
+            engine.add("ap", i / 5, -60 + delta)
+            engine.step(i / 5)
+        assert engine.state == "quiet"
+
+
+def _snap(t, devices):
+    return {"t": t, "devices": [dict(addr=a, rssi=r, last=t) for a, r in devices]}
+
+
+def test_publish_beacons_calls_each_listener_once_per_record():
+    from ops_gui import bt_panel
+    got = []
+    snap = _snap(10.0, [("aa:01", -60), ("aa:02", -70)])
+    snap["devices"].append({"addr": "aa:03", "rssi": None})            # no signal: not a reading
+    snap["devices"].append({"addr": "aa:04", "rssi": -50, "last": 1.0})  # stale: not heard now
+    assert bt_panel.publish_beacons(snap, [lambda *a: got.append(a)]) == 2
+    assert got == [("aa:01", -60, 10.0), ("aa:02", -70, 10.0)]
+
+
+def test_publish_beacons_survives_a_broken_listener():
+    from ops_gui import bt_panel
+    got = []
+
+    def broken(*_a):
+        raise RuntimeError("boom")
+    bt_panel.add_beacon_listener(broken)
+    bt_panel.add_beacon_listener(broken)                             # added once only
+    def keep(*a):
+        got.append(a)
+    bt_panel.add_beacon_listener(keep)
+    try:
+        assert bt_panel.BEACON_LISTENERS.count(broken) == 1
+        bt_panel.publish_beacons(_snap(5.0, [("aa:01", -60)]))
+    finally:
+        bt_panel.remove_beacon_listener(broken)
+        bt_panel.remove_beacon_listener(keep)
+    assert got == [("aa:01", -60, 5.0)]                              # the scan carried on past the failure
+    assert broken not in bt_panel.BEACON_LISTENERS
+
+
+def test_beacon_tap_feeds_engine_and_detaches_on_stop():
+    from ops_gui import bt_panel
+
+    class Eng:
+        def __init__(self):
+            self.got = []
+
+        def beacon(self, addr, rssi, t=None):
+            self.got.append((addr, rssi, t))
+    holder = {"e": Eng()}
+    tap = sense.BeaconTap(lambda: holder["e"])
+    tap("aa:01", -60, 1.0)
+    assert holder["e"].got == []                                     # not attached: nothing passed on
+    tap.attach()
+    try:
+        assert tap in bt_panel.BEACON_LISTENERS
+        bt_panel.publish_beacons(_snap(2.0, [("aa:01", -61)]))
+        bt_panel.publish_beacons(_snap(2.0, [("aa:01", -61)]))        # the same reading again: once
+        assert holder["e"].got == [("aa:01", -61, 2.0)]
+        holder["e"] = Eng()                                          # engine rebuilt: the new one is fed
+        bt_panel.publish_beacons(_snap(3.0, [("aa:01", -62)]))
+        assert holder["e"].got == [("aa:01", -62, 3.0)]
+    finally:
+        tap.detach()
+    assert tap not in bt_panel.BEACON_LISTENERS
+    bt_panel.publish_beacons(_snap(4.0, [("aa:01", -63)]))
+    assert holder["e"].got == [("aa:01", -62, 3.0)]
+
+
+def test_ble_note():
+    eng = sense.Engine()
+    assert sense.ble_note(eng, None, now=100.0) == "No recent Bluetooth readings"
+    assert sense.ble_note(eng, 10.0, now=100.0) == "No recent Bluetooth readings"
+    assert sense.ble_note(eng, 95.0, now=100.0) == "0 Bluetooth links"
+
+
+def test_scan_to_engine_end_to_end():
+    from ops_gui import bt_panel
+    rnd = random.Random(7)
+    eng = sense.Engine()
+    tap = sense.BeaconTap(lambda: eng)
+    tap.attach()
+    try:
+        for i in range(100):                                         # one snapshot a second for 100 s
+            bt_panel.publish_beacons(_snap(float(i), [("aa:bb:cc:dd:ee:01", -65 + rnd.gauss(0, 1)),
+                                                      ("aa:bb:cc:dd:ee:02", -80 + 0.5 * i)]))   # carried
+    finally:
+        tap.detach()
+    eng.step(99.0)
+    ble = {n for n in eng.links if n.startswith("ble:")}
+    assert ble == {"ble:ee01"}
+    assert sense.ble_note(eng, 99.0, now=100.0) == "1 Bluetooth link"
+
+
+def test_actual_scanner_cadence_and_page_lifetime(monkeypatch):
+    from types import SimpleNamespace
+    import aiov2_ctl
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import bt_panel, position
+    monkeypatch.setattr(sx, "read_accel", lambda: None)
+    monkeypatch.setattr(position, "current", lambda _: None)
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sense, "read_levels", lambda: {"wlan0": -54})
+    monkeypatch.setattr(sense, "air_available", lambda: False)
+    monkeypatch.setattr(sense, "csi_blocker", lambda: ("off", "off"))
+    win = SimpleNamespace(bssid_registry=SimpleNamespace(label=str), activity=SimpleNamespace(add=lambda _: None))
+    page = sense.build_page(win)
+    page.view.setCurrentIndex(page.view.findData(3))
+    page.choose_view()
+    page.show()
+    scan = aiov2_ctl.BtScan()
+    report = dict(addr="aa:bb:cc:dd:ee:02", kind="random")
+    page.start()
+    try:
+        for t in range(0, 102, 2):
+            scan.add(dict(report, rssi=-60 + t % 6), t)
+            bt_panel.publish_beacons(scan.snapshot(t, "hci1", "legacy"))
+            page.engine.add(page.source, t, -55 + t % 6, native=1)
+        scan.add(dict(report, rssi=None), 101)
+        bt_panel.publish_beacons(scan.snapshot(101, "hci1", "legacy"))
+        page.engine.step(101)
+        assert page.engine.links["ble:ee02"].total == 51
+        assert page.engine.shared.links == 2
+        assert page.engine.fusion is not None
+        page.render(101, -55, [])
+        assert {mark[2] for mark in page.scope.nodes} == {"wifi", "ble"}
+        assert "ee02" not in repr(page.scope.nodes)
+        page.render(101 + sense.BLE_HEARD_S, -55, [])
+        assert {mark[2] for mark in page.scope.nodes} == {"wifi"}
+    finally:
+        page.stop()
+        page.close()
+    assert not page.scope.sweep_timer.isActive() and not page.scope.nodes
+    assert page.beacons not in bt_panel.BEACON_LISTENERS
+    assert not page.beacons.last
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_carried_during_calibration_pauses_card_and_room(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import position, room3d
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sense, "read_levels", lambda: {"wlan0": -54})
+    monkeypatch.setattr(sense, "air_available", lambda: False)
+    monkeypatch.setattr(sense, "csi_blocker", lambda: ("off", "off"))
+    monkeypatch.setattr(sx, "read_accel", lambda: None)
+    fix = dict(mode=3, time="first", speed=3.0)
+    monkeypatch.setattr(position, "current", lambda _: fix)
+    win = SimpleNamespace(bssid_registry=SimpleNamespace(label=str), activity=SimpleNamespace(add=lambda _: None))
+    page = sense.build_page(win)
+    page.view.setCurrentIndex(page.view.findData(3))
+    page.choose_view()
+    page.show()
+    page.start()
+    try:
+        assert page.kit_timer.isActive() and page.kit_timer.interval() <= 200
+        for t in range(3):
+            if t == 2:
+                fix["time"] = "second"
+            page.kit_feed.feed(page.engine, t)
+            page.engine.add("wlan0", t, -54.0)
+            events = page.engine.step(t)
+            page.render(t, -54.0, events)
+            assert bool(page.engine.kit_label()) == (t == 2)
+        assert events == ["kit_moving"] and page.state.text() == "KIT MOVING"
+        assert page.room.state == page.ring.state == page.scope.state == room3d.KIT_MOVING
+        assert not page.scope.sweep_timer.isActive()
+        page.scope.grab()
+        page.room.grab()
+        page.ring.grab()
+        link = page.engine.links["wlan0"]
+        for t in range(3, 11):
+            page.engine.gps_fix(3, 0, t=t)
+            page.engine.add("wlan0", t, -60.0)
+            events = page.engine.step(t)
+        assert events == ["kit_still", "relearn"]
+        page.render(t, -60.0, events)
+        assert page.scope.sweep_timer.isActive()
+        page.set_presentation_suspended(True)
+        assert not page.scope.sweep_timer.isActive() and page.kit_timer.isActive()
+        page.set_presentation_suspended(False)
+        assert page.scope.sweep_timer.isActive()
+        assert link is page.engine.links["wlan0"] and link.total == 11
+    finally:
+        page.stop()
+        page.close()
+        page.deleteLater()
+    assert not page.kit_timer.isActive()
+    app.processEvents()

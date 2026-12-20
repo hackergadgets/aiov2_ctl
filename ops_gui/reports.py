@@ -8,6 +8,7 @@ GitHub issue in their own browser and submits it themselves.
 import hashlib
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from . import data
 
 ISSUE_REPO = "AceMedia/aiov2_ctl"
 LOG_KEEP_LINES = 400
+SESSION_ID = secrets.token_hex(6)  # local correlation only, regenerated for every app process
 
 
 def state_dir():
@@ -47,7 +49,11 @@ def redact(text, home=None, user=None, host=None):
             host = os.uname().nodename
         except AttributeError:
             host = ""
-    out = text or ""
+    # JSON status and tracebacks may contain labelled credentials or coordinates.
+    # Keep the key for diagnosis, including when the string uses escaped quotes.
+    out = re.sub(r'("(?:password|passphrase|psk|access_code|token|api_key|ssid|lat|lon|latitude|longitude)"\s*:\s*)'
+                 r'(?:"(?:\\.|[^"\\\n])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)',
+                 r'\1"<redacted>"', text or "", flags=re.I)
     if home and home != "/":
         out = out.replace(home, "~")
     if user and len(user) > 1:
@@ -101,6 +107,7 @@ def save_crash(exc_type, exc, tb):
         name = os.path.join(d, f"crash-{time.strftime('%Y%m%d-%H%M%S')}.txt")
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
+            f.write(f"App session: {SESSION_ID}\n")
             f.write("".join(traceback.format_exception(exc_type, exc, tb)))
         return name
     except OSError:
@@ -211,10 +218,23 @@ def _run(args, timeout=20):
         return f"(could not run: {e})"
 
 
-def build_report(tab_names=None):
-    """The text a person reviews before sharing. Redacted, and no scan or capture data."""
+def build_info():
+    """Only accept expected build identifiers, never a command error or an arbitrary path."""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     rev = _run(["git", "-C", here, "rev-parse", "--short", "HEAD"], 5)
+    version = _run(["aiov2_ctl", "--version"], 5)
+    match = re.fullmatch(r"aiov2_ctl (v?[0-9][A-Za-z0-9.+_-]{0,47}) \(controller SHA-256 ([a-f0-9]{64})\)", version)
+    return {"app": rev if re.fullmatch(r"[a-f0-9]{7,40}", rev) else "unknown",
+            "controller_version": match[1] if match else "unknown",
+            "controller_sha256": match[2] if match else "unknown"}
+
+
+def build_report(tab_names=None):
+    """The text a person reviews before sharing. Redacted, and no scan or capture data."""
+    from ops_agent import selfcheck
+
+    from . import installed_release
+    build = build_info()
     try:
         from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
         qt = f"Qt {QT_VERSION_STR}, PyQt {PYQT_VERSION_STR}"
@@ -222,7 +242,10 @@ def build_report(tab_names=None):
         qt = "Qt unknown"
     parts = [
         "## Environment",
-        f"ops_gui revision: {rev}",
+        f"Installed release: {installed_release.label(build)}",
+        f"ops_gui revision: {build['app']}",
+        f"Controller version: {build['controller_version']}",
+        f"Controller SHA-256: {build['controller_sha256']}",
         f"Python {sys.version.split()[0]}, {qt}",
         f"Tabs shown: {', '.join(tab_names or [])}",
         "",
@@ -231,6 +254,9 @@ def build_report(tab_names=None):
         "",
         "## aiov2_ctl --doctor",
         _run(["aiov2_ctl", "--doctor"], 40),
+        "",
+        "## No-radio self-check",
+        selfcheck_report_text(selfcheck.report_section()["selfcheck"]),
         "",
         "## Recent app log",
         tail_log() or "(logging is off or empty)",
@@ -245,6 +271,12 @@ def build_report(tab_names=None):
             except OSError:
                 pass
     return redact("\n".join(parts))
+
+
+def selfcheck_report_text(report):
+    counts = report["counts"]
+    return (f"{counts['pass']} passed / {counts['fail']} failed / {counts['skipped']} skipped\n"
+            f"{report['summary']}")
 
 
 PREPARE_USUAL_S = 30       # the health check asks apt what an upgrade would do, which is the slow part
@@ -549,10 +581,11 @@ def _net_css(t):
             ".high{color:%(toast_hot)s}.warn{color:%(toast_warn)s}.info{color:%(toast_info)s}" % t)
 
 
-def net_report_html(result, meta=None, tokens=None, both=None):
+def net_report_html(result, meta=None, tokens=None, both=None, speed=None):
     """The draft report as one HTML page. `tokens` is one skin's colours (style.TOKENS[theme]) for the in-app
     view; `both` is the whole {'dark', 'light'} map for the saved file, which then follows the reader's own
     light or dark setting. Every value that came off the network is escaped."""
+    speed_only = result is None and bool(speed)
     result, meta = result or {}, meta or {}
     profs = [p for p in result.get("profiles") or [] if not p.get("is_kit")]
     found = result.get("findings") or []
@@ -560,6 +593,11 @@ def net_report_html(result, meta=None, tokens=None, both=None):
         css = _net_css(both["light"]) + "@media (prefers-color-scheme: dark){" + _net_css(both["dark"]) + "}"
     else:
         css = _net_css(tokens) if tokens else ""
+    measurement = ("<h2>Speed test</h2><p>%s</p>"
+                   '<p class="muted">The system chose the connection for this test.</p>' % _esc(speed)) if speed else ""
+    if speed_only:
+        return ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Speed test report</title>'
+                '<style>%s</style></head><body>%s</body></html>' % (css, measurement))
     when = meta.get("when") or time.strftime("%Y-%m-%d %H:%M")
     out = ["<!DOCTYPE html>",
            '<html><head><meta charset="utf-8"><title>Network scan draft report</title>',
@@ -572,6 +610,8 @@ def net_report_html(result, meta=None, tokens=None, both=None):
         out.append('<p class="warn">The scan ended early: %s.</p>' % _esc(result["error"]))
     out.append("<h2>Summary</h2><p>%d device%s found, %d thing%s to check.</p>"
                % (len(profs), "" if len(profs) == 1 else "s", len(found), "" if len(found) == 1 else "s"))
+    if measurement:
+        out.append(measurement)
     out.append("<h2>Things to check</h2>")
     if found:
         out.append("<ul>")
@@ -609,13 +649,14 @@ def net_report_path(folder=None):
     return os.path.join(folder, NET_REPORT_NAME)
 
 
-def save_net_report(text, folder=None):
-    """Write report.html into the scan folder, replacing the last one. Returns the path, or None on failure."""
+def save_net_report(text, folder=None, *, speed_only=False):
+    """Keep standalone measurements separate from the last scan. Save only on explicit request."""
+    from ops_agent.persistence import atomic_write_text
     path = net_report_path(folder)
+    if speed_only:
+        path = os.path.join(os.path.dirname(path), "speed.html")
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
+        atomic_write_text(path, text, mode=0o600)
         return path
     except OSError:
         return None

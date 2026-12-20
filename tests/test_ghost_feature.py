@@ -72,7 +72,7 @@ class GhostFeatureTests(unittest.TestCase):
             status, _ = a._act_ghost_on({"path": "/home/u/.local/share/aiov2_ctl/ghost"}, {"user": "u"}, run)
         self.assertEqual(status, "done")
         self.assertEqual(seen[0][:5], ["sudo", "-u", "u", "-H", "--"])
-        self.assertIn("chmod 700", " ".join(seen[0]))
+        self.assertIn("folder.chmod(0o700)", " ".join(seen[0]))
         self.assertEqual(a._act_ghost_on({"path": "/x"}, {"user": None}, run)[0], "failed")
 
     def test_it_counts_as_installed_when_the_switch_is_there(self):

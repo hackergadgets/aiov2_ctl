@@ -193,14 +193,18 @@ def test_police_monitor_reuses_calls_sites_and_gate(tmp_path):
         {"slot": 1, "state": "clear", "kind": "group", "tg": 1},
         {"slot": 2, "state": "encrypted", "kind": "group", "tg": 2}]}]}))
     adapter = dp.PoliceAdapter(Nearby(), calls, dv)
+    events = []
+    adapter.on_event = events.append
     # Exercise adapter jobs deterministically, without a radio, network or GUI timer.
     adapter._background = lambda job: job()
     kit = {"gps": {"mode": 3, "lat": 40, "lon": -105}}
     adapter.poll(kit)
     assert "Example Sheriff" in "\n".join(adapter.lines()) and not requests
+    assert not events
     assert adapter.start()[0]
     adapter.poll(kit)
     assert adapter.can_command("hold") and adapter.can_command("release") and adapter.can_command("skip")
+    assert [(e["kind"], e["text"]) for e in events] == [("P25 call", "TG 42 Dispatch"), ("DMR call", "TG 1")]
     adapter.command("hold")
     assert requests[-1] == {"command": "hold", "arg1": 42, "arg2": 5}
     adapter.command("release")
@@ -329,4 +333,102 @@ def test_radio_takeover_from_decoder_start(monkeypatch):
         assert card.btn.text() == "Stop"
     finally:
         deactivate()
+        widget.close()
+
+
+def test_live_watchlist_events_reach_notifications(tmp_path, monkeypatch):
+    import threading
+    from PyQt6.QtWidgets import QApplication
+    from ops_agent import ais, dab, navtex, remotes_rx, subghz_survey
+    from ops_gui.watchlist import WatchList
+
+    qt = QApplication.instance() or QApplication([])
+    notifications = []
+    gui_thread = threading.get_ident()
+    nmea = next(ais.replay_lines("tests/data/ais_traffic.txt"))
+    ship = ais.Assembler().line(nmea)
+
+    class W:
+        theme = "dark"
+        watchlist = WatchList()
+
+        def notify_user(self, **hit):
+            assert threading.get_ident() == gui_thread
+            notifications.append(hit)
+
+    win = W()
+    for kind, value in (("word", "distress"), ("callsign", "BAW1"),
+                        ("icao", "abc123"), ("mmsi", "%09d" % ship["mmsi"])):
+        assert win.watchlist.add(kind, value)
+
+    widget, _, off = dp.build_panel(win)
+    cards = {card.spec.key: card for card in widget.cards}
+
+    def attach(key, adapter):
+        cards[key].adapter = adapter
+        return adapter
+
+    try:
+        sensors = attach("sensors", dp.make_sensors())
+        marine = attach("ais", dp.make_ais())
+        aprs = attach("aprs", dp.make_aprs(str(tmp_path)))
+        adsb = attach("adsb", dp.AdsbAdapter(read=lambda _: (
+            '{"aircraft":[{"hex":"abc123","flight":"BAW1 "},{"hex":"ffffff","seen":999}]}')))
+        hfdl = attach("hfdl", dp.HfdlAdapter())
+        nav = attach("navtex", dp.NavtexAdapter())
+        radio = attach("dab", dp.DabAdapter())
+        same = attach("same", dp.SameAdapter())
+        recordings = [attach(key, dp.RecordingAdapter(key, read=lambda _: ["distress"]))
+                      for key in ("tetra", "epirb")]
+        survey = attach("subghz", dp.SubghzAdapter(survey=lambda: (True, "done", [{}])))
+        remotes = attach("remotes", dp.RemotesAdapter(listing=lambda: []))
+        monkeypatch.setattr(subghz_survey, "summary", lambda _: "distress")
+        monkeypatch.setattr(remotes_rx, "readings_from_captures", lambda *a, **kw: [("capture", "distress")])
+        for adapter in recordings + [survey]:
+            adapter._background = lambda job: job()
+
+        def receive():
+            sensors.runner.on_line('{"model":"distress","id":7}')
+            sensors.runner.on_line("not json")
+            marine.runner.on_line(nmea)
+            aprs.runner.on_line("[0] BAW1>APRS:hello")
+            adsb.start()
+            hfdl.tracker.add_frame({"kind": "lpdu", "icao": "abc123", "text": "distress"})
+            nav.log.add(navtex.NavtexMessage("A", "A", "01", text="distress"))
+            radio.runner.stations.merge("11D", "Ensemble", 1, [dab.Station(1, "Distress", "11D")])
+            same.runner.decoder.on_alert({"event_name": "Distress", "states": []})
+            for adapter in recordings:
+                adapter.start("recording")
+            # A recording summary is only display text. Exercise the separate
+            # structured event path with a different watch word.
+            recordings[1].heard("beacon", {}, "recorded BAW1")
+            survey.start()
+            remotes.start()
+            # Repeat the same event to exercise the shared WatchList's de-duplication.
+            marine.runner.on_line(nmea)
+            sensors.runner.on_line('{"model":"distress","id":7}')
+
+        worker = threading.Thread(target=receive)
+        worker.start()
+        worker.join()
+        qt.processEvents()
+        assert all(hit["source"] == "watch" and hit["level"] == "warn" for hit in notifications)
+        sources = [hit["body"].split()[2] for hit in notifications]
+        assert sorted(sources) == sorted(["sensors", "ais", "aprs", "adsb", "adsb",
+                                          "hfdl", "hfdl", "navtex", "dab", "same",
+                                          "tetra", "epirb", "subghz", "remotes"])
+        assert any("epirb" in hit["body"] and "BAW1" in hit["body"] for hit in notifications)
+        assert not any("epirb" in hit["body"] and "distress" in hit["body"] for hit in notifications)
+        assert any("in mmsi:" in hit["body"] for hit in notifications)
+        assert any("in hex:" in hit["body"] for hit in notifications)
+        assert any("in text: distress" in hit["body"] for hit in notifications)
+
+        # The next event uses the live settings list, including newly added rules.
+        assert win.watchlist.add("word", "weather")
+        sensors.runner.on_line('{"model":"weather","id":8}')
+        qt.processEvents()
+        assert len(notifications) == 15
+        assert "weather" in notifications[-1]["title"]
+    finally:
+        off()
         widget.close()

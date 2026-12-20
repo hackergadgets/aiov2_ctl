@@ -77,8 +77,8 @@ class RegistryTests(unittest.TestCase):
     def test_only_the_controller_is_required(self):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
-    def test_the_aircraft_receiver_and_tray_at_login_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wifi-active", "autostart"])
+    def test_features_that_are_off_by_default(self):
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -98,10 +98,35 @@ class RegistryTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_fresh_install_keeps_companion_permissions_opt_in(self):
+        for facts in (NOTHING_THERE, ALL_THERE):
+            fresh = a.select_features([], facts)
+            self.assertNotIn("flipper", fresh)
+            self.assertFalse(any(step["feature"] == "flipper" for step in a.install_plan(fresh, facts, state())))
+            picker = a.FeaturePicker(fresh, state(), facts)
+            self.assertEqual("flipper" in picker.keys, facts["flipper"])
+            self.assertNotIn("flipper", picker.selected())
+            self.assertEqual("Flipper" in a.format_features(state(), facts), facts["flipper"])
+            report = a.features_report(state(), {}, facts)
+            self.assertEqual(any(r["key"] == "flipper" for r in report["features"]), facts["flipper"])
+            self.assertIn("flipper", a.select_features(["--only", "flipper"], facts))
+            self.assertIn("flipper", a.select_features(["--all"], facts))
+
+    def test_existing_companion_choice_survives_an_unplugged_upgrade(self):
+        for meta, st in (({"features": ["core", "flipper"]}, state()), ({}, state(present={"udev", "exe"}))):
+            chosen, _ = a.plain_selection(meta, st)
+            self.assertIn("flipper", chosen)
+            self.assertIn("flipper", a.FeaturePicker(chosen, st, NOTHING_THERE).selected())
+            self.assertIn("flipper.udev", ids(a.install_plan(chosen, NOTHING_THERE, st)))
+            self.assertTrue(any(row["key"] == "flipper" and row["wanted"]
+                                for row in a.features_report(st, meta, NOTHING_THERE)["features"]))
+        chosen, _ = a.plain_selection({"features": ["core"]}, state())
+        self.assertNotIn("flipper", chosen)
+
     def test_no_flag_gives_the_defaults(self):
         self.assertEqual(a.select_features([], ALL_THERE),
                          ["core", "tray", "app", "console", "wiki", "media", "terminal", "gps", "mesh", "sdr",
-                          "listening", "flipper"])
+                          "listening"])
 
     def test_all_gives_every_installable_feature(self):
         # --all is every feature that may be offered: feature_keys() minus hidden ones not yet installed.
@@ -128,7 +153,8 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaises(a.InstallError) as caught:
                 a.select_features(args, ALL_THERE)
             self.assertIn("nope", str(caught.exception))
-            for key in a.installable_keys():    # a hidden key still works with --only, it is just not listed here
+            self.assertNotIn("flipper", str(caught.exception))
+            for key in set(a.installable_keys()) - {"flipper"}:
                 self.assertIn(key, str(caught.exception))
 
     def test_the_required_feature_cannot_be_left_out(self):
@@ -164,7 +190,7 @@ class SelectionTests(unittest.TestCase):
 
 class PlanTests(unittest.TestCase):
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
-        kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
+        kinds = {"apt", "copy", "sudoers", "udev", "systemd", "service-off", "launchers", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
                  "browser-on", "media-on", "terminal-on", "wifi-active-on", "wifi-active-sudoers",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
@@ -179,9 +205,10 @@ class PlanTests(unittest.TestCase):
         plan = a.install_plan(a.feature_keys(), NOTHING_THERE, state(unavailable={"meshtasticd", "readsb"}))
         self.assertEqual(len(ids(plan)), len(set(ids(plan))))
 
-    def test_the_default_plan_does_everything_install_did_before_features_existed(self):
+    def test_the_default_plan_keeps_legacy_steps_except_optional_companion_permissions(self):
         plan = a.install_plan(a.select_features([], ALL_THERE), ALL_THERE, state())
-        for step_id in a.LEGACY_INSTALL_STEPS:
+        self.assertNotIn("flipper.udev", ids(plan))
+        for step_id in set(a.LEGACY_INSTALL_STEPS) - {"flipper.udev"}:
             self.assertIn(step_id, ids(plan))
         # the program is in place before the rules that name it are written, as before
         self.assertLess(ids(plan).index("core.copy"), ids(plan).index("core.sudoers"))
@@ -609,7 +636,7 @@ class StateTests(unittest.TestCase):
                                                               present={"app-files", "console-shortcut"})), "yes")
 
     def test_the_feature_table_lists_every_feature_with_its_default_and_needs(self):
-        text = a.format_features(state(installed={"gpsd"}), NOTHING_THERE)
+        text = a.format_features(state(installed={"gpsd"}), dict(NOTHING_THERE, flipper=True))
         for f in a.FEATURES:
             if f.get("hidden"):
                 continue
@@ -698,6 +725,9 @@ class RunTests(unittest.TestCase):
             commands.append(list(cmd))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         plan = a.install_plan(a.feature_keys(), ALL_THERE, state())
+        for step in plan:
+            if step["id"] == "app.phone-services":
+                step["path"] = REPO
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         src = os.path.join(tmp, "aiov2_ctl.py")
@@ -706,8 +736,8 @@ class RunTests(unittest.TestCase):
         exe = os.path.join(tmp, "bin", "aiov2_ctl")
         ctx = {"user": "shane", "home": "/nonexistent/home", "source": (src, None, {}),
                "added": set()}
-        with mock.patch.object(a.subprocess, "call", side_effect=call), \
-                mock.patch.object(a.subprocess, "check_call", side_effect=call), \
+        with mock.patch.object(a, "command_status", side_effect=call), \
+                mock.patch.object(a, "checked_command", side_effect=call), \
                 mock.patch.object(a.subprocess, "run", side_effect=run), \
                 mock.patch.object(a, "INSTALLED_PATH", exe), \
                 mock.patch.object(a, "package_installed", return_value=False), \
@@ -749,13 +779,13 @@ class RunTests(unittest.TestCase):
 
     def test_a_service_that_was_already_installed_is_left_exactly_as_it_is(self):
         step = [s for s in a.install_plan(["gps"], ALL_THERE, state()) if s["kind"] == "service-off"][0]
-        with mock.patch.object(a.subprocess, "call") as call:
+        with mock.patch.object(a, "command_status") as call:
             self.assertEqual(a._act_service_off(step, {"added": set()})[0], "already")
         call.assert_not_called()
 
     def test_a_mesh_the_owner_set_to_start_at_boot_is_kept(self):
         step = [s for s in a.install_plan(["mesh"], ALL_THERE, state()) if s["kind"] == "service-off"][0]
-        with mock.patch.object(a.subprocess, "call") as call, \
+        with mock.patch.object(a, "command_status") as call, \
                 mock.patch.object(a, "load_config", return_value={"mesh_on_boot": True}):
             a._act_service_off(step, {"added": {"meshtasticd"}})
         call.assert_not_called()
@@ -765,7 +795,7 @@ class RunTests(unittest.TestCase):
             return pkg == "git"
         with mock.patch.object(a, "package_installed", side_effect=installed), \
                 mock.patch.object(a, "package_available", return_value=False), \
-                mock.patch.object(a.subprocess, "call", return_value=0) as call:
+                mock.patch.object(a, "command_status", return_value=0) as call:
             mesh = [s for s in a.install_plan(["mesh"], ALL_THERE, state()) if s["kind"] == "apt"][0]
             status, words = a._act_apt(mesh, {"apt_updated": True})
             self.assertEqual(status, "skipped")
@@ -802,8 +832,8 @@ class CommandTests(unittest.TestCase):
         return code, "\n".join(said), asked, ran
 
     def test_a_dry_run_prints_the_plan_changes_nothing_and_needs_no_root(self):
-        with mock.patch.object(a.subprocess, "call", side_effect=AssertionError("ran something")), \
-                mock.patch.object(a.subprocess, "check_call", side_effect=AssertionError("ran something")), \
+        with mock.patch.object(a, "command_status", side_effect=AssertionError("ran something")), \
+                mock.patch.object(a, "checked_command", side_effect=AssertionError("ran something")), \
                 mock.patch.object(a.subprocess, "run", side_effect=AssertionError("ran something")), \
                 mock.patch("builtins.open", side_effect=AssertionError("opened something")):
             code, text, asked, ran = self.run_command(["--dry-run", "--all"], euid=1000, isatty=False)
@@ -873,8 +903,10 @@ class CommandTests(unittest.TestCase):
         self.assertIn("not everything went in: app, console", text)
 
     def test_the_mesh_status_is_still_shown_when_asked_for(self):
-        with mock.patch.object(a, "print_mesh_on_boot_status_hint") as hint:
-            code, _, _, _ = self.run_command(["--yes", "--show-mesh-status"])
+        with mock.patch.object(a, "print_mesh_on_boot_status_hint") as hint, \
+                mock.patch.object(a, "meshtastic_repo_notice", return_value="legacy key warning"):
+            code, text, _, _ = self.run_command(["--yes", "--show-mesh-status"])
+        self.assertIn("legacy key warning", text)
         self.assertEqual(code, 0)
         hint.assert_called_once()
 
@@ -1100,11 +1132,11 @@ class SourceCheckoutTests(unittest.TestCase):
 
     def test_a_checkout_git_refuses_to_look_at_is_still_found_by_its_git_folder(self):
         refuse = subprocess.CalledProcessError(128, ["git"])
-        with mock.patch.object(a.subprocess, "check_output", side_effect=refuse):
-            with mock.patch.object(a.os.path, "isdir", side_effect=lambda p: p == "/home/u/repo/.git"):
-                self.assertEqual(a.get_git_root("/home/u/repo"), "/home/u/repo")
-            with mock.patch.object(a.os.path, "isdir", return_value=False):
-                self.assertIsNone(a.get_git_root("/tmp/download"))
+        with mock.patch.object(a, "checked_output", side_effect=refuse):
+            with tempfile.TemporaryDirectory() as repo:
+                self.assertIsNone(a.get_git_root(repo))
+                os.mkdir(os.path.join(repo, ".git"))
+                self.assertEqual(a.get_git_root(repo), repo)
 
     def test_the_address_of_origin_is_read_from_the_checkouts_own_file(self):
         text = ('[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://example.org/other.git\n'
@@ -1170,7 +1202,7 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(sorted(chosen), sorted(a.resolve_features(chosen)), presses)
 
     def test_keys_move_tick_and_finish(self):
-        p = a.FeaturePicker(["core"])
+        p = a.FeaturePicker(["core"], facts=ALL_THERE)
         p.press("up")
         self.assertEqual(p.cursor, 0)
         p.press("down")
@@ -1326,7 +1358,7 @@ class RepairTests(unittest.TestCase):
     def test_missing_pieces_are_named(self):
         st = state(installed={"python3-pyqt6"}, present={"exe", "completion"})
         self.assertEqual(a.feature_missing("core", st), ["the rail boot service"])
-        self.assertEqual(a.feature_missing("tray", st), ["the tray's start-menu entry"])
+        self.assertEqual(a.feature_missing("tray", st), ["the package qt6-wayland", "the tray's start-menu entry"])
         self.assertEqual(a.feature_missing("gps", st), ["the package gpsd"])
         text = a.format_repair(["core", "tray"], st)
         self.assertIn("core       missing: the rail boot service", text)
@@ -1413,7 +1445,7 @@ class UninstallTests(unittest.TestCase):
         for step in plan:
             self.assertNotIn(step["kind"], ("apt",))
             for unit in step.get("units", ()):
-                self.assertIn(unit, (a.RAILS_BOOT_SERVICE, a.SDR_WATCHDOG_TIMER))
+                self.assertIn(unit, (a.RAILS_BOOT_SERVICE, a.SDR_WATCHDOG_TIMER, "aiov2-phone-charge.service", "aiov2-phone-link.service"))
             for path in step.get("paths", ()):
                 self.assertFalse(path.startswith(("/usr/bin", "/usr/lib", "/boot", "/dev", "/sys")), path)
         text = a.format_uninstall_plan(plan, a.uninstall_selection())
@@ -1605,7 +1637,7 @@ class UninstallTests(unittest.TestCase):
         sel = ["flipper", "gps", "app", "tray"]
         plan = a.uninstall_plan(sel, self.st())
         by = {"un.flipper.udev": ("done", ""), "un.gps.kept": ("note", ""), "un.app.shortcut": ("already", ""),
-              "un.app.startup": ("already", ""),
+              "un.app.startup": ("already", ""), "un.app.phone-services": ("already", ""),
               "un.app.close": ("already", ""), "un.app.files-kept": ("note", ""), "un.tray.close": ("already", ""),
               "un.tray.desktop-entry": ("failed", "busy")}
         rows = dict((k, s) for k, s, _ in a.uninstall_results(sel, [(s, *by[s["id"]]) for s in plan]))
@@ -1677,7 +1709,7 @@ class UninstallTests(unittest.TestCase):
             rule = os.path.join(base, "99.rules")
             with open(rule, "w") as f:
                 f.write("# mine\n")
-            with mock.patch.object(a, "COMPANION_UDEV_PATH", rule), mock.patch.object(a.subprocess, "call") as call:
+            with mock.patch.object(a, "COMPANION_UDEV_PATH", rule), mock.patch.object(a, "command_status") as call:
                 self.assertEqual(a._un_udev({}, {})[0], "note")
                 self.assertTrue(os.path.exists(rule))
                 with open(rule, "w") as f:
@@ -1719,11 +1751,11 @@ class InstallerWindowHelperTests(unittest.TestCase):
     def test_rows_carry_ticks_fixed_boxes_and_notes(self):
         st = state(installed={"gpsd"}, present={"exe", "completion", "rails-unit"})
         rows = {r["key"]: r for r in a.installer_rows(a.FeaturePicker(["core", "gps"]), st, NOTHING_THERE)}
-        self.assertEqual(len(rows), len(a.installable_keys()))
+        self.assertEqual(set(rows), set(a.installable_keys()) - {"flipper"})
         self.assertTrue(rows["core"]["fixed"] and rows["core"]["ticked"])
         self.assertEqual(rows["core"]["installed"], "yes")
         self.assertFalse(rows["tray"]["ticked"] or rows["tray"]["fixed"])
-        self.assertIn("a Flipper Zero not found", rows["flipper"]["note"])
+        self.assertNotIn("flipper", rows)
         self.assertIn("Needs Software radio.", rows["adsb"]["summary"])
         self.assertNotIn("Needs", rows["tray"]["summary"])              # needing only the controller goes unsaid
 
@@ -1779,7 +1811,7 @@ class FeaturesReportTests(unittest.TestCase):
     def test_it_lists_every_feature_in_tier_order_and_survives_json(self):
         out, rows = self.report(["core"])
         self.assertEqual([r["key"] for r in out["features"]],
-                         a.by_tier([k for k in a.feature_keys() if not a.feature_row(k).get("hidden")]))
+                         a.by_tier([k for k in a.installable_keys() if k != "flipper"]))
         self.assertEqual([r["tier"] for r in out["features"]],
                          [a.feature_tier(r["key"]) for r in out["features"]])
         self.assertEqual(json.loads(json.dumps(out)), out)
@@ -1787,7 +1819,7 @@ class FeaturesReportTests(unittest.TestCase):
         self.assertIs(a.features_report(state(), {}, {}, None, unfinished=True)["unfinished"], True)
 
     def test_wanted_is_what_the_installer_recorded_and_installed_also_needs_the_packages(self):
-        _, rows = self.report(["core", "tray", "sdr"], installed={"python3-pyqt6", "rtl-sdr"},
+        _, rows = self.report(["core", "tray", "sdr"], installed={"python3-pyqt6", "qt6-wayland", "rtl-sdr"},
                               present={"exe", "completion", "rails-unit", "desktop-entry", "sdr-recovery"})
         self.assertEqual([k for k, r in rows.items() if r["wanted"]], ["core", "tray", "sdr"])
         self.assertEqual([k for k, r in rows.items() if r["installed"]], ["core", "tray", "sdr"])
@@ -1848,7 +1880,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "adsb", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "adsb", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 
@@ -1872,7 +1904,7 @@ class TierTests(unittest.TestCase):
                                        if k in a.installable_keys() and a.feature_tier(k) == tier])
 
     def test_the_picker_keys_are_in_tier_order(self):
-        self.assertEqual(a.FeaturePicker().keys, a.by_tier(a.installable_keys()))
+        self.assertEqual(a.FeaturePicker(facts=ALL_THERE).keys, a.by_tier(a.installable_keys()))
 
     def test_the_picker_shows_a_heading_before_each_tier(self):
         texts = [t for t, _ in a.picker_lines(a.FeaturePicker(), state(), ALL_THERE)]
@@ -2240,12 +2272,14 @@ class ChannelTests(unittest.TestCase):
             calls.append(cmd)
             if "ls-remote" in cmd:
                 return 0, "a\trefs/heads/main\n", ""
+            if "rev-parse" in cmd:
+                return 0, "abc123def", ""
             if "log" in cmd:
                 return 0, "abc123def\x1fp1\x1f2026-11-28T10:00:00+00:00\x1fTidy the thing\x1f\x1e", ""
             return 0, "", ""
         self.assertEqual(a.channel_look("/r", "main", run),
                          ({"main"}, ["abc123def Tidy the thing"], "28 Nov 2026", None, ""))
-        self.assertEqual({c[1] for c in calls}, {"ls-remote", "fetch", "log"})
+        self.assertEqual({c[1] for c in calls}, {"ls-remote", "fetch", "for-each-ref", "rev-parse", "log"})
         self.assertEqual(a.channel_look("/r", "main", lambda *x, **k: (1, "", "no network"))[:2], (None, None))
 
     def test_the_commands_are_wired(self):
@@ -2421,7 +2455,7 @@ class NoQuestionsTests(unittest.TestCase):
             calls.append((cmd, kwargs))
             return 0
         step = {"packages": ["readsb"]}
-        with mock.patch.object(a.subprocess, "call", side_effect=call), \
+        with mock.patch.object(a, "command_status", side_effect=call), \
                 mock.patch.object(a, "package_installed", return_value=False), \
                 mock.patch.object(a, "package_available", return_value=True):
             a._act_apt(step, {"apt_updated": True})
@@ -2438,7 +2472,7 @@ class NoQuestionsTests(unittest.TestCase):
         def call(cmd, **kwargs):
             calls.append(cmd)
             return 1 if len(cmd) > len(a.apt_install_argv(["x"])) else 0
-        with mock.patch.object(a.subprocess, "call", side_effect=call), \
+        with mock.patch.object(a, "command_status", side_effect=call), \
                 mock.patch.object(a, "package_installed", return_value=False), \
                 mock.patch.object(a, "package_available", return_value=True):
             a._act_apt({"packages": ["one", "two"]}, {"apt_updated": True})

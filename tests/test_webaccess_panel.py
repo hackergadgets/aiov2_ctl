@@ -234,3 +234,59 @@ def test_widget_selects_live_address_and_updates_qr(tmp_path, monkeypatch):
     finally:
         deactivate()
         widget.close()
+
+
+def test_badge_survives_tab_change_and_late_click_cannot_reopen(tmp_path, monkeypatch):
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    panel, activate, deactivate = wp.build_panel(FakeWin(True))
+    badge = wp.AccessBadge(panel)
+    clock = [1000]
+    panel.wa.window.clock = lambda: clock[0]
+    try:
+        assert badge.isHidden() and not badge.timer.isActive() and not panel.tick.isActive()
+        activate()
+        panel.toggle.click()
+        deactivate()
+        assert not panel.tick.isActive()
+        assert not badge.isHidden() and badge.timer.isActive()
+        assert "no adapter" in badge.text()
+        clock[0] += 5
+        badge.sync()
+        assert wp.clock_text(panel.wa.window.left()) in badge.text()
+        badge.click()
+        assert not panel.wa.window.is_open() and badge.isHidden()
+        assert not badge.timer.isActive()
+        panel.wa.window.open_for(30)
+        badge.sync()
+        clock[0] += 31
+        badge.click()
+        assert badge.isHidden() and not panel.wa.window.is_open()
+    finally:
+        badge.close()
+        panel.close()
+
+
+def test_shutdown_while_hidden_closes_window_and_pairing(tmp_path, monkeypatch):
+    _qt_app()
+    _stub_engine(tmp_path, monkeypatch)
+    panel, activate, deactivate = wp.build_panel(FakeWin(True))
+    activate()
+    panel.toggle.click()
+    panel.wa.pairing.start()
+    deactivate()
+    panel.shutdown()
+    assert not panel.wa.window.is_open()
+    assert not panel.wa.pairing.showing()[0]
+    assert panel.wa._stop.is_set()
+    panel.close()
+
+
+def test_phone_navigation_stays_within_status_document():
+    from pathlib import Path
+    import re
+    html = (Path(webaccess.WEB_DIR) / "index.html").read_text()
+    anchors = re.findall(r'<a href="([^"]+)"', html)
+    assert anchors == ["#charge", "#power", "#position", "#recent"]
+    for anchor in anchors:
+        assert f'id="{anchor[1:]}"' in html

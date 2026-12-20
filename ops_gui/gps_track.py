@@ -76,12 +76,21 @@ def format_position(lat, lon, fmt="decimal"):
 def haversine_m(a, b):
     la1, lo1, la2, lo2 = map(math.radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
     h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
-    return 2 * EARTH_M * math.asin(math.sqrt(h))
+    return 2 * EARTH_M * math.asin(math.sqrt(min(h, 1.0)))
+
+
+def valid_position(point):
+    """Only finite numeric coordinates, whether from the track or a decoded fix."""
+    if not isinstance(point, dict):
+        return False
+    lat, lon = point.get("lat"), point.get("lon")
+    return (type(lat) in (float, int) and type(lon) in (float, int)
+            and -90 <= lat <= 90 and -180 <= lon <= 180)
 
 
 def add_point(track, tpv, now=None, min_move=MIN_MOVE_M):
     """Append a fix to the track when it is a real position and has moved. Returns True if added."""
-    if not tpv or tpv.get("mode", 0) < 2 or tpv.get("lat") is None or tpv.get("lon") is None:
+    if not valid_position(tpv) or tpv.get("mode") not in (2, 3):
         return False
     point = {"lat": tpv["lat"], "lon": tpv["lon"], "alt": tpv.get("alt"),
              "speed": tpv.get("speed"), "t": now if now is not None else time.time()}
@@ -251,6 +260,8 @@ def tail_state(path):
 
 def append_record(path, line, header="", tail_valid=None):
     """Archive an incomplete final record before truncating it. Keep a valid line missing its newline."""
+    directory = os.path.dirname(path) or "."
+    ensure_directory(directory)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
@@ -280,6 +291,7 @@ def append_record(path, line, header="", tail_valid=None):
         stream.write((prefix + line).encode("utf-8"))
         stream.flush()
         os.fsync(stream.fileno())
+        sync_directory(directory)
 
 
 def _stage(final_path, text):
@@ -340,27 +352,35 @@ def publish_new(paths, text):
 
 
 def read_waypoints_status(path, limit=200, cap=WAYPOINT_MAX_BYTES):
-    """read_waypoints(), and whether an empty result is simply nothing saved yet or a file that could not be
-    read: (rows, status) with status 'ok', 'empty' or 'unreadable', so a read failure is never shown as
-    'nothing saved'. The read is bounded: only the last `cap` bytes are read, so showing 200 rows never means
-    pulling a whole day's file into memory."""
-    if not path:
-        return [], "empty"
+    """Return the newest complete rows and report damaged records even when others survived."""
+    rows, status, _ = _waypoint_report(path, limit, cap)
+    return rows, status
+
+
+def _waypoint_report(path, limit=200, cap=WAYPOINT_MAX_BYTES):
+    if not path or cap <= 0:
+        return [], "empty", 0
     try:
-        size = os.path.getsize(path)
         with open(path, "rb") as f:
-            if size > cap:
-                f.seek(size - cap)
-                f.readline(cap)                    # drop the partial line within the bounded window
+            size = f.seek(0, os.SEEK_END)
+            start = max(0, size - cap)
+            f.seek(max(0, start - 1))
+            cut = start and f.read(1) != b"\n"
             data = f.read(cap)
     except FileNotFoundError:
-        return [], "empty"                         # no waypoint has ever been saved
+        return [], "empty", 0
     except OSError:
-        return [], "unreadable"
+        return [], "unreadable", 0
+    if cut:
+        _, boundary, data = data.partition(b"\n")
+        if not boundary or not data:
+            return [], "damaged", 1
     lines = data.decode("utf-8", "replace").splitlines()
-    rows = waypoint_rows(lines, limit)
-    damaged = any(line.strip() and not line.startswith("time,lat,lon,") for line in lines)
-    return rows, ("ok" if rows else "damaged" if damaged else "empty")
+    records = [line for line in lines if line.strip() and not line.startswith("time,lat,lon,")]
+    rows = waypoint_rows(records, len(records))
+    skipped = len(records) - len(rows)
+    status = ("partial" if skipped else "ok") if rows else ("damaged" if skipped else "empty")
+    return rows[:limit], status, skipped
 
 
 def read_waypoints(path, limit=200):
@@ -510,6 +530,7 @@ def build_page(win, Switch, waypoint_file):
             wl = QVBoxLayout(right)
             cap = QLabel("Saved waypoints")
             cap.setStyleSheet("font-size: 13pt; color: #9e9e9e;")
+            self.waypoint_caption = cap
             wl.addWidget(cap)
             self.table = WaypointTable()
             self.table.setHorizontalHeaderLabels(["When", "Position"])
@@ -536,7 +557,9 @@ def build_page(win, Switch, waypoint_file):
             self.copy_b.setEnabled(0 <= self.table.currentRow() < len(self.rows))
 
         def load_waypoints(self):
-            rows, status = read_waypoints_status(waypoint_file())
+            rows, status, skipped = _waypoint_report(waypoint_file())
+            suffix = f" ({skipped} skipped)" if skipped else " (unreadable)" if status == "unreadable" else ""
+            self.waypoint_caption.setText("Saved waypoints" + suffix)
             try:
                 places = favourite_places(favourites.load())
             except OSError:

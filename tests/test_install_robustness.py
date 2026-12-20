@@ -184,15 +184,18 @@ class CoreCopyAtomicTests(unittest.TestCase):
         with mock.patch.object(a, "_fsync_dir") as fsync_dir:
             status, _ = self.copy()
         self.assertEqual(status, "done")
-        fsync_dir.assert_called_once_with(os.path.dirname(self.exe))
+        self.assertEqual(fsync_dir.call_args_list, [
+            mock.call(a.Path(self.dir), strict=True),
+            mock.call(os.path.dirname(self.exe), strict=True),
+        ])
 
-    def test_a_failed_dir_fsync_during_the_swap_still_reports_done(self):
+    def test_a_failed_dir_fsync_during_the_swap_reports_uncertain_durability(self):
         with mock.patch.object(a, "INSTALLED_PATH", self.exe), \
                 mock.patch.object(a, "CONFIG_PATH", self.cfg), \
                 mock.patch.object(a, "ensure_sudo_path_link"), \
                 mock.patch.object(a.os, "open", side_effect=fail_opening(os.path.dirname(self.exe))):
-            status, _ = a._act_core_copy({}, self._ctx())
-        self.assertEqual(status, "done")
+            with self.assertRaises(OSError):
+                a._act_core_copy({}, self._ctx())
         with open(self.exe) as f:
             self.assertEqual(f.read(), "NEW\n")
 
@@ -242,6 +245,49 @@ class RestoreCommandTests(unittest.TestCase):
 # ---- #261: completion recorded only when the whole install succeeds ------------------------------------------
 
 class JournalTests(unittest.TestCase):
+    def test_initial_checkpoint_failure_prevents_install_steps(self):
+        plan = [{"id": "core.copy", "feature": "core", "kind": "copy", "detail": "copy"}]
+        action = mock.Mock()
+        ctx = {"source": (None, None, {"installed_by": "abc"}), "full_install": True}
+        with mock.patch.object(a, "_write_system_file", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                a.run_install(plan, ctx, say=lambda _: None, action_for=action)
+        action.assert_not_called()
+
+    def test_interrupted_install_keeps_current_progress_and_pending_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "install.json")
+            ctx = {"source": (None, None, {"installed_by": "abc", "journal": {"completed": True}}),
+                   "features": ["core", "gps"], "requested": ["core", "gps"],
+                   "stamp": "abc", "full_install": True}
+            plan = [{"id": key, "feature": key.split(".")[0], "kind": "copy", "detail": key}
+                    for key in ("core.copy", "core.meta", "gps.apt", "gps.setup")]
+
+            def action(step, context):
+                if step["id"] == "core.meta":
+                    return a._act_core_meta(step, context)
+                if step["id"] == "gps.apt":
+                    raise KeyboardInterrupt()
+                return "done", ""
+
+            with mock.patch.object(a, "INSTALL_META_PATH", path):
+                with self.assertRaises(KeyboardInterrupt):
+                    a.run_install(plan, ctx, say=lambda _: None, action_for=lambda _: action)
+                with open(path) as f:
+                    meta = json.load(f)
+                self.assertEqual(a.unfinished_steps(meta), ["gps.apt", "gps.setup"])
+                self.assertEqual(meta["journal"]["steps"][0]["status"], "done")
+                self.assertEqual(a.update_state(meta, "abc"), "installer")
+                self.assertIn("gps.apt, gps.setup", a.format_repair(["core", "gps"], state_present(), meta))
+
+                outcomes = a.run_install(plan, ctx, say=lambda _: None,
+                                         action_for=lambda _: lambda s, c: ("done", ""))
+                a._finalize_install_meta(ctx, outcomes, completed=True)
+                with open(path) as f:
+                    meta = json.load(f)
+                self.assertEqual(a.unfinished_steps(meta), [])
+                self.assertEqual(a.update_state(meta, "abc"), "")
+
     def test_a_targeted_run_leaves_the_journal_and_completion_alone(self):
         # A feature add (--only) is not the run that records the full install as finished.
         written = {}
@@ -304,6 +350,30 @@ class ResultRecordTests(unittest.TestCase):
         self.assertEqual(a.build_install_result("install", [], [], ["adsb"], False, [], 1, 2)["outcome"], "partial")
         self.assertEqual(a.build_install_result("install", [], ["gps"], [], False, [], 1, 2)["outcome"], "failed")
 
+    def test_first_update_step_cannot_publish_a_final_success(self):
+        preview = {"transactions": [], "unavailable": [], "errors": [], "token": "same"}
+        with mock.patch.object(a, "run_install", return_value=[]) as run, \
+                mock.patch.object(a, "install_state", return_value={}), \
+                mock.patch.object(a, "install_plan", return_value=[]), \
+                mock.patch.object(a, "install_source", return_value=(None, None, {})), \
+                mock.patch.object(a, "plan_package_preview", return_value=preview), \
+                mock.patch.object(a, "approve_preview", return_value=True), \
+                mock.patch.object(a, "acquire_privileged_lock"), mock.patch.object(a, "release_lock"), \
+                mock.patch.object(a, "_finalize_install_meta"), \
+                mock.patch.object(a, "write_install_result") as write, \
+                mock.patch.dict(os.environ, {a.PRIV_LOCK_ENV: "1"}):
+            def install(args):
+                return a.install_command(["--yes", *args], facts={}, state={}, execute=run,
+                                         isatty=False, euid=0, say=lambda s: None, known=["core"])
+
+            self.assertEqual(install(["--only", "core"]), 0)
+            write.assert_not_called()
+            self.assertEqual(install([]), 0)
+            write.assert_called_once()
+            del os.environ[a.PRIV_LOCK_ENV]
+            self.assertEqual(install(["--only", "core"]), 0)
+            self.assertEqual(write.call_count, 2)
+
     def test_a_record_round_trips_and_a_wrong_version_is_ignored(self):
         rec = a.build_install_result("install", ["gps"], [], [], True, ["core", "gps"], 10.0, 20.0)
         self.assertTrue(a.write_install_result(rec, self.path))
@@ -319,7 +389,9 @@ class ResultRecordTests(unittest.TestCase):
     def test_the_app_reads_only_a_record_from_the_run_it_just_did(self):
         rec = a.build_install_result("install", ["gps"], [], [], True, ["gps"], 100.0, 150.0)
         a.write_install_result(rec, self.path)
-        self.assertIsNotNone(features.read_result_record(self.path, started=140.0))   # finished after start
+        self.assertIsNotNone(features.read_result_record(self.path, started=100.0))
+        self.assertIsNone(features.read_result_record(self.path, started=140.0))  # another job overlapping ours
+        self.assertIsNone(features.read_result_record(self.path, started=150.1))  # just before this job
         self.assertIsNone(features.read_result_record(self.path, started=300.0))      # an earlier run's record
         self.assertIsNone(features.read_result_record(os.path.join(self.dir, "none.json")))
 
@@ -344,13 +416,29 @@ class ResultTextTests(unittest.TestCase):
         self.assertIn("did not finish (exit 1)", features.result_text("remove", "GPS", 1))
 
     def test_an_update_result_reads_restart_from_the_record(self):
-        self.assertIn("Restart the app", features.job_result_text("update", "", 0, record=self.rec("ok", True)))
+        self.assertIn("Restart Ops", features.job_result_text("update", "", 0, record=dict(self.rec("ok", True), phase="update")))
         self.assertIn("No restart needed", features.job_result_text("update", "", 0, record=self.rec("ok", False)))
         self.assertIn("Not everything", features.job_result_text("update", "", 0, record=self.rec("partial")))
         self.assertIn("did not finish", features.job_result_text("update", "", 0, record=self.rec("failed")))
 
+    def test_interrupted_second_stage_cannot_use_the_core_copy_as_success(self):
+        for outcome in ("ok", "partial"):
+            record = dict(self.rec(outcome, True), phase="update", changed=["core"])
+            for code in (1, 126, None, -9):
+                for action in ("switch", "update"):
+                    text = features.job_result_text(action, "beta", code, record=record)
+                    self.assertNotIn("Updated.", text)
+                    self.assertNotIn("Now on", text)
+                    self.assertNotIn("Restart Ops", text)
+            self.assertIn("different operation", features.result_text("add", "Wiki", 0, record=record))
+            for action, phase in (("add", "install"), ("remove", "remove")):
+                text = features.result_text(action, "Wiki", 1, record=dict(record, phase=phase))
+                self.assertIn("did not finish", text)
+        result = features.job_result_text("switch", "beta", 0, record=dict(self.rec("ok"), phase="remove"))
+        self.assertIn("not certain what changed", result)
+
     def test_an_update_without_a_record_reports_an_uncertain_outcome(self):
-        self.assertIn("Restart the app", features.job_result_text("update", "", 0))
+        self.assertNotIn("Restart Ops", features.job_result_text("update", "", 0))
         self.assertIn("not certain what changed", features.job_result_text("switch", "beta", 126))
         self.assertIn("not certain what changed", features.job_result_text("update", "", 0))
         self.assertIn("did not finish", features.job_result_text("switch", "beta", 126, record=self.rec("failed")))
@@ -437,14 +525,14 @@ class ServiceActionTests(unittest.TestCase):
 class MeshBootHonestyTests(unittest.TestCase):
     def test_it_only_announces_a_change_that_the_readback_confirms(self):
         with mock.patch("builtins.print") as pr, \
-                mock.patch.object(a.subprocess, "call", return_value=0), \
+                mock.patch.object(a, "command_status", return_value=0), \
                 mock.patch.object(a.GpioController, "_service_enabled", return_value=True):
             self.assertTrue(a.apply_mesh_on_boot(True, update_config=False, announce=True))
         self.assertIn("will start on boot", " ".join(str(c.args[0]) for c in pr.call_args_list))
 
     def test_a_change_that_did_not_take_is_not_announced_as_done(self):
         with mock.patch("builtins.print") as pr, \
-                mock.patch.object(a.subprocess, "call", return_value=1), \
+                mock.patch.object(a, "command_status", return_value=1), \
                 mock.patch.object(a.GpioController, "_service_enabled", return_value=True):
             self.assertFalse(a.apply_mesh_on_boot(False, update_config=False, announce=True))
         printed = " ".join(str(c.args[0]) for c in pr.call_args_list)

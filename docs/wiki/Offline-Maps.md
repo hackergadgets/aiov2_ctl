@@ -42,3 +42,9 @@ Map data (c) OpenStreetMap contributors, ODbL. The tile cache is based on work f
 See also [SDR](SDR) and [GPS](GPS).
 
 ![The Offline maps tab with the area download controls](img/demo/offline-maps-download.webp)
+
+## Tracks on the map
+
+On the Map tab, open **Show contacts** to see the tracks alongside the map. I list the contacts from the currently displayed sources. Up and down select a track, A or Enter centres it, and left and right zoom. Space or the Start/Stop button controls the selected track's receiver where available.
+
+<!-- image: map-tracks-list.png - the map and its tracks sidebar -->

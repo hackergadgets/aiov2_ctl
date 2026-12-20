@@ -33,7 +33,18 @@ def prompt_spec(ok="OK", cancel="Cancel"):
     return DialogSpec([Button(cancel, None), Button(ok, True)], 1, reject_value=None)
 
 
-def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None):
+def opaque_panel(dialog):
+    """Back translucent card skins with a solid, theme-matched dialog surface."""
+    from PyQt6.QtCore import Qt
+    from . import style
+
+    colours = style.TOKENS[style.theme()]
+    dialog.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+    dialog.setObjectName("opsModal")
+    dialog.setStyleSheet(f"QDialog#opsModal {{ background-color: {colours['card']}; color: {colours['text']}; }}")
+
+
+def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False, image=None, text_width=260, notes=False):
     """Build and run the dialog for a spec, returning its selected value or entered text."""
     from PyQt6.QtCore import Qt, QEvent, QObject, QPoint
     from PyQt6.QtGui import QImage, QPixmap
@@ -46,7 +57,7 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
         dlg.setWindowTitle(title)
     dlg.setModal(True)
     dlg.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-    dlg.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    opaque_panel(dlg)
 
     outer = QVBoxLayout(dlg)
     outer.setContentsMargins(0, 0, 0, 0)
@@ -62,11 +73,23 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
         head.setObjectName("title")
         head.setTextFormat(Qt.TextFormat.PlainText)
         lay.addWidget(head)
-    if text:
+    if notes:
+        from PyQt6.QtWidgets import QPlainTextEdit
+        # Keep the action row visible even with long change titles on a short screen.
+        area = dlg.screen().availableGeometry()
+        body = QPlainTextEdit(card)
+        body.setPlainText(text)
+        body.setReadOnly(True)
+        body.setMinimumWidth(min(600, max(240, area.width() - 100)))
+        body.setFixedHeight(min(340, max(88, area.height() - 200)))
+        lay.addWidget(body)
+    elif text:
         body = QLabel(text, card)
         body.setTextFormat(Qt.TextFormat.PlainText)
         body.setWordWrap(True)
-        body.setMinimumWidth(260)
+        if text_width > 260:
+            text_width = min(text_width, max(260, dlg.screen().availableGeometry().width() - 64))
+        body.setMinimumWidth(text_width)
         lay.addWidget(body)
 
     field = None
@@ -178,14 +201,19 @@ def _run(parent, text, title, spec, *, vertical=False, entry=None, masked=False,
     return chosen["value"]
 
 
+def confirm_update(parent, text):
+    """Review the pending changes before authorising the update."""
+    return bool(_run(parent, text, "Review update", confirm_spec("Update now"), notes=True))
+
+
 def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no"):
     """Ask a yes/no question. Escape or closing returns False."""
     return bool(_run(parent, text, title, confirm_spec(yes, no, default)))
 
 
-def info(parent, text, title=None, ok="OK"):
+def info(parent, text, title=None, ok="OK", *, text_width=260):
     """Show a one-button notice and return once it is closed."""
-    _run(parent, text, title, alert_spec(ok))
+    _run(parent, text, title, alert_spec(ok), text_width=text_width)
 
 
 # Existing callers use alert for the same kind of notice.

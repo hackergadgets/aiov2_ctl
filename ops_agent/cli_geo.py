@@ -144,12 +144,15 @@ def parse_tiles(args):
 
 
 def parse_gpstime(args):
-    """Parse the tail of --gps-time. Returns a dict: apply, json."""
+    """Direct kernel PPS is a separate choice when applying the GPS fragment."""
     as_json, rest = _take_flag(args, "--json")
     apply_it, rest = _take_flag(rest, "--apply")
+    direct_pps, rest = _take_flag(rest, "--pps")
+    if direct_pps and not apply_it:
+        raise CliError("--pps requires --apply and a verified GPS pulse source")
     if rest:
         raise CliError(f"unexpected argument: {rest[0]}")
-    return {"apply": apply_it, "json": as_json}
+    return {"apply": apply_it, "json": as_json, "pps": direct_pps}
 
 
 # ---- output formatting (pure) --------------------------------------------------------------------
@@ -200,13 +203,16 @@ def format_tiles_status(result):
 
 def format_gpstime(result):
     if not result.get("have_chrony"):
-        return "chronyc is not available: install chrony to read or apply GPS time."
-    lines = [result["summary"]]
+        lines = ["chronyc is not available or has no status. Check chrony and try again."]
+    else:
+        lines = [result["summary"]]
     sel = result.get("selected")
     if sel:
         lines.append("  source %s, stratum %s, offset %s" % (
-            sel["name"], sel.get("stratum", "?"),
+            sel["name"], result.get("stratum", "?"),
             "unknown" if result.get("offset_s") is None else "%.1f us" % (result["offset_s"] * 1e6)))
+    if result.get("fragment"):
+        lines.append(result["fragment"])
     if result.get("applied") is not None:
         lines.append("  " + result["apply_message"])
     return "\n".join(lines)
@@ -387,17 +393,41 @@ def _do_tiles(opts, deps):
 def _do_gpstime(opts, deps):
     gpstime = deps.gpstime
     tracking, sources = gpstime.read_status()
+    try:
+        existing = gpstime.read_fragment()
+        file_status = gpstime.fragment_text(existing)
+    except (OSError, ValueError) as exc:
+        if opts["apply"]:
+            raise CliError(f"Cannot confirm existing GPS time rules: {exc}") from exc
+        file_status = "GPS time fragment unavailable or unrecognised"
     if not tracking and not sources:
-        return {"have_chrony": False}
-    selected = next((s for s in sources if s.get("state") == "*"), None)
-    result = {"have_chrony": True, "summary": gpstime.summarise(tracking, sources),
-              "stratum": tracking.get("stratum"), "offset_s": tracking.get("offset_s"),
-              "selected": selected, "sources": sources, "applied": None, "apply_message": None}
+        result = {"have_chrony": False, "fragment": file_status}
+        if opts["apply"]:
+            result.update(applied=False, apply_message="Chrony unavailable. No change made.")
+        return result
+    result = {"fragment": file_status, "applied": None, "apply_message": None}
     if opts["apply"]:
-        fragment = gpstime.build_fragment(pps_device=gpstime.detect_pps())
+        pps = gpstime.detect_pps() if opts.get("pps") else None
+        if opts.get("pps") and not pps:
+            raise CliError("No /dev/pps0 device. No change made.")
+        fragment = gpstime.preserve_clients(existing, pps)
+        try:
+            if gpstime.read_fragment() != existing:
+                raise CliError("GPS time rules changed. Review them and retry.")
+        except (OSError, ValueError) as exc:
+            raise CliError(f"Cannot recheck GPS time rules: {exc}") from exc
         ok, message = gpstime.apply_fragment(fragment)
         result["applied"] = ok
+        result["fragment"] = "Before Apply: " + file_status
         result["apply_message"] = message
+        # A failed restart can still have changed the running clock. Never
+        # present the pre-apply sample as the outcome of this operation.
+        tracking, sources = gpstime.read_status()
+    selected = gpstime.selected_source(tracking, sources)
+    result.update(have_chrony=bool(tracking), summary=gpstime.summarise(tracking, sources),
+                  stratum=tracking.get("stratum") if selected else None,
+                  offset_s=tracking.get("offset_s") if selected else None,
+                  selected=selected, sources=sources)
     return result
 
 
@@ -423,8 +453,10 @@ _HELP = {
                  ("download", "Download tiles for the specified bounding box."),
                  ("--bbox", "West, south, east and north in degrees."),
                  ("--zoom A-B", "Zoom level or inclusive range (default 10-15).")]),
-    "--gps-time": ("[--apply] [--json]", "Report GPS time synchronisation.",
-                   [("--apply", "Write the chrony GPS configuration (requires privileges).")]),
+    "--gps-time": ("[--apply [--pps]] [--json]", "Report GPS time synchronisation.",
+                   [("--apply", "Keep existing NTP client rules and restart chrony. "
+                                 "This may adjust the system clock."),
+                    ("--pps", "Use /dev/pps0 directly only if verified as the GPS pulse source.")]),
 }
 
 
@@ -468,4 +500,4 @@ def main(argv, deps=None, out=print, err=None):
         out(json.dumps(result, sort_keys=True, default=str))
     else:
         out(_format(argv[0], result))
-    return 0
+    return 1 if argv[0] == "--gps-time" and result.get("applied") is False else 0

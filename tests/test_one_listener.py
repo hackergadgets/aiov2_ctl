@@ -1,4 +1,7 @@
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import aiov2_ctl as a
 
@@ -31,6 +34,9 @@ class OneListenerTests(unittest.TestCase):
         self.assertEqual(a.own_radio("wlan0", lambda path, wait: 2), 2)
 
     def test_a_real_claim_blocks_a_second_one_and_is_dropped_when_let_go(self):
+        # Keep both real claims together, independent of the desktop or another test process.
+        runtime = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=runtime))
         first = a.acquire_device_lock("radio-test-only", wait=0)
         try:
             with self.assertRaises(a.DeviceBusy):
@@ -46,6 +52,7 @@ class ServiceQuestionTests(unittest.TestCase):
 
         class Done:
             returncode = 1
+            stdout = "disabled\n"
 
         real = a.subprocess.run
         a.subprocess.run = lambda cmd, **kw: calls.append(cmd) or Done()

@@ -1,0 +1,22 @@
+[Unit]
+Description=AIO v2 apply GPIO rail boot states
+After=local-fs.target systemd-udev-trigger.service
+Before=meshtasticd.service
+Before=readsb.service
+After=systemd-udevd.service
+Wants=local-fs.target systemd-udev-trigger.service
+
+[Service]
+Type=oneshot
+ProtectSystem=true
+ProtectKernelModules=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+# Give coldplug (including the SPI controller) a bounded chance to finish.
+# A missing radio or busy udev queue must not prevent the other rails being set.
+ExecStartPre=-/usr/bin/udevadm settle --timeout=10
+ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --apply-boot-rails
+
+[Install]
+WantedBy=multi-user.target

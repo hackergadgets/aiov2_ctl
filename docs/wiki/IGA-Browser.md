@@ -2,7 +2,8 @@
 
 IGA is a small web browser that lives in its own tab of the [Ops App](Ops-App). It has an address bar, Back,
 Forward and Reload, up to four open pages, bookmarks, find in page, zoom and downloads. It is named after the
-ninja training region.
+ninja training region. The tab and standalone window use the same pinned widget from the
+[IGA Browser repository](https://github.com/AceMedia/iga-browser), which tracks the Windows and macOS versions.
 
 It is optional and off by default. Until you install it, the app shows nothing of it: no tab, no setting, no
 start-menu entry.
@@ -78,6 +79,16 @@ The menu, the bookmarks list, naming a bookmark, downloads, find in page and mes
 open as a small panel under the row, made of the app's own buttons and boxes. Nothing pops up over the app.
 
 ## Keys
+
+In keyboard mode the uConsole D-pad sends arrow keys. In gamepad mode, with a web page focused in
+either the Ops tab or the standalone window, press **Left** or **Right** to move between links and
+form controls, **Up** or **Down** to scroll, and **A** to follow a link. From the row of page tabs,
+press **Down** to focus the current page. In the address field,
+**Left** and **Right** move the cursor and **A** opens the address. **B** acts like Escape,
+**X** reloads the page and **Y** changes full screen.
+
+In the standalone window, **F11** toggles full screen. The steps below for returning to the Ops
+tabs and cycling through three full-screen states apply to the embedded browser.
 
 | Key | What it does |
 | --- | --- |
@@ -205,7 +216,6 @@ should manage, and a 512 MB Pi would be a poor fit, since one ordinary page need
 
 This is the first version. Not in it:
 
-- a repository of its own, and builds for Windows or macOS;
 - ad and tracker blocking;
 - reader mode;
 - extensions;

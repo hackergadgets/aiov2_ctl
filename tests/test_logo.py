@@ -29,10 +29,11 @@ class Logo(unittest.TestCase):
         cls.logo = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.logo)
 
+    # RGBA pixels from the published wiki at d0cc58e, verified against docs/wiki/pictures.json.
     PUBLISHED = {
-        "logo": ((1328, 252), "67a84184b0eeab5adbffa29a92dcf1093570436f9ad4f0598694eecbb8fcccb4"),
-        "full": ((1328, 336), "b0c3725189a255ae17d3cd1db4edf87c446a6c3226fa75a3061113b1f29d4bc2"),
-        "divider": ((1280, 64), "9f99c6882389fed22926d916cb874e312a74935c1a68d905571576bb87c64b55"),
+        "logo": ((1280, 348), "705253538fda4a2de89b1e97316bb2bb853f7942e963d6aabf8acdc49a340a76"),
+        "full": ((1280, 456), "8d136d6031e96d4abafc8b36d465e5671ba94ba69477edde898c29086db7dbe6"),
+        "divider": ((1280, 48), "5b2d41c9dd688c326f2498ff111fd238f9b9ab67230438a3994e43cbb5b037c2"),
     }
 
     def same_as_wiki(self, image, which):
@@ -43,7 +44,8 @@ class Logo(unittest.TestCase):
 
     def test_font_and_its_licence_are_in_the_repository(self):
         self.assertTrue(os.path.isfile(self.logo.FONT))
-        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(self.logo.FONT), "OFL.txt")))
+        self.assertTrue(os.path.isfile(self.logo.FALLBACK_FONT))
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(self.logo.FALLBACK_FONT), "OFL.txt")))
 
     def test_the_pictures_are_not_written_into_the_repository_by_default(self):
         self.assertFalse(os.path.isabs(self.logo.OUT))

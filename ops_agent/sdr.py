@@ -12,9 +12,20 @@ import time
 import weakref
 
 from . import power
-from .bootstrap import Text, np
+from .bootstrap import Text
 from .power import debug, log
 from .preferences import PREFERENCES_DIR
+
+# Lightweight helpers can load this module before the GUI starts the radio.
+# Resolve NumPy at first DSP use, never snapshot bootstrap.np during import.
+np = None
+
+
+def _require_numpy():
+    global np
+    if np is None:
+        import numpy as np
+
 
 # The only hardware this module drives is an RTL-SDR, which is receive only.
 # Nothing here ever transmits.
@@ -47,10 +58,8 @@ def load_upconverter_mhz():
 
 
 def save_upconverter_mhz(mhz):
-    from .preferences import load_preferences, save_preferences
-    data = load_preferences()
-    data["sdr_upconverter_mhz"] = float(mhz)
-    return save_preferences(data)
+    from .preferences import update_preferences
+    return update_preferences({"sdr_upconverter_mhz": float(mhz)})
 
 
 def load_rf_gain():
@@ -68,11 +77,8 @@ def load_rf_gain():
 
 
 def save_rf_gain(mode, gain_db):
-    from .preferences import load_preferences, save_preferences
-    data = load_preferences()
-    data["sdr_rf_gain_mode"] = str(mode)
-    data["sdr_rf_gain_db"] = float(gain_db)
-    return save_preferences(data)
+    from .preferences import update_preferences
+    return update_preferences({"sdr_rf_gain_mode": str(mode), "sdr_rf_gain_db": float(gain_db)})
 
 
 MAX_PPM = 200
@@ -96,10 +102,8 @@ def load_ppm():
 
 
 def save_ppm(ppm):
-    from .preferences import load_preferences, save_preferences
-    data = load_preferences()
-    data["sdr_ppm"] = int(ppm)
-    return save_preferences(data)
+    from .preferences import update_preferences
+    return update_preferences({"sdr_ppm": int(ppm)})
 
 
 def parse_upconverter_arg(text):
@@ -345,6 +349,7 @@ def channel_snr_db(x, sample_rate, if_bw_hz, segment=SNR_SEGMENT, segments=SNR_S
     power, as the panel's noise_floor does. Returns dB over noise per bin,
     so noise alone reads near 0 and a signal outside the channel does not count.
     """
+    _require_numpy()
     x = np.asarray(x)
     n = int(segment)
     count = min(int(segments), len(x) // n)
@@ -842,6 +847,7 @@ class SDR:
     ]
 
     def __init__(self):
+        _require_numpy()
         self.upconverter_mhz = load_upconverter_mhz()
         self.rf_gain_mode, self.rf_gain_db = load_rf_gain()
         self.rf_gain_db = snap_rf_gain_db(self.rf_gain_db)
@@ -901,6 +907,9 @@ class SDR:
         self.dirty = False
         self.bias_t_enabled = False
         self.rtlsdr_device = os.environ.get("RTLSDR_DEVICE")
+        # Per-dongle correction (ops_agent.ppm store) wins over the global sdr_ppm preference;
+        # RTLSDR_PPM in the environment wins over both.
+        self.freq_correction_ppm = self._ppm_at_start()
         self.scan_low_hz = None
         self.scan_high_hz = None
         self.scan_seek_dir = 0
@@ -952,6 +961,7 @@ class SDR:
         self._audio_buf = bytearray()
         self.iq_recorder = None  # optional recorder.IQWriter; gets the full raw stream
         self.audio_recorder = None  # optional recorder.WavWriter; gets the demodulated audio
+        self.recording_error = None
         self.recording_stopped = []  # paths closed by a retune, for the panel to report once
         self.rds_enabled = False  # decode RDS in WFM (Settings); off keeps the WFM path as it was
         self.morse_enabled = True  # decode Morse in USB, LSB and CW
@@ -1264,8 +1274,28 @@ class SDR:
         self.rf_gain_db = snap_rf_gain_db(gain_db)
         return self.set_rf_gain_mode("manual", self.rf_gain_db)
 
-    def set_ppm(self, ppm):
-        """Set the oscillator correction in whole ppm, persist it and restart capture so the
+    def ppm_device_key(self):
+        """Key this dongle's ppm is stored under (shared with the CLI via ppm.device_key)."""
+        from . import ppm as ppm_mod
+        return ppm_mod.device_key(self)
+
+    def _ppm_at_start(self):
+        from . import ppm as ppm_mod
+        try:
+            return ppm_mod.ppm_at_start(self.ppm_device_key(), fallback=load_ppm())
+        except Exception:  # a broken store must never stop the engine starting
+            return load_ppm()
+
+    def _store_ppm(self, ppm, source):
+        from . import ppm as ppm_mod
+        try:
+            return ppm_mod.PpmStore().set(self.ppm_device_key(), ppm, source=source)
+        except Exception:
+            return False
+
+    def set_ppm(self, ppm, source="manual"):
+        """Set the oscillator correction in whole ppm, persist it (globally and for this dongle in
+        the per-device ppm store, tagged with `source`) and restart capture so the
         new -p takes effect (it is part of the hardware signature). The displayed channel
         frequency is untouched: this only corrects the dongle's crystal, not the readout."""
         try:
@@ -1277,6 +1307,7 @@ class SDR:
             return True
         self.freq_correction_ppm = ppm
         save_ppm(ppm)
+        self._store_ppm(ppm, source)
         target = self.pending_freq if self.pending_freq is not None else self.freq_mhz
         self.request_tune(target, recenter=False)
         return True
@@ -1300,7 +1331,7 @@ class SDR:
         old = self.freq_correction_ppm
         new = propose_ppm(offset_hz, hw_freq_hz, old)
         new = max(-MAX_PPM, min(MAX_PPM, new))
-        self.set_ppm(new)
+        self.set_ppm(new, source="carrier")
         return old, new, offset_hz, snr
 
     def effective_rf_gain_db(self):
@@ -2041,6 +2072,8 @@ class SDR:
 
     def read_panadapter(self):
         self._check_audio_health()
+        if getattr(getattr(self, "iq_recorder", None), "stopped", None):
+            self.stop_iq_recording()
         if self.panadapter_proc and self.panadapter_proc.poll() is not None:
             self._handle_panadapter_exit()
             return
@@ -2105,8 +2138,9 @@ class SDR:
             if rec is not None:
                 try:
                     rec.write(raw)
-                except Exception:
-                    self.iq_recorder = None
+                except Exception as exc:
+                    self.recording_error = f"I/Q recording stopped: {exc}"
+                    self.stop_iq_recording()
             if len(self._iq_buf) > iq_cap:
                 # drop the oldest bytes, keeping byte (I/Q) alignment
                 drop = (len(self._iq_buf) - iq_cap) & ~1
@@ -3015,8 +3049,10 @@ class SDR:
             if rec is not None:
                 try:
                     rec.write(pcm16)
-                except Exception:
-                    self.audio_recorder = None
+                except Exception as exc:
+                    self.recording_error = f"Audio recording stopped: {exc}"
+                    if self.audio_recorder is rec:
+                        self.stop_audio_recording()
             pcm = pcm16.tobytes()
 
             if self.paplay_proc and self.paplay_proc.stdin:
@@ -3073,6 +3109,10 @@ class SDR:
             audio = audio - np.mean(audio)
         elif detector == "am":
             audio = np.abs(chan).astype(np.float32)
+            # Let VOR remove DC over its full window. Subtracting each short
+            # block's mean distorts the 30 Hz phase before the decoder sees it.
+            if self.vor_enabled:
+                self._feed_vor(audio, rate)
             audio = audio - np.mean(audio)
         else:  # SSB and DSB
             audio = np.real(chan).astype(np.float32)
@@ -3087,11 +3127,6 @@ class SDR:
         if detector == "fm" and self.modulation == "WFM":
             audio = self._apply_deemph(audio)
 
-        # VOR (#462) needs the 30 Hz and 9960 Hz tones, so it takes the AM audio before the speech band-limit
-        if self.vor_enabled and detector == "am":
-            self._feed_vor(audio, rate)
-        if self.foxhunt is not None and snr is not None:
-            self.foxhunt.feed(snr)
         # speech / programme audio band-limit (300 Hz-3 kHz for NFM etc.); no-op for WFM
         audio = self._audio_bandlimit(audio)
 
@@ -3236,7 +3271,11 @@ class SDR:
         from . import recorder
         self.iq_recorder = recorder.IQWriter(
             self.recording_freq_hz(), self.sample_rate, gain=self._rf_gain_arg(),
-            upconverter_mhz=self.upconverter_mhz, folder=folder, threaded=True)
+            upconverter_mhz=self.upconverter_mhz, folder=folder, threaded=True,
+            center_hz=float(self.center_mhz or self.freq_mhz) * 1e6)
+        if self.iq_recorder.stopped:
+            self.stop_iq_recording()
+            raise OSError(self.recording_error)
         self.dirty = True
         log(f"SDR: recording I/Q to {self.iq_recorder.path}")
         return self.iq_recorder.path
@@ -3247,10 +3286,15 @@ class SDR:
             return None
         self.dirty = True
         try:
-            return rec.close()
+            path = rec.close()
         except Exception as e:
-            log(f"SDR: closing the I/Q recording failed: {e}")
-            return getattr(rec, "path", None)
+            self.recording_error = f"Could not finalise the I/Q recording: {e}"
+            return None
+        if getattr(rec, "stopped", None):
+            reason = "low disk space" if rec.stopped == "low_disk" else "write failed"
+            self.recording_error = f"I/Q recording stopped: {reason}. Check the partial file in Media."
+            return None
+        return path
 
     def start_audio_recording(self, folder=None):
         """Record the demodulated audio as WAV. Needs Listen on, since the audio thread writes it."""
@@ -3271,8 +3315,8 @@ class SDR:
         try:
             return rec.close()
         except Exception as e:
-            log(f"SDR: closing the audio recording failed: {e}")
-            return getattr(rec, "path", None)
+            self.recording_error = f"Could not finalise the audio recording: {e}"
+            return None
 
     def stop_recordings(self):
         return [p for p in (self.stop_iq_recording(), self.stop_audio_recording()) if p]

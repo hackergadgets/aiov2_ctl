@@ -72,7 +72,16 @@ One station says little about an antenna across a band, because every station ha
 2. It measures each one once: the start.
 3. It then keeps measuring the same stations. The middle of the strip shows one bar per station along the band, up in green when it is better than at the start and down in orange when worse, with a small mark at its best. The big number is the average change, for example `+2.4 dB vs start`, and when the low and high ends of the band differ by more than 2 dB it says so, for example `low end +4, high end -1`: the length is moving the antenna's best part of the band.
 
-Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no change, because stations drift by that much on their own. Tap the reading on the left for a new start. The test hops the receiver round the band, so listening is paused while it runs. Tap TEST again, turn ANT off, tune by hand or leave the tab to stop it: the frequency, the mode and listening are put back. Squelch and Bias-T are never touched, and nothing is saved.
+Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no change, because stations drift by that much on their own. Tap the reading on the left for a new start. The test hops the receiver round the band, so listening is paused while it runs. Tap TEST again, turn ANT off, tune by hand or leave the tab to stop it: the frequency, the mode and listening are put back. Squelch and Bias-T are never touched. The ordinary band test saves nothing unless you ask it to.
+
+#### Compare two antennas
+
+1. Tune to the band you want, stop recording, turn off Bias-T and choose a fixed RF gain. Right-click **ANT** or type `test ab` in the frequency box and press Enter.
+2. Fit antenna A. Give it a new name and choose **Measure A**. The test finds up to six steady stations and saves a single pass. Listening resumes before you swap antennas.
+3. Put antenna B in the same position. Enter a different name and choose **Measure B**. The receiver measures the exact frequencies saved for A without choosing a new set.
+4. Read the signal over local noise for both antennas in dB. A positive B-A means a stronger signal relative to noise on B. The floor columns are relative receiver levels, not calibrated dBm. Unmatched frequencies are excluded from both medians. The floor difference stays blank unless both runs have matching settings and known fixed gain. The strip uses A and B for the columns and shows both full names in the summary.
+
+Use `test list` to see saved names and `test cmp Whip Dipole` to compare saved runs on the ANT strip. Type `test off` to close the comparison. For an ordinary running or completed band test, `test save Whip` saves its **best** levels and replaces any earlier run with that name. The guide uses fresh names to protect earlier results. Records are stored under `$XDG_DATA_HOME/aiov2_ctl/antenna_ab.json`, normally in `~/.local/share`.
 
 [![The SDR tab](img/app/tab-sdr.webp)](img/app/tab-sdr.webp)
 
@@ -122,7 +131,9 @@ The console has an SDR panel with keys for tuning, bands, presets, scan, squelch
 
 A new waterfall row means fresh input arrived. Revisiting the tab or refreshing the interface does not create extra rows from an old reading.
 
-With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. The selected name appears below the frequency. The plain arrows still tune by frequency.
+With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. The selected name appears below the frequency. With no named channels available, these shortcuts leave the frequency alone. The plain arrows still tune by frequency.
+
+Press **H**, **?** or **F1** on the focused plot for the key guide. While it is open, clicks and tuning keys leave the frequency alone. Press **Esc** to close it. **L** locks the display range and **T** switches the fixed-time waterfall. **Tab** moves focus away from the plot so the arrows can navigate again.
 
 ## Saved stations and captures
 
@@ -131,3 +142,17 @@ SDR stations, Radio presets and the Favourites tab use the same saved-items stor
 Use **REC IQ** to record the raw I/Q stream or **REC AUDIO** to record demodulated audio as WAV with Listen on. Retuning ends an audio recording. The Files and Media tabs see the same capture catalogue. The CLI offers `aiov2_ctl --record --help`, `aiov2_ctl --calibrate --help` and `aiov2_ctl --fm --help` over the shared receiver. See [Decoders](Decoders) for operational receiver cards.
 
 ![The SDR tab with its recording controls and the signal readout](img/demo/sdr-recording.webp)
+
+## Scan all / Hunt
+
+I added **HUNT** (Scan all / Hunt) to sweep the supported bands on the shared SDR and list signal hits. The Hunt window shows progress and counts, and tapping a hit tunes to it for listening. Turn on **Threshold watch** and choose the level in dB above noise to flag strong signals as they appear. It can use the available Wi-Fi survey, Bluetooth and mesh sources alongside the sweep. **Stop sweep** ends the hunt.
+
+<!-- image: sdr-scan-all-hunt.png - Hunt progress, threshold watch and signal hits -->
+
+## Waterfall colours
+
+Under Settings > General > Display, choose **Waterfall colours** from Classic, Spectral, Grey, Amber and Ice. The ramp maps quiet to loud in the SDR waterfall and takes effect on new lines straight away.
+
+<!-- image: sdr-waterfall-ramps.png - the waterfall colour ramp selector -->
+
+Press the keyboard **Y** on any app tab to stop the shared radio and supported live receivers, including the map's receivers. External receiver monitors, recording sessions and the remotes card keep running. To start the SDR again, open its tab and press Retry.

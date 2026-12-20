@@ -39,6 +39,12 @@ In the ops app: Settings, Features shows "2 updates" or "1 missing" on a feature
 | stable | The tested version. |
 | beta | Changes first, before they are well tested. |
 
+Each channel selects its highest numbered release reachable from its remote
+branch. Stable uses tags such as `v1.2.3` and beta uses tags such as
+`v1.2.3-beta.2`. Until a channel has a matching release tag, it follows the
+remote branch tip. Use `aiov2_ctl --version` to see the installed controller's
+version and SHA-256 fingerprint.
+
 See which you are on, and whether anything is waiting:
 
 ```bash

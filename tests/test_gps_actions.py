@@ -94,6 +94,7 @@ class PanelActionTests(unittest.TestCase):
             engine, sock = receiver()
             clock.return_value = 101.0
             sock.recv.side_effect = [b'{"class":"TPV","mode":1}\n']
+            engine.last_valid_tpv.update(speed=4, track=90, epx=2, epy=3, time="10:21")
             page = SimpleNamespace(gps=engine, tpv=engine.last_tpv, on_fix=None,
                                    values={key: mock.Mock() for key in ("alt", "speed", "track", "acc", "dop", "sats", "time")})
             for name in ("status", "fix", "coords", "sky", "bars", "copy_b", "save_b", "position_note"):
@@ -110,6 +111,23 @@ class PanelActionTests(unittest.TestCase):
             self.assertIn("51.50000", page.coords.setText.call_args.args[0])
             page.copy_b.setEnabled.assert_called_once_with(False)
             page.save_b.setEnabled.assert_called_once_with(False)
+            for label in page.values.values():
+                label.setText.assert_called_once_with("-")
+
+    def test_terminal_widget_drops_course_on_disconnect_with_cached_position(self):
+        engine, _ = receiver()
+        render = handler("ops_agent/ui.py", "GPSWidget", "render",
+                         Panel=lambda text, **kw: text, Text=SimpleNamespace(from_markup=str))
+        widget = SimpleNamespace(gps_obj=engine, enabled=True, gps_data=engine.last_tpv,
+                                 _format_coord=lambda val, *_: str(val), _format_metric=lambda val, *_: str(val),
+                                 _sky_plot_lines=lambda: ["No sky report"])
+        self.assertIn("Fix: 3D", render(widget))
+        engine.close()
+        report = render(widget)
+        self.assertIn("Last known position", report)
+        self.assertIn("51.5", report)
+        self.assertNotIn("Trk:", report)
+        self.assertNotIn("Spd:", report)
 
     def test_stale_actions_refuse_even_if_the_buttons_were_previously_enabled(self):
         with mock.patch.object(gps.time, "time", return_value=100.0) as clock:

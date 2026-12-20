@@ -219,6 +219,23 @@ class ViewLayoutTests(unittest.TestCase):
 
 @unittest.skipIf(sp is None, "numpy not installed")
 class ColourTests(unittest.TestCase):
+    def test_fox_meter_label_contrast_on_empty_and_filled_sections(self):
+        from ops_gui import spectral_style, style
+        self.addCleanup(style.set_spectral, style.SPECTRAL)
+        self.addCleanup(style.set_contrast, style.HIGH_CONTRAST)
+        for skin in (None, *spectral_style.look_ids()):
+            style.set_spectral(skin)
+            for high in (False, True):
+                style.set_contrast(high)
+                for mode in ("dark", "light"):
+                    col = sp.colours(mode)
+                    base, text = col["base"], col["text"]
+                    fill = sp.fox_meter_fill(base, text, col["meter_on"])
+                    self.assertGreaterEqual(sp.contrast(text, fill), 4.5)
+                    self.assertGreaterEqual(sp.contrast(text, base), 4.5)
+                    self.assertGreater(sp.contrast(base, fill), 2, (skin, high, mode))
+
+
     def test_text_drawn_on_the_spectrum_is_readable_on_both_themes(self):
         for mode in ("dark", "light"):
             col = sp.colours(mode)
@@ -797,7 +814,7 @@ class BiasSafetyTests(unittest.TestCase):
 
     def test_the_page_adds_no_timer_of_its_own(self):
         body = inspect.getsource(sp.build_panel)
-        self.assertEqual(body.count("QTimer("), 1)
+        self.assertEqual(body.count("QTimer("), 2)       # the redraw tick and the #480 capture schedule
         self.assertEqual(sp.TICK_MS, 100)
 
 

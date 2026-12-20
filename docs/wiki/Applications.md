@@ -25,13 +25,15 @@ aiov2_ctl LORA on
 ---
 
 ### Meshtasticd boot control
-`meshtasticd` is the backend service. By default, autostart is disabled so LoRa power controls when the service runs.
+`meshtasticd` is the backend service. By default, autostart is disabled and switching the LoRa rail on manually starts the service.
 
 Check status:
 
 `aiov2_ctl --mesh-on-boot status`
 
-Force autostart on boot:
+To start the mesh at boot, save the LoRa rail as on and enable service autostart:
+
+`aiov2_ctl --boot-rail LORA on`
 
 `aiov2_ctl --mesh-on-boot`
 
@@ -148,6 +150,12 @@ To come back: close the launched program, and the Ops app returns to the front o
 A, B, X and Y only reach a game as gamepad buttons when the back switch is in gamepad mode (the Ops app reads the same `/dev/input/js0`, so a game using SDL joystick input reads it directly once the Ops app is out of the way). In keyboard mode those buttons are the letters j, k, u and i. The Ops app does not change the firmware mode; that is the physical back switch.
 
 ---
+
+## Apps Store and game streaming
+
+Enable **Settings > General > Show the Apps tab**, then open **Apps > Store**. Search by name for apt packages and Flathub applications, or choose **Suggested**. Each row shows its package source, availability and installation state. Install and Remove ask for confirmation. Apt changes use the controller's package simulation and authorisation path. Flatpak actions use the installed Flatpak CLI and Flathub remote. If Flatpak is missing or its search fails, apt search remains available and the Store reports the problem. Installed Flatpaks also appear in the launcher grid through their desktop entries.
+
+For Xbox Cloud Gaming (xCloud) or streaming from your own Xbox, choose **Xbox Game Streaming (Greenlight)** from Suggested. [Xbox Cloud Gaming](https://xbox.com/play) in a compatible browser is a fallback for cloud streaming. **Moonlight** streams from a compatible NVIDIA/Sunshine PC. **Steam** and **Steam Link** are also suggested, subject to OS and architecture availability. Shane's related [AceMedia/nexus-launcher](https://github.com/AceMedia/nexus-launcher) project targets Microsoft Store games on x86 Linux. For the ARM uConsole, use streaming.
 
 ## General Notes
 

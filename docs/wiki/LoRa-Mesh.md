@@ -13,7 +13,7 @@ aiov2_ctl LORA off
 
 Or tap the LoRa rail in the tray or the Ops app, or press `M` in the app.
 
-`meshtasticd` starts when the LoRa rail comes on and is not started at boot, so the rail decides when the radio runs. To change that:
+Switching the LoRa rail on manually starts `meshtasticd`. At boot, GPIO states and service autostart are separate. To start the mesh automatically, save the LoRa rail as on with `aiov2_ctl --boot-rail LORA on` and enable Meshtastic autostart:
 
 ```bash
 aiov2_ctl --mesh-on-boot status
@@ -93,3 +93,9 @@ Leave the LoRa page open. The app can reconnect after a dropped or stalled sessi
 ### GPS check-in from the GUI
 
 On the Mesh tab, enable **Allow sending** and choose **GPS check-in**. When there is a fresh GPS fix, AIO shows the exact message and destination channel. Confirm **Send check-in** to share it on that channel. A changed or expired fix requires a new preview.
+
+## Share channels by QR
+
+On the LoRa tab, **Export channel QR** asks for confirmation before displaying a Meshtastic QR code made from the enabled channels and their keys. It needs `qrencode`. I only share this code with people I trust, since anyone who scans it can use those channels. **Import channel link** accepts a Meshtastic channel link.
+
+<!-- image: mesh-channel-qr.png - the export confirmation and QR preview using test channels -->

@@ -21,7 +21,7 @@ from . import runtime
 from . import focusnav, navring
 from . import screensaver
 from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
-                    mesh_hub, net_panel, notify, panel_widgets, pixel, reports, sdr_panel, settings_ui, skin, spectral_style,
+                    kit_modes, mesh_hub, net_panel, notify, panel_widgets, pixel, reports, sdr_panel, settings_ui, skin, spectral_style,
                     statusbar, steamlink_hint, style, wifi_panel)
 
 REFRESH_MS = 5000
@@ -92,12 +92,28 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get(terminal.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
+    for tab in ("AI Console", "Local chat"):
+        page = getattr(win, "pages", {}).get(tab)
+        if callable(getattr(page, "stop", None)):
+            out.append(page)
     if getattr(win, "wifi_active_on", False):      # the opt-in active radio tab: its stop() hard-kills and restores
         from . import wifi_active
         page = getattr(win, "pages", {}).get(wifi_active.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
     return out
+
+
+def _refresh_emit(bridge, signal, *args):
+    """The window can close during a slow device probe."""
+    try:
+        getattr(bridge, signal).emit(*args)
+    except RuntimeError:
+        from PyQt6 import sip
+        if not sip.isdeleted(bridge):
+            raise
+        return False
+    return True
 
 
 def build_window(plugin_registry=None):
@@ -286,7 +302,7 @@ def build_window(plugin_registry=None):
     def tab_icon(name):
         icon = QIcon()
         for size in (32, 64):
-            path = data.tab_icon_path(name, size)
+            path = data.tab_icon_path("Terminal" if name in ("AI Console", "Local chat") else name, size)
             if path:
                 icon.addFile(path)
         return icon
@@ -301,25 +317,39 @@ def build_window(plugin_registry=None):
 
     def pixel_skin(mode):
         """The pixel corner images for this theme, written once per run. None if they cannot be made."""
+        # Built images are kept per theme and colours, so a switch back to a theme does not redraw and rewrite
+        # them (still rebuilt if the files have since been cleared away).
+        key = (mode, style.HIGH_CONTRAST, style.spectral_on(), tuple(sorted(style.TOKENS[mode].items())))
+        built = skin_paths.get(key)
+        if built and all(os.path.exists(p) for p in built.values()):
+            skin_paths.pop(key)
+            skin_paths[key] = built
+            return built
         try:
             solid = style.HIGH_CONTRAST                      # high contrast: nothing see-through
-            skin_paths[mode] = skin.build(mode, style.TOKENS[mode], skin.cache_dir(),
-                                          alpha=255 if solid else None, variant="-hc" if solid else "")
+            built = skin.build(mode, style.TOKENS[mode], skin.cache_dir(),
+                               alpha=255 if solid else None, variant="-hc" if solid else "")
         except Exception:
-            skin_paths[mode] = None
-        return skin_paths[mode]
+            built = None
+        skin_paths.pop(key, None)
+        if built:
+            skin_paths[key] = built
+            while len(skin_paths) > 8:
+                skin_paths.pop(next(iter(skin_paths)))
+        return built
 
     def make_palette(mode, skin_switch=False):
         app = QApplication.instance()
-        if not skin_switch:
+        if not skin_switch and not app.property("opsFusionStyle"):
+            # Setting the style restyles every widget, so it is done once: nothing else changes the style.
             app.setStyle("Fusion")
+            app.setProperty("opsFusionStyle", True)
         font = QFont()
         font.setFamilies(style.families())
         font.setPointSize(style.BASE_POINT_SIZE)
-        app.setFont(font)
-        sheet = style.stylesheet(mode, pixel_skin(mode))
-        if not skin_switch or app.styleSheet() != sheet:
-            app.setStyleSheet(sheet)
+        if app.font() != font:
+            app.setFont(font)
+        style.apply_app_sheet(app, style.stylesheet(mode, pixel_skin(mode)))
         pal = QPalette(app.style().standardPalette())
         spectral_pal = style.spectral_palette()           # Spectral's own roles when its skin is on, else None
         if spectral_pal:
@@ -366,6 +396,9 @@ def build_window(plugin_registry=None):
             # module state make_palette and style.stylesheet() read; style.switch() is what the live toggle calls.
             style.set_spectral(self.settings.get(style.SPECTRAL_KEY))
             pixel.set_spectral(style.SPECTRAL)
+            # The startup palette builds the saved look directly, without spectral_style.apply().
+            spectral_style._state.update(on=bool(style.SPECTRAL), look=style.SPECTRAL or spectral_style.DEFAULT_LOOK,
+                                         saved_sheet=None, saved_palette=None, saved_font=None)
             if self.settings.get(style.SPECTRAL_KEY) == "ace_controls":
                 self.settings.pop(style.SPECTRAL_KEY)
                 style.save_spectral(None)
@@ -400,6 +433,7 @@ def build_window(plugin_registry=None):
             self.notifier = notify.build(self, self.settings)
             self.fieldlog = fieldlog.attach(self)             # writes only while Settings > Debug logging is on
             self.warn_watch, self.gps_watch, self.prev_rails = notify.WarningWatcher(), notify.GpsWatcher(), None
+            self.ethernet_watch = notify.EthernetWatcher()
             self.batt_guard = None                           # the battery guard, made on the first reading
             self.mesh_hub = mesh_hub.build_hub(self)
             self.bssid_registry = registry.Registry()
@@ -415,6 +449,9 @@ def build_window(plugin_registry=None):
             self.tabs = FolderTabWidget()
             self.tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.tabs.setIconSize(QSize(24, 24))
+            self.tabs.setUsesScrollButtons(True)
+            self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
+            self.tabs.tabBar().setExpanding(False)
             self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
             self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
             self.tabs.tabBar().enable_reorder(True)   # #158: also reorder the top tabs by right-dragging
@@ -429,7 +466,7 @@ def build_window(plugin_registry=None):
             self.home = home_panel.build_panel(self)
             self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
-            from . import apps, ghost, iga, media, power_tools, terminal, wiki, wifi_active
+            from . import ai_console, apps, ghost, iga, local_chat, media, power_tools, terminal, wiki, wifi_active
             self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
             self.optional_tabs = (
                 ("wiki_on", wiki.enabled, "Wiki", wiki.build),
@@ -437,6 +474,8 @@ def build_window(plugin_registry=None):
                 ("iga_on", iga.wanted, iga.TAB, iga.build),
                 ("media_on", media.wanted, media.TAB, media.build),
                 ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
+                ("local_chat_on", local_chat.wanted, local_chat.TAB, local_chat.build),
+                ("ai_console_on", lambda: bool(ai_console.available_assistants()), ai_console.TAB, ai_console.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
                  lambda w: w.make_tiles_page()),
@@ -485,6 +524,7 @@ def build_window(plugin_registry=None):
             from . import satpass_panel                         # satellite passes; shares the one SDR engine, reads the GPS fix
             satpass_widget, self.satpass_on, self.satpass_off = satpass_panel.build_panel(self, Switch)
             self.pages["Satellites"] = satpass_widget
+            self.pages["Occupancy"] = self.build_occupancy()     # long-term spectrum occupancy (#489), opt in
             self._satpass_active = False
             from . import credits_panel
             credits_widget, self.credits_on, self.credits_off = credits_panel.build_panel(self, Switch)
@@ -498,7 +538,7 @@ def build_window(plugin_registry=None):
             files_widget, self.files_on, self.files_off = files_panel.build_panel(self, Switch)
             self.pages[files_panel.TAB] = files_widget
             self._files_active = False
-            from . import webaccess_panel                       # the read-only status page a paired phone can reach
+            from . import webaccess_panel                       # the status page a paired phone can reach
             webaccess_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
             self.pages["Web access"] = webaccess_widget
             self._webaccess_active = False
@@ -573,6 +613,8 @@ def build_window(plugin_registry=None):
             bl.addWidget(self.stats_label, 3)
             root.addWidget(bar)
             self.status_frame = bar
+            self.access_badge = webaccess_panel.AccessBadge(webaccess_widget)
+            root.addWidget(self.access_badge)  # remains visible even with the normal status bar hidden
             self.radio_activity = QLabel("")
             self.radio_activity.setObjectName("statusStats")
             self.radio_activity.setTextFormat(Qt.TextFormat.PlainText)
@@ -590,7 +632,8 @@ def build_window(plugin_registry=None):
             self.tabs.currentChanged.connect(self.update_footer)
             self.tabs.currentChanged.connect(lambda _: self.refresh_tour_geometry())
             QApplication.instance().focusChanged.connect(self.update_footer)
-            self.build_mini_player(bl)      # #370: an audio mini-player and a video pop-out live in the bottom bar
+            from .nowplaying import NowPlayingDrawer
+            self.nowplaying = NowPlayingDrawer(self)
             self.mini_timer = QTimer(self)
             self.mini_timer.timeout.connect(self.sync_mini_player)
             self.mini_timer.setInterval(500)
@@ -611,9 +654,15 @@ def build_window(plugin_registry=None):
             self.open_start_screen()
             self.lazy_pages_ready = True
             self.open_selected_page()
+            self.sync_edge_glow()
             self.refresh()
 
         # ---- tab construction
+
+        def build_occupancy(self):
+            """The Occupancy tab. It reads the shared GPS engine (win.gps) at each pass, as it comes and goes."""
+            from . import occupancy_view
+            return occupancy_view.OccupancyPanel(gps=lambda: getattr(self, "gps", None))
 
         def build_antenna(self, name):
             page = QWidget()
@@ -627,26 +676,32 @@ def build_window(plugin_registry=None):
             return page
 
         def build_theme_button(self):
-            corner = QWidget()
+            class CornerKeys(QWidget):
+                def showEvent(corner, event):
+                    super().showEvent(event)
+                    # The depth skin registers its circular keys on Show.
+                    corner.layout().setSpacing(6 if style.DEPTH_CONTROLS else 12)
+
+            corner = CornerKeys()
             row = QHBoxLayout(corner)
-            row.setContentsMargins(8, 0, 6, 0)
-            row.setSpacing(10)
+            row.setContentsMargins(2, 0, 0, 0)
+            row.setSpacing(12)
             self.term_btn = QPushButton("")
             self.term_btn.setObjectName("iconbtn")
             self.term_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.term_btn.setIconSize(QSize(32, 32))
-            self.term_btn.setFixedSize(48, 44)
+            self.term_btn.setFixedSize(42, 44)
             self.term_btn.clicked.connect(self.toggle_drawer)
             self.full_btn = QPushButton("")
             self.full_btn.setObjectName("iconbtn")
             self.full_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.full_btn.setIconSize(QSize(32, 32))
-            self.full_btn.setFixedSize(48, 44)
+            self.full_btn.setFixedSize(42, 44)
             self.full_btn.clicked.connect(self.toggle_fullscreen)
             self.theme_btn = QPushButton("")
             self.theme_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.theme_btn.setIconSize(QSize(32, 32))
-            self.theme_btn.setFixedSize(48, 44)
+            self.theme_btn.setFixedSize(42, 44)
             self.theme_btn.setObjectName("iconbtn")
             self.theme_btn.clicked.connect(self.toggle_theme)
             guide = QPushButton("?")
@@ -677,21 +732,65 @@ def build_window(plugin_registry=None):
                     if themed != sheet:
                         child.setStyleSheet(themed)
 
+        @staticmethod
+        def skin_for_theme(mode):
+            """The pixel corner images for `mode` under the colours now in force (built once, then kept)."""
+            return pixel_skin(mode)
+
+        def theme_signature(self):
+            """Everything a call to set_theme turns into colours, fonts and sheets. The same signature twice
+            means the second call would change nothing."""
+            mode = "dark" if self.theme == "dark" else "light"
+            return (self.theme, style.SPECTRAL, style.DEPTH_CONTROLS, style.HIGH_CONTRAST, style.FONT_OVERRIDE,
+                    tuple(sorted(style.TOKENS[mode].items())), len(self.pages))
+
+        def theme_unchanged(self, signature):
+            """True when the last set_theme applied this signature and the app still has the sheet it put on
+            (another window, or a test, may have changed the one app-wide sheet since)."""
+            applied = getattr(self, "_theme_applied", None)
+            return applied is not None and applied[0] == signature and \
+                QApplication.instance().styleSheet() == applied[1]
+
+        def recolour_theme_pages(self):
+            """The pages that carry their own colours, after a light/dark change. Only the showing one is
+            recoloured now; the others when next selected (open_selected_page), which is the same work."""
+            current = self.current_name() if getattr(self, "names", None) else ""
+            for name in ("Wiki", "IGA", "Decoders", "Transmit", "AI Console"):
+                if name == "IGA" and not getattr(self, "iga_on", False):
+                    continue
+                page = self.pages.get(name)
+                if page is None or not hasattr(page, "recolour"):
+                    continue
+                if name == current or not getattr(self, "lazy_pages_ready", False) or page.isVisible():
+                    page.recolour()
+                else:
+                    self._needs_recolour.add(name)
+
         def set_theme(self, skin_switch=False):
             self.theme = data.resolve_theme(self.saved_theme, system_is_dark())
-            pal = make_palette(self.theme, skin_switch)
-            self.apply_page_palette(self, pal)
-            for page in self.pages.values():
-                if not self.isAncestorOf(page):
-                    self.apply_page_palette(page, pal)
+            signature = self.theme_signature()
+            if self.theme_unchanged(signature):
+                return                                  # nothing would change: skip the whole restyle
+            restyling, self._restyling = getattr(self, "_restyling", False), True
+            try:
+                pal = make_palette(self.theme, skin_switch)
+                self.apply_page_palette(self, pal)
+                for page in self.pages.values():
+                    if not self.isAncestorOf(page):
+                        self.apply_page_palette(page, pal)
+            finally:
+                self._restyling = restyling
             if not skin_switch:
                 # These pages carry their own colours, including when the light/dark theme changes.
-                for name in ("Wiki", "IGA", "Decoders", "Transmit"):
-                    if name == "IGA" and not getattr(self, "iga_on", False):
-                        continue
-                    page = self.pages.get(name)
-                    if page is not None and hasattr(page, "recolour"):
-                        page.recolour()
+                self.recolour_theme_pages()
+            self._theme_applied = (signature, QApplication.instance().styleSheet())
+            glow = getattr(self, "edge_overlay", None)
+            if glow is not None and self.settings.get("edge_glow_theme", True):
+                glow.update()
+            tabs = getattr(self, "tabs", None)
+            corner = tabs.cornerWidget(Qt.Corner.TopRightCorner) if tabs is not None else None
+            if corner is not None:
+                corner.layout().setSpacing(6 if style.DEPTH_CONTROLS else 12)
             can = handoff.has_display() and handoff.terminal_argv(handoff.install_dir()) is not None
             self.term_btn.setVisible(True)
             self.term_btn.setIcon(theme_icon("terminal", pal.color(QPalette.ColorRole.ButtonText)))
@@ -823,8 +922,24 @@ def build_window(plugin_registry=None):
                                   files=bool(self.flag("files_notes_on")),
                                   offline_maps=getattr(self, "offline_tiles", False),
                                   webaccess=bool(self.flag("webaccess_enabled")),
-                                  tool_index=bool(self.flag("tool_index_on")))
+                                  tool_index=bool(self.flag("tool_index_on")),
+                                  occupancy=bool(self.flag("occupancy_on")))
+            if getattr(self, "ai_console_on", False) and "AI Console" not in names:
+                anchor = "Terminal" if "Terminal" in names else "Media"
+                names = list(names)
+                names.insert(names.index(anchor) + 1 if anchor in names else len(names), "AI Console")
+            if getattr(self, "local_chat_on", False) and "Local chat" not in names:
+                names = list(names)
+                anchor = "AI Console" if "AI Console" in names else "Terminal"
+                names.insert(names.index(anchor) + 1 if anchor in names else len(names), "Local chat")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
+            mode = kit_modes.active()
+            names = kit_modes.layout(names, mode)
+            if getattr(self, "kit_mode", None) != mode:
+                self.kit_mode = mode
+                self.tabs.setMovable(mode == kit_modes.OFF)
+                self.tabs.tabBar().enable_reorder(mode == kit_modes.OFF)
+                self.refresh_kit_modes()
             if getattr(self, "names", None) == names:
                 self.refresh_help()
                 return
@@ -838,7 +953,11 @@ def build_window(plugin_registry=None):
                 for pos, name in enumerate(names):
                     if pos < self.tabs.count() and self.tabs.tabText(pos) == name:
                         continue
-                    self.tabs.insertTab(pos, self.tab_widget(name), tab_icon(name), name)
+                    old = next((i for i in range(pos + 1, self.tabs.count()) if self.tabs.tabText(i) == name), None)
+                    if old is None:
+                        self.tabs.insertTab(pos, self.tab_widget(name), tab_icon(name), name)
+                    else:
+                        self.tabs.tabBar().moveTab(old, pos)
                 self.names = names
                 self.tabs.setCurrentIndex(names.index(current) if current in names else 0)
             finally:
@@ -906,6 +1025,17 @@ def build_window(plugin_registry=None):
             self.pages[name] = page
             layout.addWidget(page)
             page.show()
+            if name == "Apps":
+                signals = getattr(getattr(page, "store", None), "signals", None)
+                package_done = getattr(self, "apps_package_done", None)
+                if signals is not None and package_done is not None:
+                    signals.result.connect(package_done)
+
+        def apps_package_done(self, tag, _result, _error):
+            if tag in ("install", "remove"):
+                decoder = getattr(self, "dec_widget", None)
+                if hasattr(decoder, "rescan"):
+                    decoder.rescan()
 
         def make_tiles_page(self):
             """Build the Offline maps tab lazily and remember its activate/deactivate, so a stock,
@@ -922,6 +1052,12 @@ def build_window(plugin_registry=None):
         def sync_optional_tabs(self):
             """Re-read feature switches and reconcile the tab strip without building unopened pages."""
             self.read_optional_tabs()
+            for flag, tab in (("ai_console_on", "AI Console"), ("local_chat_on", "Local chat")):
+                if getattr(self, flag, False):
+                    continue
+                page = getattr(self, "pages", {}).get(tab)
+                if callable(getattr(page, "stop", None)):
+                    page.stop()
             self.rebuild_tabs()
             self.sync_mini_player()
 
@@ -951,10 +1087,16 @@ def build_window(plugin_registry=None):
             """#158: the person has just dragged a tab to a new place. Take the row's order as it now reads,
             remember it with the settings, and keep self.names in step so the number keys and current_name()
             still line up with what is on the screen."""
+            if self.tabs.signalsBlocked():
+                return  # rebuilding the bar is not a user drag
             order = [self.tabs.tabText(i) for i in range(self.tabs.count())]
             if order == getattr(self, "names", None):
                 return
             self.names = order
+            if getattr(self, "kit_mode", "off") != "off":
+                # Keep the usual order intact. The selected layout is edited in Settings.
+                QTimer.singleShot(0, self.rebuild_tabs)
+                return
             self.settings["tab_order"] = order
             data.save_settings(dict(data.load_settings(), tab_order=order))
             self.refresh_help()
@@ -1088,15 +1230,19 @@ def build_window(plugin_registry=None):
             return not reason and not self._closing
 
         def radio_sync(self):
-            """Drive the retro Radio tab's audio from the tab selection. The dongle is started and kept
-            by sdr_sync (the Radio tab needs 'sdr' in resources.CONSUMERS, exactly like SDR), so here we
-            only turn the radio face's audio on when its tab is showing and off when it is left - acting
-            on the transition only, so moving between other tabs never touches the shared SDR audio."""
-            active = self.current_name() == "Radio" and "Radio" in getattr(self, "names", [])
-            if active == getattr(self, "_radio_active", False):
-                return
-            self._radio_active = active
-            (self.radio_on if active else self.radio_off)()
+            """Keep FM listening across tabs, releasing it when the feature is removed."""
+            name = self.current_name()
+            enabled = "Radio" in getattr(self, "names", [])
+            active = getattr(self, "_radio_active", False)
+            showing = enabled and name == "Radio"
+            entered = showing and not getattr(self, "_radio_tab_showing", False)
+            self._radio_tab_showing = showing
+            if showing and (entered or not active):
+                self._radio_active = True
+                self.radio_on()
+            elif active and not enabled:
+                self._radio_active = False
+                self.radio_off()
 
         def decoders_sync(self):
             """Drive the Decoders index from the tab selection, the same transition-only way radio_sync does.
@@ -1323,9 +1469,17 @@ def build_window(plugin_registry=None):
             except Exception:
                 logging.getLogger(__name__).exception("Could not recolour page %s", name)
 
+        def skin_unchanged(self, look_id):
+            """True when `look_id` is the look already showing (None: the pixel skin), so there is nothing to do."""
+            from . import spectral_style
+            want = style.spectral_choice(look_id)
+            return want == style.SPECTRAL and spectral_style.current_look() == want and \
+                self.settings.get(style.SPECTRAL_KEY, "") == (want or "") and \
+                self.theme_unchanged(self.theme_signature())
+
         def set_spectral_look(self, look_id):
             """Switch the skin live, refreshing hidden pages when they are next selected."""
-            if self._switching_skin:
+            if self._switching_skin or self.skin_unchanged(look_id):
                 return
             self._switching_skin = True
             overlay = self._skin_overlay
@@ -1337,7 +1491,13 @@ def build_window(plugin_registry=None):
                 QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
                 app = QApplication.instance()
-                style.switch(app, look_id, self.theme, pixel_skin(self.theme))
+                self._restyling = True                  # eventFilter: nothing to look at while every widget restyles
+                try:
+                    # pixel_skin is passed uncalled: built before the switch it would use the old look's tokens,
+                    # giving a sheet that set_theme then had to replace (a second restyle of every widget).
+                    style.switch(app, look_id, self.theme, pixel_skin)
+                finally:
+                    self._restyling = False
                 self.settings[style.SPECTRAL_KEY] = style.SPECTRAL or ""
                 self.set_theme(skin_switch=True)
                 self._needs_recolour = set(self.pages)
@@ -1666,7 +1826,8 @@ def build_window(plugin_registry=None):
                     if a.gated:
                         label += f" · {a.gated} check"
                     item = QListWidgetItem(f"{label}    {keys}".rstrip())
-                    item.setData(Qt.ItemDataRole.UserRole, a.id)
+                    tab = ctx.names[a.arg] if a.group == "tab" else None
+                    item.setData(Qt.ItemDataRole.UserRole, (a.id, tab))
                     lst.addItem(item)
                 if lst.count():
                     lst.setCurrentRow(0)
@@ -1675,8 +1836,9 @@ def build_window(plugin_registry=None):
                 item = lst.currentItem()
                 if item is None:
                     return
-                picked = data.ACTION_BY_ID.get(item.data(Qt.ItemDataRole.UserRole))
+                action_id, tab = item.data(Qt.ItemDataRole.UserRole)
                 dlg.accept()
+                picked = data.palette_target(self.action_context(), action_id, tab)
                 if picked is not None:
                     self.run_action(picked)
 
@@ -2132,6 +2294,12 @@ def build_window(plugin_registry=None):
             if getattr(self, "tour_overlay", None) is not None and QApplication.activeWindow() is self:
                 self.tour_overlay.act(action)
                 return
+            # WebEngine and the address field suppress Ops shortcuts, including
+            # normal focus navigation. Send gamepad input to IGA itself first.
+            if self.iga_showing() and not self.saver_blocks() and not self.nav_sending:
+                from . import iga
+                if iga.pad_action(self.pages["IGA"], action, self.back, self.toggle_fullscreen):
+                    return
             if not self.shortcuts_live():               # a launched app is in front: the buttons are its own
                 return
             media_page = getattr(self, "media_page", lambda: None)()
@@ -2224,6 +2392,10 @@ def build_window(plugin_registry=None):
         def eventFilter(self, obj, event):
             """The arrow keys move the highlight and Enter presses it (see nav); the trackball's right button
             goes back and pressing the uConsole ball is a primary click."""
+            if getattr(self, "_restyling", False):
+                # A theme or skin change sends every widget style, palette and font events, millions in all;
+                # none is input (user input is held off meanwhile), so none needs looking at here.
+                return False
             kind = event.type()
             overlay = getattr(self, "tour_overlay", None)
             if overlay is not None and obj.isWidgetType() and obj.window() is self:
@@ -2309,6 +2481,9 @@ def build_window(plugin_registry=None):
                 direction = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left",
                              Qt.Key.Key_Right: "right"}.get(event.key())
                 if direction is not None:
+                    # A focused spectrum uses physical arrows to tune. Tab still leaves the plot.
+                    if getattr(obj, "owns_tuning_arrows", lambda: False)():
+                        return False
                     if self.nav(direction, from_keyboard=True):
                         return True
                 elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.nav_on and \
@@ -2416,6 +2591,7 @@ def build_window(plugin_registry=None):
                 self._tb_replay = False
 
         def start_gamepad(self):
+            controls.initialise_radio_key()
             self.pad_fd, self.pad_left, self.pad_dir = controls.open_device(), b"", None
             self.pad_timer = QTimer(self)
             self.pad_timer.timeout.connect(self.pad_repeat)
@@ -2452,6 +2628,8 @@ def build_window(plugin_registry=None):
             events, self.pad_left = controls.read_events(self.pad_fd, self.pad_left)
             if events is None:
                 self.pad_notifier.setEnabled(False)
+                self.pad_timer.stop()
+                self.pad_dir = None
                 self.pad_label.setText("Gamepad: disconnected.")
                 return
             for ev in events:
@@ -2510,7 +2688,7 @@ def build_window(plugin_registry=None):
                 self.goto(self.names.index("Wi-Fi"))
                 self.start_scan()
             elif i == 1 and "Home" in self.names:
-                self.goto(self.names.index("Home"))
+                self.home.open_rails()
             elif i == 2:
                 self.toggle_drawer()
             elif i == 3:
@@ -2557,6 +2735,10 @@ def build_window(plugin_registry=None):
                 event = notify.same_event(self.dec_widget.same_alerts())
                 if event:
                     self.notify_user("same", *event)
+            ethernet_watch = getattr(self, "ethernet_watch", None)
+            if ethernet_watch is not None:
+                for event in ethernet_watch.update(notify.ethernet_carriers()):
+                    self.notify_user("warnings", *event)
             self.throttle_monitor.request()
             throttle = self.throttle_monitor.snapshot()
             self.throttled = throttle["value"]
@@ -2576,8 +2758,9 @@ def build_window(plugin_registry=None):
                 extra = self.header_extra(extra)
             ground = style.TOKENS["dark" if self.theme == "dark" else "light"]["bg"]
             if not getattr(self, "presentation_suspended", False):
-                self.stats_label.setText(statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra,
-                                                              ground))
+                html = statusbar.chips_html(statusbar.chips(stats, hidden, self.theme == "dark"), extra, ground)
+                if html != self.stats_label.text():      # an identical string still costs a relayout and repaint
+                    self.stats_label.setText(html)
             if hasattr(self, "warn_watch"):
                 state = str(power.get("status", "")).lower()
                 for event in self.warn_watch.update(None, "charg" in state and "disch" not in state,   # battery: the guard
@@ -2606,10 +2789,8 @@ def build_window(plugin_registry=None):
             if self._steamlink_checked_at is None or now - self._steamlink_checked_at >= 8:
                 self._steamlink_checked_at = now
                 usb = ((self.snap or {}).get("rails") or {}).get("USB")
-                # The internal card disappears with its USB rail, so the board's rail is
-                # the hardware indication available while the card is unpowered.
-                steamlink_hint.check(self, strong_card_present=usb in ("on", "off"),
-                                     rail_on=usb == "on", open_rails=lambda: self.home_key(1))
+                steamlink_hint.check(self, strong_card_present=self.settings.get("steamlink_card_seen", False),
+                                     rail_on=usb != "off", open_rails=lambda: self.home_key(1))
 
         def update_footer(self, *_):
             if not hasattr(self, "foot"):
@@ -2652,41 +2833,7 @@ def build_window(plugin_registry=None):
                 self.radio_activity.setText(text)
                 self.radio_activity.setVisible(bool(text))
 
-        # ---- the bottom-bar mini-player (#370)
-        def build_mini_player(self, bar_layout):
-            """A compact music player that lives in the status bar, left of the stats, where the key hints sit. It
-            shows what is playing with play/pause, position and quick prev/next when audio is on and another tab is
-            up; it swaps to a single 'Pop out video' button when a film is playing instead. Hidden otherwise, with
-            the key hints back in its place. All of it drives the Media tab through its read-only playback seam."""
-            self.mini = QWidget()
-            row = QHBoxLayout(self.mini)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(4)
-            self.mini_prev = QPushButton("|<")
-            self.mini_play = QPushButton("Play")
-            self.mini_next = QPushButton(">|")
-            for b in (self.mini_prev, self.mini_play, self.mini_next):
-                b.setObjectName("row")
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                b.setFixedHeight(20)
-                row.addWidget(b)
-            self.mini_label = QLabel("")
-            self.mini_label.setStyleSheet(style.with_font('color: #9e9e9e; font-family: "Spleen 8x16"; '
-                                                          'font-size: 16px;'))
-            self.mini_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            row.addWidget(self.mini_label, 1)
-            self.pip_offer = QPushButton("Pop out video")
-            self.pip_offer.setObjectName("row")
-            self.pip_offer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.pip_offer.setFixedHeight(20)
-            row.addWidget(self.pip_offer)
-            self.mini.hide()
-            bar_layout.insertWidget(1, self.mini, 1)       # between the key-hint label and the stats, same slot
-            self.mini_prev.clicked.connect(self.mini_prev_track)
-            self.mini_play.clicked.connect(self.mini_toggle)
-            self.mini_next.clicked.connect(self.mini_next_track)
-            self.pip_offer.clicked.connect(self.mini_pop_out)
-
+        # ---- global playback drawer
         def media_page(self):
             """The Media tab's widget when the feature is on, else None. It carries the playback seam (#370)."""
             if not getattr(self, "media_on", False):
@@ -2695,68 +2842,16 @@ def build_window(plugin_registry=None):
             return getattr(self, "pages", {}).get(media.TAB)
 
         def sync_mini_player(self, *_):
-            if not hasattr(self, "mini"):
+            drawer = getattr(self, "nowplaying", None)
+            if drawer is None:
                 return
-            from . import media
-            page = self.media_page()
-            if page is None or self.presentation_suspended:
+            if self.presentation_suspended:
                 self.mini_timer.stop()
-            elif not self.mini_timer.isActive():
+                return
+            if not self.mini_timer.isActive():
                 self.mini_timer.start()
-            snap = None
-            if page is not None and hasattr(page, "now_playing_state"):
-                try:
-                    snap = page.now_playing_state()
-                except Exception:
-                    snap = None
-            on_media = self.current_name() == media.TAB
-            pip_on = bool(page is not None and getattr(page, "pip_active", lambda: False)())
-            if on_media and pip_on:                        # back on the tab: re-dock any popped-out film
-                try:
-                    page.pip_stop()
-                    pip_on = False
-                except Exception:
-                    pass
-            elif pip_on:                                   # keep the frame in the corner as the window changes
-                try:
-                    page.pip_reposition()
-                except Exception:
-                    pass
-            show_audio = media.mini_player_visible(snap, on_media)
-            show_pip = media.pip_available(snap, on_media) and not pip_on
-            showing = show_audio or show_pip
-            self.mini.setVisible(showing)
-            self.foot.setVisible(not showing)
-            for w in (self.mini_prev, self.mini_play, self.mini_next, self.mini_label):
-                w.setVisible(show_audio)
-            self.pip_offer.setVisible(show_pip)
-            if show_audio:
-                self.mini_label.setText(media.now_playing_summary(snap) + "   "
-                                        + media.time_readout(snap.get("position"), snap.get("duration")))
-                self.mini_play.setText("Pause" if snap.get("playing") else "Play")
-
-        def mini_toggle(self):
             page = self.media_page()
-            if page is not None and hasattr(page, "toggle"):
-                page.toggle()
-                self.sync_mini_player()
-
-        def mini_next_track(self):
-            page = self.media_page()
-            if page is not None and hasattr(page, "play_next"):
-                page.play_next()
-                self.sync_mini_player()
-
-        def mini_prev_track(self):
-            page = self.media_page()
-            if page is not None and hasattr(page, "play_prev"):
-                page.play_prev()
-                self.sync_mini_player()
-
-        def mini_pop_out(self):
-            page = self.media_page()
-            if page is not None and hasattr(page, "pip_start") and page.pip_start():
-                self.sync_mini_player()
+            drawer.sync(page, getattr(self, "pages", {}).get("Radio"), self.current_name())
 
         # ---- background work
         def bg(self, fn, signal):
@@ -2812,16 +2907,18 @@ def build_window(plugin_registry=None):
             def work():
                 try:
                     snap = data.fetch_snapshot()
-                    self.bridge.got.emit(snap)
-                    plugged = data.flipper_plugged()           # sysfs: costs nothing, asks no device
-                    probe = data.fetch_flipper_status() if plugged else {}   # nothing plugged: nothing to ask
-                    self.bridge.flipper.emit(data.flipper_report(probe, plugged))
-                    self.bridge.comps.emit(data.fetch_companions(snap.status))
-                    self.bridge.radios.emit(data.fetch_radios())
+                    if not _refresh_emit(self.bridge, "got", snap):
+                        return
+                    companions = data.fetch_companions(snap.status)
+                    if not _refresh_emit(self.bridge, "flipper", data.companion_status(companions)):
+                        return
+                    if not _refresh_emit(self.bridge, "comps", companions):
+                        return
+                    _refresh_emit(self.bridge, "radios", data.fetch_radios())
                 finally:
                     self.busy = False
                     if self.follow_up.take():                  # a rail was switched meanwhile: look again
-                        self.bridge.again.emit()
+                        _refresh_emit(self.bridge, "again")
 
             threading.Thread(target=work, daemon=True).start()
 
@@ -2871,9 +2968,25 @@ def build_window(plugin_registry=None):
         def flag(self, key):
             return self.settings.get(key)
 
+        def sync_edge_glow(self):
+            from . import edge_glow
+
+            enabled = bool(self.settings.get("edge_glow"))
+            use_theme = bool(self.settings.get("edge_glow_theme", True))
+            overlay = getattr(self, "edge_overlay", None)
+            if overlay is not None and enabled and getattr(self, "_edge_glow_theme", None) == use_theme:
+                return
+            if overlay is not None:
+                overlay.hide()
+                overlay.deleteLater()
+                self.edge_overlay = None
+            if enabled:
+                self.edge_overlay = edge_glow.build(self, use_theme=use_theme)
+                self._edge_glow_theme = use_theme
+
         def set_flag(self, key, value):
             self.settings[key] = bool(value)
-            data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
+            saved = data.save_settings(dict(data.load_settings(), **{key: bool(value)}))
             if key == "online_album_art":
                 media = self.media_page()
                 if hasattr(media, "update_artwork"):
@@ -2882,6 +2995,10 @@ def build_window(plugin_registry=None):
                 self.trackball_left_click = bool(value)
             if key == "debug_log":
                 reports.write_log("logging turned " + ("on" if value else "off"), True)
+            if key == "occupancy_on" and not value:
+                self.pages["Occupancy"].stop()
+            if key == "mqtt_bridge" and not value and getattr(self, "mqtt_bridge", None) is not None:
+                self.mqtt_bridge.stop()
             if key == "webaccess_enabled" and not value:
                 # Fail closed: when the gate goes off, shut the running listener itself, not just the
                 # refresh timer. Leaving the tab only stops the timer, so the server could stay up.
@@ -2891,11 +3008,19 @@ def build_window(plugin_registry=None):
                 if wa is not None:
                     webaccess_panel.stop(wa)
                 self.webaccess_off()
-            if key in ("satpass_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
+            if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
                        "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
+            if key in ("edge_glow", "edge_glow_theme"):
+                sync = getattr(self, "sync_edge_glow", None)
+                if sync is not None:
+                    sync()
             if key == "offline_tiles":
                 self.sync_optional_tabs()                       # the lazy Offline maps tab, re-read then reconcile
+
+            # Do not undo live changes such as revoking web access on a failed save.
+            if saved is False:
+                self.say("Setting changed, but save unconfirmed. Recheck after restart.", 12)
 
         def set_refresh_seconds(self, seconds):
             self.refresh_seconds = int(seconds)
@@ -2987,14 +3112,53 @@ def build_window(plugin_registry=None):
             dark = self.theme == "dark"
             tok = style.TOKENS["dark" if dark else "light"]
             flat = style.background_fill(self.settings.get("background"), self.theme)
+            # Only the dirty part: a button's animation frame or hover repaints a small strip, not the window.
+            # Qt already clips to the update region; this also skips the tiles and pixels outside it.
+            x, y, w, h = self._paint_box(event)
             if flat:
-                p.fillRect(self.rect(), QColor(flat))
+                p.fillRect(x, y, w, h, QColor(flat))
             else:
-                p.drawTiledPixmap(self.rect(), dither.gradient_tile(self.height(), tok["bg"], skin.mix(tok["bg"], tok["accent"], 0.65 if dark else 0.7)))
+                self._paint_tiled(p, x, y, w, h, dither.gradient_tile(self.height(), tok["bg"], skin.mix(tok["bg"], tok["accent"], 0.65 if dark else 0.7)))
             if style.spectral_on() and not style.HIGH_CONTRAST and spectral_style.look_has("stars", style.SPECTRAL):
                 # Orbiter's still starfield: drawn once per window size into a cached pixmap, then one blit
-                p.drawPixmap(0, 0, spectral_style.starfield_pixmap(self.width(), self.height(), tok["text"]))
+                self._paint_part(p, x, y, w, h, spectral_style.starfield_pixmap(self.width(), self.height(), tok["text"]))
             p.end()
+
+        def _paint_box(self, event):
+            """(x, y, w, h) of the event's dirty rect inside the window; the whole window when there is none."""
+            whole = self.rect()
+            rect_of = getattr(event, "rect", None)
+            r = rect_of().intersected(whole) if callable(rect_of) else whole
+            if r.isEmpty():
+                r = whole
+            return r.x(), r.y(), r.width(), r.height()
+
+        @staticmethod
+        def _paint_tiled(p, x, y, w, h, tile):
+            """drawTiledPixmap over (x, y, w, h) with the tile phase anchored at the window origin, as a
+            full-window tiling would have it."""
+            tw, th = tile.width(), tile.height()
+            if tile.devicePixelRatio() != 1 or tw <= 0 or th <= 0:
+                p.save()
+                p.setClipRect(x, y, w, h)
+                p.drawTiledPixmap(0, 0, x + w, y + h, tile)
+                p.restore()
+                return
+            p.drawTiledPixmap(x, y, w, h, tile, x % tw, y % th)
+
+        @staticmethod
+        def _paint_part(p, x, y, w, h, pixmap):
+            """The (x, y, w, h) part of a window-sized pixmap drawn at the origin."""
+            if pixmap.devicePixelRatio() != 1:
+                p.save()
+                p.setClipRect(x, y, w, h)
+                p.drawPixmap(0, 0, pixmap)
+                p.restore()
+                return
+            w = min(w, pixmap.width() - x)
+            h = min(h, pixmap.height() - y)
+            if w > 0 and h > 0:
+                p.drawPixmap(x, y, pixmap, x, y, w, h)
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -3002,6 +3166,9 @@ def build_window(plugin_registry=None):
                 self.saver.setGeometry(self.rect())
             if hasattr(self, "drawer"):
                 self.drawer.reposition()
+            drawer = getattr(self, "nowplaying", None)
+            if drawer is not None:
+                drawer.reposition()
             if getattr(self, "tour_overlay", None) is not None:
                 QTimer.singleShot(0, self.refresh_tour_geometry)
 
@@ -3043,8 +3210,14 @@ def build_window(plugin_registry=None):
             warn = data.rail_warning(name, turning_on, self.snap, self.radio_result, self.flip_shown)
             if warn and not self.ask(warn + " Continue?"):
                 return
-            if (self.snap.get("rails") or {}).get(name) != ("off" if turning_on else "on"):
+            if self.rail_busy or (self.snap.get("rails") or {}).get(name) != ("off" if turning_on else "on"):
                 return
+            if name == "SDR" and not turning_on:
+                # Cancel even an in-flight SDR start and forget the background owner before
+                # the rail changes and the tab strip is rebuilt.
+                self.pending_ghost_station = None
+                getattr(self, "res_held", {}).pop("sdr", None)
+                self.sdr_off()
             self.run_rail_job(f"Turning {data.RAIL_LABEL[name]} {'on' if turning_on else 'off'}...",
                               lambda: data.set_rail(name, turning_on)[1])
 
@@ -3089,6 +3262,7 @@ def build_window(plugin_registry=None):
 
         def show_radios(self, result):
             self.radio_result = result                      # the Home radio cards read this
+            steamlink_hint.remember_card(self, result)
             self.update_marauder(result)
 
         def update_marauder(self, result):
@@ -3169,18 +3343,37 @@ def build_window(plugin_registry=None):
             self.prev_rails = dict(rails_now)
             self.mesh_hub.sync()
 
+        def restart_ops(self):
+            from . import relaunch
+            return relaunch.request(self, QApplication.instance())
+
         def closeEvent(self, event):
+            files = self.pages.get("Files")
+            if files is not None and not files.lock_for_exit():
+                event.ignore()
+                return
             if self.tour_overlay is not None:
                 self.tour_overlay.dismiss()
             self._closing = True
+            # Qt can retain a closed window while another one is already handling input.
+            # Only detach after the Files page has accepted the exit.
+            QApplication.instance().removeEventFilter(self)
+            for name in ("timer", "idle_timer", "peek_timer", "_launch_timer", "feature_timer"):
+                timer = getattr(self, name, None)
+                if timer is not None:
+                    timer.stop()
+            if getattr(self, "mqtt_bridge", None) is not None:
+                self.mqtt_bridge.stop()
             self.sync_presentation()
             transfer = getattr(self, "_handoff", None)
             if transfer is not None:
                 transfer.cancel()
+            self.pages["Web access"].shutdown()
             self.stat_timer.stop()
             self.throttle_monitor.close()
             if getattr(self, "saver", None) is not None:
                 self.saver.stop()
+            self.pages["Occupancy"].stop()
             self.pages["Everything"].shutdown()               # a running session gets its last line written
             for listener in closing_listeners(self):            # each stop saves its log and frees its radio
                 try:
@@ -3220,7 +3413,7 @@ def finish(code, streams=None, leave=os._exit):
     fault more often than not: after the window had closed, so nothing was lost, but it is still a crash. There
     is nothing left that is worth it, so what has been printed is flushed and the program leaves at once.
     The jobs registered to run as Python ends are deliberately not run: PyQt's own is one of them, and running
-    them here brought the crash straight back (4 of 6 exits on the uConsole). The only other one is the
+    them here brought the crash straight back (4 of 6 exits on the uConsole). The vault locks in closeEvent. Another hook is the
     radio's, which stops its helper programs; closeEvent has already done that through sdr_off, and those
     helpers are started so that they end with this program in any case."""
     for stream in (sys.stdout, sys.stderr) if streams is None else streams:
@@ -3289,7 +3482,9 @@ def main(plugin_registry=None):
     QTimer.singleShot(0, ready)
     if loading is not None:
         QTimer.singleShot(250, loading.close)             # once the window has had time to draw over it
-    finish(app.exec())
+    from . import relaunch
+    code = app.exec()
+    finish(relaunch.after_loop(win, app, code))
 
 
 if __name__ == "__main__":

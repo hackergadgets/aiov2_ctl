@@ -57,7 +57,15 @@ def level_shift(times, values, now, short=SHORT, ref=REF, min_db=SHIFT_MIN_DB, s
 
 def link_shift(link, now, sens="normal"):
     """level_shift() on a sense_dsp.LinkSense, scaled by sensitivity: >= 1.0 reads as presence."""
-    spread = float(_pstdev_tail(link.values, 30)) if len(link.values) >= 10 else None
+    # Measure quiet spread before the step, never across the change itself.
+    reference = [v for t, v in zip(link.times, link.values)
+                 if v is not None and SHORT < now - t <= SHORT + REF]
+    # A step gradually enters the reference window. Use the median absolute
+    # deviation so its leading edge cannot suppress the four-second hold.
+    spread = None
+    if len(reference) >= 6:
+        centre = statistics.median(reference)
+        spread = max(0.35, 1.4826 * statistics.median(abs(v - centre) for v in reference))
     shift, z = level_shift(link.times, link.values, now, spread=spread)
     return shift, z / SENS.get(sens, SENS["normal"])
 
@@ -72,7 +80,7 @@ BLE_STEADY_S, BLE_MIN_POINTS, BLE_QUIET_S = 90.0, 40, 60.0
 BLE_MAX_DEVICES = 400
 CARRIED_SLOPE = 0.25         # dB a second, sustained over the last 30 s: the device is moving with someone
 CARRIED_RANGE = 18.0         # dB: a range this wide in 30 s is a carried phone, not a still beacon wobbling
-BLE_NATIVE = 1.0             # beacons arrive roughly once a second: LinkSense uses its slow band
+BLE_NATIVE = 0.5             # BtScan emits a snapshot every two seconds: LinkSense uses its slow band
 
 
 def short_id(addr):
@@ -290,8 +298,8 @@ class KitMotion:
             if acc or gps == "moving":
                 return "moving"
             return "still" if (gps == "still" or acc is False) else "unknown"
-        acc_still = acc is False and now - (self.acc_last_move or now) >= ACCEL_STILL_S
-        if gps == "still" or (gps is None and acc_still):
+        acc_still = acc is False and now - (self.acc_last_move if self.acc_last_move is not None else self.since) >= ACCEL_STILL_S
+        if (gps == "still" and not acc) or (gps is None and acc_still):
             return "still"
         if gps is None and acc is None:
             last = max([x[0] for x in self.fixes if x[1] >= 2] or [self.since or now])
@@ -300,6 +308,9 @@ class KitMotion:
         return "moving"
 
     def update(self, engine, now, events=()):
+        return self.observe(engine, now) + self.settle(engine, now, events)
+
+    def observe(self, engine, now):
         """Returns the events this added: 'kit_moving', 'kit_still', 'kit_moved' (settle test), 'relearn'."""
         out = []
         new = self._judge(now)
@@ -314,10 +325,17 @@ class KitMotion:
             out += ["kit_still", "relearn"]
         elif self.state != "moving":
             self.state = new
-        if self.state == "moving":
-            return out
+        return out
+
+    def settle(self, engine, now, events):
+        """Check a completed movement against stable links only when GPS is absent."""
+        out = []
         has_fix = kit_judge(self.fixes, now, False)[0] is not None
-        if "movement_start" in events and not has_fix:
+        if has_fix or self.state == "moving":
+            self.before, self.check_at = None, 0.0
+            return out
+        if "movement_start" in events:
+            self.check_at = 0.0
             self.before = link_levels(engine.links, now, 3, 33)
         elif "movement_end" in events and isinstance(self.before, dict):
             self.check_at = now + 10

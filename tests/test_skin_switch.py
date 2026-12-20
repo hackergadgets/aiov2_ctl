@@ -1,7 +1,7 @@
 """Live skin switches keep the visible page current and defer hidden pages."""
 import pytest
 from PyQt6.QtCore import QEvent, QObject
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+from PyQt6.QtWidgets import QAbstractButton, QApplication, QLabel, QPushButton
 
 from ops_gui import app, data, pixel, style
 
@@ -18,8 +18,9 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
     assert not style.DEPTH_CONTROLS
     buttons = settings.findChildren(QPushButton)
     assert "Ace Controls" not in {button.text() for button in buttons}
-    depth = next(button for button in buttons if button.accessibleName() == "Depth controls")
-    assert depth.text() == "OFF"
+    depth = next(widget for widget in settings.findChildren(QAbstractButton)
+                 if widget.accessibleName() == "Depth controls")
+    assert not depth.isChecked()
     calls = []
     painted = []
     original_refresh = home.refresh_palette
@@ -76,7 +77,7 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
         assert len(calls) == 2
 
         depth.click()
-        assert depth.text() == "ON"
+        assert depth.isChecked()
         assert data.load_settings()["depth_controls"] is True
         win.set_spectral_look("cyber")
         check_hidden_overlay()
@@ -88,7 +89,7 @@ def test_live_skin_switch_defers_pages_and_cleans_up(monkeypatch, tmp_path, capl
         assert calls.count(("Home", "cyber")) == 0
         assert style.DEPTH_CONTROLS
         depth.click()
-        assert depth.text() == "OFF"
+        assert not depth.isChecked()
         assert data.load_settings()["depth_controls"] is False
         select("Home")
         assert calls[-1] == ("Home", None)

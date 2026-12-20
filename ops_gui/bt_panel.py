@@ -15,6 +15,7 @@ markers in the advertisement by bt_trackers. That only says what kind of device 
 The helpers at the top are pure so they can be tested without a radio or a screen.
 """
 import json
+import math
 import os
 import subprocess
 import threading
@@ -22,7 +23,7 @@ import time
 
 from ops_agent import bleadv
 
-from . import bt_memory, bt_trackers, flock_view, position, sense, survey
+from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey, tracker_ring
 
 ADAPTER = "hci1"                         # the internal USB card's Bluetooth radio
 SECONDS = 600
@@ -34,6 +35,44 @@ SAVE_EVERY = 300                         # seconds between timed saves of the po
 # A tracker or tally address stays quiet this long after it has been announced once, so a device that lingers
 # nearby does not re-notify on every scan.
 BT_NOTIFY_DEDUPE_SECONDS = 1800.0
+
+# Other pages (Wi-Fi sense) listen to this scan rather than starting a second one. Each listener is called as
+# listener(addr, rssi, t) for every device heard in a snapshot; a listener that fails never stops the scan.
+BEACON_LISTENERS = []
+
+
+def add_beacon_listener(listener):
+    if listener not in BEACON_LISTENERS:
+        BEACON_LISTENERS.append(listener)
+
+
+def remove_beacon_listener(listener):
+    if listener in BEACON_LISTENERS:
+        BEACON_LISTENERS.remove(listener)
+
+
+def publish_beacons(snap, listeners=None):
+    """Hand each device heard now in this snapshot to every beacon listener. Returns how many readings went out."""
+    listeners = list(BEACON_LISTENERS if listeners is None else listeners)
+    if not listeners or not isinstance(snap, dict):
+        return 0
+    sent = 0
+    for d in snap.get("devices") or []:
+        if not isinstance(d, dict):
+            continue
+        addr, rssi = d.get("addr"), d.get("rssi")
+        if not addr or not isinstance(rssi, (int, float)) or not survey.heard_now(d, snap.get("t")):
+            continue
+        t = d.get("rssi_at", d.get("last", snap.get("t")))
+        if not isinstance(t, (int, float)) or not math.isfinite(t) or not math.isfinite(rssi):
+            continue
+        for listener in listeners:
+            try:
+                listener(addr, rssi, t)
+            except Exception:       # noqa: BLE001 - another page's bug must not break the Bluetooth scan
+                pass
+        sent += 1
+    return sent
 
 
 def should_tell(told, addr, now, window=BT_NOTIFY_DEDUPE_SECONDS):
@@ -146,6 +185,82 @@ def summary(snap):
     text = f"{len(devices)} addresses heard" if len(devices) != 1 else "1 address heard"
     parts = ([f"{named} with a name"] if named else []) + ([f"{private} private (they change)"] if private else [])
     return text + (": " + ", ".join(parts) if parts else "")
+
+
+AURACAST_NOTE = ("Codec and channel details appear only when the report includes a Basic Audio Announcement "
+                 "(BASE). The passive scan does not request periodic sync or listen to audio.")
+
+
+def auracast_text(b):
+    """One line for an Auracast broadcast from bleadv.auracast."""
+    enc = {True: "encrypted (needs a code)", False: "not encrypted"}.get(b.get("encrypted"), "encryption not said")
+    parts = [b.get("name") or "(no broadcast name)", enc]
+    parts += [p for p in (b.get("quality"), b.get("program") and f'programme "{b["program"]}"',
+                          b.get("language") and f"language {b['language']}") if p]
+    parts.extend(bleadv.stream_text(stream) for stream in b.get("streams", ()))
+    identity = "ID " + b["broadcast_id"] if b.get("broadcast_id") else "ID unavailable"
+    return ", ".join(parts) + f"  [{identity}]"
+
+
+def auracast_rows(devices):
+    """(address, line) for each device in a scan that announces an Auracast broadcast, strongest first as given."""
+    out = []
+    for d in devices or []:
+        b = bleadv.auracast(d)
+        if b:
+            out.append((d.get("addr", ""), auracast_text(b)))
+    return out
+
+
+def build_auracast_list():
+    """The Auracast section: a heading, a focusable list (arrow keys and trackball move through it, no tap
+    targets) and the note about what a passive scan cannot see. Hidden until a broadcast is heard."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QFrame, QLabel, QListWidget, QVBoxLayout
+
+    class Auracast(QFrame):
+        def __init__(self):
+            super().__init__()
+            self.setObjectName("card")
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(10, 4, 10, 4)
+            lay.setSpacing(2)
+            self.title = QLabel("Auracast broadcasts")
+            self.title.setStyleSheet("font-size: 12pt; font-weight: bold;")
+            self.list = QListWidget()
+            self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.list.setMaximumHeight(84)
+            self.list.setWordWrap(True)
+            self.list.setTextElideMode(Qt.TextElideMode.ElideNone)
+            self.list.setAccessibleName("Auracast broadcasts")
+            self._rows = []
+            self.note = QLabel(AURACAST_NOTE)
+            self.note.setWordWrap(True)
+            self.note.setStyleSheet("font-size: 10pt;")
+            for w in (self.title, self.list, self.note):
+                lay.addWidget(w)
+            self.hide()
+
+        def update_from(self, devices):
+            rows = auracast_rows(devices)
+            row = self.list.currentRow()
+            if self._rows != rows:
+                previous = self._rows[row] if 0 <= row < len(self._rows) else None
+                self._rows = rows
+                if previous in rows:
+                    row = rows.index(previous)
+                self.list.clear()
+                for addr, text in rows:
+                    self.list.addItem(text)
+                    self.list.item(self.list.count() - 1).setToolTip(addr)
+                if rows:
+                    self.list.setCurrentRow(min(max(row, 0), len(rows) - 1))
+            n = len(rows)
+            self.title.setText("Auracast broadcasts" + (f" ({n})" if n else ""))
+            self.setVisible(bool(rows))
+            return n
+
+    return Auracast()
 
 
 class BtLog(survey.WigleLog):
@@ -262,7 +377,7 @@ def build_page(win):
 
     from . import style
     from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-                                 QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                                 QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
     class Page(QWidget):
         memory_read = pyqtSignal(object)                             # the file, read off the screen's thread
@@ -310,17 +425,25 @@ def build_page(win):
             self.drive = QCheckBox("Log with position")
             self.drive.setToolTip("Needs the GPS rail on and a fix")
             self.export = QPushButton("Save log")
-            for w in (self.drive, self.export):
+            # Drones: the Remote ID broadcasts this same scan hears, in a list of their own (drones_view).
+            self.drones = drones_view.Drones()
+            win.drone_records = self.drones.records                  # read by the map for its drone markers
+            self.drones_btn = QPushButton("Drones")
+            self.drones_btn.setCheckable(True)
+            self.drones_btn.setToolTip("Drones broadcasting Remote ID, heard by this scan")
+            self.drones_btn.toggled.connect(self.show_drones)
+            for w in (self.drive, self.export, self.drones_btn):
                 w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.drive.toggled.connect(lambda _=False: self.sync_context())
             self.export.clicked.connect(self.save_log)
             row.addWidget(self.state, 1)
             row.addWidget(self.drive)
             row.addWidget(self.export)
+            row.addWidget(self.drones_btn)
             row.addWidget(self.go)
             hl.addLayout(row)
             self.detail = QLabel(
-                "Listens for the Bluetooth devices advertising nearby, using the internal card. Nothing is sent: it "
+                "Listens for the Bluetooth devices advertising nearby, using the internal card. The scan sends nothing. It "
                 "does not ask devices for more, connect or pair. Phones, watches and earbuds change their address "
                 "every few minutes, so one device can show as several rows.")
             self.detail.setWordWrap(True)
@@ -347,6 +470,11 @@ def build_page(win):
             self.mine.clicked.connect(self.toggle_mine)
             pick.addWidget(self.pick_line, 1)
             pick.addWidget(self.mine)
+            self.ring = QPushButton("Ring my tracker…")
+            self.ring.setToolTip("Check for Immediate Alert on your connected tracker. You must confirm before sending.")
+            self.ring.hide()
+            self.ring.clicked.connect(self.ring_tracker)
+            pick.addWidget(self.ring)
             hl.addLayout(pick)
             self.pick_line.hide()
             self.mine.hide()
@@ -365,7 +493,13 @@ def build_page(win):
             # and the row is read with rowAt; its (addr, kind, name) is remembered as the table refills each second.
             self.table.viewport().menu_target_at = self._menu_target_at
             self.table.viewport().menu_do = self._menu_do
-            root.addWidget(self.table, 1)
+            self.stack = QStackedWidget()
+            self.stack.addWidget(self.table)
+            self.drones_page = drones_view.build_view(win, self.drones)
+            self.stack.addWidget(self.drones_page)
+            root.addWidget(self.stack, 1)
+            self.auracast = build_auracast_list()
+            root.addWidget(self.auracast)
             self.tracker_note = QLabel(bt_trackers.NOTE + " " + bt_memory.TRACKER_HELP)
             self.tracker_note.setWordWrap(True)
             self.tracker_note.setStyleSheet("font-size: 10pt; color: #9e9e9e;")
@@ -374,6 +508,22 @@ def build_page(win):
                 n = len(self.log.nets)
                 self.sync_context(f"Recovered {n} address{'es' if n != 1 else ''} from a walk that did not finish. "
                                   "Save log to keep them, or start a scan (it saves these first).")
+
+        def show_drones(self, on):
+            """Swap the device table for the Drones list and back; the scan carries on either way."""
+            self.stack.setCurrentWidget(self.drones_page if on else self.table)
+            self.tracker_note.setVisible(not on)
+            self.show_pick()
+            self.drones_btn.setText("Devices" if on else "Drones")
+            if on:
+                if self.last_snap:
+                    self.drones.feed(self.last_snap)
+                self.drones_page.refresh_style()
+                self.drones_page.refresh()
+                self.drones_page.table.setFocus()
+            else:
+                self.drones.clear()
+                self.drones_page.refresh()
 
         def use_memory(self, loaded):
             """The file has been read. Anything heard in the moment before it arrived is kept."""
@@ -387,6 +537,8 @@ def build_page(win):
             if self.cleared != bt_memory.cleared():
                 self.cleared = bt_memory.cleared()
                 self.memory.clear()
+                self.drones.clear()
+                self.drones_page.refresh()
                 self.travel.clear()
                 self.session_start = time.time()
 
@@ -445,6 +597,27 @@ def build_page(win):
             self.mine.setEnabled(can)
             self.pick_line.show()
             self.mine.show()
+            self.ring.setVisible(bool(self.ring_candidate()))
+
+        def ring_candidate(self):
+            if self.drones_btn.isChecked() or self.cleared != bt_memory.cleared():
+                return None
+            return tracker_ring.candidate(self.picked, self.last_snap, self.memory, time.time(), ADAPTER)
+
+        def ring_tracker(self):
+            from PyQt6.QtWidgets import QMessageBox
+
+            def confirm(prompt):
+                buttons = QMessageBox.StandardButton
+                return QMessageBox.question(self, "Ring my tracker", prompt, buttons.Yes | buttons.No,
+                                            buttons.No) == buttons.Yes
+
+            self.ring.setEnabled(False)
+            try:
+                self.detail.setText(tracker_ring.ring(self.ring_candidate, confirm, win.activity.add))
+            finally:
+                self.ring.setEnabled(True)
+                self.show_pick()
 
         def toggle_mine(self):
             if not self.picked:
@@ -493,6 +666,7 @@ def build_page(win):
             tpv = position.current(win) if (logging or self.feed) else None
             self.log_line.setText(note or log_note(rail_on, logging, tpv, len(self.log.nets)))
             self.check_cleared()
+            self.ring.setVisible(bool(self.ring_candidate()))
             self.show_places(rail_on, tpv)
             return logging, tpv
 
@@ -572,6 +746,10 @@ def build_page(win):
                 return
             done = bool(self.feed) and self.feed.finished()     # asked first, so its last snapshots are not missed
             snaps = self.feed.records() if self.feed else []
+            for snap in snaps:
+                publish_beacons(snap)
+                if self.drones_btn.isChecked():
+                    self.drones.feed(snap)
             if snaps:
                 self.show_snapshot(snaps[-1])
             if done and not snaps:
@@ -617,6 +795,7 @@ def build_page(win):
                         if tip:
                             item.setToolTip(tip)
                     self.table.setItem(r, c, item)
+            self.auracast.update_from(snap["devices"])
 
         def show_snapshot(self, snap):
             self.check_cleared()

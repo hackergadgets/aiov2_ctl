@@ -13,6 +13,7 @@ does NOT guarantee the data is gone: wear levelling and copy on write can keep o
 reach. "Overwritten and deleted" is hygiene, not a forensic wipe. For data that must not be recoverable, keep it
 in the encrypted vault from the start.
 """
+import ntpath
 import os
 import re
 import shutil
@@ -28,6 +29,7 @@ MAX_NOTE = 64 * 1024
 TEXT_EXT = {'.txt', '.md', '.json', '.csv', '.log', '.cfg', '.ini', '.jsonl'}
 SHRED_PASSES = 1
 NOTE_SUFFIX = '.note.txt'
+VAULT_KEY = 'vault'
 FLASH_WARNING = ('On flash this is hygiene, not a forensic wipe: the card may keep old blocks the filesystem '
                  'cannot reach. Use the vault for real protection.')
 
@@ -55,6 +57,13 @@ class FilesStore:
         self.roots = dict(roots or default_roots())
         self._run, self._which = run, which
 
+    def register_vault(self, path):
+        """Show the unlocked vault's working folder as the 'Vault' root (notes may be written there)."""
+        self.roots[VAULT_KEY] = (path, 'Vault (unlocked)', True)
+
+    def unregister_vault(self):
+        self.roots.pop(VAULT_KEY, None)
+
     def root_of(self, key):
         r = self.roots.get(str(key or ''))
         if not r:
@@ -65,12 +74,12 @@ class FilesStore:
         """The real path of name inside root key, or Denied. Symlinks are resolved before the check."""
         base = os.path.realpath(self.root_of(key)[0])
         n = str(name or '')
-        if not n or n in ('.', '..') or n.startswith(('/', '\\')) or '\x00' in n:
+        if not n or ntpath.splitdrive(n)[0] or n in ('.', '..') or n.startswith(('/', '\\')) or '\x00' in n:
             raise Denied('that is not a file name')
         if '..' in re.split(r'[\\/]', n):
             raise Denied('that file is outside the folders this screen can reach')
         p = os.path.realpath(os.path.join(base, n))
-        if p != base and not p.startswith(base + os.sep):
+        if p == base or not p.startswith(base + os.sep) or p != os.path.abspath(os.path.join(base, n)):
             raise Denied('that file is outside the folders this screen can reach')
         return p
 
@@ -152,8 +161,8 @@ class FilesStore:
 
     def read_text(self, key, name, limit=MAX_NOTE):
         p = self.safe_path(key, name)
-        if os.path.isdir(p):
-            raise Denied('that is a folder')
+        if not os.path.isfile(p):
+            raise Denied('choose a regular file')
         if os.path.splitext(p)[1].lower() not in TEXT_EXT:
             raise Denied('that is not a text file')
         try:
@@ -167,7 +176,10 @@ class FilesStore:
     def write_note(self, name, text):
         """Write a note into the notes folder (atomic, private, size capped)."""
         body = self._body(text)
+        self.safe_path('notes', name or 'note')
         p = self.safe_path('notes', clean_note_name(name))
+        if os.path.lexists(p):
+            raise Denied('a note with that name already exists')
         atomic_write_text(p, body, mode=0o600)
         return os.path.basename(p)
 
@@ -194,55 +206,82 @@ class FilesStore:
             raise Denied('that note is too long')
         return body
 
-    def shred(self, key, name, with_note=True):
+    def shred(self, key, name, with_note=True, expected=None):
         """Overwrite and delete one file (and its field note). Not a forensic wipe on flash."""
         p = self.safe_path(key, name)
         if os.path.isdir(p):
             raise Denied('this removes files, not folders')
         if not os.path.isfile(p):
             raise Denied('that file is already gone')
-        size = os.path.getsize(p)
+        if os.stat(p).st_nlink != 1:
+            raise Denied('cannot overwrite a file with multiple links')
+        field = None
+        if with_note and not name.endswith(NOTE_SUFFIX) and os.path.lexists(p + NOTE_SUFFIX):
+            field = self.safe_path(key, name + NOTE_SUFFIX)
+            if not os.path.isfile(field) or os.stat(field).st_nlink != 1:
+                raise Denied('the field note is not a private regular file')
+        original = os.stat(p, follow_symlinks=False)
+        size = original.st_size
         overwritten = False
-        if self._which('shred'):
-            limit = 120 + size // (2 * 1024 * 1024)
-            try:
-                r = self._run(['shred', '-u', '-n', str(SHRED_PASSES), '--', p], capture_output=True,
-                              timeout=limit, check=False)
-                overwritten = r.returncode == 0 and not os.path.exists(p)
-            except (subprocess.TimeoutExpired, OSError):
-                overwritten = False
-        if os.path.exists(p):
-            overwritten = _overwrite(p, size)
-            try:
-                os.unlink(p)
-            except OSError as exc:
-                raise Denied('it could not be removed: %s' % str(exc)[:60])
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            raise Denied('could not open for overwrite: %s' % exc)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(original, opened):
+                raise Denied('the file changed before deletion')
+            if expected is not None and (not os.path.samestat(expected, opened)
+                                         or expected.st_ctime_ns != opened.st_ctime_ns):
+                raise Denied('the file changed after encryption')
+            if self._which('shred'):
+                # Shred the already checked descriptor. Only unlink a name we still recognise.
+                try:
+                    result = self._run(['shred', '-n', str(SHRED_PASSES), '--', '/proc/self/fd/%d' % fd],
+                                       capture_output=True, pass_fds=(fd,), timeout=120 + size // (2 * 1024 * 1024),
+                                       check=False)
+                    overwritten = result.returncode == 0
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            if not overwritten:
+                overwritten = _overwrite(fd, size)
+            if not os.path.samestat(opened, os.stat(p, follow_symlinks=False)):
+                raise Denied('the file changed during deletion')
+            os.unlink(p)
+        except OSError as exc:
+            raise Denied('it could not be removed: %s' % str(exc)[:60])
+        finally:
+            os.close(fd)
         result = {'name': os.path.basename(p), 'bytes': size, 'overwritten': overwritten,
                   'note': ('overwritten and deleted. ' if overwritten else
                            'deleted, but it could NOT be overwritten first. ') + FLASH_WARNING}
-        if with_note and not name.endswith(NOTE_SUFFIX) and os.path.isfile(p + NOTE_SUFFIX):
-            result['field_note'] = self.shred(key, name + NOTE_SUFFIX, with_note=False)['name']
+        if field:
+            try:
+                removed = self.shred(key, name + NOTE_SUFFIX, with_note=False)
+            except (Denied, OSError) as exc:
+                result['note'] += ' The field note could not be removed: %s' % exc
+            else:
+                result['field_note'] = removed['name']
+                if not removed['overwritten']:
+                    result['note'] += ' The field note was deleted without an overwrite.'
         return result
 
 
-def _overwrite(p, size):
-    """One full urandom pass over the file without following a swapped-in symlink, then fsync."""
+def _overwrite(fd, size):
+    """Overwrite the already checked descriptor and flush before unlinking."""
     try:
-        fd = os.open(p, os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0))
-    except OSError:
-        return False
-    try:
+        os.lseek(fd, 0, os.SEEK_SET)
         left = size
         while left > 0:
             n = min(left, 1024 * 1024)
-            os.write(fd, os.urandom(n))
-            left -= n
+            written = os.write(fd, os.urandom(n))
+            if written <= 0:
+                return False
+            left -= written
         os.fsync(fd)
         return True
     except OSError:
         return False
-    finally:
-        os.close(fd)
 
 
 def clean_note_name(name):

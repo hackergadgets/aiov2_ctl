@@ -15,6 +15,8 @@ defaults off, so leaving it off changes nothing.
 
 See build_panel's docstring and the module-level WIRING note for exactly how the app registers this.
 """
+from copy import deepcopy
+
 from ops_agent import favourites
 
 TAB = "Favourites"
@@ -100,11 +102,12 @@ def build_panel(win, Switch=None):
     here so the pure helpers above load without a screen.
     """
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QHBoxLayout,
+    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHeaderView, QHBoxLayout,
                                  QInputDialog, QLabel, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
 
     from . import style
+    from . import sdr_stations
     from .ace_controls import DepthButton
 
     def theme():
@@ -116,6 +119,8 @@ def build_panel(win, Switch=None):
     class Favourites(QWidget):
         def __init__(self):
             super().__init__()
+            from . import place_fingerprint
+            self.rf = place_fingerprint.install(win, win.notifier) if hasattr(win, "notifier") else None
             self._doc = None
             self._rows = []
             self.timer = QTimer(self)
@@ -139,12 +144,22 @@ def build_panel(win, Switch=None):
             keys.addWidget(self.groups, 1)
             keys.addStretch(1)
             for text, slot in (("Open", self._go), ("Add frequency", self._add),
+                               ("Import", self._import), ("Scan range", self._scan_range),
                                ("Rename", self._rename), ("Remove", self._remove)):
                 b = DepthButton(text)
                 b.setProperty("aceCompact", True)
                 b.setMinimumWidth(120 if text == "Add frequency" else 84)
                 b.clicked.connect(slot)
                 keys.addWidget(b)
+                if text == "Scan range":
+                    self.scan_button = b
+                    b.setEnabled(False)
+                    b.setToolTip("Scan the selected saved range in SDR")
+            self.rf_button = DepthButton("Learn RF")
+            self.rf_button.setProperty("aceCompact", True)
+            self.rf_button.clicked.connect(self._toggle_rf)
+            self.rf_button.setEnabled(False)
+            keys.addWidget(self.rf_button)
             root.addLayout(keys)
 
             self.list = QTableWidget(0, 4)
@@ -161,6 +176,7 @@ def build_panel(win, Switch=None):
             header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
             self.list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.list.itemActivated.connect(lambda _=None: self._go())
+            self.list.itemSelectionChanged.connect(self._update_scan_button)
             root.addWidget(self.list, 1)
 
             self.note = QLabel("")
@@ -172,13 +188,70 @@ def build_panel(win, Switch=None):
             self._doc = favourites.load()
             return self._doc
 
-        def _save(self):
-            if self._doc is not None:
-                favourites.save(self._doc)
+        def _save(self, edited):
+            try:
+                favourites.save(edited)
+            except OSError as exc:
+                # A failed directory sync can leave the new file visible.
+                # Show what is actually there without retrying the edit.
+                try:
+                    self._load()
+                except OSError:
+                    pass
+                self.refresh()
+                self._say(f"Could not confirm save. {exc}")
+                return False
+            self._doc = edited
+            return True
 
         def _current_row(self):
             i = self.list.currentRow()
             return self._rows[i] if 0 <= i < len(self._rows) else None
+
+        def _range_group(self):
+            row = self._current_row()
+            gid = self.groups.currentData() or (row.get("gid") if row else None)
+            group = favourites.group(self._doc, gid) if self._doc else None
+            return group if group and group["kind"] == "range" else None
+
+        def _rf_place(self, item):
+            return next((p for p in self.rf.store.places if
+                         (p["lat"], p["lon"]) == (item["lat"], item["lon"])), None)
+
+        def _toggle_rf(self):
+            from PyQt6.QtWidgets import QMessageBox
+            row = self._current_row()
+            if not self.rf or not row or row["kind"] != "place":
+                return
+            item = row["item"]
+            place = self._rf_place(item)
+            prompt = ("Forget this place's local radio summary?" if place else
+                      "Save local Wi-Fi and Bluetooth identifiers, names and SDR levels here? "
+                      "Only existing readings are used. No radios will be started.")
+            choice = QMessageBox.StandardButton
+            if QMessageBox.question(self, "RF summary", prompt, choice.Yes | choice.No, choice.No) != choice.Yes:
+                return
+            try:
+                if place:
+                    self.rf.store.forget(place)
+                elif self.rf.store.near(item["lat"], item["lon"]):
+                    self._say("Another RF summary already covers this place.")
+                    return
+                else:
+                    self.rf.store.save_place(item["lat"], item["lon"], row["label"])
+            except (OSError, ValueError) as err:
+                self._say(str(err))
+                return
+            self._say("RF summary removed." if place else "Learning on arrival. Keep GPS on.")
+            self._update_scan_button()
+
+        def _update_scan_button(self):
+            row = self._current_row()
+            visible = bool(self.rf and row and row["kind"] == "place")
+            self.rf_button.setEnabled(visible)
+            if visible:
+                self.rf_button.setText("Forget RF" if self._rf_place(row["item"]) else "Learn RF")
+            self.scan_button.setEnabled(self._range_group() is not None)
 
         def _say(self, text):
             self.note.setText(text or "")
@@ -221,6 +294,7 @@ def build_panel(win, Switch=None):
                         self.list.setItem(i, col, cell)
                 if visible:
                     self.list.selectRow(min(max(keep, 0), len(visible) - 1))
+            self._update_scan_button()
 
             t = tok()
             sheet = (
@@ -235,10 +309,74 @@ def build_panel(win, Switch=None):
                 self.list.setStyleSheet(sheet)
             self.heading.setStyleSheet("color: %s;" % t["muted"])
             self.note.setStyleSheet("color: %s;" % t["muted"])
-            if not rows:
+            if not rows and not self.note.text():
                 self._say("Nothing saved yet. Add a frequency, or save one from the SDR or Radio tab.")
 
         # ---- actions
+        def _import(self):
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Import bookmarks or favourites", "",
+                "Bookmarks (*.json *.csv);;All files (*)")
+            if not path:
+                return
+            try:
+                doc = favourites.load()
+                count, names = favourites.merge_import(doc, path)
+                if count:
+                    favourites.save(doc)
+            except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+                self._say("Could not import that bookmark file.")
+                return
+            self._doc = doc
+            self.refresh()
+            if count:
+                self.groups.setCurrentIndex(max(0, self.groups.findData(doc["groups"][-count]["id"])))
+                self._say("Imported %d group(s): %s" % (count, ", ".join(names)))
+            else:
+                self._say("No new groups imported. Check the file or available group space.")
+
+        def _scan_range(self):
+            group = self._range_group()
+            if group is None:
+                return
+            page = (getattr(win, "pages", {}) or {}).get("SDR")
+            if page is None or "SDR" not in getattr(win, "names", ("SDR",)):
+                self._say("The SDR tab is switched off, so the range cannot be scanned.")
+                return
+            # Use the normal tab navigation so the receiver is acquired through app arbitration.
+            if hasattr(win, "goto"):
+                win.goto(win.names.index("SDR"))
+            elif hasattr(win, "show_page"):
+                win.show_page("SDR")
+            elif hasattr(win, "select_tab"):
+                win.select_tab("SDR")
+
+            def start():
+                if hasattr(win, "current_name") and win.current_name() != "SDR":
+                    return
+                if getattr(win, "_handoff_pending", False):
+                    return
+                _, message = sdr_stations.start_range_scan(page, group)
+                self._say(message)
+                page.say(message)
+
+            if page.starting and page.sdr is None:
+                activation = page._activation
+
+                def ready():
+                    if (page._activation != activation or
+                            (hasattr(win, "current_name") and win.current_name() != "SDR")):
+                        return
+                    if page.starting:
+                        QTimer.singleShot(100, ready)
+                    else:
+                        start()
+
+                QTimer.singleShot(100, ready)
+                self._say("Waiting for the SDR receiver to start.")
+            else:
+                start()
+
         def _go(self):
             row = self._current_row()
             if row is None:
@@ -285,9 +423,11 @@ def build_panel(win, Switch=None):
                 self._say("Type a frequency in MHz, such as 145.5")
                 return
             name = parts[1] if len(parts) > 1 else ""
-            good, msg, _ = add_favourite(self._doc, name, hz, favourites.guess_mode(hz / 1e6))
+            edited = deepcopy(self._doc)
+            good, msg, _ = add_favourite(edited, name, hz, favourites.guess_mode(hz / 1e6))
             if good:
-                self._save()
+                if not self._save(edited):
+                    return
                 if self.groups.currentData() not in (None, "fav"):
                     self.groups.setCurrentIndex(0)
             self._say(msg)
@@ -303,9 +443,10 @@ def build_panel(win, Switch=None):
             text, ok = QInputDialog.getText(self, "Rename", "New name:", text=row["label"])
             if not ok:
                 return
-            good, msg, _ = rename_favourite(self._doc, row["gid"], row["index"], text.strip())
-            if good:
-                self._save()
+            edited = deepcopy(self._doc)
+            good, msg, _ = rename_favourite(edited, row["gid"], row["index"], text.strip())
+            if good and not self._save(edited):
+                return
             self._say(msg)
             self.refresh()
 
@@ -319,9 +460,13 @@ def build_panel(win, Switch=None):
             if row["range"]:
                 self._say("A band's channels cannot be removed one by one; delete the group in the SDR tab")
                 return
-            good, msg, _ = remove_favourite(self._doc, row["gid"], row["index"])
-            if good:
-                self._save()
+            if self.rf and row["kind"] == "place" and self._rf_place(row["item"]):
+                self._say("Choose Forget RF before removing this place.")
+                return
+            edited = deepcopy(self._doc)
+            good, msg, _ = remove_favourite(edited, row["gid"], row["index"])
+            if good and not self._save(edited):
+                return
             self._say(msg)
             self.refresh()
 

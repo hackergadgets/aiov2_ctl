@@ -34,8 +34,60 @@ def serve_addresses(server, window, open_address):
     server.newConnection.connect(connect)
 
 
+def connect_gamepad(window, page):
+    """Read the uConsole joystick without starting the Ops window."""
+    from PyQt6.QtCore import QSocketNotifier, QTimer
+    from . import controls
+
+    fd = controls.open_device()
+    if fd is None:
+        return
+    notifier = QSocketNotifier(fd, QSocketNotifier.Type.Read, window)
+    repeat = QTimer(window)
+    leftover = b""
+    direction = None
+
+    def send(action):
+        return iga.pad_action(page, action, window.back, window.toggle_fullscreen)
+
+    def held():
+        if send(direction):
+            repeat.setInterval(controls.REPEAT_MS)
+        else:
+            repeat.stop()
+
+    def disconnect(*_):
+        nonlocal fd
+        if fd is not None:
+            notifier.setEnabled(False)
+            repeat.stop()
+            os.close(fd)
+            fd = None
+
+    def read(*_):
+        nonlocal leftover, direction
+        events, leftover = controls.read_events(fd, leftover)
+        if events is None:
+            disconnect()
+            return
+        for event in events:
+            action, pressed = controls.action_for(event)
+            if event["kind"] == "axis":
+                repeat.stop()
+                direction = action
+                if direction and send(direction):
+                    repeat.start(controls.REPEAT_FIRST_MS)
+            elif pressed:
+                send(action)
+
+    repeat.timeout.connect(held)
+    notifier.activated.connect(read)
+    window.destroyed.connect(disconnect)
+
+
 def main(args):
     from PyQt6.QtCore import QLockFile, Qt
+    from PyQt6.QtGui import QShortcut
     from PyQt6.QtWidgets import QApplication, QMessageBox, QStatusBar, QVBoxLayout, QWidget
     from . import data, style
 
@@ -61,6 +113,11 @@ def main(args):
     lock = QLockFile(os.path.join(folder, "standalone.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):
+        if lock.error() != QLockFile.LockError.LockFailedError:
+            QMessageBox.warning(None, "IGA browser",
+                                "IGA could not lock its browser profile. Check that your IGA folder is writable "
+                                "and has free space, then try again.")
+            return 1
         if single_instance.signal_existing(name, message=message):
             return 0
         QMessageBox.information(None, "IGA browser", "IGA is starting. Try opening the address again in a moment.")
@@ -71,8 +128,21 @@ def main(args):
         return 1
 
     class BrowserWindow(QWidget):
+        def back(self):
+            step = page.escape_plan()
+            if self.isFullScreen() and step in (None, "tabs", "address"):
+                self.showNormal()
+            elif step == "tabs":
+                page.arrive()
+            elif step:
+                page.escape_do(step)
+
+        def toggle_fullscreen(self):
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
         def closeEvent(self, event):
             page.stop()
+            page.shutdown_engine()
             super().closeEvent(event)
 
     window = BrowserWindow()
@@ -91,6 +161,9 @@ def main(args):
     layout.addWidget(status)
     window.destroyed.connect(lambda: server.close())
     serve_addresses(server, window, lambda url: page.open_external(url))
+    QShortcut(Qt.Key.Key_Escape, window, window.back)
+    QShortcut(Qt.Key.Key_F11, window, window.toggle_fullscreen)
+    connect_gamepad(window, page)
     window.resize(960, 580)
     window.show()
     return application.exec()

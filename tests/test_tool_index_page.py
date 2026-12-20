@@ -8,7 +8,7 @@ def _flat(groups):
 
 
 def test_empty_query_returns_every_entry_grouped_in_table_order():
-    groups = tool_index_page.grouped_rows()
+    groups = tool_index_page.grouped_rows(tabs=("Flipper", "Marauder"))
     # Every entry is present exactly once.
     assert len(_flat(groups)) == len(tool_index.ENTRIES)
     # Groups come in GROUPS order, and only groups that actually have entries appear.
@@ -84,3 +84,71 @@ def test_tab_index_uses_current_tab_order_and_handles_missing_targets():
     assert tool_index_page.tab_index(row, None) is None
     assert tool_index_page.tab_index(None, ["SDR"]) is None
     assert tool_index_page.tab_index(tool_index_page.selected_row(groups, "no-jammer"), ["SDR"]) is None
+
+
+def test_help_search_and_installer_refresh_reach_real_index(tmp_path, monkeypatch):
+    import json
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication, QLineEdit, QListWidget, QPushButton
+    from ops_gui import app, data
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    data.save_settings({"theme": "dark", "guided_tour_seen": True, "tool_index_on": True})
+    qt = QApplication.instance()
+    win = app.build_window()
+    try:
+        requests = []
+        win.refresh_tool_index = lambda: requests.append(True)
+        win.show()
+        win.rebuild_tabs()
+        qt.processEvents()
+        win.goto(win.names.index("Help"))
+        win.refresh_help()
+        help_page = win.pages["Help"]
+        help_page.findChild(QLineEdit).setText("Barometer")
+        button = next(b for b in help_page.findChildren(QPushButton) if b.text() == "Tool index")
+        assert button.isVisible()
+        button.click()
+        qt.processEvents()
+        assert requests and win.current_name() == "Tool index"
+        panel = win.pages["Tool index"]
+        assert panel.findChild(QLineEdit).text() == "Barometer"
+        row = dict(key="weather", title="Barometer", summary="Pressure", required=False, installed=True,
+                   missing=[], adds=[], removes=[], hardware="", hardware_found=None)
+        win.bridge.text.emit("tool_index_features", json.dumps({"features": [row]}))
+        qt.processEvents()
+        item = panel.findChild(QListWidget).currentItem()
+        assert item.data(Qt.ItemDataRole.UserRole)["status"] == "installed"
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Go").click()
+        assert win.current_name() == "Settings"
+        settings = win.pages["Settings"]
+        assert settings.tabText(settings.currentIndex()) == "Features"
+    finally:
+        win.close()
+        win.deleteLater()
+        qt.processEvents()
+
+def test_companion_rows_follow_attached_tabs():
+    assert not tool_index_page.grouped_rows("flipper")
+    assert not tool_index_page.grouped_rows("remote id")
+    assert tool_index_page.grouped_rows("flipper", tabs=("Flipper",))
+    assert tool_index_page.grouped_rows("remote id", tabs=("Marauder",))
+
+
+def test_optional_companion_disappears_on_index_refresh():
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication, QListWidget
+
+    qt = QApplication.instance() or QApplication([])
+    win = SimpleNamespace(names=["Home", "Flipper"])
+    panel, activate, _ = tool_index_page.build_panel(win)
+    try:
+        panel.find_tool("flipper")
+        tools = panel.findChild(QListWidget)
+        assert tools.count() > 0
+        win.names = ["Home"]
+        activate()
+        assert tools.count() == 0
+    finally:
+        panel.deleteLater()
+        qt.processEvents()

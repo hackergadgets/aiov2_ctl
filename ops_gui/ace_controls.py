@@ -1,21 +1,41 @@
 """Ace Controls depth keys and cassette transport controls."""
 
+from collections import OrderedDict
 from functools import lru_cache
 from weakref import WeakKeyDictionary, WeakSet
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QImage, QLinearGradient,
-                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
+                         QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion, QTransform)
 from PyQt6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
                              QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton)
 
-from . import pixel, style
+from . import pixel, pixelicon, style
 
 
 COMPACT_HEIGHT = 34
-CIRCLE_SIZE = 34
+CIRCLE_SIZE = 32
+CIRCLE_HEIGHT = 34
 CIRCLE_SPACING = 4
+
+# Help uses the same pixel icon treatment as the other toolbar keys.
+QUESTION_GLYPH = (
+    "..#####..",
+    ".#######.",
+    "###...###",
+    "##.....##",
+    ".......##",
+    "......###",
+    ".....###.",
+    "....###..",
+    "...###...",
+    "...##....",
+    "...##....",
+    ".........",
+    "...##....",
+    "...##....",
+)
 
 
 # The sheet reserves space for the painted keys. The face itself is drawn in Qt.
@@ -36,7 +56,7 @@ QPushButton[aceCompact="true"], QPushButton#row[aceCompact="true"] {
 QPushButton[aceFixed="true"], QPushButton#row[aceFixed="true"] {
     min-height: 0px; padding: 0px 4px;
 }
-""" % (CIRCLE_SIZE, COMPACT_HEIGHT)
+""" % (CIRCLE_HEIGHT, COMPACT_HEIGHT)
 
 
 def mix(colour, other, amount):
@@ -59,8 +79,30 @@ def corner_pixels(u, corner):
     return tuple((x * u, y * u) for x, y in corner)
 
 
+# Geometry and derived paths, per exact rect and parameters. QPainterPath is implicitly shared,
+# so handing out QPainterPath(cached) is cheap and a caller's edit detaches its own copy.
+PATH_CACHE_SIZE = 512
+_path_cache = OrderedDict()
+_colour_cache = OrderedDict()
+_fit_cache = OrderedDict()
+
+
+def _rect_key(rect):
+    return rect.x(), rect.y(), rect.width(), rect.height()
+
+
+def _cached_path(key, build):
+    return QPainterPath(_lru(_path_cache, key, build, PATH_CACHE_SIZE))
+
+
 def shape(rect, u, shoulder=None, corner=CAP_CORNER):
     """Build an orthogonal staircase, with square joins between cassette keys."""
+    # QRect and QRectF disagree on right()/bottom(), so the type is part of the key.
+    return _cached_path(("shape", type(rect).__name__, _rect_key(rect), u, shoulder, corner),
+                        lambda: _shape(rect, u, shoulder, corner))
+
+
+def _shape(rect, u, shoulder, corner):
     points = corner_pixels(u, corner)
     # Narrow or fixed-height keys retain the staircase within their available area.
     sx = min(1, rect.width() / (2 * points[0][0]))
@@ -130,24 +172,30 @@ def round_key(rect, text=None, icon=None, object_name="", shoulder=None):
 
 
 def circle_frame(rect):
-    size = min(CIRCLE_SIZE, rect.width(), rect.height())
-    return QRectF(rect.center().x() - size / 2, rect.center().y() - size / 2, size, size)
+    width = max(0, min(CIRCLE_SIZE, rect.width(), rect.height() - 2))
+    height = min(rect.height(), width + 2)
+    return QRectF(rect.center().x() - width / 2, rect.center().y() - height / 2,
+                  width, height)
 
 
 def circle_keyway_widths(frame):
-    scale = min(1, max(0, (frame.width() - 1) / 4))
-    return scale, scale
+    rim = min(1, max(0, (frame.width() - 1) / 2))
+    return rim, 0
 
 
 def circle_metrics(frame):
-    # Shallow circle profile, with a smaller depth and press travel than the
-    # standard keys, following the Controls shallow depth scaling.
+    # Three pixels of depth fit above the floor, with a narrow lateral rim.
     u = 1
-    depth = min(2, sum(circle_keyway_widths(frame)))
+    depth = min(3, sum(circle_keyway_widths(frame)) + frame.height() - frame.width())
     return u, depth, depth + u, 1
 
 
 def circle_shape(rect, variant):
+    return _cached_path(("circle", type(rect).__name__, _rect_key(rect), variant == "pixel"),
+                        lambda: _circle_shape(rect, variant))
+
+
+def _circle_shape(rect, variant):
     path = QPainterPath()
     if variant != "pixel":
         path.addEllipse(rect)
@@ -166,7 +214,9 @@ def circle_shape(rect, variant):
 
 def circle_rects(frame, depth):
     inset = sum(circle_keyway_widths(frame))
-    recess = frame.adjusted(inset, inset, -inset, -inset)
+    diameter = frame.width() - 2 * inset
+    recess = QRectF(frame.left() + inset, frame.bottom() - inset - diameter,
+                    diameter, diameter)
     return recess.translated(0, -depth), recess, QRectF(recess)
 
 
@@ -181,12 +231,34 @@ def cap_colour():
     return mix(QColor(tokens["accent"]), shade, 0.78)
 
 
+def _colour_key(colour):
+    c = colour.rgba64()
+    return colour.spec(), c.red(), c.green(), c.blue(), c.alpha()
+
+
 def pixel_colours():
-    accent = cap_colour()
-    black, white = QColor("black"), QColor("white")
-    hi = mix(accent, white, 0.55)
-    lo = mix(accent, black, 0.74)
-    return accent, hi, lo, mix(accent, black, 0.53), QColor(KEYWAY_PALETTE[style.theme()][0])
+    # Keyed on the token values the colours derive from, so a theme or accent change misses.
+    # The shared QColors are read-only by convention: callers copy before changing one.
+    mode = style.theme()
+    tokens = style.TOKENS[mode]
+    key = ("pixel", mode, tokens["bg"], tokens["text"], tokens["tab_off"], tokens["accent"])
+
+    def build():
+        accent = cap_colour()
+        black, white = QColor("black"), QColor("white")
+        hi = mix(accent, white, 0.55)
+        lo = mix(accent, black, 0.74)
+        return accent, hi, lo, mix(accent, black, 0.53), QColor(KEYWAY_PALETTE[mode][0])
+    return tuple(QColor(c) for c in _lru(_colour_cache, key, build, 64))
+
+
+def _cap_tones(accent):
+    mode = style.theme()
+
+    def build():
+        return (mix(accent, QColor("white"), 0.55), mix(accent, QColor("black"), 0.74),
+                mix(accent, QColor("black"), 0.53), QColor(KEYWAY_PALETTE[mode][0]))
+    return _lru(_colour_cache, ("cap", mode, _colour_key(accent)), build, 64)
 
 
 def dither_brush(u=3):
@@ -254,6 +326,11 @@ def active_variant():
 
 
 def rounded_shape(rect, radius, shoulder):
+    return _cached_path(("rounded", type(rect).__name__, _rect_key(rect), radius, shoulder),
+                        lambda: _rounded_shape(rect, radius, shoulder))
+
+
+def _rounded_shape(rect, radius, shoulder):
     radius = min(radius, rect.width() / 2, rect.height() / 2)
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
@@ -267,11 +344,137 @@ def rounded_shape(rect, radius, shoulder):
     return path
 
 
+def clear_caches():
+    _path_cache.clear()
+    _colour_cache.clear()
+    _fit_cache.clear()
+    _face_cache.clear()
+    _face_bytes[0] = 0
+
+
+def _lru(cache, key, build, size):
+    """Bounded least-recently-used memo: the value for key, built once."""
+    try:
+        value = cache.pop(key)
+    except KeyError:
+        value = build()
+        if len(cache) >= size:
+            cache.popitem(last=False)
+    cache[key] = value
+    return value
+
+
+def _families_key():
+    # Installed families decide the bitmap label face. Keep the tuple of the last list seen and only
+    # rebuild it when the list itself changes (a font registered later, or a test's stand-in list).
+    families = QFontDatabase.families()
+    if families != _families_memo[0]:
+        _families_memo[:] = [families, tuple(families)]
+    return _families_memo[1]
+
+
+_families_memo = [None, ()]
+
+
+# Whole pixel-key faces, painted once per look, state and travel step and then blitted. A blit can
+# differ from painting in place by 1 per colour channel (translucent layers round once more), never more.
+FACE_CACHE = True
+FACE_CACHE_BYTES = 24 * 1024 * 1024
+_face_cache = OrderedDict()
+_face_bytes = [0]
+_QPAINTER = QPainter
+
+
+def _face_target(painter, rect):
+    """The device pixel ratio when the face can be blitted here, else None (paint in place)."""
+    # A QPainter subclass may watch or change the individual strokes: give it the strokes.
+    if type(painter) is not _QPAINTER or (painter.opacity() != 1
+            or painter.compositionMode() != QPainter.CompositionMode.CompositionMode_SourceOver):
+        return None
+    transform = painter.worldTransform()
+    if transform.type().value > transform.TransformationType.TxTranslate.value:
+        return None
+    device = painter.device()
+    if device is None or rect.width() <= 0 or rect.height() <= 0:
+        return None
+    # Qt on ARM rounds straight-alpha pixels twice when converting a cached
+    # premultiplied face. Paint directly to preserve translucent edge colours.
+    if isinstance(device, QImage) and device.format() == QImage.Format.Format_ARGB32:
+        return None
+    dpr = device.devicePixelRatioF()
+    x, y = (rect.left() + transform.dx()) * dpr, (rect.top() + transform.dy()) * dpr
+    return dpr if x == int(x) and y == int(y) else None
+
+
+def _face_key(painter, rect, dpr, variant, args):
+    # The rasteriser rounds gradients and half-pixel glyph positions in painter coordinates, so the
+    # face is painted at the caller's own coordinates and the key carries them.
+    mode = style.theme()
+    font = args["font"] if args["font"] is not None else painter.font()
+    icon = args["icon"]
+    icon_size = args["icon_size"]
+    transform = painter.worldTransform()
+    return (rect.left(), rect.top(), transform.dx(), transform.dy(),
+            rect.width(), rect.height(), dpr, int(painter.renderHints().value), variant, mode,
+            tuple(sorted(style.TOKENS[mode].items())), style.HIGH_CONTRAST, style.SPECTRAL,
+            style.FONT_OVERRIDE, tuple(style.families()), _families_key(), KEYWAY_PALETTE[mode],
+            args["pressed"], args["text"], _font_key(font), args["enabled"], args["shift"],
+            args["shoulder"], args["focused"],
+            None if icon is None else (icon.isNull(), icon.cacheKey()),
+            None if icon_size is None else (icon_size.width(), icon_size.height()),
+            bool(args["menu"]), args["circle"])
+
+
+def _face_image(painter, rect, dpr, key, args):
+    try:
+        image = _face_cache.pop(key)
+    except KeyError:
+        image = QImage(QSize(int(-(-rect.width() * dpr // 1)), int(-(-rect.height() * dpr // 1))),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(0)
+        face = QPainter(image)
+        face.setRenderHints(painter.renderHints())
+        face.setFont(painter.font())
+        transform = painter.worldTransform()
+        origin = transform.map(rect.topLeft())
+        face.setWorldTransform(transform * QTransform.fromTranslate(-origin.x(), -origin.y()))
+        _paint_depth_face(face, rect, **args)
+        face.end()
+        size = image.sizeInBytes()
+        if size > FACE_CACHE_BYTES // 8:
+            return image
+        _face_bytes[0] += size
+        while _face_bytes[0] > FACE_CACHE_BYTES and _face_cache:
+            _face_bytes[0] -= _face_cache.popitem(last=False)[1].sizeInBytes()
+    _face_cache[key] = image
+    return image
+
+
 def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
                      font=None, enabled=True, shift=None, shoulder=None,
                      focused=False, icon=None, icon_size=None, menu=False, circle=None):
-    """Draw a depth key in an existing painter, with optional animated travel in pixels."""
-    variant = variant or active_variant()
+    """Draw a depth key in an existing painter, with optional animated travel in pixels.
+
+    With FACE_CACHE on, the whole face is painted once into a premultiplied image per everything that
+    affects it (size, state, travel step, label, icon, font, theme tokens, look, contrast, variant and
+    device pixel ratio) and blitted, as long as the painter allows a plain blit at a whole pixel."""
+    args = dict(variant=variant or active_variant(), pressed=pressed, text=text, font=font,
+                enabled=enabled, shift=shift, shoulder=shoulder, focused=focused, icon=icon,
+                icon_size=icon_size, menu=menu, circle=circle)
+    rect = QRectF(rect)
+    # Only the crisp pixel keys: the smooth looks stack several antialiased, translucent layers per
+    # edge pixel, and compositing those once rather than one by one moves a channel by up to 4.
+    dpr = _face_target(painter, rect) if FACE_CACHE and args["variant"] == "pixel" else None
+    if dpr is None:
+        _paint_depth_face(painter, rect, **args)
+        return
+    key = _face_key(painter, rect, dpr, args["variant"], args)
+    painter.drawImage(rect.topLeft(), _face_image(painter, rect, dpr, key, args))
+
+
+def _paint_depth_face(painter, rect, *, variant, pressed, text, font, enabled, shift, shoulder,
+                      focused, icon, icon_size, menu, circle):
     accent, _, _, _, socket = pixel_colours()
     frame = QRectF(rect)
     if circle is None:
@@ -315,23 +518,31 @@ def _paint_keyway(painter, frame, recess, *, variant, u, travel, shift,
             return shape(rect, u, shoulder, corner)
         return rounded_shape(rect, 4 * u, shoulder)
 
-    rim_path = contour(rim_frame).subtracted(contour(inner))
-    recess_path = contour(recess)
-    frame_path = contour(inner) if circle else contour(inner).subtracted(recess_path)
+    def build():
+        recess_path = contour(recess)
+        return (contour(rim_frame).subtracted(contour(inner)), recess_path,
+                contour(inner) if circle else contour(inner).subtracted(recess_path),
+                recess_path.translated(0, 1).subtracted(recess_path))
+
+    paths = _lru(_path_cache, ("keyway", _rect_key(frame), _rect_key(recess), variant, u,
+                               shoulder, bool(circle)), build, PATH_CACHE_SIZE)
+    rim_path, recess_path, frame_path, floor_edge = (QPainterPath(path) for path in paths)
     painter.save()
     painter.setClipPath(rim_path, Qt.ClipOperation.IntersectClip)
-    for top, bottom, colour in rim_bands(rim_frame.height(), u, rim_width, False):
+    mode = style.theme()
+    bands, frame_colour = _lru(_colour_cache, ("keyway", mode, rim_frame.height(), u, rim_width),
+                               lambda: (tuple(rim_bands(rim_frame.height(), u, rim_width, False)),
+                                        QColor(KEYWAY_PALETTE[mode][1])), 64)
+    for top, bottom, colour in bands:
         painter.fillRect(QRectF(frame.left(), rim_frame.top() + top,
                                 frame.width(), bottom - top), colour)
     painter.restore()
-    frame_colour = QColor(KEYWAY_PALETTE[style.theme()][1])
     painter.fillPath(frame_path, frame_colour)
     painter.fillPath(recess_path, socket)
     if shift > 0:
         # The pressed keyway front follows the aperture's lower contour.
         front = QColor("#9e9e9e" if style.theme() == "light" else "white")
         front.setAlphaF(min(1, shift / travel))
-        floor_edge = recess_path.translated(0, 1).subtracted(recess_path)
         painter.fillPath(floor_edge, front)
 
 
@@ -383,10 +594,7 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
                icon_size=None, menu=False, fit_label=False, circle=False):
     """Paint the moving layers inside a stationary keyway."""
     tokens = style.TOKENS[style.theme()]
-    hi = mix(accent, QColor("white"), 0.55)
-    lo = mix(accent, QColor("black"), 0.74)
-    lip = mix(accent, QColor("black"), 0.53)
-    socket = QColor(KEYWAY_PALETTE[style.theme()][0])
+    hi, lo, lip, socket = _cap_tones(accent)
 
     def contour(rect, corner=SOCKET_CORNER):
         if circle:
@@ -411,6 +619,22 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     # (a dither cell, u) of the dark recess stays visible below the cap in every state,
     # on the pixel keys and, to match, on the smooth variants too.
     bevel_opacity = max(0, min(1, (depth + u - shift) / u))
+    paths = _lru(_path_cache, ("cap", _rect_key(cap), _rect_key(recess), _rect_key(slab), variant,
+                               u, shoulder, bool(circle)),
+                 lambda: _cap_paths(cap, recess, slab, contour, variant, u, shoulder, circle),
+                 PATH_CACHE_SIZE)
+    floor_mask, face, slab_path = (QPainterPath(path) for path in paths)
+    painter.setClipPath(floor_mask, Qt.ClipOperation.IntersectClip)
+    _paint_cap_layers(painter, cap, slab, face, slab_path, variant=variant, u=u, held=held,
+                      accent=accent, hi=hi, lo=lo, lip=lip, socket=socket, tokens=tokens,
+                      bevel_opacity=bevel_opacity, shoulder=shoulder, focused=focused,
+                      text=text, font=font, label=label, glyph_size=glyph_size, icon=icon,
+                      icon_size=icon_size, enabled=enabled, menu=menu, fit_label=fit_label,
+                      circle=circle)
+    painter.restore()
+
+
+def _cap_paths(cap, recess, slab, contour, variant, u, shoulder, circle):
     floor = recess.bottom() - u
     floor_mask = QPainterPath()
     floor_mask.setFillRule(Qt.FillRule.WindingFill)
@@ -433,9 +657,12 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
     elif floor > cap.top():
         floor_mask.addRect(QRectF(cap.left(), cap.top(), cap.width(),
                                   floor - cap.top()))
-    painter.setClipPath(floor_mask, Qt.ClipOperation.IntersectClip)
-    face = contour(cap, CAP_CORNER).intersected(floor_mask)
-    slab_path = contour(slab, LIP_CORNER)
+    return floor_mask, contour(cap, CAP_CORNER).intersected(floor_mask), contour(slab, LIP_CORNER)
+
+
+def _paint_cap_layers(painter, cap, slab, face, slab_path, *, variant, u, held, accent, hi, lo,
+                      lip, socket, tokens, bevel_opacity, shoulder, focused, text, font, label,
+                      glyph_size, icon, icon_size, enabled, menu, fit_label, circle):
     if bevel_opacity:
         painter.save()
         painter.setOpacity(painter.opacity() * bevel_opacity)
@@ -516,7 +743,90 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         painter.setPen(QPen(QColor(tokens["accent2"]), 1))
         painter.drawPath(face)
 
-    font = QFont(font if font is not None else painter.font())
+    text = text or ""
+    font, metrics, metrics_f, font_key = _label_font(font if font is not None else painter.font(), text,
+                                           label.width(), label.height(), glyph_size, circle,
+                                           fit_label)
+    if circle and text == "?" and (icon is None or icon.isNull()):
+        icon = pixelicon.bitmap_icon(QUESTION_GLYPH, label_ink, 2)
+        text = ""
+    painter.setFont(font)
+    if icon is not None and not icon.isNull():
+        size = (QSize(glyph_size, glyph_size) if circle else
+                (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize()))
+        text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
+        pixmap = _tinted_icon(icon, size, enabled, circle, glyph_size, label_ink)
+        size = pixmap.deviceIndependentSize()
+        x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
+        y = label.center().y() - size.height() / 2
+        if circle:
+            painter.drawPixmap(QPointF(x, y), pixmap)
+        else:
+            painter.drawPixmap(int(x), int(y), pixmap)
+        label.setLeft(x + size.width() + 4)
+    if text:
+        flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
+        text = _elided(metrics, font_key, text, label.width())
+        for dy, colour in (((0, label_ink),) if variant == "wireframe" else
+                           ((-1, lip), (1, hi), (0, label_ink))):
+            painter.setPen(colour)
+            if circle:
+                bounds = _tight_bounds(metrics_f, font_key, text)
+                baseline = label.center() - bounds.center()
+                painter.drawText(baseline + QPointF(0, dy), text)
+            else:
+                painter.drawText(label.translated(0, dy), flags, text)
+    if menu:
+        painter.setPen(label_ink)
+        x, y = int(cap.right() - 8), int(cap.center().y())
+        painter.drawLine(x - 3, y - 2, x, y + 1)
+        painter.drawLine(x, y + 1, x + 3, y - 2)
+
+
+def _tinted_icon(icon, size, enabled, circle, glyph_size, label_ink):
+    """The icon in the label ink, per icon, size, mode and ink. A copy, so the cache stays intact."""
+    def build():
+        pixmap = icon.pixmap(QSize(32, 32) if circle else size,
+                             icon.Mode.Normal if enabled else icon.Mode.Disabled)
+        if circle:
+            # The source bitmaps have different transparent margins. Size the ink itself.
+            mask = pixmap.mask()
+            if not mask.isNull():
+                bounds = QRegion(mask).boundingRect()
+                if not bounds.isEmpty():
+                    pixmap = pixmap.copy(bounds)
+            pixmap = pixmap.scaled(QSize(glyph_size, glyph_size) * pixmap.devicePixelRatio(),
+                                   Qt.AspectRatioMode.KeepAspectRatio)
+        # Preserve the icon's alpha mask and use the same ink as the cap label.
+        pixmap = QPixmap(pixmap)
+        tint = QPainter(pixmap)
+        tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        tint.fillRect(pixmap.rect(), label_ink)
+        tint.end()
+        return pixmap
+    app = QApplication.instance()
+    key = ("icon", icon.cacheKey(), size.width(), size.height(), bool(enabled), bool(circle),
+           glyph_size, _colour_key(label_ink), app.devicePixelRatio() if app is not None else 1)
+    return QPixmap(_lru(_fit_cache, key, build, 256))
+
+
+def _font_key(font):
+    return (font.key(), font.toString(), tuple(font.families()), font.hintingPreference(),
+            font.styleStrategy(), font.kerning(), font.pixelSize(), font.pointSizeF())
+
+
+def _label_font(font, text, label_width, label_height, glyph_size, circle, fit_label):
+    """The label font and its metrics, fitted to the cap, per font, label, size and look."""
+    key = ("font", _font_key(font), text, label_width, label_height, glyph_size, bool(circle),
+           bool(fit_label), style.FONT_OVERRIDE, style.SPECTRAL, tuple(style.families()),
+           _families_key())
+    font, metrics, metrics_f = _lru(_fit_cache, key, lambda: _fit_label_font(
+        font, text, label_width, label_height, glyph_size, circle, fit_label), 256)
+    return QFont(font), metrics, metrics_f, key
+
+
+def _fit_label_font(font, text, label_width, label_height, glyph_size, circle, fit_label):
+    font = QFont(font)
     # Cassette labels start at the caller's compact size, then shrink to fit.
     preferred_size = font.pixelSize() if font.pixelSize() > 0 else 16
     bitmap = not (style.FONT_OVERRIDE or style.SPECTRAL)
@@ -526,7 +836,7 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         font.setWeight(QFont.Weight.DemiBold)
     else:
         # Use the largest crisp bitmap size with room for the engraved edges.
-        size = glyph_size if circle else pixel.nearest_size(int(label.height() * 0.9))
+        size = glyph_size if circle else pixel.nearest_size(int(label_height * 0.9))
         available = QFontDatabase.families()
         family = pixel.font_family(size, available)
         if family:
@@ -535,14 +845,13 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
         font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
         font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
         font.setWeight(QFont.Weight.Bold)
-    text = text or ""
     if circle:
         font.setPixelSize(glyph_size)
     elif text:
         # Keep native bitmap sizes where possible, then try a smaller legible
         # size before abbreviating the label.
         initial_size = preferred_size if fit_label or font.pixelSize() <= 0 else font.pixelSize()
-        limit = max(1, min(initial_size, int(label.height())))
+        limit = max(1, min(initial_size, int(label_height)))
         sizes = list(range(limit, min(limit, 10) - 1, -1))
         if bitmap:
             native = sorted((size for size in pixel.SPLEEN if size <= limit), reverse=True)
@@ -556,52 +865,23 @@ def _paint_cap(painter, cap, recess, slab, *, variant, u, depth, shift, held,
                     font.setFamily(family)
             font.setPixelSize(size)
             metrics = QFontMetrics(font)
-            if (max(metrics.horizontalAdvance(text), metrics.boundingRect(text).width()) <= label.width()
-                    and metrics.height() <= label.height()):
+            if (max(metrics.horizontalAdvance(text), metrics.boundingRect(text).width()) <= label_width
+                    and metrics.height() <= label_height):
                 break
-    painter.setFont(font)
-    metrics = QFontMetrics(font)
-    if icon is not None and not icon.isNull():
-        size = (QSize(glyph_size, glyph_size) if circle else
-                (icon_size if icon_size is not None else QSize(16, 16)).boundedTo(label.size().toSize()))
-        text_width = min(metrics.horizontalAdvance(text), max(0, int(label.width()) - size.width() - 4))
-        pixmap = icon.pixmap(size, icon.Mode.Normal if enabled else icon.Mode.Disabled)
-        if circle:
-            pixmap = pixmap.scaled(QSize(glyph_size, glyph_size) * pixmap.devicePixelRatio(),
-                                   Qt.AspectRatioMode.KeepAspectRatio)
-        size = pixmap.deviceIndependentSize()
-        x = label.center().x() - (size.width() + (text_width + 4 if text else 0)) / 2
-        # Preserve the icon's alpha mask and use the same ink as the cap label.
-        pixmap = QPixmap(pixmap)
-        tint = QPainter(pixmap)
-        tint.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-        tint.fillRect(pixmap.rect(), label_ink)
-        tint.end()
-        y = label.center().y() - size.height() / 2
-        if circle:
-            painter.drawPixmap(QPointF(x, y), pixmap)
-        else:
-            painter.drawPixmap(int(x), int(y), pixmap)
-        label.setLeft(x + size.width() + 4)
-    if text:
-        flags = int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextShowMnemonic)
-        if metrics.horizontalAdvance(text) > label.width():
-            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width())))
-        for dy, colour in (((0, label_ink),) if variant == "wireframe" else
-                           ((-1, lip), (1, hi), (0, label_ink))):
-            painter.setPen(colour)
-            if circle:
-                bounds = QFontMetricsF(font).tightBoundingRect(text)
-                baseline = label.center() - bounds.center()
-                painter.drawText(baseline + QPointF(0, dy), text)
-            else:
-                painter.drawText(label.translated(0, dy), flags, text)
-    if menu:
-        painter.setPen(label_ink)
-        x, y = int(cap.right() - 8), int(cap.center().y())
-        painter.drawLine(x - 3, y - 2, x, y + 1)
-        painter.drawLine(x, y + 1, x + 3, y - 2)
-    painter.restore()
+    return font, QFontMetrics(font), QFontMetricsF(font)
+
+
+def _elided(metrics, font_key, text, width):
+    def build():
+        if metrics.horizontalAdvance(text) > width:
+            return metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(width)))
+        return text
+    return _lru(_fit_cache, ("elide", font_key, text, width), build, 256)
+
+
+def _tight_bounds(metrics_f, font_key, text):
+    return QRectF(_lru(_fit_cache, ("tight", font_key, text),
+                       lambda: metrics_f.tightBoundingRect(text), 256))
 
 
 class DepthButton(QPushButton):
@@ -716,6 +996,7 @@ class SkinFilter(QObject):
         self.buttons = WeakSet()
         self.compact_rows = WeakKeyDictionary()
         self.fixed_buttons = WeakSet()
+        self.settled = WeakKeyDictionary()
 
     def register_rows(self, widget):
         for layout in layouts(widget.layout()):
@@ -732,7 +1013,7 @@ class SkinFilter(QObject):
                     for button in buttons:
                         self.circle_sizes[button] = (button.minimumSize(), button.maximumSize())
                         button.setProperty("aceCircle", True)
-                        button.setFixedSize(CIRCLE_SIZE, CIRCLE_SIZE)
+                        button.setFixedSize(CIRCLE_SIZE, CIRCLE_HEIGHT)
                         if button.property("aceFixed"):
                             button.style().unpolish(button)
                             button.style().polish(button)
@@ -778,6 +1059,7 @@ class SkinFilter(QObject):
             button.style().unpolish(button)
             button.style().polish(button)
             button.updateGeometry()
+        self.settled[button] = button.maximumHeight()
 
     def eventFilter(self, obj, event):
         kind = event.type()
@@ -789,7 +1071,9 @@ class SkinFilter(QObject):
             if kind == QEvent.Type.Show:
                 self.register_button(obj)
             if kind == QEvent.Type.Paint:
-                self.register_button(obj)
+                # Registration only needs repeating if the button's height cap moved since.
+                if obj not in self.buttons or self.settled.get(obj) != obj.maximumHeight():
+                    self.register_button(obj)
                 if type(obj) is QPushButton:
                     DepthButton.paint_depth(obj)
                     return True
@@ -832,6 +1116,7 @@ class SkinFilter(QObject):
         self.circle_sizes.clear()
         self.rows.clear()
         self.buttons.clear()
+        self.settled.clear()
 
 
 _filter = None

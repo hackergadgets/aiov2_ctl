@@ -8,6 +8,34 @@ from ops_gui import desktop_saver
 
 
 class DesktopIdleTests(unittest.TestCase):
+    def setUp(self):
+        desktop_saver._which_cache.clear()
+        self.addCleanup(desktop_saver._which_cache.clear)
+
+    def test_no_wayland_skips_which(self):
+        env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+        with patch.dict(os.environ, env, clear=True), patch.object(
+                desktop_saver.shutil, "which", side_effect=AssertionError("probed")):
+            self.assertIsNone(desktop_saver.idle_command("liquid", 2, 5))
+
+    def test_which_is_cached_across_ticks(self):
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-test"}), patch.object(
+                desktop_saver.shutil, "which", side_effect=lambda program: "/usr/bin/" + program) as probe:
+            first = desktop_saver.idle_command("liquid", 2, 5)
+            for _ in range(5):
+                self.assertEqual(desktop_saver.idle_command("liquid", 2, 5), first)
+        self.assertEqual(sorted(call.args[0] for call in probe.call_args_list), ["swayidle", "swaylock"])
+
+    def test_which_cache_follows_path_and_missing_swayidle(self):
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-test", "PATH": "/a"}), patch.object(
+                desktop_saver.shutil, "which", return_value=None) as probe:
+            self.assertIsNone(desktop_saver.idle_command("liquid", 2, 5))
+            self.assertIsNone(desktop_saver.idle_command("liquid", 2, 5))
+            self.assertEqual(probe.call_count, 1)
+            os.environ["PATH"] = "/b"
+            desktop_saver.idle_command("liquid", 2, 5)
+            self.assertEqual(probe.call_count, 2)
+
     def command(self, kind, saver, lock):
         with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-test"}), patch.object(
                 desktop_saver.shutil, "which", side_effect=lambda program: "/usr/bin/" + program):

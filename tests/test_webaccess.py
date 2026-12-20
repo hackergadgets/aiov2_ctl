@@ -303,3 +303,42 @@ def test_close_stops_servers(live):
     assert w.serving()
     w.close()
     assert w.serving() == [] and not w.window.is_open()
+
+
+def test_late_adapter_result_does_not_reopen_closed_window(tmp_path):
+    from unittest.mock import Mock
+    access = wa.WebAccess(state_dir=str(tmp_path), tls=False)
+    access._start_one = Mock()
+    access.window.open_for(60)
+    access.close()
+    access.reconcile({"192.0.2.7": "eth0"})
+    access._start_one.assert_not_called()
+    assert not access.serving()
+
+
+def test_default_phone_status_filters_controller_output(monkeypatch):
+    data = {"power": {"capacity": 64, "voltage": 3.85, "direction": "idle"},
+            "rails": {"GPS": "off", "USB": "on", "LORA": "unknown", "other": "on"},
+            "location": "private", "events": ["private"]}
+    def read(argv, **kwargs):
+        assert argv == ["aiov2_ctl", "--status", "--json"]
+        assert 0 < kwargs["timeout"] < 5
+        return json.dumps(data)
+    monkeypatch.setattr(subprocess, "check_output", read)
+    snap = wa.default_snapshot()
+    assert snap["battery"] == {"percent": 64, "volts": 3.85, "charging": False}
+    assert snap["rails"] == {"GPS": False, "USB": True}
+    assert "private" not in json.dumps(snap)
+    data["power"] = {"capacity": True, "voltage": float("nan"), "direction": "unknown"}
+    assert wa.default_snapshot()["battery"] == dict(percent=None, volts=None, charging=None)
+
+
+@pytest.mark.parametrize("raw", ["bad", "[]", '{"power": [], "rails": 1}', None])
+def test_unavailable_controller_never_claims_the_rails_are_off(monkeypatch, raw):
+    def read(*args, **kwargs):
+        if raw is None:
+            raise subprocess.TimeoutExpired("aiov2_ctl", 4)
+        return raw
+    monkeypatch.setattr(subprocess, "check_output", read)
+    snap = wa.default_snapshot()
+    assert snap["rails"] == {} and snap["battery"]["charging"] is None

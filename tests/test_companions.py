@@ -56,6 +56,10 @@ class DetectCompanionsTests(unittest.TestCase):
         self.assertEqual(found[0]["serial"], "flip_Aceflip")
         self.assertIn("Flipper Zero @ /dev/ttyACM0", a.companions_summary_line(found))
 
+    def test_unrelated_stm32_is_never_selected(self):
+        make_device(self.base, "1-2", "0483", "5740", product="STM32", tty="ttyACM0")
+        self.assertEqual(a.detect_companions(), [])
+
     def test_esp32_native_usb(self):
         make_device(self.base, "1-3", "303a", "0002", tty="ttyACM1")
         self.assertEqual(a.detect_companions()[0]["kind"], "esp32")

@@ -13,13 +13,17 @@ Document shape:
       "m": "am", "names": {"121500000": "Guard"}}]}
 """
 import csv
+import fcntl
 import io
 import json
+import logging
 import os
 import re
+import stat
 import time
+from pathlib import Path
 
-from .persistence import atomic_write_text
+from .persistence import atomic_write_bytes, atomic_write_text, ensure_directory
 from .preferences import PREFERENCES_DIR
 
 FAVOURITES_PATH = os.path.join(PREFERENCES_DIR, "favourites.json")
@@ -390,6 +394,10 @@ def valid(doc):
         out = clean_group(g, ids)
         if out is not None:
             groups.append(out)
+    return _document(doc, groups)
+
+
+def _document(doc, groups):
     if not any(g['id'] == 'fav' for g in groups):
         groups.insert(0, {'id': 'fav', 'name': 'Favourites', 'kind': 'list', 'items': []})
     try:
@@ -409,28 +417,113 @@ def defaults(home=None):
     return {'v': 1, 'seq': 1, 'made': time.strftime('%Y-%m-%d %H:%M:%S'), 'groups': groups[:MAX_GROUPS]}
 
 
-def load(path=None, home=None):
-    """The Favourites, made from UK defaults (and installed SDR++/Gqrx bookmarks) the first time.
+_log = logging.getLogger(__name__)
 
-    When loaded from the shared store (no explicit path) the older FM-favourites and SDR-stations files
-    are folded in once, so there is a single store behind the Favourites tab, the SDR tab and the Radio."""
-    shared = path is None
-    path = path or FAVOURITES_PATH
+
+def _read_store(raw):
+    """Return a usable document and whether any groups or entries were lost."""
     try:
-        with open(path, encoding='utf-8') as f:
-            doc = valid(json.load(f))
-    except (OSError, ValueError):
+        data = json.loads(raw.decode('utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('groups'), list) or not data['groups']:
+            return None, True
+        groups = []
+        damaged = False
+        ids = set()
+        for row in data['groups']:
+            try:
+                group = clean_group(row, ids)
+            except (AttributeError, ValueError, TypeError, OverflowError):
+                group = None
+            if group is None:
+                damaged = True
+                continue
+            for key in ('items', 'stations', 'names'):
+                if key in group and key in row and (
+                        not isinstance(row[key], type(group[key])) or len(row[key]) != len(group[key])):
+                    damaged = True
+            groups.append(group)
+        if groups:
+            return _document(data, groups), damaged or len(groups) > MAX_GROUPS
+    except (ValueError, RecursionError, OverflowError, TypeError):
+        pass
+    return None, True
+
+
+def load(path=None, home=None):
+    """Seed a new store once. Never replace a damaged store during a read or migration."""
+    shared = path is None
+    path = Path(path or FAVOURITES_PATH)
+    try:
+        doc, damaged = _read_store(path.read_bytes())
+    except FileNotFoundError:
+        doc, damaged = None, False
+    except OSError:
+        doc, damaged = None, True
+    if doc is None:
+        try:
+            recovered, partial = _read_store(Path(str(path) + '.bak').read_bytes())
+        except FileNotFoundError:
+            recovered = None
+        except OSError:
+            recovered, damaged = None, True
+        if recovered is not None:
+            _log.warning('Using the Favourites recovery copy%s', ' with invalid entries skipped' if partial else '')
+            return recovered
         doc = valid(defaults(home))
+        if damaged:
+            _log.warning('Could not read Favourites. Showing temporary defaults without saving.')
+            return doc
         save(doc, path=path, bump=False)
-    if shared and migrate_legacy(doc, home):
-        save(doc, path=path, bump=False)
+    if damaged:
+        _log.warning('Skipped invalid Favourites entries. The original file is unchanged.')
+    elif shared and migrate_legacy(doc, home):
+        save(doc, path=path)
     return doc
 
 
 def save(doc, path=None, bump=True):
+    """Serialise revision checks and publication across GUI and headless writers."""
+    path = Path(path or FAVOURITES_PATH)
+    ensure_directory(path.parent)
+    # The store inode changes on every rename. Lock its stable parent instead.
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        return _save_locked(doc, path, bump)
+    finally:
+        os.close(directory)
+
+
+def _save_locked(doc, path, bump):
+    snapshot = dict(doc)
     if bump:
-        doc['seq'] = int(doc.get('seq') or 0) + 1
-    atomic_write_text(path or FAVOURITES_PATH, json.dumps(doc, indent=1), mode=0o600)
+        snapshot['seq'] = int(doc.get('seq') or 0) + 1
+    text = json.dumps(snapshot, indent=1)
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise OSError('Refusing to replace a non-regular Favourites file')
+        previous = path.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    current, damaged = _read_store(previous) if previous is not None else (None, False)
+    if current is None:
+        # load() falls back to the recovery copy when the primary is lost.
+        # Its revision must also survive a stale writer.
+        backup = Path(str(path) + '.bak')
+        if backup.is_file():
+            current, _ = _read_store(backup.read_bytes())
+    if current is not None and current['seq'] != doc.get('seq', 1):
+        raise OSError('Favourites changed elsewhere. Review the latest entries and try again.')
+    if damaged:
+        atomic_write_bytes(str(path) + '.corrupt', previous, mode=0o600)
+    atomic_write_text(path, text, mode=0o600)
+    if bump:
+        doc['seq'] = snapshot['seq']
+    if not _read_store(text.encode())[1]:
+        try:
+            atomic_write_text(str(path) + '.bak', text, mode=0o600)
+        except OSError:
+            _log.warning('Saved Favourites but could not refresh the recovery copy.')
     return doc
 
 
@@ -497,7 +590,7 @@ def change(doc, op, a):
             return False, 'not a frequency the receiver can tune', None
         if len(g['items']) >= MAX_ITEMS:
             return False, 'that group is full (%d)' % MAX_ITEMS, None
-        same = next((i for i, x in enumerate(g['items']) if x['f'] == it['f'] and x['m'] == it['m']), None)
+        same = next((i for i, x in enumerate(g['items']) if x.get('f') == it['f'] and x['m'] == it['m']), None)
         if same is not None:
             return False, 'already in %s' % g['name'], {'g': g['id'], 'i': same}
         g['items'].append(it)
@@ -563,7 +656,7 @@ def change(doc, op, a):
         return True, 'renamed', None
     if op == 'delete':
         g['items'].pop(i)
-        return True, 'removed %s' % (it['n'] or fmt_mhz(it['f'])), None
+        return True, 'removed %s' % (it['n'] or ('place' if is_place(it) else fmt_mhz(it['f']))), None
     if op == 'move':
         j = i + (1 if _int(a.get('d')) > 0 else -1)
         if not 0 <= j < len(g['items']):
@@ -580,6 +673,8 @@ def change(doc, op, a):
         g2['items'].append(it)
         return True, 'moved to %s' % g2['name'], {'g': g2['id'], 'i': len(g2['items']) - 1}
     if op == 'set':
+        if is_place(it):
+            return False, 'a place has no tuning settings', None
         it2 = item(it['n'], it['f'], a.get('m') or it['m'], a.get('bw'))
         if it2 is None:
             return False, 'bad values', None
@@ -634,7 +729,7 @@ FM_GID = 'fm'
 def fm_presets(doc):
     """The retro radio's presets, as frequency items (Hz, WFM)."""
     g = group(doc, FM_GID)
-    return list(g.get('items') or []) if g else []
+    return [it for it in g.get('items') or [] if not is_place(it)] if g else []
 
 
 def set_fm_presets(doc, items):
@@ -646,7 +741,11 @@ def set_fm_presets(doc, items):
         doc['groups'].append({'id': FM_GID, 'name': 'Radio presets', 'kind': 'list', 'm': 'wfm',
                               'preset': True, 'items': clean})
     else:
-        g['items'] = clean
+        # Places can be moved into any list, including the FM group.
+        saved_places = [it for it in g.get('items') or [] if is_place(it)]
+        if len(clean) + len(saved_places) > MAX_ITEMS:
+            raise OSError('Not enough room for the presets and saved places in this group.')
+        g['items'] = clean + saved_places
     return doc
 
 

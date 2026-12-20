@@ -25,7 +25,6 @@ can run in a test with no screen and no dongle.
 import json
 
 from . import cli_common
-import os
 import time as _time
 
 
@@ -167,13 +166,16 @@ def _pump(engine, seconds, sleep, clock):
     deadline = clock() + seconds
     while clock() < deadline:
         engine.read_panadapter()
+        if getattr(engine, "recording_error", None):
+            raise CliError(engine.recording_error)
         if getattr(engine, "panadapter_proc", None) is not None and engine.panadapter_proc.poll() is not None:
             raise CliError(getattr(engine, "last_error", None) or "the SDR capture stopped")
         sleep(PUMP_INTERVAL)
 
 
 def _ppm_serial(engine):
-    return os.environ.get("RTLSDR_DEVICE") or getattr(engine, "rtlsdr_device", None) or "default"
+    from . import ppm
+    return ppm.device_key(engine)
 
 
 def _do_record(opts, engine, sleep, clock):
@@ -194,6 +196,8 @@ def _do_record(opts, engine, sleep, clock):
             raise CliError("the recording would not start")
         _pump(engine, opts["seconds"], sleep, clock)
         saved = engine.stop_audio_recording() if opts["kind"] == "audio" else engine.stop_iq_recording()
+        if getattr(engine, "recording_error", None):
+            raise CliError(engine.recording_error)
     finally:
         engine.shutdown()
     return {"kind": opts["kind"], "mhz": opts["mhz"], "seconds": opts["seconds"],

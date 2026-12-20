@@ -10,8 +10,9 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 
+from ops_agent import selfcheck
 from ops_agent.persistence import atomic_write_bytes
-from . import gps_track, walkmap
+from . import gps_track, reports, walkmap
 
 VERSION = 1
 EXTENSION = ".aio-recovery.zip"
@@ -33,6 +34,7 @@ class Preview:
     skipped_records: int
     skipped_observations: int
     source_report: dict
+    selfcheck_report: dict | None = None
 
     def describe(self):
         from . import everything
@@ -55,6 +57,8 @@ class Preview:
                          + (" and an unread tail." if self.source_report["truncated"] else "."))
         if detail := walkmap.coverage_detail(self.coverage):
             lines.append(detail)
+        if self.selfcheck_report is not None:
+            lines.append("Source no-radio self-check:\n" + reports.selfcheck_report_text(self.selfcheck_report))
         return "\n\n".join(lines)
 
 
@@ -92,11 +96,13 @@ def _coverage(value):
 
 def write(path, records, observations, coverage=None, source_report=None):
     payload = {SESSION: _encode(records), OBSERVATIONS: _encode(observations)}
+    check = selfcheck.report_section()["selfcheck"]
     manifest = {
         "format": "aiov2-recovery", "version": VERSION,
         "sha256": {key: hashlib.sha256(raw).hexdigest() for key, raw in payload.items()},
         "coverage": _coverage(dict.fromkeys(COVERAGE_KEYS, 0) if coverage is None else coverage),
         "source": _source({"skipped": 0, "truncated": False} if source_report is None else source_report),
+        "selfcheck": {"counts": check["counts"], "summary": check["summary"]},
     }
     payload[MANIFEST] = _encode([manifest])
     for name, raw in payload.items():
@@ -208,6 +214,12 @@ def inspect(path):
             if hashes[name] != hashlib.sha256(parts[name]).hexdigest():
                 raise ValueError(f"Checksum mismatch for {name}.")
         coverage, source = _coverage(manifest.get("coverage")), _source(manifest.get("source"))
+        check = manifest.get("selfcheck")
+        if "selfcheck" in manifest:
+            if not isinstance(check, dict) or not isinstance(check.get("summary"), str):
+                raise ValueError("Invalid bundle self-check summary.")
+            check = {"counts": _counts(check.get("counts"), ("pass", "fail", "skipped")),
+                     "summary": check["summary"]}
     except (RecursionError, UnicodeError) as exc:
         raise ValueError("Invalid recovery manifest.") from exc
 
@@ -227,7 +239,7 @@ def inspect(path):
     rows, dropped = _rows(parts[OBSERVATIONS], observation, walkmap.MAX_HEARD)
     linked = walkmap.in_span(rows, session.t0, session.t1) if walkmap.track_of(session.samples) else []
     observations = walkmap.strongest(linked)
-    return Preview(kept, observations, coverage, skipped, dropped + len(rows) - len(observations), source)
+    return Preview(kept, observations, coverage, skipped, dropped + len(rows) - len(observations), source, check)
 
 
 def unpack_map(row):

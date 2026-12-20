@@ -80,7 +80,7 @@ The GUI updates once per second using the same telemetry path as the CLI:
 - Battery voltage
 - Battery current
 - Derived power (V × I)
-- GPIO state via `pinctrl`
+- GPIO state via `pinctrl` or the supported gpiod fallback
 
 This ensures:
 
@@ -187,9 +187,9 @@ See [Installation](Installation) and [Uninstall](Uninstall).
 
 ## The Ops app
 
-The tray is the small tool. The full-screen window is the Ops app: see [Ops App](Ops-App).
+The tray is the small tool. In the full-screen [Ops App](Ops-App), I use shared themed dialogs, a guided introduction and section tours, and optional raised controls. Display options are under Settings > General > Display, with individual section tours available from the header question mark. The full app also has a themed port-edge glow, I/O-style settings switches and a borderless status bar.
 
 ## If the tray does not appear
 
 - `PyQt6 could not be imported` although `python3-pyqt6` is installed usually means a virtualenv Python is first on your `PATH` (the PyGPSClient installer can do this). Check `which python3`. The tool retries with `/usr/bin/python3` by itself.
-- On GNOME the tray needs the AppIndicator extension: `sudo apt install gnome-shell-extension-appindicator`.
+- On GNOME (including Ubuntu 24.04) the tray needs the AppIndicator extension: `sudo apt install gnome-shell-extension-appindicator`. Enable it in GNOME Extensions and sign out and back in if needed. If GNOME has no tray, the fallback window shows this guidance even when launched from the applications menu.

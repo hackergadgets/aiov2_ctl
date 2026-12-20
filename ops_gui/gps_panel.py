@@ -120,7 +120,6 @@ def save_waypoint(tpv, path=None):
     if line is None:
         return None
     path = path or waypoint_path()
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     def valid(tail):
         text = tail.decode("utf-8", "replace")
         return text == WAYPOINT_HEADER.rstrip() or bool(gps_track.waypoint_rows([text]))
@@ -143,12 +142,13 @@ def gpstime_readout(tracking, sources):
     """A one-line readout of the GPS-disciplined clock for the GPS tab (#467): the selected time source, its
     stratum and the current system-time offset. Pure: it reads the dicts gpstime.read_status produces and
     touches no clock. tracking/sources come from gpstime.parse_tracking/parse_sources."""
+    from ops_agent import gpstime
     if not tracking and not sources:
-        return "chrony is not running"
-    sel = next((s for s in (sources or []) if s.get("state") == "*"), None)
+        return "Chrony status unavailable. Check chronyc and the service."
+    sel = gpstime.selected_source(tracking, sources or [])
     if not sel:
         return "Not synchronised to GPS time yet"
-    kind = "GPS" if sel.get("mode") == "#" else "network"
+    kind = gpstime.source_kind(sel)
     bits = ["Synchronised to %s (%s)" % (sel.get("name"), kind)]
     stratum = tracking.get("stratum")
     if stratum is not None:
@@ -165,7 +165,7 @@ def build_panel(win, Switch=None):
 
     from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
-    from PyQt6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                  QScrollArea, QTabWidget, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
     from . import gps_track, notify, style
@@ -178,8 +178,9 @@ def build_panel(win, Switch=None):
         return style.TOKENS[mode]["toast_hot"]
 
     class GpsTimeSignals(QObject):
-        ready = pyqtSignal(str)
+        ready = pyqtSignal(str, bool)
         finished = pyqtSignal()
+        networks = pyqtSignal(object)
 
     class SkyView(QWidget):
         def __init__(self):
@@ -378,6 +379,9 @@ def build_panel(win, Switch=None):
             # GPS time (#467): read chrony's view of the GPS-disciplined clock and, behind the gpstime_apply
             # gate, let chrony take its time from the GPS. Reads run in a worker; the clock is never touched
             # unless Apply is pressed and the gate is on.
+            self.gpstime_expiry = QTimer(self)
+            self.gpstime_expiry.setSingleShot(True)
+            self.gpstime_expiry.timeout.connect(self.expire_gpstime)
             self.gpstime_signals = GpsTimeSignals()
             self.gpstime_signals.ready.connect(self.show_gpstime)
             self.gpstime_signals.finished.connect(self.gpstime_done)
@@ -387,14 +391,29 @@ def build_panel(win, Switch=None):
             tcl = QVBoxLayout(timecard)
             tcl.addWidget(QLabel("GPS time"))
             self.gpstime_label = QLabel("Reading GPS time...")
+            self.gpstime_label.setTextFormat(Qt.TextFormat.PlainText)
             self.gpstime_label.setWordWrap(True)
             self.gpstime_label.setStyleSheet("font-size: 12pt;")
             tcl.addWidget(self.gpstime_label)
+            # Serving NTP to other kit on chosen adapters; the choice is saved and written into the chrony
+            # fragment next time Apply is pressed.
+            self.gpstime_signals.networks.connect(self.show_serve_networks)
+            self._gpstime_nets = {}
+            self.serve_label = QLabel()
+            self.serve_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.serve_label.setWordWrap(True)
+            self.serve_label.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
+            tcl.addWidget(self.serve_label)
+            self.use_pps = QCheckBox("Use /dev/pps0 directly (only if verified as GPS)")
+            tcl.addWidget(self.use_pps)
             trow = QHBoxLayout()
             self.gpstime_refresh_b = QPushButton("Refresh")
             self.gpstime_apply_b = QPushButton("Apply GPS time")
-            for b in (self.gpstime_refresh_b, self.gpstime_apply_b):
-                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.serve_b = QPushButton("NTP adapter...")
+            self.serve_b.setToolTip("Choose one device. Untick it to remove this fragment's client rules.")
+            self.serve_b.clicked.connect(self.pick_serve_adapter)
+            for b in (self.gpstime_refresh_b, self.gpstime_apply_b, self.serve_b):
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 b.setStyleSheet("font-size: 12pt; padding: 4px 12px;")
                 trow.addWidget(b)
             trow.addStretch(1)
@@ -435,49 +454,183 @@ def build_panel(win, Switch=None):
         def sync_gpstime_gate(self):
             """The Apply button appears only when the gpstime_apply Settings gate is on. Off keeps the readout
             but never lets chrony take the GPS clock, so nothing changes until the feature is switched on."""
-            self.gpstime_apply_b.setVisible(self.gpstime_apply_on())
+            on = self.gpstime_apply_on()
+            self.gpstime_apply_b.setVisible(on)
+            self.serve_b.setVisible(on)
+            self.serve_label.setVisible(on)
+            self.use_pps.setVisible(on)
+            if not on:
+                self.use_pps.setChecked(False)
+
+        def serve_prefs(self):
+            try:
+                from ops_agent.preferences import load_preferences
+                return load_preferences()
+            except Exception:
+                return {}
+
+        def show_serve_networks(self, nets):
+            self._gpstime_nets = nets if isinstance(nets, dict) else {}
+            if not self.gpstime_apply_on():
+                return
+            choices = gpstime.chosen_adapters(self.serve_prefs())
+            preview = gpstime.serve_text(choices, self._gpstime_nets)
+            try:
+                disk = gpstime.fragment_text(gpstime.read_fragment())
+            except (OSError, ValueError):
+                disk = "Cannot confirm the GPS time fragment on disk. Review it before applying."
+            self.serve_label.setText(disk + "\n" + preview)
+
+        def pick_serve_adapter(self):
+            """A keyboard friendly menu of adapters with an address; picking one ticks or unticks it."""
+            if self._gpstime_busy or not self.gpstime_apply_on():
+                return
+            from PyQt6.QtWidgets import QMenu
+            chosen = gpstime.chosen_adapters(self.serve_prefs())
+            names = sorted(set(self._gpstime_nets) | set(chosen))
+            menu = QMenu(self)
+            if not names:
+                act = menu.addAction("No adapters with an address")
+                act.setEnabled(False)
+            for name in names:
+                act = menu.addAction(name)
+                act.setCheckable(True)
+                act.setChecked(name in chosen)
+                act.setEnabled(not chosen or name in chosen)
+                act.setData(name)
+            picked = menu.exec(self.serve_b.mapToGlobal(self.serve_b.rect().bottomLeft()))
+            if picked is not None and picked.data():
+                self.toggle_serve_adapter(picked.data())
+
+        def toggle_serve_adapter(self, name):
+            if self._gpstime_busy or not self.gpstime_apply_on():
+                return
+            from ops_agent.preferences import load_preferences, save_preferences
+            try:
+                saved = save_preferences(gpstime.toggle_adapter(load_preferences(), name))
+            except Exception:
+                saved = False
+            self.show_serve_networks(self._gpstime_nets)
+            if not saved:
+                self.show_gpstime("Could not confirm the saved NTP selection. Refresh and check before applying.")
+                return
+            self.show_gpstime("Press Apply GPS time to update what chrony serves")
 
         def refresh_gpstime(self):
             """Read chrony's view of the clock in a worker and show it; never blocks the Qt thread."""
             self.sync_gpstime_gate()
+            if self._gpstime_busy:
+                return
+            self.show_gpstime("Reading GPS time...")
+            read_adapters = self.gpstime_apply_on()
+            self._gpstime_busy = True
+            self.gpstime_refresh_b.setEnabled(False)
+            self.gpstime_apply_b.setEnabled(False)
+            self.serve_b.setEnabled(False)
             def work():
+                snapshot = False
                 try:
                     tracking, sources = gpstime.read_status()
+                    snapshot = bool(tracking)
                     text = gpstime_readout(tracking, sources)
                 except Exception as exc:                     # a status read must never take the tab down
                     text = "GPS time unavailable: %s" % exc
-                self.gpstime_signals.ready.emit(text)
+                self.gpstime_signals.ready.emit(text, snapshot)
+                try:
+                    self.gpstime_signals.networks.emit(gpstime.read_adapter_networks() if read_adapters else {})
+                except Exception:
+                    self.gpstime_signals.networks.emit({})
+                self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 
-        def show_gpstime(self, text):
+        def show_gpstime(self, text, snapshot=False):
+            self.gpstime_expiry.stop()
             self.gpstime_label.setText(text)
+            if snapshot:
+                self.gpstime_expiry.start(60_000)
+
+        def expire_gpstime(self):
+            self.show_gpstime("Clock reading expired. Refresh GPS time to check synchronisation.")
 
         def apply_gpstime(self):
             """Behind the gpstime_apply gate, build a chrony fragment (using a kernel PPS line when present) and
             let chrony take its time from the GPS. Runs the privileged steps in a worker."""
             if self._gpstime_busy or not self.gpstime_apply_on():
                 return
+            from PyQt6.QtWidgets import QMessageBox
+            chosen = gpstime.chosen_adapters(self.serve_prefs())
+            if len(chosen) > 1 or any(not gpstime.valid_adapter(name) for name in chosen):
+                self.show_gpstime("Untick invalid or extra adapters. Chrony binds to one device.")
+                return
+            try:
+                existing = gpstime.read_fragment()
+            except (OSError, ValueError) as exc:
+                self.show_gpstime(f"Cannot confirm existing GPS time rules: {exc}")
+                return
+            reviewed = {name: list(nets) for name, nets in self._gpstime_nets.items()}
+            if any(not reviewed.get(name) for name in chosen):
+                self.show_gpstime("Refresh or deselect adapters without addresses before applying.")
+                return
+            pps = gpstime.detect_pps() if self.use_pps.isChecked() else None
+            if self.use_pps.isChecked() and not pps:
+                self.show_gpstime("No /dev/pps0 device. Untick direct PPS to use gpsd only.")
+                return
+            prompt = ("Replace the GPS time fragment and restart chrony? This can adjust the system clock. "
+                      "%s.\nSource: gpsd%s.\n%s.\n"
+                      "Binding affects all chrony NTP and NTS server sockets. Removing it can expose other "
+                      "chrony rules on more adapters. Hiding these controls leaves the file in place."
+                      % (gpstime.fragment_text(existing), (" and " + pps) if pps else "",
+                         gpstime.serve_text(chosen, reviewed)))
+            buttons = QMessageBox.StandardButton
+            if QMessageBox.question(self, "Apply GPS time", prompt, buttons.Yes | buttons.No, buttons.No) != buttons.Yes:
+                return
+            if existing and existing["networks"] and not chosen:
+                warning = ("Remove the GPS fragment's NTP client rules and any device binding? "
+                           "Other chrony rules could then apply on additional adapters.")
+                if QMessageBox.question(self, "Remove NTP rules", warning, buttons.Yes | buttons.No,
+                                        buttons.No) != buttons.Yes:
+                    return
+            if not self.gpstime_apply_on() or self._gpstime_busy:
+                return
+            if chosen != gpstime.chosen_adapters(self.serve_prefs()) or self.use_pps.isChecked() != bool(pps):
+                self.show_gpstime("Selection changed. Review and apply again.")
+                return
             self._gpstime_busy = True
+            self.gpstime_refresh_b.setEnabled(False)
+            self.show_gpstime("Applying GPS time settings...")
+            self.use_pps.setEnabled(False)
+            self.serve_b.setEnabled(False)
             self.gpstime_apply_b.setEnabled(False)
             def work():
                 try:
-                    fragment = gpstime.build_fragment(pps_device=gpstime.detect_pps())
+                    current = gpstime.read_adapter_networks() if chosen else {}
+                    if pps and gpstime.detect_pps() != pps:
+                        raise ValueError("PPS input changed. Review and apply again.")
+                    fragment = gpstime.checked_fragment(chosen, reviewed, current, pps)
+                    if gpstime.read_fragment() != existing:
+                        raise ValueError("GPS time rules changed. Refresh and review before applying.")
                     ok, message = gpstime.apply_fragment(fragment)
                 except Exception as exc:
                     ok, message = False, "could not apply GPS time: %s" % exc
-                self.gpstime_signals.ready.emit(message)
+                snapshot = False
                 if ok:
                     try:
                         tracking, sources = gpstime.read_status()
-                        self.gpstime_signals.ready.emit(gpstime_readout(tracking, sources))
+                        message += " " + gpstime_readout(tracking, sources)
+                        snapshot = bool(tracking)
                     except Exception:
-                        pass
+                        message += " Refresh to check the clock."
+                self.gpstime_signals.ready.emit(message, snapshot)
+                self.gpstime_signals.networks.emit(reviewed)
                 self.gpstime_signals.finished.emit()
             threading.Thread(target=work, daemon=True).start()
 
         def gpstime_done(self):
             self._gpstime_busy = False
+            self.gpstime_refresh_b.setEnabled(True)
+            self.use_pps.setEnabled(True)
             self.gpstime_apply_b.setEnabled(True)
+            self.serve_b.setEnabled(True)
 
         def activate(self):
             if self.gps:
@@ -495,6 +648,14 @@ def build_panel(win, Switch=None):
         def deactivate(self):
             self.timer.stop()
             self.set_position_ready(False)
+            self.tpv = None
+            self.status.setText("GPS inactive")
+            self.fix.setText("No fix")
+            self.coords.clear()
+            for label in self.values.values():
+                label.setText("-")
+            self.sky.set_sats([])
+            self.bars.set_rows([])
             engine, self.gps = self.gps, None
             if engine:
                 engine.close()
@@ -515,10 +676,14 @@ def build_panel(win, Switch=None):
                 sky = getattr(g, "sky_data", None)
                 if sky is not self._sky_seen:      # learn from each SKY report once, not once per tick
                     self._sky_seen = sky
-                    gnss.feed_sky(sky)
+                    if g.sky_quality:
+                        gnss.feed_sky(sky)
+                    else:
+                        # No report is not a measured loss of satellite signals.
+                        gnss.sky_verdicts.clear()
                 self.show_gnss(gnss.verdicts())
             self.status.setText(g.get_status())
-            tpv = g.last_valid_tpv or self.tpv or {}
+            tpv = g.last_valid_tpv or {}
             now = time.time()
             live = g.has_live_fix(now)
             have_last_known = (tpv.get("lat") is not None and tpv.get("lon") is not None
@@ -532,6 +697,8 @@ def build_panel(win, Switch=None):
             else:
                 self.coords.setText("Waiting for a position")
             q = g.sky_quality or {}
+            if not live:
+                tpv = {}  # only the labelled last-known coordinates may outlive a fix
             # altitude is real only with a 3D fix; a 2D fix carries no usable height
             self.values["alt"].setText(metres(tpv.get("alt")) if (tpv.get("mode") or 0) >= 3 else "-")
             self.values["speed"].setText(speed_text(tpv.get("speed")))
@@ -539,8 +706,9 @@ def build_panel(win, Switch=None):
                                          else f"{tpv['track']:.0f} deg  {compass_point(tpv['track'])}")
             ex, ey = tpv.get("epx"), tpv.get("epy")
             self.values["acc"].setText("-" if ex is None or ey is None else f"+/- {max(ex, ey):.0f} m")
-            self.values["dop"].setText("-" if not q.get("hdop") else f"HDOP {q['hdop']:.1f}   PDOP {q.get('pdop') or 0:.1f}")
-            self.values["sats"].setText(f"{q.get('used', 0)} used of {q.get('visible', 0)} visible")
+            dop = [f"{k.upper()} {q[k]:.1f}" for k in ("hdop", "pdop") if isinstance(q.get(k), (float, int))]
+            self.values["dop"].setText("   ".join(dop) or "-")
+            self.values["sats"].setText(f"{q['used']} used of {q['visible']} visible" if q else "-")
             self.values["time"].setText(tpv.get("time") or "-")
             self.sky.set_sats(g.sky_data)
             self.bars.set_rows(sat_rows(g.sky_data))
@@ -611,14 +779,37 @@ def build_panel(win, Switch=None):
             self.live.on_fix = win.gps_track_page.feed
             self.addTab(self.live, "Live")
             self.addTab(win.gps_track_page, "Track")
-            self.currentChanged.connect(lambda _=0: win.gps_track_page.load_waypoints())
+            from . import return_compass
+            from .spaceweather_view import build_view
+            self.back = return_compass.build_page(win, self.live)
+            self.addTab(self.back, "Back")
+            self.propagation = build_view(win)
+            self.addTab(self.propagation, "Propagation")
+            self.active = False
+            self.currentChanged.connect(self.changed)
+
+        def changed(self, _=0):
+            win.gps_track_page.load_waypoints()
+            if self.active and self.currentWidget() is self.back:
+                self.back.entering()
+            else:
+                self.back.leaving()
+            if self.active and self.currentWidget() is self.propagation:
+                self.propagation.activate()
+            else:
+                self.propagation.deactivate()
 
         def activate(self):
+            self.active = True
             self.live.activate()
+            self.changed()
 
         def deactivate(self):
+            self.active = False
+            self.back.leaving()
             win.gps_track_page.leaving()
             self.live.deactivate()
+            self.propagation.deactivate()
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate

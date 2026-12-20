@@ -140,13 +140,14 @@ class IQWriter:
 
     def __init__(self, freq_hz, sample_rate, gain=None, upconverter_mhz=0.0, folder=None,
                  threaded=False, max_queue=64, now=None, min_free_bytes=MIN_FREE_BYTES,
-                 free_space=free_bytes):
+                 free_space=free_bytes, center_hz=None):
         self.folder = recordings_dir(folder)
         self.start = now or datetime.now(timezone.utc)
         self.path = _unique_path(self.folder, recording_name("iq", freq_hz, self.start), IQ_EXT)
         self.meta = {
             "format": SIDECAR_FORMAT,
             "frequency_hz": float(freq_hz),
+            "center_hz": float(center_hz if center_hz is not None else freq_hz),
             "sample_rate": int(sample_rate),
             "gain": gain,
             "upconverter_mhz": float(upconverter_mhz or 0.0),
@@ -291,26 +292,29 @@ class WavWriter:
         self.mode = mode
         self.path = _unique_path(self.folder, recording_name("audio", freq_hz, self.start), WAV_EXT)
         self.frames = 0
+        self._lock = threading.Lock()
         self._wav = wave.open(self.path, "wb")
         self._wav.setnchannels(1)
         self._wav.setsampwidth(AUDIO_BYTES_PER_SAMPLE)
         self._wav.setframerate(self.sample_rate)
 
     def write(self, samples):
-        if self._wav is None:
-            return
         pcm = _to_int16(samples)
-        self._wav.writeframes(pcm.tobytes())
-        self.frames += len(pcm)
+        with self._lock:
+            if self._wav is None:
+                return
+            self._wav.writeframes(pcm.tobytes())
+            self.frames += len(pcm)
 
     @property
     def seconds(self):
         return self.frames / self.sample_rate if self.sample_rate else 0.0
 
     def close(self):
-        if self._wav is not None:
-            self._wav.close()
-            self._wav = None
+        with self._lock:
+            if self._wav is not None:
+                writer, self._wav = self._wav, None
+                writer.close()
         return self.path
 
     def __enter__(self):
@@ -383,27 +387,21 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
     """
     meta = read_sidecar(path)
     rate = meta.get("sample_rate")
-    if not rate:
+    if type(rate) is not int or not 0 < rate <= 1_000_000_000:
         raise ValueError("cannot trim without a sidecar sample rate")
     total_s = os.path.getsize(path) / (IQ_BYTES_PER_SAMPLE * rate)
     start, end = _window(start_s, end_s, total_s)
     first = int(start * rate) * IQ_BYTES_PER_SAMPLE
-    length = int((end - start) * rate) * IQ_BYTES_PER_SAMPLE
+    length = int(end * rate) * IQ_BYTES_PER_SAMPLE - first
+    if length <= 0:
+        raise ValueError("the trim leaves no complete samples")
     if out_path is None:
         stem = os.path.splitext(path)[0]
         out_path = _unique_path(os.path.dirname(path), f"{os.path.basename(stem)}-trim", IQ_EXT)
-    with open(path, "rb") as src, open(out_path, "wb") as dst:
-        src.seek(first)
-        left = length
-        while left > 0:
-            block = src.read(min(left, 1 << 20))
-            if not block:
-                break
-            dst.write(block)
-            left -= len(block)
+    start = first / (IQ_BYTES_PER_SAMPLE * rate)
     new = dict(meta)
-    new["bytes"] = os.path.getsize(out_path)
-    new["duration_s"] = new["bytes"] / (IQ_BYTES_PER_SAMPLE * rate)
+    new["bytes"] = length
+    new["duration_s"] = length / (IQ_BYTES_PER_SAMPLE * rate)
     new["trimmed_from"] = os.path.basename(path)
     new["trim_start_s"] = start
     if "start_unix" in meta:
@@ -411,7 +409,22 @@ def trim_iq(path, start_s, end_s=None, out_path=None):
         new["start_unix"] = unix
         new["start_utc"] = datetime.fromtimestamp(unix, timezone.utc).isoformat()
     new["complete"] = True
-    _write_json_atomic(sidecar_path(out_path), new)
+    with open(path, "rb") as src:
+        src.seek(first)
+        output = open(out_path, "xb")
+        try:
+            with output:
+                left = length
+                while left:
+                    block = src.read(min(left, 1 << 20))
+                    if not block:
+                        raise ValueError("I/Q recording ended before the selected interval")
+                    output.write(block)
+                    left -= len(block)
+            _write_json_atomic(sidecar_path(out_path), new)
+        except Exception:
+            os.unlink(out_path)
+            raise
     return out_path
 
 
@@ -421,16 +434,29 @@ def trim_wav(path, start_s, end_s=None, out_path=None):
         params = src.getparams()
         total_s = params.nframes / params.framerate
         start, end = _window(start_s, end_s, total_s)
-        src.setpos(int(start * params.framerate))
-        frames = src.readframes(int((end - start) * params.framerate))
-    if out_path is None:
-        stem = os.path.splitext(os.path.basename(path))[0]
-        out_path = _unique_path(os.path.dirname(path), f"{stem}-trim", WAV_EXT)
-    with wave.open(out_path, "wb") as dst:
-        dst.setnchannels(params.nchannels)
-        dst.setsampwidth(params.sampwidth)
-        dst.setframerate(params.framerate)
-        dst.writeframes(frames)
+        first = int(start * params.framerate)
+        remaining = int(end * params.framerate) - first
+        if remaining <= 0:
+            raise ValueError("the trim leaves no complete frames")
+        src.setpos(first)
+        if out_path is None:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            out_path = _unique_path(os.path.dirname(path), f"{stem}-trim", WAV_EXT)
+        with open(out_path, "xb") as output:
+            try:
+                with wave.open(output, "wb") as dst:
+                    dst.setparams(params)
+                    dst.setnframes(remaining)
+                    frame_bytes = params.nchannels * params.sampwidth
+                    while remaining:
+                        frames = src.readframes(min(remaining, 65536))
+                        if not frames or len(frames) % frame_bytes:
+                            raise ValueError("audio recording ended before the selected interval")
+                        dst.writeframesraw(frames)
+                        remaining -= len(frames) // frame_bytes
+            except Exception:
+                os.unlink(out_path)
+                raise
     return out_path
 
 
@@ -475,6 +501,8 @@ def list_recordings(folder=None, now=None):
         if lower.endswith(IQ_EXT):
             meta = read_sidecar(path)
             rate = meta.get("sample_rate")
+            if type(rate) is not int or not 0 < rate <= 1_000_000_000:
+                rate = None
             entry.update(kind="iq", sample_rate=rate, gain=meta.get("gain"),
                          upconverter_mhz=meta.get("upconverter_mhz", 0.0),
                          complete=meta.get("complete", False),
@@ -482,9 +510,9 @@ def list_recordings(folder=None, now=None):
                          stopped=meta.get("stopped"))
             entry["interrupted"] = bool(meta) and not entry["complete"] and \
                 now - entry["mtime"] > INTERRUPTED_AFTER_S
-            if meta.get("frequency_hz") is not None:
+            if type(meta.get("frequency_hz")) in (int, float) and 0 < meta["frequency_hz"] < 1e12:
                 entry["frequency_hz"] = meta["frequency_hz"]
-            entry["start_utc"] = meta.get("start_utc")
+            entry["start_utc"] = meta["start_utc"] if isinstance(meta.get("start_utc"), str) else None
             if rate:
                 entry["seconds"] = size / (IQ_BYTES_PER_SAMPLE * rate)
         elif lower.endswith(WAV_EXT):

@@ -192,3 +192,12 @@ class ThrottledMonitorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_kit_extra_shows_radio_silent_badge():
+    from ops_gui import statusbar
+    tokens = {"accent": "#fff", "toast_hot": "#f00", "muted": "#888"}
+    assert ("SILENCE SET", "#f00") in statusbar.kit_extra({"silent": True}, tokens)
+
+    for verified, label in ((True, "RADIO SILENT"), (False, "CHECK RADIOS")):
+        assert (label, "#f00") in statusbar.kit_extra({"silent": True, "silence_verified": verified}, tokens)

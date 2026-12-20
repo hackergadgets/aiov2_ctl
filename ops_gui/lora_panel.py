@@ -14,7 +14,22 @@ import time
 
 from ops_agent import delivery, geo, lora, nodeid
 
+from . import kit_alerts
+
 TICK_MS = 1000
+KIT_SOURCE_SHORT = {"watch": "Watch", "bttrackers": "Trackers", "silence": "Silence"}
+
+
+def kit_channel_choices(snapshot, selected=None):
+    """[(channel number, label)] for the kit alerts picker: only private channels the radio has set up, plus the
+    saved choice (said to be unusable) when it is not one of them, so the setting is never hidden."""
+    out = []
+    for c in (snapshot or {}).get("configured_channels") or []:
+        if isinstance(c, dict) and not kit_alerts.channel_refusal(snapshot, c.get("index", 0)):
+            out.append((c.get("index", 0), channel_label(c)))
+    if selected is not None and selected not in [n for n, _ in out]:
+        out.append((selected, f"{selected}: not private or not set up"))
+    return out
 
 
 def node_name(info, node_id=""):
@@ -796,7 +811,7 @@ def composer_line(snapshot):
 def hint(library_ok, service_active, rail):
     """The next step when the mesh is not reachable, in plain words."""
     if not library_ok:
-        return "The meshtastic Python library is not installed: pip3 install --break-system-packages meshtastic"
+        return "The meshtastic Python library is not installed: pip3 install --user meshtastic (or into a venv)"
     if rail != "on":
         return "The LoRa rail is off."
     if not service_active:
@@ -836,6 +851,7 @@ def build_panel(win, Switch):
 
     class Signals(QObject):
         ready = pyqtSignal(object)
+        notice_done = pyqtSignal(int, bool)
         delivered = pyqtSignal(object)           # a LoRaWorker result, marshalled back onto the Qt thread
 
     class Radar(QWidget):
@@ -959,6 +975,7 @@ def build_panel(win, Switch):
             self.send_pending = False            # a send is in flight; the composer stays disabled until it lands
             self.signals = Signals()
             self.signals.ready.connect(self.started)
+            self.signals.notice_done.connect(self.notice_finished)
             self.signals.delivered.connect(self.on_delivered)
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
@@ -1020,8 +1037,39 @@ def build_panel(win, Switch):
             self.channel_import_b.clicked.connect(self.import_channels)
             sharing.addWidget(self.channel_qr_b)
             sharing.addWidget(self.channel_import_b)
+            self.notice_b = QPushButton("Pre-silence notice")
+            self.notice_b.setToolTip("Preview one notice to your private kit channel. Radio silence stays unchanged.")
+            self.notice_b.clicked.connect(self.send_notice)
+            sharing.addWidget(self.notice_b)
             sharing.addStretch(1)
             root.addLayout(sharing)
+            sharing = QHBoxLayout()
+            # Keep alerts on their own row on the uConsole display.
+            self.kit_cfg = kit_alerts.load()
+            sharing.addWidget(QLabel("Kit alerts"))
+            self.kit_switch = Switch()
+            self.kit_switch.setAccessibleName("Share alerts with my kits")
+            self.kit_switch.setToolTip("Send short alerts to your other kits on a private channel, and show theirs.")
+            self.kit_switch.clicked.connect(self.toggle_kit)
+            sharing.addWidget(self.kit_switch)
+            self.kit_channel = QComboBox()
+            self.kit_channel.setAccessibleName("Private channel for kit alerts")
+            self.kit_channel.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.kit_channel.setMaximumWidth(210)
+            self.kit_channel.activated.connect(self.pick_kit_channel)
+            sharing.addWidget(self.kit_channel)
+            self.kit_sources = {}
+            for source, (_, label) in kit_alerts.SOURCES.items():
+                if source == "silence":
+                    continue  # no automatic transmission when someone requests radio silence
+                sw = Switch()
+                sw.setAccessibleName("Kit alerts: " + label)
+                sw.clicked.connect(lambda _=False, s=source: self.toggle_kit_source(s))
+                sharing.addWidget(QLabel(KIT_SOURCE_SHORT[source]))
+                sharing.addWidget(sw)
+                self.kit_sources[source] = sw
+            root.addLayout(sharing)
+            self.sync_kit({})
 
             mid = QHBoxLayout()
             nodes = QFrame()
@@ -1262,6 +1310,8 @@ def build_panel(win, Switch):
                     self.show_note("GPS fix expired before sending. No check-in was sent.")
                 elif result.get("connection_changed"):
                     self.show_note("Connection changed. Check the activity feed before sending again.")
+                elif result.get("outcome_unknown"):
+                    self.show_note("Send outcome unknown. Check whether the message arrived before sending again.")
                 else:
                     self.show_note(sent_note(bool(result.get("ok")), self.last_want_ack))
                 if result.get("ok") and not self.checkin_pending:
@@ -1272,6 +1322,7 @@ def build_panel(win, Switch):
                 self.update_send()
                 return
             self.last_snap = snap
+            self.sync_kit(snap)
             own = own_position(snap["node_info"], snap.get("self_id"))
             if own:
                 e.update_proximity({"lat": own[0], "lon": own[1]}, haversine_km)
@@ -1555,6 +1606,66 @@ def build_panel(win, Switch):
             dlg.deleteLater()
 
         # ---- sending
+        # ---- kit alerts (#487)
+        def sync_kit(self, snap):
+            choices = kit_channel_choices(snap, self.kit_cfg["channel_index"])
+            current = [(self.kit_channel.itemData(i), self.kit_channel.itemText(i))
+                       for i in range(self.kit_channel.count())]
+            if current != choices:
+                blocked = self.kit_channel.blockSignals(True)
+                self.kit_channel.clear()
+                for number, label in choices:
+                    self.kit_channel.addItem(label, number)
+                self.kit_channel.blockSignals(blocked)
+            idx = self.kit_channel.findData(self.kit_cfg["channel_index"])
+            if idx >= 0 and idx != self.kit_channel.currentIndex():
+                self.kit_channel.setCurrentIndex(idx)
+            self.kit_switch.show_state(bool(self.kit_cfg["enabled"]))
+            self.notice_b.setVisible(self.kit_cfg["enabled"] and self.kit_cfg["sources"]["silence"])
+            for source, sw in self.kit_sources.items():
+                sw.show_state(bool(self.kit_cfg["sources"].get(source)))
+
+        def _save_kit(self, cfg):
+            candidate = kit_alerts.config({kit_alerts.SETTINGS_KEY: cfg})
+            if not kit_alerts.save(candidate):
+                self.show_note("Kit alert settings could not be saved. Alerts paused for this session.")
+                candidate["enabled"] = False
+            self.kit_cfg = candidate
+            hub = getattr(win, "mesh_hub", None)
+            if hub is not None and hasattr(hub, "kit_cfg"):
+                hub.kit_queue = []
+                hub.kit_cfg = self.kit_cfg
+            self.sync_kit(self.last_snap)
+
+        def toggle_kit(self):
+            cfg = dict(self.kit_cfg)
+            if not cfg["enabled"]:
+                reason = kit_alerts.channel_refusal(self.last_snap, cfg["channel_index"])
+                if reason:
+                    self.show_note("Kit alerts stay off. " + reason)
+                    self.kit_switch.show_state(False)
+                    return
+            cfg["enabled"] = not cfg["enabled"]
+            self._save_kit(cfg)
+            self.show_note("Kit alerts on: channel {}.".format(cfg["channel_index"]) if cfg["enabled"]
+                           else "Kit alerts off.")
+
+        def pick_kit_channel(self, _=0):
+            number = self.kit_channel.currentData()
+            if number is None:
+                return
+            cfg = dict(self.kit_cfg, channel_index=int(number))
+            reason = kit_alerts.channel_refusal(self.last_snap, cfg["channel_index"])
+            if reason and cfg["enabled"]:
+                cfg["enabled"] = False
+                self.show_note("Kit alerts switched off. " + reason)
+            self._save_kit(cfg)
+
+        def toggle_kit_source(self, source):
+            sources = dict(self.kit_cfg["sources"])
+            sources[source] = not sources.get(source)
+            self._save_kit(dict(self.kit_cfg, sources=sources))
+
         def toggle_allow(self):
             if (getattr(self.lora, "mesh", "") == "meshcore" and not self.allow_on
                     and not meshcore_link.meshcore_send_allowed(win)):
@@ -1584,12 +1695,47 @@ def build_panel(win, Switch):
             share_ready = ready and bool(self.lora) and not on_meshcore
             self.channel_qr_b.setEnabled(share_ready)
             self.channel_import_b.setEnabled(share_ready)
+            self.notice_b.setEnabled(share_ready and self.allow_on)
             self.send_reason.setText(reason)
             self.send_reason.setVisible(bool(reason))
             self.send_b.setEnabled(not reason)
             self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora) and not on_meshcore)
             self.allow.setEnabled(not self.send_pending and not self.channel_pending and not send_locked)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
+
+        def send_notice(self):
+            if self.send_pending or self.channel_pending or not self.allow_on or not self.worker:
+                return
+            worker, cfg, generation = self.worker, self.kit_cfg, self._worker_generation
+            if self.kit_channel.currentData() != cfg["channel_index"]:
+                self.show_note("Select your private kit channel first.")
+                return
+
+            def allowed():
+                return (self.worker is worker and self.kit_cfg is cfg and self.allow_on
+                        and not self.channel_pending and not getattr(win, "_closing", False))
+
+            def confirm(index, text):
+                return dialogs.confirm(self, f"Send once now to private kit channel {index}?\n\n{text}\n\n"
+                                       "Confirm only your kits hold the key. This does not switch on radio silence.",
+                                       "Pre-silence notice", yes="Send once", no="Cancel", default="no")
+
+            self.send_pending = True
+            self.update_send()
+            reason = mesh_hub.silence_notice(win.mesh_hub, self.lora, cfg, allowed, confirm,
+                                             lambda ok: self.signals.notice_done.emit(generation, ok))
+            if reason and self.worker is worker:
+                self.send_pending = False
+                self.update_send()
+                self.show_note(reason)
+
+        def notice_finished(self, generation, ok):
+            if generation != self._worker_generation:
+                return
+            self.send_pending = False
+            self.update_send()
+            self.show_note("Notice handed to the radio. Delivery unconfirmed. Silence unchanged." if ok else
+                           "Notice handoff unconfirmed. No retry. Silence unchanged.")
 
         def send_checkin(self):
             from . import dialogs, position

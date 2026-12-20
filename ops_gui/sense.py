@@ -1,3 +1,4 @@
+# Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
 """
 Wi-Fi sensing: noticing movement near the uConsole from how Wi-Fi signals wobble.
 
@@ -64,7 +65,7 @@ LINK_CAPTION = "A lit line or arc means that link's signal is disturbed. It does
 # Under the two flat views. Where a sender is drawn is only a tidy slot, and the picture has to say so.
 RADAR_CAPTION = ("not a map: position on screen means nothing", "each arc is one link, nearer the centre = stronger signal")
 ABOVE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal")
-SCOPE_CAPTION = ("not a map: position on screen means nothing", "nearer the centre = stronger signal, direction unknown")
+SCOPE_CAPTION = ("Signal strength only", "Direction unknown")
 PULSE_TIP = ("Pulses with how strongly the signal is being disturbed. It is not a picture of anything in the room.")
 
 
@@ -363,6 +364,35 @@ def csi_blocker():
     return None if ok else ("CSI cannot run on this board.", why)
 
 
+def csi_option():
+    """The CSI dropdown entry as (name, text, why): why is None when CSI can run, otherwise the reason it cannot,
+    so the entry is always listed and a blocked one says what is wrong instead of silently vanishing."""
+    blocked = csi_blocker()
+    if blocked is None:
+        return (CSI_SOURCE, "CSI on wlan0 (channel state, needs CM4)", None)
+    what, why = blocked
+    return (CSI_SOURCE, f"CSI on wlan0 - unavailable: {what}", why or what)
+
+
+def fill_sources(combo, options, csi=None):
+    """Refill the source dropdown with [(name, text)] and then the CSI entry. A blocked CSI entry is disabled in the
+    combo model, so arrow keys and the trackball skip it, and carries its reason as tooltip and status text."""
+    combo.clear()
+    for name, text in options:
+        combo.addItem(text, name)
+    if csi is not None:
+        name, text, why = csi
+        combo.addItem(text, name)
+        if why:
+            item = combo.model().item(combo.count() - 1)
+            item.setEnabled(False)
+            item.setToolTip(why)
+            item.setStatusTip(why)
+    if not options and (csi is None or csi[2]):   # nothing usable at all
+        combo.insertItem(0, "no connected Wi-Fi", None)
+        combo.setCurrentIndex(0)
+
+
 class CsiFeed(AirFeed):
     """Runs the CSI listener (ops_agent.csi via 'aiov2_ctl --csi run') and hands its JSON records over without
     blocking the page, like AirFeed. The CSI session restores the Wi-Fi firmware itself when it ends, so stopping
@@ -383,16 +413,6 @@ class CsiFeed(AirFeed):
                 except subprocess.TimeoutExpired:
                     return False
         return True
-
-
-def scope_metres(dbm):
-    """A placement distance in metres for the presence scope from a signal strength in dBm: stronger reads nearer.
-
-    Signal strength is not range, so this only decides where a mark sits on the dial; like the other Sense views it
-    never claims a true distance. Maps roughly -30 dBm to the near metre and -90 dBm and weaker out to the rim."""
-    if dbm is None:
-        return presence_scope.FAR_METRES
-    return max(1.0, min(presence_scope.FAR_METRES, abs(float(dbm)) - 30.0))
 
 
 def lightness(colour):
@@ -921,8 +941,56 @@ def event_text(kind, when=None):
     words = {"movement_start": "signal started varying", "movement_end": "signal steady again",
              "presence_start": "signal disturbed", "presence_end": "signal settled",
              "learned": "room learned, now watching",
-             "sharp_then_still": "a sharp change, then still"}
+             "sharp_then_still": "a sharp change, then still",
+             "kit_moving": "kit moving, room view paused",
+             "kit_still": "kit still again",
+             "kit_moved": "kit moved: every signal settled somewhere new",
+             "relearn": "relearning the room"}
     return f"{stamp}  {words.get(kind, kind)}"
+
+
+def kit_fix(tpv):
+    """(mode, speed m/s, speed error or None) from a fresh gpsd TPV report for the kit-moved state, or None when
+    there is no report or it carries no speed (a receiver without a fix yet)."""
+    if not isinstance(tpv, dict):
+        return None
+    speed, eps = tpv.get("speed"), tpv.get("eps")
+    mode = tpv.get("mode")
+    if mode not in (2, 3) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed < 0:
+        return None
+    if eps is not None and (not isinstance(eps, (int, float)) or not math.isfinite(eps) or eps < 0):
+        return None
+    return int(mode), float(speed), eps
+
+
+class KitFeed:
+    """Feeds the engine's kit-moved state from what the uConsole can sense about itself: gpsd's speed (through
+    the window's shared background reader, so gpsd is never asked on the screen's thread) about once a second
+    while a fresh report is held, and the accelerometer on every tick when one is fitted. A board without an
+    accelerometer is found out once and not asked again, so the kit state stays as it was with neither."""
+
+    def __init__(self, tpv=None, accel=None, period=1.0):
+        self.tpv, self.accel, self.period = tpv, accel or sense_extra.read_accel, period
+        self.gps_at, self.has_accel, self.last_fix = None, True, None
+
+    def feed(self, engine, now):
+        if self.has_accel:
+            g = self.accel()
+            if g is None:
+                self.has_accel = False
+            else:
+                engine.accel(g, now)
+        if self.tpv is None or (self.gps_at is not None and 0 <= now - self.gps_at < self.period):
+            return
+        self.gps_at = now
+        report = self.tpv()
+        fix = kit_fix(report)
+        if fix:
+            stamp = report.get("time")
+            if stamp is not None and stamp == self.last_fix:
+                return                 # a held TPV is still just one fix
+            self.last_fix = stamp
+            engine.gps_fix(*fix, t=now)
 
 
 def varying_action(kind, warned):
@@ -931,7 +999,7 @@ def varying_action(kind, warned):
     when it is steady again, or None while nothing changes, so the same warning is not repeated."""
     if kind == "movement_start" and not warned:
         return "notify", True
-    if kind == "movement_end" and warned:
+    if kind in ("movement_end", "kit_moving", "relearn") and warned:
         return "withdraw", False
     return None, warned
 
@@ -1026,7 +1094,9 @@ class Engine:
         # one link's level (someone stopping in a path) is measured for the views. All inert until fed.
         self.ble = sense_extra.BleLinks()
         self.kit = sense_extra.KitMotion()
-        self.track_kit = False          # the kit-moved relearn stays off until gps or the accelerometer is wired
+        # On whenever sensing runs: with no gps or accelerometer KitMotion stays 'unknown' and only the settle test
+        # (every steady signal settling somewhere new after a movement) can relearn the room.
+        self.track_kit = True
         self.shifts = {}                # link -> level-shift z score, a person who stopped in a path
 
     def set_sensitivity(self, name):
@@ -1105,6 +1175,15 @@ class Engine:
         self.ble.feed(self, now)        # steady Bluetooth beacons join as extra links before this step counts them
         self.arrived = {name: link.total - self.counted.get(name, 0) for name, link in self.links.items()}
         self.counted = {name: link.total for name, link in self.links.items()}
+        if self.track_kit and self.started is not None:
+            events += self.kit.observe(self, now)
+            if self.kit_label() or "relearn" in events:
+                # Retain each link's samples but never score a moving receiver as room activity.
+                self.state, self.db, self.fusion = "calibrating", 0.0, None
+                self.activity.update(self.state, now)
+                for link in self.links.values():
+                    link.db = 0.0
+                return events
         for link in self.links.values():
             link.update()
         self._measure_shifts(now)
@@ -1125,7 +1204,11 @@ class Engine:
             return events
         was_move, was_pres = self.motion.state, self.presence.state
         move = self.motion.update(self.db, dt)
-        pres = self.presence.update(self.db, dt) or move
+        # A sustained step can indicate presence without any movement-band energy.
+        # Keep the measured dB, motion gate and sharp-event detector independent.
+        shifted = any(z >= 1.0 for z in self.shifts.values())
+        presence_db = max(self.db, self.presence.on_db) if shifted else self.db
+        pres = self.presence.update(presence_db, dt) or move
         if move and not was_move:
             events.append("movement_start")
         if was_move and not move:
@@ -1140,13 +1223,13 @@ class Engine:
         self.activity.update(self.state, now)
         if self.track_kit:
             # The kit-moved state (sense_extra.KitMotion) relearns the room when the kit itself is carried, so a
-            # move of the hardware is not read as a room full of movement. Off until gps or the accelerometer feeds it.
-            events += self.kit.update(self, now, events)
+            # move of the hardware is not read as a room full of movement. Fed by the Page's KitFeed.
+            events += self.kit.settle(self, now, events)
         return events
 
     def _measure_shifts(self, now):
         """A step in one link's level (sense_extra.level_shift): someone who stopped in a signal path, which band
-        power alone misses. Kept for the views, never forced into the gate state, so the state machine is unchanged."""
+        power alone misses. Feed the presence gate only after calibration."""
         self.shifts = {}
         sens = SENS_KEY.get(self._sens_name, "normal")
         for name, link in self.links.items():
@@ -1170,11 +1253,62 @@ class Engine:
         return max(0.0, min(1.0, self.db / (top * 1.6))) if self.state != "calibrating" else 0.0
 
 
+BLE_HEARD_S = 30.0          # a beacon this recent means the Bluetooth page's scan is feeding us
+
+
+class BeaconTap:
+    """Takes beacon readings from the Bluetooth page's scan (bt_panel.BEACON_LISTENERS, so no second listener) and
+    hands them to whichever Engine engine_of() returns, only while attached. The same reading repeated in a later
+    snapshot is passed on once."""
+
+    def __init__(self, engine_of):
+        self.engine_of = engine_of
+        self.on = False
+        self.last = {}           # addr -> time of the last reading passed on
+        self.heard_at = None
+
+    def __call__(self, addr, rssi, t=None):
+        if not self.on:
+            return
+        t = time.time() if t is None else t
+        if addr in self.last and self.last[addr] >= t:
+            return
+        engine = self.engine_of()
+        if engine is None:
+            return
+        if len(self.last) >= sense_extra.BLE_MAX_DEVICES:
+            self.last = {a: stamp for a, stamp in self.last.items() if t - stamp <= sense_extra.BLE_QUIET_S}
+            if addr not in self.last and len(self.last) >= sense_extra.BLE_MAX_DEVICES:
+                return
+        self.last[addr] = t
+        self.heard_at = time.time()
+        engine.beacon(addr, rssi, t)
+
+    def attach(self):
+        from . import bt_panel          # here, not at the top: bt_panel imports this module
+        self.on, self.last, self.heard_at = True, {}, None
+        bt_panel.add_beacon_listener(self)
+
+    def detach(self):
+        from . import bt_panel
+        self.on, self.last, self.heard_at = False, {}, None
+        bt_panel.remove_beacon_listener(self)
+
+
+def ble_note(engine, heard_at, now=None):
+    """The short line saying whether Bluetooth beacons are counted as links."""
+    now = time.time() if now is None else now
+    if heard_at is None or now - heard_at > BLE_HEARD_S:
+        return "No recent Bluetooth readings"
+    n = sum(1 for name in (engine.links if engine else {}) if name.startswith(sense_extra.BleLinks.PREFIX))
+    return f"{n} Bluetooth link" + ("" if n == 1 else "s")
+
+
 def build_page(win):
     """The Sense page for the Wi-Fi tab."""
     from .panel_widgets import compact_card as card
     from PyQt6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
-    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygon
+    from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygon
     from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter,
                                  QStackedWidget, QVBoxLayout, QWidget)
     from . import pixel
@@ -1471,6 +1605,207 @@ def build_page(win):
     def theme():
         return getattr(win, "theme", "dark")
 
+    class Scope(QWidget):
+        """Spectral's log-radius scope. Angles are hash slots, never bearings."""
+
+        def __init__(self):
+            super().__init__()
+            self.setMinimumSize(300, 300)
+            self.nodes, self.state = [], "calibrating"
+            self.ticks = 0
+            self.live = False
+            # Repaint only the box round the old and new wedge on each timer step.
+            self.sweep_ms = 0
+            self.sweep_rect = None
+            self.sweep_timer = QTimer(self)
+            self.sweep_timer.setInterval(presence_scope.SWEEP_STEP_MS)
+            self.sweep_timer.timeout.connect(self.sweep_step)
+            # Two cached layers so a sweep step only blits: the static dial (rebuilt on resize or theme) and the
+            # marks with their labels (rebuilt when a reading arrives, on resize or theme).
+            self._layout, self._layout_key = None, None
+            self._dial_cache, self._dial_key = None, None
+            self._marks_cache, self._marks_key = None, None
+
+        def set_nodes(self, nodes, state):
+            marks = []
+            for node in nodes:
+                name = node.get("name")
+                kind = "ble" if str(name).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
+                mark = presence_scope.scope_mark(name, node.get("dbm"), kind, node.get("sure"))
+                if mark:
+                    marks.append(mark)
+            # Only the movement rings change on an otherwise identical reading.
+            if marks == self.nodes and state == self.state and state != "movement":
+                self.sync_sweep()
+                return
+            self.nodes, self.state = marks, state
+            self.ticks += 1
+            self._marks_cache = None
+            self.sync_sweep()
+            self.update()
+
+        def sync_sweep(self):
+            if self.live and self.nodes and self.isVisible() and self.state != room3d.KIT_MOVING:
+                if not self.sweep_timer.isActive():
+                    self.sweep_timer.start()
+            elif self.sweep_timer.isActive():
+                self.sweep_timer.stop()
+                if self.isVisible():
+                    self.update(self.wedge_area())  # clear even before the first tick or after resizing
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self.sync_sweep()
+
+        def hideEvent(self, event):
+            super().hideEvent(event)
+            self.sweep_timer.stop()
+
+        def geometry_key(self):
+            return self.width(), self.height(), self.devicePixelRatioF(), style.FONT_OVERRIDE
+
+        def dial(self):
+            key = self.geometry_key()
+            if key != self._layout_key:
+                fm = QFontMetrics(style.pixel_font(16))
+                lines = radar.caption_lines(SCOPE_CAPTION, self.width() - 8, fm.horizontalAdvance)
+                height = max(40, self.height() - len(lines) * fm.lineSpacing() - 12)
+                self._layout = presence_scope.layout(self.width(), height)
+                self._layout_key = key
+            return self._layout
+
+        def wedge_area(self):
+            lay = self.dial()
+            phase = presence_scope.sweep_angle(self.sweep_ms) / presence_scope.TAU
+            return QRect(*presence_scope.sweep_wedge_rect(phase, lay["R"], lay["cx"], lay["cy"]))
+
+        def sweep_step(self):
+            self.sweep_ms += presence_scope.SWEEP_STEP_MS
+            self.sweep_rect = self.wedge_area()
+            self.update(self.sweep_rect)
+
+        def paint_sweep(self, p, cx, cy, R, mode):
+            """Draw the sweep with twelve fading slices."""
+            a = presence_scope.sweep_angle(self.sweep_ms)
+            base = QColor(room3d.colours(mode)["device"])
+            p.setPen(Qt.PenStyle.NoPen)
+            slices = 12
+            wedge = presence_scope.SWEEP_WEDGE
+            for i in range(slices):
+                u0, u1 = i / slices, (i + 1) / slices
+                c = QColor(base)
+                c.setAlphaF(presence_scope.sweep_alpha(u0))
+                p.setBrush(c)
+                a0, a1 = a - u0 * wedge, a - u1 * wedge
+                p.drawPolygon(QPolygon([QPoint(int(cx), int(cy)),
+                                        QPoint(int(cx + math.cos(a0) * R), int(cy + math.sin(a0) * R)),
+                                        QPoint(int(cx + math.cos(a1) * R), int(cy + math.sin(a1) * R))]))
+
+        def layer(self):
+            """A transparent pixmap the widget's size, at the screen's pixel ratio."""
+            ratio = self.devicePixelRatioF()
+            pm = QPixmap(max(1, int(self.width() * ratio)), max(1, int(self.height() * ratio)))
+            pm.setDevicePixelRatio(ratio)
+            pm.fill(Qt.GlobalColor.transparent)
+            return pm
+
+        def dial_pixmap(self, mode):
+            """The static dial: floor, shaded near/mid/far bands named in words, the axes and the bearing ticks.
+            Cached, and only drawn again when the size or the theme changes."""
+            key = (self.geometry_key(), mode, room3d.colours(mode))
+            if self._dial_cache is not None and self._dial_key == key:
+                return self._dial_cache
+            pm = self.layer()
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            col = room3d.colours(mode)
+            lay = self.dial()
+            cx, cy, R, RB, k = lay["cx"], lay["cy"], lay["R"], lay["RB"], lay["k"]
+            p.fillRect(0, 0, self.width(), self.height(), QColor(col["floor"]))
+            # Near, mid and far, shaded from the outside in so the near band reads as the strongest. Named rather
+            # than given in metres: a signal strength is not a range.
+            bands = presence_scope.band_radii(R)
+            p.setPen(Qt.PenStyle.NoPen)
+            for i, (_name, _inner, outer) in reversed(list(enumerate(bands))):
+                shade = QColor(col["grid"])
+                shade.setAlphaF(0.10 + 0.08 * (len(bands) - 1 - i))
+                p.setBrush(QColor(col["floor"]))
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+                p.setBrush(shade)
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setFont(style.pixel_font(16))
+            for name, _inner, outer in bands:
+                p.setPen(QPen(QColor(col["grid"]), 1))
+                p.drawEllipse(QPointF(cx, cy), outer, outer)
+                p.setPen(QPen(QColor(col["text"]), 1))
+                p.drawText(int(cx + 4), int(cy - outer + 16), name)
+            p.setPen(QPen(QColor(col["grid"]), 1))
+            for (x0, y0), (x1, y1) in presence_scope.crosshair(R, cx, cy):
+                p.drawLine(int(x0), int(y0), int(x1), int(y1))
+            for t in presence_scope.bearing_ticks(RB, k):
+                a = t["a"]
+                p.setPen(QPen(QColor(col["text"] if t["major"] else col["grid"]), 2 if t["major"] else 1))
+                p.drawLine(int(cx + math.cos(a) * t["r0"]), int(cy + math.sin(a) * t["r0"]),
+                           int(cx + math.cos(a) * t["r1"]), int(cy + math.sin(a) * t["r1"]))
+            p.end()
+            self._dial_cache, self._dial_key = pm, key
+            return pm
+
+        def marks_pixmap(self, mode):
+            """The marks, the kit at the centre, their labels and the caption, on a transparent layer drawn over
+            the sweep. Cached until the next reading, a resize or a theme change."""
+            key = (self.geometry_key(), mode, room3d.colours(mode))
+            if self._marks_cache is not None and self._marks_key == key:
+                return self._marks_cache
+            pm = self.layer()
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            w, h = self.width(), self.height()
+            col = room3d.colours(mode)
+            lay = self.dial()
+            cx, cy, R, k = lay["cx"], lay["cy"], lay["R"], lay["k"]
+            if self.state == "movement":
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(room3d.heat_colour(12.0, mode)), 1))
+                for r_px, _fade in presence_scope.motion_rings((self.ticks % 16) / 16.0, R):
+                    p.drawEllipse(QPointF(cx, cy), r_px + 12 * k, r_px + 12 * k)
+            items = []
+            for dx, dy, kind, text, sure in self.nodes:
+                x, y = cx + dx * R, cy + dy * R
+                dr = max(3.0, presence_scope.dot_radius(kind, k))
+                p.setPen(QPen(QColor(col["text"] if sure else col["unsure"]), 1,
+                              Qt.PenStyle.SolidLine if sure else Qt.PenStyle.DashLine))
+                p.setBrush(QColor(presence_scope.method_colour(kind)))
+                if kind == "ble":
+                    p.drawRect(QRect(round(x - dr), round(y - dr), round(2 * dr), round(2 * dr)))
+                else:
+                    p.drawEllipse(QPointF(x, y), dr, dr)
+                items.append((int(x), int(y - dr - radar.LABEL_CHIP_H - 2), text, sure, -math.hypot(dx, dy)))
+            p.setPen(QPen(QColor(col["edge"]), 1))
+            p.setBrush(QColor(col["device"]))
+            p.drawRect(QRect(int(cx) - 5, int(cy) - 5, 10, 10))
+            fm = flat_font(p)
+            caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
+            flat_labels(p, fm, col, items, w, caption_top)
+            state_caption(p, fm, col, w, caption_top, self.state)
+            p.end()
+            self._marks_cache, self._marks_key = pm, key
+            return pm
+
+        def paintEvent(self, event):
+            mode = theme()
+            dial, marks = self.dial_pixmap(mode), self.marks_pixmap(mode)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            p.setClipRect(event.rect())                          # a sweep step repaints only its wedge's box
+            p.drawPixmap(0, 0, dial)
+            lay = self.dial()
+            if self.live and self.nodes and self.state != room3d.KIT_MOVING:
+                self.paint_sweep(p, lay["cx"], lay["cy"], lay["R"], mode)
+            p.drawPixmap(0, 0, marks)
+            p.end()
+
     class Room3D(QWidget):
         """The room in 3D: the uConsole in the middle, a post for each followed sender, and a line for each link
         that lights up while its signal is disturbed and fades over the next minute. The floor is a plain grid and
@@ -1534,8 +1869,13 @@ def build_page(win):
                     p.setBrush(QColor(col["floor"]))
                     p.drawPolygon(poly)
             middle = P(0, 0, 0)[0]
+            kit = self.state == room3d.KIT_MOVING                                # carried: nothing here is the room
             for q in self.posts:                                                 # each link, under the posts
-                look = room3d.link_look(q["db"], q["trail"], q["sure"])
+                look = room3d.link_look(q["db"], q["trail"], q["sure"], self.state)
+                if look["kind"] == "kit":
+                    p.setPen(QPen(QColor(col["kit"]), 1))
+                    p.drawLine(middle, P(q["x"], 0, q["z"])[0])
+                    continue
                 if look["kind"] == "unsure":                                     # not known: dashed, never "quiet"
                     p.setPen(QPen(QColor(col["unsure"]), 1, Qt.PenStyle.DashLine))
                 elif look["kind"] == "quiet":
@@ -1570,6 +1910,9 @@ def build_page(win):
                 if not q["sure"]:                                                 # an empty outline: nothing known
                     prism(q["x"], q["z"], 0.09, 0.06, col["floor"], QColor(col["unsure"]))
                     continue
+                if kit:                                                           # greyed out, no trail caps
+                    prism(q["x"], q["z"], 0.09, q["height"], room3d.post_colour(q["db"], mode, self.state), edge)
+                    continue
                 for old in q_trail(self.trails.get(q["name"], [])):                # faint caps where it was a few seconds ago
                     p.setPen(QPen(QColor(room3d.heat_colour(4.0, mode)), 1))
                     p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1585,6 +1928,7 @@ def build_page(win):
             flat_labels(p, fm, col, items, w, h)
             p.setPen(QColor(col["caption"]))
             p.drawText(QPoint(4, h - 4), "nearer = stronger signal, direction unknown")
+            state_caption(p, fm, col, w, h, self.state)
             p.end()
 
     class Strips(QWidget):
@@ -1656,73 +2000,11 @@ def build_page(win):
                 p.drawRect(QRect(mid - half, mid - half, 2 * half, 2 * half))
             p.end()
 
-    class Scope(QWidget):
-        """A presence scope: a log distance dial of what the kit can hear, its geometry taken from presence_scope
-        (ported from Spectral's scope.cpp). Distance is placed from signal strength and the angle is a fixed hash of
-        each sender's name, so no mark claims a real direction; the dial only keeps each one in the same spot from
-        second to second. The centre is the kit. Rings expand while the room is moving. Redrawn per reading.
-
-        It is deliberately a separate picture from the three Wi-Fi motion views, not one of the switched flat views:
-        it shows presence (where things sit on the dial) rather than the motion score, and it is the production home
-        of presence_scope, which until now had no screen to draw on."""
-
-        def __init__(self):
-            super().__init__()
-            self.setMinimumSize(300, 300)
-            self.nodes, self.state = [], "calibrating"
-            self.ticks = 0
-
-        def set_nodes(self, nodes, state):
-            self.nodes, self.state = nodes, state
-            self.ticks += 1
-            self.update()
-
-        def paintEvent(self, _):
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            w, h = self.width(), self.height()
-            dial = max(40, h - 28)                               # leave room for the caption, as the other views do
-            mode = theme()
-            col = room3d.colours(mode)
-            lay = presence_scope.layout(w, dial)
-            cx, cy, R, RB, k = lay["cx"], lay["cy"], lay["R"], lay["RB"], lay["k"]
-            p.fillRect(0, 0, w, h, QColor(col["floor"]))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(col["grid"]), 1))
-            for _m, rr in presence_scope.ring_radii(R):
-                p.drawEllipse(QPointF(cx, cy), rr, rr)
-            for (x0, y0), (x1, y1) in presence_scope.crosshair(R, cx, cy):
-                p.drawLine(int(x0), int(y0), int(x1), int(y1))
-            for t in presence_scope.bearing_ticks(RB, k):
-                a = t["a"]
-                p.setPen(QPen(QColor(col["text"] if t["major"] else col["grid"]), 2 if t["major"] else 1))
-                p.drawLine(int(cx + math.cos(a) * t["r0"]), int(cy + math.sin(a) * t["r0"]),
-                           int(cx + math.cos(a) * t["r1"]), int(cy + math.sin(a) * t["r1"]))
-            if self.state == "movement":
-                p.setPen(QPen(QColor(room3d.heat_colour(12.0, mode)), 1))
-                for r_px, _fade in presence_scope.motion_rings((self.ticks % 16) / 16.0, R):
-                    p.drawEllipse(QPointF(cx, cy), r_px + 12 * k, r_px + 12 * k)
-            items = []
-            for n in self.nodes:
-                x, y = presence_scope.place(n["name"], scope_metres(n.get("dbm")), R, cx, cy)
-                kind = "ble" if str(n["name"]).startswith(sense_extra.BleLinks.PREFIX) else "wifi"
-                dr = presence_scope.dot_radius(kind, k)
-                look = room3d.link_look(n["db"], n.get("trail", 0.0), n["sure"])
-                p.setPen(QPen(QColor(col["text"] if n["sure"] else col["unsure"]), 1))
-                p.setBrush(QColor(room3d.heat_colour(look["shown"], mode)))
-                p.drawEllipse(QPointF(x, y), dr, dr)
-                items.append((x, y - dr - 2, room3d.post_label(n["label"], n["db"], n["sure"]), n["sure"], n["db"]))
-            p.setPen(QPen(QColor(col["edge"]), 1))
-            p.setBrush(QColor(col["device"]))
-            p.drawRect(QRect(int(cx) - 5, int(cy) - 5, 10, 10))
-            fm = flat_font(p)
-            caption_top = flat_caption(p, fm, col, w, h, SCOPE_CAPTION)
-            flat_labels(p, fm, col, items, w, caption_top)
-            p.end()
-
     def link_pen(look, col, mode):
         """The pen for one link in the flat views, from the same look the room's lines use: dashed and muted when
         not sure, a thin calm line when quiet, else wider and hotter the more it is disturbed."""
+        if look["kind"] == "kit":
+            return QPen(QColor(col["kit"]), 1)
         if look["kind"] == "unsure":
             return QPen(QColor(col["unsure"]), 1, Qt.PenStyle.DashLine)
         if look["kind"] == "quiet":
@@ -1781,6 +2063,20 @@ def build_page(win):
         for i, text in enumerate(lines):
             p.drawText(QPoint(4, first_baseline + fm.lineSpacing() * i), text)
         return first_baseline - fm.ascent() - radar.LABEL_GAP
+
+    def state_caption(p, fm, col, w, h, state):
+        """A caption centred over the whole view for a state that has one (the kit itself moving), on a card chip
+        so it reads over the grid and the greyed bars."""
+        text = room3d.state_caption(state)
+        if not text:
+            return
+        tw, th = fm.horizontalAdvance(text) + 12, fm.height() + 6
+        box = QRect((w - tw) // 2, (h - th) // 2, tw, th)
+        p.setPen(QPen(QColor(col["label_edge"]), 1))
+        p.setBrush(QColor(col["label_bg"]))
+        p.drawRect(box)
+        p.setPen(QColor(col["kit_caption"]))
+        p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), text)
 
     class Radar(QWidget):
         """Rings for signal strength and one arc for each sender. The arc thickens and heats while that link's
@@ -1863,9 +2159,11 @@ def build_page(win):
                 p.drawLine(ax, ay, bx, by)
             middle = P(0, 0)
             for q in self.posts:
-                look = room3d.link_look(q["db"], q["trail"], q["sure"])
+                look = room3d.link_look(q["db"], q["trail"], q["sure"], self.state)
                 p.setPen(link_pen(look, col, mode))
                 p.drawLine(middle, P(q["x"], q["z"]))
+                if look["kind"] == "kit":                                        # carried: no bars stepping along
+                    continue
                 p.setPen(QPen(QColor(col["text"]), 1))
                 for (ax, az), (bx, bz) in room3d.ripple_bars(q, self.tick):      # bars all along it, stepping per reading
                     p.drawLine(P(ax, az), P(bx, bz))
@@ -1885,6 +2183,7 @@ def build_page(win):
                               q["sure"], q["db"]))
             caption_top = flat_caption(p, fm, col, w, h, ABOVE_CAPTION)
             flat_labels(p, fm, col, items, w, caption_top)
+            state_caption(p, fm, col, w, h, self.state)
             p.end()
 
     class Page(QWidget):
@@ -1899,7 +2198,14 @@ def build_page(win):
             self.links = LinkHistory()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.tick)
-            self.anim = QTimer(self)                 # slides and eases the signal views; off whenever hidden
+            # Bluetooth beacons from the Bluetooth page's scan; it always reads self.engine, so a rebuilt engine
+            # (start, recalibrate) is fed without re-pointing anything.
+            self.kit_timer = QTimer(self)
+            self.kit_timer.timeout.connect(self.sample_kit)
+            self.beacons = BeaconTap(lambda: self.engine)
+            self.destroyed.connect(self.beacons.detach)
+            self.timer.timeout.connect(self.show_ble_note)
+            self.anim = QTimer(self)                # slides and eases the signal views; off whenever hidden
             self.anim.setInterval(FRAME_MS)
             self.anim.timeout.connect(self.frame)
             self.reset_views(build=False)
@@ -1989,6 +2295,9 @@ def build_page(win):
             signal_tag.setObjectName("tag")
             sl.addWidget(signal_tag, 0, Qt.AlignmentFlag.AlignLeft)
             sl.addWidget(self.detail)
+            self.ble_line = QLabel("")
+            self.ble_line.setStyleSheet("font-size: 10pt; color: #9e9e9e;")      # as strip_note beside it
+            sl.addWidget(self.ble_line)
             sl.addWidget(self.meter)
             sl.addWidget(self.level)
             sl.addWidget(self.chart, 3)
@@ -2027,6 +2336,7 @@ def build_page(win):
             self._latest_display = None
             self._pending_log = []
             if build:
+                self.scope.set_nodes([], "calibrating")
                 self.chart.show_data(self.trace, self.raw, self.chart.colour, self.engine.gate_lines(), None, 0, 0.0)
                 self.waterfall.show_data(self.trace, [], {}, 0.0)
                 self.level.show_data(level_bar(0.0, *self.engine.gate_lines()), self.chart.colour, False)
@@ -2034,7 +2344,12 @@ def build_page(win):
 
         def sync_animation(self):
             """Run the sliding and easing only while watching and on screen."""
-            if should_animate(self.timer.isActive(), self.isVisible() and not self.presentation_suspended):
+            animate = should_animate(self.timer.isActive(), self.isVisible() and not self.presentation_suspended)
+            self.scope.live = animate
+            if not self.timer.isActive() and self.scope.nodes:
+                self.scope.set_nodes([], "stopped")
+            self.scope.sync_sweep()
+            if animate:
                 if not self.anim.isActive():
                     self.frame_mono = time.monotonic()
                     self.anim.start()
@@ -2109,16 +2424,13 @@ def build_page(win):
                     mac, och = self.only
                     options.append((air_source(och, mac), f"Air around {AIR_IFACE} (channel {och}, only "
                                                           f"{win.bssid_registry.label(mac)})"))
-            if csi_blocker() is None:                      # CSI (channel state) when the board and firmware allow it
-                options.append((CSI_SOURCE, "CSI on wlan0 (channel state, needs CM4)"))
             keep = self.src.currentData()                 # the interface name, not the display text: the text
             self.src.blockSignals(True)                    # includes the dBm reading, which changes every refresh
-            self.src.clear()
-            for name, text in options:
-                self.src.addItem(text, name)
-            if not options:
-                self.src.addItem("no connected Wi-Fi", None)
-            self.src.setCurrentIndex(max(0, self.src.findData(keep)))
+            fill_sources(self.src, options, csi_option())  # CSI is always listed; greyed with its reason if blocked
+            at = self.src.findData(keep)
+            if at < 0 or not self.src.model().item(at).isEnabled():
+                at = 0                                     # never land on the greyed CSI entry
+            self.src.setCurrentIndex(at)
             self.src.blockSignals(False)
 
         def toggle(self):
@@ -2193,6 +2505,11 @@ def build_page(win):
                                         "Nothing is sent.")
             else:
                 self.timer.start(SAMPLE_MS)
+            from . import position
+            self.kit_feed = KitFeed(tpv=lambda: position.current(win))
+            self.kit_timer.start(150)  # need five accelerometer samples/s even on a 1 Hz radio feed
+            self.beacons.attach()
+            self.show_ble_note()
             self.watch_b.setText("Stop watching")
             self.sync_animation()
             win.activity.add(f"Wi-Fi sense started on {source_title(self.source, win.bssid_registry.label)}")
@@ -2202,6 +2519,9 @@ def build_page(win):
             if getattr(self, "feed", None):
                 self.feed.stop()
                 self.feed = None
+            self.kit_timer.stop()
+            self.beacons.detach()
+            self.ble_line.setText("")
             self.watch_b.setText("Start watching")
             self.state.setText("Watch is off.")
             self.line.setText("")                      # nothing is being measured now, so say nothing about the room
@@ -2213,6 +2533,10 @@ def build_page(win):
             if self.recording:
                 self.toggle_record()
             win.activity.add("Wi-Fi sense stopped")
+
+        def show_ble_note(self):
+            if self.beacons.on:
+                self.ble_line.setText(ble_note(self.engine, self.beacons.heard_at))
 
         def recalibrate(self):
             if getattr(self, "feed", None) and getattr(self, "feed_kind", "air") == "air":
@@ -2237,6 +2561,11 @@ def build_page(win):
             self.recording.write("time,state,motion_db," + (self.source or "link") + ",events,latitude,longitude\n")
             self.rec_b.setText("Stop recording")
 
+        def sample_kit(self):
+            self.kit_feed.feed(self.engine, time.time())
+            if not self.kit_feed.has_accel and self.kit_timer.interval() != 1000:
+                self.kit_timer.setInterval(1000)
+
         def tick(self):
             if getattr(self, "feed", None):
                 return self.tick_csi() if getattr(self, "feed_kind", "air") == "csi" else self.tick_air()
@@ -2255,6 +2584,9 @@ def build_page(win):
             recs = self.feed.records()
             if not recs and done:
                 self.timer.stop()
+                self.kit_timer.stop()
+                self.beacons.detach()
+                self.ble_line.clear()
                 msg = self.feed.problem() or "The listener stopped."
                 self.state.setText("The air listener stopped.")
                 self.detail.setText(msg + "  (Needs the internal USB Wi-Fi: switch the USB rail on, and run "
@@ -2293,6 +2625,9 @@ def build_page(win):
             recs = self.feed.records()
             if not recs and done:
                 self.timer.stop()
+                self.kit_timer.stop()
+                self.beacons.detach()
+                self.ble_line.clear()
                 msg = self.feed.problem() or "The CSI listener stopped."
                 self.state.setText("The CSI listener stopped.")
                 self.detail.setText(msg + "  (CSI needs a CM4 with the nexmon_csi firmware and the sudoers rule.)")
@@ -2370,7 +2705,7 @@ def build_page(win):
             kit = e.kit_label()                                  # 'kit moving' while the kit itself is carried
             word = STATE_WORDS[e.state] + (f" {int(e.progress * 100)}%" if e.state == "calibrating"
                                            else (f"  ({tag} reading)" if tag else ""))
-            self.state.setText(f"KIT MOVING: {word}" if kit else word)
+            self.state.setText("KIT MOVING" if kit else word)
             self.state.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {colour};")
             air, dbm, dbs = snapshot["air"], snapshot["dbm"], snapshot["dbs"]
             hero, gates, bar = snapshot["hero"], snapshot["gates"], snapshot["bar"]
@@ -2381,10 +2716,22 @@ def build_page(win):
             self.frame()
             nodes = [{"name": n, "db": d, "dbm": dbm.get(n), "label": n, "sure": sure[n],
                       "trail": self.links.trail(n, now)} for n, d in dbs.items()]
-            self.room.set_nodes(nodes, e.state)                  # every view gets the same readings
-            self.ring.set_nodes(nodes, e.state)
+            view_state = room3d.KIT_MOVING if kit else e.state   # carried: grey the bars, say it is relearning
+            self.room.set_nodes(nodes, view_state)               # every view gets the same readings
+            self.ring.set_nodes(nodes, view_state)
             self.radar.set_nodes(nodes, e.state)
-            self.scope.set_nodes(nodes, e.state)
+            # The ordinary dbm map contains Wi-Fi only. Use the existing steady
+            # beacon links for the scope without changing the other views.
+            marks = []
+            for node in nodes:
+                name = node["name"]
+                if name.startswith(sense_extra.BleLinks.PREFIX):
+                    link = e.links.get(name)
+                    if not link or not link.times or not 0 <= now - link.times[-1] <= BLE_HEARD_S:
+                        continue
+                    node = dict(node, dbm=link.values[-1])
+                marks.append(node)
+            self.scope.set_nodes(marks, view_state)
             # the connected link is named by its interface, so say whose access point the path runs to
             said = {n: n if air else f"the {n} access point" for n in dbs}
             act = e.activity
@@ -2403,6 +2750,9 @@ def build_page(win):
                 "quiet": "The signal is steady. Movement nearby, interference or a change in transmit power would make it vary.",
                 "recent": "The signal varied a moment ago and is steady now.",
                 "movement": "The signal on a path it takes is varying more than its baseline. Movement near a path is one cause; interference and the transmitter changing power are others."}[e.state])
+            if kit:
+                self.detail.setText("Room sensing paused until the kit is still.")
+                self.line.setText("Keep the kit still to relearn the room.")
             self.vitals.setText(e.activity.history_text(now))
 
     return Page()

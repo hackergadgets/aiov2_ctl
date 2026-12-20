@@ -109,26 +109,15 @@ def test_format_traffic_json_and_text():
 
 # --- ble-adv ------------------------------------------------------------------------------------------
 
-def test_run_ble_adv_sorts_and_hints(monkeypatch):
-    class FakeBleadv:
-        @staticmethod
-        def hint(payloads):
-            return "AirTag"
-
-        @staticmethod
-        def describe_hex(h):
-            return [("Apple", ["lost"])]
-
-    monkeypatch.setitem(__import__("sys").modules, "ops_agent.bleadv", FakeBleadv)
-    monkeypatch.setattr(__import__("ops_agent"), "bleadv", FakeBleadv, raising=False)
+def test_run_ble_adv_sorts_and_hints():
     snaps = [{"devices": [
         {"addr": "aa:bb", "name": "x", "rssi": -80, "maker": "", "mfr_data": {"004c": "12"},
          "service_uuids": [], "service_data": {}},
-        {"addr": "cc:dd", "name": "y", "rssi": -40, "maker": "Apple", "mfr_data": {}, "service_uuids": [],
+        {"addr": "cc:dd", "name": "y", "rssi": -40, "adv": "08ff4c000703011420", "maker": "Apple", "mfr_data": {}, "service_uuids": [],
          "service_data": {}}]}]
     rows = cs.run_ble_adv({"json": False}, iter(snaps))
     assert [r["addr"] for r in rows] == ["cc:dd", "aa:bb"]       # strongest first
-    assert rows[0]["hint"] == "AirTag"
+    assert rows[0]["hint"] == "AirPods Pro 2"
 
 
 def test_format_ble_adv_empty():
@@ -151,13 +140,10 @@ def test_run_remote_id_feeds_service_data(monkeypatch):
         def records(self):
             return self.recs
 
-    class FakeRemoteid:
-        @staticmethod
-        def parse_ble_service_data(payload):
-            return [{"type": "basic_id"}] if payload else []
-
-    monkeypatch.setitem(__import__("sys").modules, "ops_agent.remoteid", FakeRemoteid)
-    monkeypatch.setattr(__import__("ops_agent"), "remoteid", FakeRemoteid, raising=False)
+    from ops_agent import remoteid
+    # The loop lives in remoteid.feed_ble_devices (shared with the app's Drones view); fake only the decoder.
+    monkeypatch.setattr(remoteid, "parse_ble_service_data",
+                        lambda payload: [{"type": "basic_id"}] if payload else [])
     snaps = [{"devices": [
         {"addr": "aa:bb", "rssi": -50, "service_data": {cs.OPEN_DRONE_ID_UUID: "0a..."}},
         {"addr": "cc:dd", "rssi": -60, "service_data": {}}]}]

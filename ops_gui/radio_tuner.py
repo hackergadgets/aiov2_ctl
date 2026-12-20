@@ -32,8 +32,8 @@ def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate), the same shape the other tabs use.
 
     `win` is the main window. The radio shares the window's single SDR engine (win.sdr). activate() wakes
-    the face and starts audio; deactivate() stops audio and the refresh timer so the dongle is free for
-    the SDR tab (one owner only). Qt is imported here so the pure helpers above load without it.
+    the face and starts audio; deactivate() ends the listening session and stops the refresh timer.
+    Qt is imported here so the pure helpers above load without it.
     """
     from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, QVariantAnimation, QEasingCurve
     from PyQt6.QtGui import QColor, QFont, QPainter, QPen
@@ -307,7 +307,10 @@ def build_panel(win, Switch=None):
             super().__init__()
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._radio = None
-            self._want_audio = False        # set while the Radio tab is showing; tick starts audio once the engine is up
+            self._want_audio = False        # listening session, including when the face is hidden
+            self._paused = False
+            self._stopped = False
+            self._audio_engine = None
             self._fav_store = fmradio.FavouritesStore()
             self._name_mhz = None
             self._step_mhz = FM_STEP_MHZ
@@ -579,6 +582,8 @@ def build_panel(win, Switch=None):
         def tick(self):
             radio = self.radio()
             if radio is None or not radio.active:
+                if not self.isVisible():
+                    return
                 self.freq_label.setText("---.--")
                 self.station.setText("Open the SDR tab once to power up the receiver")
                 self.meter.fraction = 0.0
@@ -589,9 +594,13 @@ def build_panel(win, Switch=None):
                 self._set_saved(False, active=False)
                 return
             eng = engine()
-            if (self._want_audio and eng is not None and hasattr(eng, "start_audio")
-                    and not getattr(eng, "audio_enabled", False)):
-                eng.start_audio(radio.mhz)      # the engine came up after activate(): start audio now
+            owner = getattr(self, "_audio_engine", None)
+            if (self._want_audio and not getattr(self, "_paused", False)
+                    and eng is not owner and (owner is None or
+                    getattr(win, "current_name", lambda: "Radio")() == "Radio")):
+                self._start_listening(radio, eng)
+            if not self.isVisible():
+                return
             mhz = radio.mhz
             self.freq_label.setText(f"{mhz:.2f}")
             self.station.setText(radio.station_name() or "")
@@ -626,24 +635,76 @@ def build_panel(win, Switch=None):
 
         # ---- tab lifecycle
         def activate(self):
-            if self._want_audio:            # already showing: do not re-tune, which would reset the scale
-                return
+            if self._want_audio and self.now_playing_state() is not None:
+                return                      # preserve the station and pause state when returning
             self._want_audio = True
+            self._paused = False
+            self._stopped = False
             self._name_mhz = None
             self.setFocus()
             eng = engine()
             radio = self.radio()
-            if radio is not None and eng is not None:
-                radio.tune(radio.mhz, step=fmradio.FM_FINE_STEP_MHZ)                  # make sure we are in WFM on the FM band
-                if hasattr(eng, "start_audio") and not getattr(eng, "audio_enabled", False):
-                    eng.start_audio(radio.mhz)
+            if radio is not None and radio.active and eng is not None:
+                self._start_listening(radio, eng)
             self._rebuild_presets()
             self.timer.start(TICK_MS)
             self.tick()
 
+        def _start_listening(self, radio, eng):
+            radio.tune(radio.mhz, step=fmradio.FM_FINE_STEP_MHZ)
+            self._audio_engine = eng
+            if hasattr(eng, "start_audio") and not getattr(eng, "audio_enabled", False):
+                eng.start_audio(radio.mhz)
+
+        def now_playing_state(self):
+            if not getattr(self, "_want_audio", False):
+                return None
+            eng = engine()
+            radio = self.radio()
+            if radio is None or not radio.active or eng is None:
+                return None
+            if eng is not getattr(self, "_audio_engine", None) or getattr(eng, "modulation", None) != "WFM":
+                return None
+            frequency = getattr(eng, "pending_freq", None)
+            if frequency is None:
+                frequency = getattr(eng, "freq_mhz", radio.mhz)
+            if not fmradio.in_band(frequency):
+                return None
+            mhz = radio.mhz
+            name = radio.station_name() or next((fav["n"] for fav in self._fav_store.load()
+                                                if fav["f"] == mhz), "")
+            return {"kind": "radio", "station": name, "frequency": mhz,
+                    "playing": bool(getattr(eng, "audio_enabled", False)),
+                    "status": "Stopped" if getattr(self, "_stopped", False) else "Paused"}
+
+        def toggle(self):
+            snap = self.now_playing_state()
+            eng = engine()
+            if snap is None or eng is None:
+                return
+            self._paused = snap["playing"]
+            self._stopped = False
+            if snap["playing"]:
+                eng.stop_audio()
+            else:
+                eng.start_audio(snap["frequency"])
+
+        def stop_playback(self):
+            self._paused = True
+            self._stopped = True
+            eng = engine()
+            if self.now_playing_state() is not None and eng is not None:
+                eng.stop_audio()
+
+        def play_next(self):
+            if self.now_playing_state() is not None:
+                self._do("seek_up")
+
         def deactivate(self):
             was_active = self._want_audio
             self._want_audio = False
+            owner = getattr(self, "_audio_engine", None)
+            self._audio_engine = None
             self.timer.stop()
             self.dial.motion.stop()
             if self.dial._target is not None:
@@ -651,7 +712,7 @@ def build_panel(win, Switch=None):
             if not was_active:              # we were not the owner, so leave another consumer's audio running
                 return
             eng = engine()
-            if eng is not None and getattr(eng, "audio_enabled", False):
+            if eng is not None and eng is owner and getattr(eng, "audio_enabled", False):
                 eng.stop_audio()
 
     panel = RadioTuner()

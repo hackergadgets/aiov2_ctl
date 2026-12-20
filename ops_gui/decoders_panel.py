@@ -31,7 +31,7 @@ Spec = namedtuple("Spec", "key title purpose tools check note")
 DECODERS = (
     Spec("sensors", "433 and 868 MHz sensors",
          "Weather stations, tyre-pressure sensors, doorbells and energy meters.",
-         ("rtl_433",), None, None),
+         ("rtl_433",), None, "This card listens on 433.92 MHz only."),
     Spec("ais", "AIS ships",
          "Ships and navigation buoys on the marine AIS channels.",
          ("AIS-catcher",), None, None),
@@ -43,8 +43,8 @@ DECODERS = (
          ("readsb",), None, "Shown on the Map tab, drawn over the offline cached tiles."),
     Spec("wxsat", "Weather satellites",
          "Meteor-M LRPT weather-satellite passes.",
-         ("satdump",), None,
-         "NOAA APT is no longer sent; Meteor-M LRPT is what works. Pass prediction needs python3-ephem."),
+         ("satdump", "nice"), None,
+         "NOAA APT is no longer sent; Meteor-M LRPT is what works. Choose Fetch Meteor orbits in Satellites for pass times."),
     Spec("acars", "ACARS",
          "Aircraft ACARS messages on the VHF band.",
          ("acarsdec",), None, None),
@@ -53,7 +53,7 @@ DECODERS = (
          ("dumpvdl2",), None, None),
     Spec("sonde", "Radiosondes",
          "Weather-balloon radiosondes between 400 and 406 MHz.",
-         ("rtl_fm",), None, None),
+         ("rtl_fm", "sox", "rs41mod"), None, "RS41. Enter the frequency in MHz."),
     Spec("pager", "Pagers",
          "POCSAG and FLEX pager messages.",
          ("rtl_fm", "multimon-ng"), None,
@@ -62,10 +62,10 @@ DECODERS = (
          "HF Data Link aircraft messages on the shortwave bands.",
          ("dumphfdl",), None, None),
     Spec("navtex", "NAVTEX",
-         "Maritime safety broadcasts on 490 and 518 kHz.",
+         "Marine weather and safety broadcasts. Set the upconverter in SDR and stop before changing channel.",
          ("rtl_fm",), None, None),
     Spec("dab", "DAB radio",
-         "DAB and DAB+ ensembles and their service lists.",
+         "DAB and DAB+ stations, with text and slides where broadcast.",
          ("welle-cli",), None, None),
     Spec("epirb", "EPIRB beacons",
          "406 MHz distress-beacon bursts, decoded to a beacon identity.",
@@ -84,6 +84,38 @@ DECODERS = (
 )
 
 
+# --- tool lookups -----------------------------------------------------------------------------------------
+# Every lookup walks PATH, which is cheap on the Pi but costs tens of milliseconds a name on WSL (the Windows
+# directories are on PATH), and entering the tab asks about every tool on every card. So remember each answer
+# for a short while, keyed on the PATH it was found against: a changed PATH or an elapsed TTL looks again, and
+# clear_tool_cache() forgets everything (after installing a tool, or on a manual rescan).
+TOOL_TTL = 30.0
+_tool_cache = {}
+
+
+def clear_tool_cache():
+    """Forget every remembered tool lookup, so the next status check walks PATH again."""
+    _tool_cache.clear()
+
+
+def _cached(key, lookup, clock=None):
+    import os
+    import time
+    now = (clock or time.monotonic)()
+    path = os.environ.get("PATH", "")
+    hit = _tool_cache.get(key)
+    if hit is not None and hit[0] == path and now - hit[1] < TOOL_TTL:
+        return hit[2]
+    found = lookup()
+    _tool_cache[key] = (path, now, found)
+    return found
+
+
+def cached_which(name):
+    """shutil.which(name), remembered for TOOL_TTL seconds against the current PATH."""
+    return _cached(("which", name), lambda: shutil.which(name))
+
+
 def _p25dmr_tool(which=shutil.which):
     """OP25's trunking receiver is not a single packaged binary, so accept any of the names it ships under."""
     for name in ("op25", "rx.py", "multi_rx.py"):
@@ -98,15 +130,19 @@ def _tetra_tool(which=shutil.which):
         from ops_agent import tetra
     except Exception:
         return None
+    if which is cached_which:
+        return _cached(("tetra.default_decoder",), tetra.default_decoder)
     return tetra.default_decoder()
 
 
 _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
-def decoder_status(spec, which=shutil.which):
+def decoder_status(spec, which=None):
     """(ready, missing) for one decoder. `ready` is True when every tool it needs is present; `missing`
-    is the list of tool names that are not, for the card to name. Pure: `which` is injected for tests."""
+    is the list of tool names that are not, for the card to name. `which` is injected for tests; left out,
+    lookups go through cached_which so a refresh asks PATH about each tool at most once per TOOL_TTL."""
+    which = which or cached_which
     if spec.check:
         found = _CHECKS[spec.check](which)
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
@@ -135,7 +171,8 @@ def status_text(ready, missing):
 RECORDING = frozenset(("tetra", "epirb"))       # read and classify a saved IQ recording, picked by the user
 NON_RECEIVERS = RECORDING | {"adsb", "p25dmr", "remotes"}
 MAX_LINES = 200
-RUNNABLE = ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
+AIR_WEATHER = ("acars", "vdl2", "sonde", "pager", "wxsat")
+RUNNABLE = AIR_WEATHER + ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
 
 
 class _Adapter:
@@ -148,12 +185,18 @@ class _Adapter:
         self._lock = threading.Lock()
         self.busy = False
         self.status = "Stopped"
+        self.on_event = None
 
-    def add(self, text):
+    def heard(self, kind, fields=None, text=""):
+        if self.on_event is not None:
+            self.on_event({"kind": kind, "fields": fields or {}, "text": text or ""})
+
+    def add(self, text, *, fields=None):
         text = (text or "").strip()
         if text:
             with self._lock:
                 self._lines.append(text)
+            self.heard("message", fields, text)
 
     def lines(self):
         with self._lock:
@@ -224,6 +267,10 @@ def sensor_line(line):
     r = sensors433.parse_line(line)
     if not r:
         return None
+    return _sensor_text(r)
+
+
+def _sensor_text(r):
     skip = {"time", "model", "id", "mic", "mod", "freq", "rssi", "snr", "noise"}
     bits = ", ".join("%s %s" % (k.replace("_", " "), v) for k, v in r.items() if k not in skip)[:140]
     return "%s %s: %s" % (r.get("model", "?"), r.get("id", ""), bits or "heard")
@@ -234,8 +281,21 @@ def _nmea(line):
     return line if line.startswith(("!AIVDM", "!AIVDO")) else None
 
 
-def make_sensors(popen=None, run=None):
+_SENSOR_TRACKER = None
+
+
+def sensor_tracker():
+    """The one SensorTracker every sensors run feeds, so devices, names and pins outlive a Stop/Start."""
+    global _SENSOR_TRACKER
+    if _SENSOR_TRACKER is None:
+        from ops_agent import sensors433
+        _SENSOR_TRACKER = sensors433.SensorTracker(store=sensors433.SensorStore())
+    return _SENSOR_TRACKER
+
+
+def make_sensors(popen=None, run=None, tracker=None):
     from ops_agent import ais, sdr, sensors433
+    tracker = tracker if tracker is not None else sensor_tracker()
 
     class R(ais.SdrRunner):
         program = "rtl_433"
@@ -247,20 +307,33 @@ def make_sensors(popen=None, run=None):
         def listening_text(self):
             return "Listening on 433.92 MHz"
     a = RunnerAdapter(None, fmt=sensor_line)
-    a.runner = R(a.on_line, **_kw(popen, run))
+
+    def on_line(line):
+        reading = sensors433.parse_line(line)
+        if reading:
+            tracker.add_reading(reading)
+            a.add(_sensor_text(reading), fields=reading)
+
+    a.tracker = tracker
+    a.runner = R(on_line, **_kw(popen, run))
     return a
 
 
 def make_ais(popen=None, run=None, feed=None):
     """AIS-catcher's NMEA lines. A shared AisFeed (ais.py) may be passed to also put the ships on the map."""
     from ops_agent import ais
-    a = RunnerAdapter(None, fmt=_nmea)
+    a = RunnerAdapter(None)
+    assembler = ais.Assembler()
 
     class Feed:
         def add_line(self, line):
-            a.on_line(line)
-            if feed is not None:
-                feed.add_line(line)
+            nmea = _nmea(line)
+            if nmea:
+                with a._lock:
+                    a._lines.append(nmea)
+            message = feed.add_line(line) if feed is not None else assembler.line(line)
+            if message is not None:
+                a.heard("message", dict(message, mmsi="%09d" % message["mmsi"]))
     a.runner = ais.AisRunner(Feed(), **_kw(popen, run))
     return a
 
@@ -275,7 +348,10 @@ def make_aprs(work_dir, popen=None, run=None):
         inner(line)
         m = aprs.TNC2.match((line or "").strip())
         if m:
-            a.add(m.group(1))
+            packet = m.group(1)
+            header = packet.partition(":")[0]
+            sender, _, destination = header.partition(">")
+            a.add(packet, fields={"from_call": sender, "to_call": destination.split(",")[0]})
     runner.on_line = tap
     a.runner = runner
     return a
@@ -324,6 +400,9 @@ class AdsbAdapter(_Adapter):
             for a in got[:MAX_LINES]:
                 self._lines.append("%s %s alt %s" % (a.get("hex"), (a.get("flight") or "").strip(),
                                                       a.get("alt_baro", "?")))
+        for row in got:
+            if not isinstance(row.get("seen"), (int, float)) or row["seen"] < aircraft.HEARD_S:
+                self.heard("position", row)
         self.status = "%d aircraft" % len(got)
         return True, self.status
 
@@ -339,15 +418,56 @@ class AdsbAdapter(_Adapter):
                 if isinstance(a.get("lat"), (int, float)) and isinstance(a.get("lon"), (int, float))]
 
 
+NAVTEX_FREQS = (518.0, 490.0)       # international English first, then the national channel
+
+
+def navtex_tuning_note(freq_khz, upconverter_mhz=None):
+    """Which upconverter preset or offset freq_khz needs, in plain words (the saved offset by default)."""
+    from ops_agent import navtex, sdr
+    if upconverter_mhz is None:
+        upconverter_mhz = sdr.load_upconverter_mhz()
+    return navtex.tuning_for(freq_khz, upconverter_mhz)[1]
+
+
 class NavtexAdapter(_Adapter):
-    def __init__(self, runner=None):
+    def __init__(self, runner=None, upconverter_mhz=None):
         super().__init__()
         from ops_agent import navtex
-        self.log = navtex.NavtexLog()
+        adapter = self
+
+        class Log(navtex.NavtexLog):
+            def add(self, msg):
+                stored = super().add(msg)
+                adapter.heard("message", {"station_name": msg.station_name,
+                                          "subject": msg.subject_name, "ident": msg.ident}, msg.text)
+                return stored
+
+        self.log = Log()
         self.runner = runner or navtex.NavtexRunner(self.log)
+        self.upconverter_mhz = upconverter_mhz      # None: read the saved preset each time
+        self.freq_khz = NAVTEX_FREQS[0]
+
+    def upconverter(self):
+        if self.upconverter_mhz is not None:
+            return float(self.upconverter_mhz)
+        from ops_agent import sdr
+        return sdr.load_upconverter_mhz()
+
+    def tuning_note(self, freq_khz=None):
+        return navtex_tuning_note(freq_khz or self.freq_khz, self.upconverter())
 
     def start(self, arg=None):
-        ok, self.status = self.runner.start(518.0)
+        if self.running():
+            return True, self.status
+        try:
+            freq = float(arg) if arg is not None else NAVTEX_FREQS[0]
+        except (TypeError, ValueError):
+            freq = NAVTEX_FREQS[0]
+        self.freq_khz = freq if freq in NAVTEX_FREQS else NAVTEX_FREQS[0]
+        upconverter = self.upconverter()
+        ok, msg = self.runner.start(self.freq_khz, upconverter)
+        note = navtex_tuning_note(self.freq_khz, upconverter)
+        self.status = msg if note in msg else "%s. %s" % (msg, note)
         return ok, self.status
 
     def stop(self):
@@ -358,21 +478,92 @@ class NavtexAdapter(_Adapter):
         return self.runner.running()
 
     def lines(self):
-        return ["%s %s: %s" % (m.ident, m.subject_name, " ".join(m.text.split())[:160])
-                for m in list(self.log.messages)[-MAX_LINES:]]
+        """Messages grouped by station, then subject, newest first within each subject.
+
+        Only the newest messages that fit in MAX_LINES are grouped, so a long history drops the
+        oldest messages rather than hiding recent ones below the cut.
+        """
+        newest = sorted(list(self.log.messages), key=lambda m: m.received, reverse=True)
+        kept, used, seen, stations = [], 0, set(), set()
+        for m in newest:
+            cost = 1 + (m.station_name not in stations) + ((m.station_name, m.subject_name) not in seen)
+            if used + cost > MAX_LINES:
+                break
+            kept.append(m)
+            stations.add(m.station_name)
+            seen.add((m.station_name, m.subject_name))
+            used += cost
+        groups = {}
+        for m in kept:
+            groups.setdefault(m.station_name, {}).setdefault(m.subject_name, []).append(m)
+        out = []
+        mixed = len({m.freq_khz for m in kept}) > 1
+        for station, subjects in groups.items():
+            out.append("%s:" % station)
+            for subject, messages in subjects.items():
+                out.append("  %s" % subject)
+                for m in messages:
+                    flag = "" if m.complete else " (part)"
+                    channel = " [%g kHz]" % m.freq_khz if mixed else ""
+                    out.append("    %s%s%s: %s" % (m.ident, channel, flag, " ".join(m.text.split())))
+        return out
 
 
 class HfdlAdapter(_Adapter):
     def __init__(self, runner=None):
         super().__init__()
         from ops_agent import hfdl
-        self.tracker = hfdl.HfdlTracker()
+        adapter = self
+
+        class Tracker(hfdl.HfdlTracker):
+            def add_frame(self, frame, now=None):
+                super().add_frame(frame, now)
+                adapter.heard(frame.get("kind") or "message", frame, frame.get("text"))
+
+        self.tracker = Tracker()
         self.runner = runner or hfdl.HfdlRunner(self.tracker)
-        self.freqs = hfdl.PRESETS[0][1]
+        self.presets = hfdl.PRESETS
+        self.preset = 0
+        self.freqs = self.presets[0][1]
+
+    def pick_preset(self, arg):
+        """Choose a band from a preset index or label; anything else keeps the current one."""
+        if isinstance(arg, bool):
+            return
+        if isinstance(arg, int):
+            if 0 <= arg < len(self.presets):
+                self.preset = arg
+        elif isinstance(arg, str):
+            for i, (label, _) in enumerate(self.presets):
+                if arg == label:
+                    self.preset = i
+                    break
+        self.freqs = self.presets[self.preset][1]
+
+    def tuning(self):
+        """(offset_khz, direct_sampling): through the saved upconverter, else the dongle's HF direct sampling."""
+        from ops_agent import sdr
+        try:
+            mhz = float(sdr.load_upconverter_mhz() or 0.0)
+        except (TypeError, ValueError):
+            mhz = 0.0
+        if mhz > 0:
+            return int(round(mhz * 1000)), False
+        return 0, True
 
     def start(self, arg=None):
-        ok, self.status = self.runner.start(self.freqs)
-        return ok, self.status
+        self.pick_preset(arg)
+        offset_khz, direct = self.tuning()
+        try:
+            ok, msg = self.runner.start(self.freqs, offset_khz=offset_khz, direct_sampling=direct)
+        except Exception as exc:
+            ok, msg = False, "Could not start: %s" % str(exc)[:120]
+        if ok and direct:
+            msg = "%s (direct sampling; set an upconverter in SDR settings if nothing is heard)" % msg
+        elif ok:
+            msg = "%s (upconverter +%g MHz)" % (msg, offset_khz / 1000.0)
+        self.status = msg
+        return ok, msg
 
     def stop(self):
         self.runner.stop()
@@ -382,9 +573,15 @@ class HfdlAdapter(_Adapter):
         return self.runner.running()
 
     def lines(self):
-        return ["%s %s via %s" % (r["flight"] or r["reg"] or r["icao"] or r["key"],
+        self.tracker.age_out()
+        flights = ["%s %s via %s" % (r["flight"] or r["reg"] or r["icao"] or r["key"],
                                   "at %.2f, %.2f" % (r["lat"], r["lon"]) if r["lat"] is not None else "",
-                                  r["gs"] or "?") for r in self.tracker.flight_rows()[:MAX_LINES]]
+                                  r["gs"] or "?") for r in self.tracker.flight_rows()[:MAX_LINES // 2]]
+        with self.tracker.lock:
+            messages = list(self.tracker.messages)[-(MAX_LINES - len(flights)):]
+        return flights + ["%s: %s" % (m["flight"] or m["reg"] or m["key"],
+                                      " ".join(str(m["text"] or m["type"]).split())[:500])
+                          for m in messages]
 
     def positions(self):
         return self.tracker.positions()
@@ -394,20 +591,130 @@ class DabAdapter(_Adapter):
     def __init__(self, runner=None):
         super().__init__()
         from ops_agent import dab
-        self.runner = runner or dab.DabRunner()
+        adapter = self
+
+        class Stations(dab.StationList):
+            def merge(self, channel, ens_label, ens_id, stations):
+                super().merge(channel, ens_label, ens_id, stations)
+                for station in stations:
+                    adapter.heard("station", station.to_dict())
+
+        self.runner = runner or dab.DabRunner(stations=Stations())
+
+        self.slide = None               # bytes of the playing station's last slideshow picture
+        self.slide_version = 0          # bumped whenever self.slide changes, so the card reloads only then
+        self._slide_seen = None         # (key, slide_changed) last fetched
+        self._slide_fetching = False
+        self._slide_session = 0
+
+    def _clear_slide(self):
+        with self._lock:
+            self._slide_session += 1
+            self._slide_seen = None
+            self._set_slide(None)
 
     def start(self, arg=None):
+        """Scan the UK Band III channels for ensembles and their stations."""
         return self._background(lambda: self.runner.scan())
+
+    def play(self, key):
+        """Play one scanned station by key on a background thread (the tool start can take a moment)."""
+        begin = getattr(self.runner, "begin_play", None)
+        if begin is None:
+            self.runner.cancel_scan()
+            return self._start_play(lambda: self.runner.play(key))
+        ticket = begin()                # on this thread, so a Stop pressed before the worker runs still wins
+        return self._start_play(lambda: self.runner.play(key, ticket))
+
+    def _start_play(self, job):
+        self._clear_slide()
+        return self._background(job)
+
+    def stop_play(self):
+        """Stop the playing station but keep the scanned list."""
+        self.runner.stop()
+        self._clear_slide()
+        self.status = "Stopped"
 
     def stop(self):
         try:
             self.runner.cancel_scan()
             self.runner.stop()
         finally:
+            self._clear_slide()
             super().stop()
 
+    def running(self):
+        return bool(self.busy or self.runner.running())
+
+    @property
+    def status(self):
+        """The card status; a stale "Playing ..." gives way to the runner's own once the decoder has exited."""
+        own = self.__dict__.get("_status", "Stopped")
+        runner_status = str(getattr(self.runner, "status", "") or "")
+        if not self.busy and str(own).startswith("Playing") and (
+                getattr(self.runner, "playing", None) is None or not runner_status.startswith("Playing")):
+            return getattr(self.runner, "status", None) or "Stopped"
+        return own
+
+    @status.setter
+    def status(self, value):
+        self.__dict__["_status"] = value
+
+    def rows(self):
+        return self.runner.stations.rows()
+
+    def playing_station(self):
+        key = getattr(self.runner, "playing", None)
+        return self.runner.stations.get(key) if key else None
+
     def lines(self):
-        return ["%s (%s, %s)" % (r["label"], r["channel"], r["ensemble"] or "?") for r in self.runner.stations.rows()]
+        out = ["%s (%s, %s)" % (r["label"], r["channel"], r["ensemble"] or "?") for r in self.rows()]
+        st = self.playing_station()
+        if st is not None:
+            out.append("Now playing: %s" % st.label)
+            out.extend("  " + text for text in st.dls_history)
+        return out
+
+    def _set_slide(self, data):
+        if data != self.slide:
+            self.slide = data
+            self.slide_version += 1
+
+    def poll_slide(self, fetch_now=False):
+        """Refetch the playing station's picture when its slide_changed stamp moves. Never blocks the GUI
+        unless fetch_now (tests); the HTTP fetch runs on a daemon thread."""
+        st = self.playing_station()
+        if st is None or not st.has_slide:
+            if self.slide is not None or self._slide_fetching:
+                self._clear_slide()
+            return False
+        seen = (st.key, st.slide_changed)
+        with self._lock:
+            if self.busy or seen == self._slide_seen or self._slide_fetching:
+                return False
+            session = self._slide_session
+            self._slide_fetching = True
+        key = st.key
+
+        def go():
+            try:
+                data = self.runner.fetch_slide(key)
+            except Exception:
+                data = None
+            with self._lock:
+                self._slide_fetching = False
+                if (data and session == self._slide_session and self.playing_station() is st
+                        and st.has_slide and st.slide_changed == seen[1]):
+                    self._slide_seen = seen     # failed or superseded requests can retry next tick
+                    self._set_slide(bytes(data))
+
+        if fetch_now:
+            go()
+        else:
+            import threading
+            threading.Thread(target=go, daemon=True).start()
+        return True
 
 
 class SameAdapter(_Adapter):
@@ -415,6 +722,14 @@ class SameAdapter(_Adapter):
         super().__init__()
         from ops_agent import same
         self.runner = runner or same.SameRunner()
+        previous = self.runner.decoder.on_alert
+
+        def on_alert(alert):
+            if previous is not None:
+                previous(alert)
+            self.heard("alert", alert, ", ".join(alert.get("states", [])))
+
+        self.runner.decoder.on_alert = on_alert
         self.seen_alerts = {(a["raw"], a["issued"]) for a in self.runner.decoder.alerts}
 
     def start(self, arg=None):
@@ -450,12 +765,39 @@ class RecordingAdapter(_Adapter):
         super().__init__()
         self.key, self.read = key, read
 
+    def show(self, text):
+        """Put a line on screen WITHOUT raising a decoder event: a beacon reaches the watch list only through
+        epirb.event(), which drops self-tests and readings whose error correction failed."""
+        text = (text or "").strip()
+        if text:
+            with self._lock:
+                self._lines.append(text)
+
     def _default(self, path):
         if self.key == "tetra":
             from ops_agent import tetra
             return [tetra.read_recording(path)["summary"]]
         from ops_agent import epirb
-        return [epirb.beacons_in(path)["summary"]]
+        return self.epirb_lines(epirb.beacons_in(path))
+
+    def epirb_lines(self, result):
+        """Summary, then each beacon's banner and reading. Each beacon goes to the watch list as an event,
+        and a clean, non-test reading carries a notification with the recording context and UK emergency guidance."""
+        from ops_agent import epirb
+        out = [result["summary"]]
+        for m in result.get("beacons", []):
+            level, text = m.get("banner") or epirb.banner(m)
+            if text:
+                out.append(("!! " if level == "alert" else "") + text)
+            ev = epirb.event(m)
+            if ev is not None:
+                note = epirb.notification(m)
+                if note is not None:
+                    ev["notify"] = note
+                if self.on_event is not None:
+                    self.on_event(ev)
+            out.append(m.get("words") or epirb.words(m))
+        return out
 
     def start(self, arg=None):
         if not arg:
@@ -465,7 +807,10 @@ class RecordingAdapter(_Adapter):
 
         def job():
             for line in read(arg):
-                self.add(line)
+                if self.key == "epirb":
+                    self.show(line)
+                else:
+                    self.add(line)
             return True, "Read %s" % str(arg).rsplit("/", 1)[-1]
         return self._background(job)
 
@@ -516,6 +861,13 @@ class PoliceAdapter(_Adapter):
                 if self.on and not self.p25.get("err") and self.encrypted_call():
                     self.control_message = self.calls.command("skip")
                 if self.on:
+                    cur = self.p25.get("cur") or {}
+                    if not self.p25.get("err") and cur.get("tgid"):
+                        self.heard("P25 call", cur, "TG %s %s" % (cur["tgid"], cur.get("tag", "")))
+                    if self.dmr.get("ok"):
+                        for slot in self.dmr.get("slots", []):
+                            if slot.get("state") == "clear":
+                                self.heard("DMR call", slot, "TG %s" % slot.get("tg", ""))
                     return True, self.p25.get("err") or "Monitoring local OP25"
             return True, "Stopped"
         self._background(job)
@@ -644,10 +996,132 @@ EXTRAS = (
 _CHECKS["_always"] = lambda which=None: True
 
 
+def _weather_sample(event):
+    """A numeric weather snapshot only. Never persist a serial, position or raw line."""
+    import time
+    fields = []
+    for key, unit, low, high in (("alt", "m", -500, 60000), ("temp_c", "°C", -150, 100),
+                                 ("humidity", "% RH", 0, 100)):
+        value = event.get(key)
+        if type(value) in (int, float) and low <= value <= high:
+            fields.append(f"{value:g} {unit}")
+    if fields:
+        return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()) + "  " + "  ".join(fields)
+
+
+def save_weather_note(key, rows=()):
+    """Keep the current weather results using the same private writer as Files > Notes."""
+    import re
+    from datetime import datetime, timezone
+    from . import files_panel
+    store = files_panel.FilesStore()
+    if key == "wxsat":
+        title = "Meteor-M"
+        rows = [f"{g['name']}  Image files: {len(g['pictures'])}"
+                for g in files_panel.picture_groups(store)
+                if re.fullmatch(r"Meteor-[a-z0-9_]{8}", g["name"]) and g["pictures"]][:MAX_LINES]
+        if not rows:
+            return "No Meteor-M pass folders with image files yet."
+        header = "Meteor-M pass index. Open Satellites to inspect the pictures."
+    elif key == "sonde":
+        if not rows:
+            return "No radiosonde weather readings yet."
+        title = "Radiosonde"
+        header = "Radiosonde readings by reception time. Missing measurements are omitted."
+    else:
+        raise ValueError("Unknown weather result")
+    now = datetime.now(timezone.utc)
+    name = title + now.strftime("-%Y%m%d-%H%M%S-%f")
+    body = header + now.strftime("\nSaved %Y-%m-%d %H:%M:%S UTC\n\n") + "\n".join(rows) + "\n"
+    ok, message, saved = files_panel.save_note(store, name, body)
+    return f"Saved in Files > Notes as {saved}" if ok else f"Could not save weather results: {message}"
+
+
+class WeatherAirAdapter(_Adapter):
+    """Reuse the locked pipelines. Only selected fields go to the event history."""
+
+    def __init__(self, key):
+        super().__init__()
+        self.key = key
+        self.runner = None
+        if key == "sonde":
+            from collections import deque
+            self.weather = deque(maxlen=MAX_LINES)
+
+    def weather_rows(self):
+        with self._lock:
+            return tuple(self.weather)
+
+    def event(self, event):
+        if self.key == "sonde":
+            sample = _weather_sample(event)
+            if sample:
+                with self._lock:
+                    self.weather.append(sample)
+        keys = {"acars": ("flight", "freq_mhz", "label"),
+                "vdl2": ("freq_mhz", "flight"),
+                "sonde": ("type", "lat", "lon", "alt", "temp_c"),
+                "pager": ("standard",)}[self.key]
+        fields = {k: event[k] for k in keys if event.get(k) is not None}
+        self.add(self.key.upper() + " " + " ".join("%s=%s" % (k, str(v)[:40])
+                                                   for k, v in fields.items()), fields=fields)
+
+    def start(self, arg=None):
+        from ops_agent import decoders
+        if self.running():
+            return True, self.status
+        self.stop()
+        folder = None
+        try:
+            if self.key == "wxsat":
+                import tempfile
+                from pathlib import Path
+                from ops_agent import satlib
+                from .files_panel import SAT_KEY, store_roots
+                root = Path(store_roots()[SAT_KEY][0])
+                if root.is_symlink():
+                    raise ValueError("Satellite folder is a link")
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                folder = Path(tempfile.mkdtemp(prefix="Meteor-", dir=root))
+                command = satlib.satdump_command("meteor_m2-x_lrpt", folder)
+                decoder = decoders.Decoder("Meteor-M LRPT", [command], lambda line: None)
+            elif self.key == "sonde":
+                decoder = decoders.sonde(arg)
+            elif self.key == "pager":
+                decoder = decoders.pager(arg, flex=True, keep_text=False)
+            else:
+                decoder = {"acars": decoders.acars, "vdl2": decoders.vdl2}[self.key]()
+            self.runner = decoders.DecoderRunner(decoder, on_event=self.event)
+            ok, self.status = self.runner.start()
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            self.stop()
+            ok, self.status = False, "Could not start: %s" % str(exc)[:120]
+        if folder is not None:
+            if ok:
+                self.add("Satellite passes / " + folder.name)
+            else:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+        return ok, self.status
+
+    def running(self):
+        return self.runner is not None and self.runner.running()
+
+    def stop(self):
+        if self.runner is not None:
+            self.runner.stop()
+            self.runner = None
+        super().stop()
+
+
 def make_adapter(key, work_dir=None):
     """A fresh adapter for one card, or None if the key has no runner."""
     import os
     import tempfile
+    if key in AIR_WEATHER:
+        return WeatherAirAdapter(key)
     if key == "sensors":
         return make_sensors()
     if key == "ais":
@@ -667,6 +1141,10 @@ def start_decoder(adapter, spec, arg=None, which=shutil.which, *, request=None):
         return False, status_text(ready, missing)
     if adapter is None:
         return False, "No runner for this decoder"
+    if isinstance(adapter, NavtexAdapter) and not adapter.running() and not adapter.upconverter():
+        # Do not interrupt an existing radio session when the requested channel is unreachable.
+        adapter.status = adapter.tuning_note(arg)
+        return False, adapter.status
     if request is not None and spec.key not in NON_RECEIVERS:
         reason = request()
         if reason:
@@ -682,7 +1160,7 @@ def hfdl_track_reports(rows, now):
     return [("hfdl:" + row["key"],
              {"source": "hfdl", "kind": "aircraft",
               "label": row["flight"] or row["reg"] or row["icao"] or row["key"],
-              "lat": row["lat"], "lon": row["lon"]}, now - row["age"])
+              "lat": row["lat"], "lon": row["lon"]}, row.get("position_time", now - row["age"]))
             for row in rows if valid_position(row["lat"], row["lon"])]
 
 
@@ -694,9 +1172,10 @@ def build_panel(win, Switch=None):
     and every running decoder, so the dongle is released when the tab is left. Qt is imported here so the
     pure helpers above load on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPolygonF
-    from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QScrollArea,
+    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QPolygonF
+    from PyQt6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+                                 QPushButton, QScrollArea,
                                  QVBoxLayout, QWidget)
 
     from . import dialogs, resources, style
@@ -768,32 +1247,136 @@ def build_panel(win, Switch=None):
             confirming = False
 
     class Card(QWidget):
+        decoder_event = pyqtSignal(dict)
+        weather_saved = pyqtSignal(str)
+
         def __init__(self, spec, runnable):
             super().__init__()
             self.spec = spec
             self.ready = False
             self.missing = []
-            self.adapter = None
+            self._adapter = None
+            self.decoder_event.connect(self.check_watchlist, Qt.ConnectionType.QueuedConnection)
             self.message = ""
             lay = QVBoxLayout(self)
-            lay.setContentsMargins(14, 80 if spec.note else 62, 14, 10)
+            lay.setContentsMargins(14, 36, 14, 8)
+            lay.setSpacing(4)
+            self.details = []
+            for text in (spec.purpose, spec.note):
+                if text:
+                    label = QLabel(text)
+                    label.setWordWrap(True)
+                    self.details.append(label)
+                    lay.addWidget(label)
             self.btn = self.box = None
+            self.band = None
             if runnable:
+                if spec.key in ("sonde", "pager"):
+                    from PyQt6.QtWidgets import QDoubleSpinBox
+                    from ops_agent.decoders import SONDE_BAND, PAGER_BAND
+                    self.mhz = QDoubleSpinBox()
+                    self.mhz.setAccessibleName(spec.title + " frequency in MHz")
+                    self.mhz.setDecimals(4)
+                    self.mhz.setRange(*(SONDE_BAND if spec.key == "sonde" else PAGER_BAND))
+                    self.mhz.setValue(403 if spec.key == "sonde" else 153.35)
+                    self.mhz.setSingleStep(0.0125)
+                    self.mhz.setSuffix(" MHz")
+                    lay.addWidget(self.mhz)
+                if spec.key == "hfdl":
+                    from ops_agent.hfdl import PRESETS
+                    self.band = QComboBox()
+                    self.band.setAccessibleName("HFDL band")
+                    self.band.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                    self.band.addItems([label for label, _ in PRESETS])
+                    lay.addWidget(self.band)
                 row = QHBoxLayout()
                 self.btn = QPushButton("Start")
+                self.btn.setProperty("aceCompact", True)
+                self.btn.setMinimumWidth(112)
+                self.btn.setMaximumHeight(40)
                 self.btn.clicked.connect(self.toggle)
                 row.addWidget(self.btn)
-                row.addStretch(1)
+                if spec.key in ("sonde", "wxsat"):
+                    self.save_weather = QPushButton("Save readings" if spec.key == "sonde" else "Save pass list")
+                    self.save_weather.setProperty("aceCompact", True)
+                    self.save_weather.setMaximumHeight(40)
+                    self.save_weather.clicked.connect(self.save_results)
+                    self.weather_saved.connect(self.saved_results, Qt.ConnectionType.QueuedConnection)
+                    row.addWidget(self.save_weather)
+                self.freq_btn = None
+                self.navtex_freq = NAVTEX_FREQS[0]
+                if spec.key == "navtex":
+                    # A button, not a combo: one press on the trackball steps between the two channels.
+                    self.freq_btn = QPushButton()
+                    self.freq_btn.setProperty("aceCompact", True)
+                    self.freq_btn.setMaximumHeight(40)
+                    self.freq_btn.clicked.connect(self.next_freq)
+                    row.addWidget(self.freq_btn)
+                    self.show_freq()
+                self.state = QLabel("Stopped")
+                self.state.setWordWrap(True)
+                row.addWidget(self.state, 1)
                 lay.addLayout(row)
                 self.box = QPlainTextEdit()
                 self.box.setReadOnly(True)
                 self.box.setMaximumHeight(120)
                 self.box.hide()
                 lay.addWidget(self.box)
+            self.sensors = None
+            if runnable and spec.key == "sensors":
+                from .sensors_view import SensorsView   # the device table replaces the text log here
+                self.sensors = SensorsView(sensor_tracker(), theme)
+                self.sensors.setMinimumHeight(240)
+                self.sensors.setMaximumHeight(300)
+                self.sensors.hide()
+                lay.addWidget(self.sensors)
             # A floor, not a fixed minimum: a fixed minimum would override the layout's own and let
             # taller (depth) buttons be squeezed on top of each other.
-            self.floor = 96 + (40 if runnable else 0)
+            self.floor = 68
             self.chip_full = self.chip_shown = ""
+
+        @property
+        def adapter(self):
+            return self._adapter
+
+        @adapter.setter
+        def adapter(self, adapter):
+            if self._adapter is not None:
+                self._adapter.on_event = None
+            self._adapter = adapter
+            if adapter is not None:
+                adapter.on_event = self.decoder_event.emit
+
+        def save_results(self):
+            import threading
+            key = self.spec.key
+            rows = self.adapter.weather_rows() if key == "sonde" and self.adapter else ()
+            self.save_weather.setEnabled(False)
+
+            def write():
+                try:
+                    message = save_weather_note(key, rows)
+                except (OSError, ValueError):
+                    message = "Could not read or save weather results."
+                try:
+                    self.weather_saved.emit(message)
+                except RuntimeError:
+                    pass  # the card was closed while writing
+
+            threading.Thread(target=write, daemon=True).start()
+
+        def saved_results(self, message):
+            self.save_weather.setEnabled(True)
+            win.say(message)
+
+        def check_watchlist(self, event):
+            note = event.get("notify")
+            if note and hasattr(win, "notify_user"):
+                win.notify_user(**note)
+            watchlist = getattr(win, "watchlist", None)
+            if watchlist is not None:
+                for hit in watchlist.check(dict(event, source=self.spec.key)):
+                    win.notify_user(**hit)
 
         def minimumSizeHint(self):
             size = super().minimumSizeHint()
@@ -821,7 +1404,8 @@ def build_panel(win, Switch=None):
             if self.running():
                 chip, colour = "Running", style.good_colour(theme())
             else:
-                chip = status_text(self.ready, self.missing)
+                chip = ("Tool ready" if self.ready and self.btn is None
+                        else status_text(self.ready, self.missing))
                 colour = style.good_colour(theme()) if self.ready else t["accent2"]
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
             shown, width = self.chip_layout(chip, QFontMetrics(font))
@@ -835,17 +1419,60 @@ def build_panel(win, Switch=None):
             self.ready, self.missing = decoder_status(self.spec)
             if self.btn is not None:
                 self.btn.setEnabled(self.ready or self.running())
+                if self.freq_btn is not None and not self.running():
+                    self.update_tuning_note()
             self.update()
 
         def running(self):
             return bool(self.adapter is not None and self.adapter.running())
+
+        def sync_freq(self):
+            """Keep the channel button truthful: while running it shows the tuned channel and is locked."""
+            if getattr(self, "freq_btn", None) is None:
+                return
+            on = self.running()
+            if on:
+                tuned = getattr(self.adapter, "freq_khz", None)
+                if tuned in NAVTEX_FREQS:
+                    self.navtex_freq = tuned
+            self.show_freq()
+            self.freq_btn.setEnabled(not on)
+
+        def show_freq(self):
+            self.freq_btn.setText("%g kHz" % self.navtex_freq)
+            self.freq_btn.setToolTip("NAVTEX channel: press to switch between 518 and 490 kHz")
+
+        def next_freq(self):
+            if self.running():
+                # The radio stays on its channel until stopped; the button is disabled meanwhile.
+                self.sync_freq()
+                return
+            i = NAVTEX_FREQS.index(self.navtex_freq) if self.navtex_freq in NAVTEX_FREQS else -1
+            self.navtex_freq = NAVTEX_FREQS[(i + 1) % len(NAVTEX_FREQS)]
+            self.show_freq()
+            self.update_tuning_note()
+            self.update()
+
+        def update_tuning_note(self):
+            try:
+                self.message = (self.adapter.tuning_note(self.navtex_freq) if self.adapter is not None
+                                else navtex_tuning_note(self.navtex_freq))
+            except ImportError:
+                self.message = "NAVTEX needs NumPy and SciPy."
+            if self.adapter is not None:
+                self.adapter.status = self.message  # keep the chosen channel visible on the next tick
+            self.state.setText(self.message)
 
         def toggle(self):
             if self.running():
                 self.adapter.stop()
                 self.message = "Stopped"
             else:
-                arg = None
+                arg = self.band.currentIndex() if self.band is not None else None
+                if self.spec.key == "navtex":
+                    arg = self.navtex_freq
+                if self.spec.key in ("sonde", "pager"):
+                    arg = self.mhz.value()
                 if self.spec.key in RECORDING:
                     arg, _ = QFileDialog.getOpenFileName(self, "Pick an IQ recording")
                     if not arg:
@@ -855,11 +1482,19 @@ def build_panel(win, Switch=None):
                         self.adapter = make_adapter(self.spec.key, getattr(win, "work_dir", None))
                     except Exception as exc:
                         self.adapter, self.message = None, "Unavailable: %s" % str(exc)[:100]
+                        self.state.setText(self.message)
                         self.update()
                         return
                 _, self.message = start_decoder(self.adapter, self.spec, arg,
                                                 request=lambda: request_radio(self))
-                if self.box is not None:
+                if str(self.message or "").startswith("Not installed"):
+                    clear_tool_cache()               # the live check disagreed with the remembered one
+                    self.refresh()
+                if self.sensors is not None:
+                    if self.running():
+                        self.sensors.show()
+                        self.sensors.start()
+                elif self.box is not None:
                     self.box.show()
             self.tick()
 
@@ -867,39 +1502,65 @@ def build_panel(win, Switch=None):
             a = self.adapter
             if a is None:
                 return
+            if isinstance(a, WeatherAirAdapter):
+                if hasattr(self, "mhz"):
+                    self.mhz.setEnabled(not a.running())
+                if a.runner is not None and not a.running() and a.status.startswith("Listening"):
+                    a.stop()
+                    a.status = "Decoder exited. Check the tool and receiver."
             if isinstance(a, AdsbAdapter) and a.running():
                 a.poll()
+            if self.band is not None:
+                self.band.setEnabled(not self.running())
+                if not self.running() and getattr(a.runner, "error_kind", None):
+                    a.status = a.runner.status
             if a.status and a.status != "Working":
                 self.message = a.status
-            text = "\n".join(a.lines()[-MAX_LINES:])
+            if self.sensors is not None and self.sensors.timer.isActive() and not self.running():
+                self.sensors.stop()
+            text = "\n".join(a.lines()[-MAX_LINES:]) if self.sensors is None else ""
             if self.box is not None and self.box.toPlainText() != text:
                 self.box.setPlainText(text)
-                if self.spec.key != "p25dmr":
-                    self.box.verticalScrollBar().setValue(self.box.verticalScrollBar().maximum())
+                bar = self.box.verticalScrollBar()
+                if self.spec.key == "navtex":
+                    bar.setValue(bar.minimum())          # newest first: the latest is at the top
+                elif self.spec.key != "p25dmr":
+                    bar.setValue(bar.maximum())
+            self.sync_freq()
             if self.btn is not None:
                 self.btn.setText("Stop" if self.running() else "Start")
+                self.state.setText(self.message)
             self.update()
 
         def stop(self):
             if self.running():
                 self.adapter.stop()
+            if self.sensors is not None:
+                self.sensors.stop()
             self.tick()
 
         def recolour(self):
             t = tok()
+            for label in self.details:
+                label.setStyleSheet("color:%s;" % t["muted"])
             if self.btn is not None:
+                self.state.setStyleSheet("color:%s;" % t["text"])
                 self.btn.setStyleSheet("" if style.DEPTH_CONTROLS else
                                        "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
                                                                             t["muted"]))
+                if self.freq_btn is not None:
+                    self.freq_btn.setStyleSheet(self.btn.styleSheet())
                 self.box.setStyleSheet("QPlainTextEdit{background:%s;color:%s;border:1px solid %s;}"
                                        % (t["field"], t["text"], t["border"]))
+            if self.sensors is not None:
+                self.sensors.recolour()
             self.update()
 
         def paintEvent(self, _):
             t = tok()
             p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(QColor(t["border"]))
             p.setBrush(QColor(t["card"]))
             frame = chamfer_points(1, 1, self.width() - 2, self.height() - 2)   # the app's cut-corner card, not a radius
@@ -918,23 +1579,126 @@ def build_panel(win, Switch=None):
             p.setPen(QColor(colour))
             p.drawText(QRectF(right - width - 2, 10, width + 2, 22),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, shown)
-            p.setFont(QFont(fam, 10))
-            p.setPen(QColor(tok()["muted"]))
-            p.drawText(QRectF(x, 36, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.purpose)
-            if self.spec.note:
-                p.drawText(QRectF(x, 56, right - x, 20), Qt.AlignmentFlag.AlignVCenter, self.spec.note)
-            if self.message and self.btn is not None:
-                bx = self.btn.geometry()
-                p.drawText(QRectF(bx.right() + 12, bx.top(), right - bx.right() - 12, bx.height()),
-                           Qt.AlignmentFlag.AlignVCenter, self.message[:120])
             p.end()
+
+    class DabCard(Card):
+        """DAB: Start scans for ensembles; the station list plays the highlighted station with Enter (trackball
+        to move), Esc stops it. The playing station's slideshow picture shows beside the list."""
+
+        def __init__(self, spec):
+            super().__init__(spec, True)
+            card = self
+
+            class Stations(QListWidget):
+                def keyPressEvent(self, event):
+                    if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                        card.play_current()
+                        return
+                    if event.key() == Qt.Key.Key_Escape:
+                        card.stop_play()
+                        return
+                    super().keyPressEvent(event)
+
+            row = QHBoxLayout()
+            self.stations = Stations()
+            self.stations.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.stations.setMaximumHeight(140)
+            self.stations.setToolTip("Enter plays the highlighted station, Esc stops it")
+            self.stations.itemActivated.connect(lambda _item: self.play_current())
+            self.stations.hide()
+            row.addWidget(self.stations, 1)
+            self.slide = QLabel()
+            self.slide.setAccessibleName("DAB slideshow")
+            self.slide.setToolTip("Current broadcast slide. This may be artwork or a station logo.")
+            self.slide.setFixedSize(128, 96)
+            self.slide.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.slide.hide()
+            row.addWidget(self.slide)
+            self.station_row = row
+            self.layout().insertLayout(self.layout().count() - 1, row)
+            self._keys = []
+            self._slide_version = None
+
+        def _ensure_adapter(self):
+            if self.adapter is None:
+                self.adapter = make_adapter(self.spec.key, getattr(win, "work_dir", None))
+            return self.adapter
+
+        def play_current(self):
+            item = self.stations.currentItem()
+            if item is None:
+                return False
+            key = item.data(Qt.ItemDataRole.UserRole)
+            a = self._ensure_adapter()
+            if not a.running():
+                ready, missing = decoder_status(self.spec)
+                reason = "" if ready else status_text(ready, missing)
+                reason = reason or request_radio(self)      # take the dongle over only with consent
+                if reason:
+                    self.message = a.status = reason
+                    self.state.setText(reason)
+                    return False
+            _, self.message = a.play(key)
+            self.box.show()
+            self.tick()
+            return True
+
+        def stop_play(self):
+            if self.adapter is not None and (self.adapter.running()
+                                             or self.adapter.playing_station() is not None):
+                self.adapter.stop_play()
+                self.message = "Stopped"
+                self.tick()
+
+        def tick(self):
+            super().tick()
+            a = self.adapter
+            if a is None:
+                return
+            rows = a.rows()
+            keys = [(r["key"], r["label"], r["channel"], r["codec"]) for r in rows]   # rescan updates show
+            if keys != self._keys:
+                current = self.stations.currentItem()
+                keep = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+                self.stations.clear()
+                for r in rows:
+                    item = QListWidgetItem("%s  %s %s" % (r["label"], r["channel"], r["codec"] or ""))
+                    item.setData(Qt.ItemDataRole.UserRole, r["key"])
+                    self.stations.addItem(item)
+                    if r["key"] == keep:
+                        self.stations.setCurrentItem(item)
+                if self.stations.currentItem() is None and rows:
+                    self.stations.setCurrentRow(0)
+                self._keys = keys
+            self.stations.setVisible(bool(rows))
+            a.poll_slide()
+            if a.slide_version != self._slide_version:
+                self._slide_version = a.slide_version
+                pix = QPixmap()
+                if a.slide and pix.loadFromData(a.slide):
+                    self.slide.setPixmap(pix.scaled(self.slide.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                    Qt.TransformationMode.SmoothTransformation))
+                    self.slide.show()
+                else:
+                    self.slide.clear()
+                    self.slide.hide()
+
+        def recolour(self):
+            super().recolour()
+            t = tok()
+            self.stations.setStyleSheet(
+                "QListWidget{background:%s;color:%s;border:1px solid %s;}"
+                "QListWidget::item:selected{background:%s;color:%s;}"
+                "QListWidget:focus{border:1px solid %s;}"
+                % (t["field"], t["text"], t["border"], t["accent"], t["bg"], t["accent"]))
+            self.slide.setStyleSheet("QLabel{background:%s;border:1px solid %s;}" % (t["field"], t["border"]))
 
     class PoliceCard(Card):
         def __init__(self, spec):
             super().__init__(spec, True)
             self.adapter = make_adapter(spec.key)
             self.box.setMaximumHeight(480)
-            self.box.setMinimumHeight(260)
+            self.box.setMinimumHeight(150)
             self.box.show()
             self.box.setPlainText("\n".join(self.adapter.lines()))
             self.btn.setText("Monitor")
@@ -944,16 +1708,20 @@ def build_panel(win, Switch=None):
             self.controls = {}
             for key, label in (("hold", "Hold call"), ("release", "Release hold"), ("skip", "Skip call")):
                 button = QPushButton(label)
+                button.setProperty("aceCompact", True)
+                button.setMaximumHeight(40)
                 button.clicked.connect(lambda checked=False, key=key: self.command(key))
                 button.setEnabled(False)
                 row.addWidget(button)
                 self.controls[key] = button
-            self.layout().insertLayout(1, row)
+            self.call_row = row
+            self.layout().insertLayout(self.layout().count() - 1, row)
 
         def command(self, key):
             _, self.message = self.adapter.command(key)
             for name, button in self.controls.items():
                 button.setEnabled(self.adapter.can_command(name))
+            self.state.setText(self.message)
             self.update()
 
         def tick(self):
@@ -973,44 +1741,58 @@ def build_panel(win, Switch=None):
                 button.setEnabled(False)
             self.btn.setText("Monitor")
             self.box.setPlainText("\n".join(self.adapter.lines()))
+            self.state.setText("Stopped")
 
         def recolour(self):
             super().recolour()
-            for button in self.controls.values():
+            self.call_row.setSpacing(0 if style.DEPTH_CONTROLS else 4)
+            for button, shoulder in zip(self.controls.values(), ("first", "middle", "last")):
                 button.setStyleSheet(self.btn.styleSheet())
+                button._ace_shoulder = shoulder if style.DEPTH_CONTROLS else None
+                button.update()
 
     body = QWidget()
     col = QVBoxLayout(body)
     col.setContentsMargins(12, 12, 12, 12)
-    col.setSpacing(10)
+    col.setSpacing(6)
 
     class Intro(QWidget):
-        def __init__(self, text):
+        def __init__(self, text, heading=False):
             super().__init__()
             self.text = text
+            self.heading = heading
             self.setMinimumHeight(40)
 
         def paintEvent(self, _):
             p = QPainter(self)
-            p.setFont(QFont(self.font().family(), 10))
-            p.setPen(QColor(tok()["muted"]))
+            p.setFont(QFont(self.font().family(), 11 if self.heading else 10,
+                            QFont.Weight.Bold if self.heading else QFont.Weight.Normal))
+            p.setPen(QColor(tok()["text"] if self.heading else tok()["muted"]))
             p.drawText(QRectF(2, 0, self.width() - 4, self.height()),
                        int(Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), self.text)
             p.end()
 
-    intro = Intro("Receive only. Each decoder reuses the one SDR dongle when it runs, so only one listens at a "
-                  "time. A decoder shown as not installed needs its tool adding first.")
+    intro = Intro("Receive only. One decoder can use the SDR dongle at a time. "
+                  "Missing tools are named on each card.")
     col.addWidget(intro)
-    cards = [PoliceCard(spec) if spec.key == "p25dmr" else Card(spec, spec.key in RUNNABLE)
-             for spec in DECODERS]
-    for card in cards:
-        col.addWidget(card)
-    intro2 = Intro("Sub-GHz and remotes: receive and classify only.")
-    col.addWidget(intro2)
-    for spec in EXTRAS:
-        card = Card(spec, True)
-        cards.append(card)
-        col.addWidget(card)
+    cards = [PoliceCard(spec) if spec.key == "p25dmr" else DabCard(spec) if spec.key == "dab"
+             else Card(spec, spec.key in RUNNABLE)
+             for spec in DECODERS + EXTRAS]
+    groups = (
+        ("Local signals and amateur radio", ("sensors", "aprs", "pager", "subghz", "remotes")),
+        ("Marine and aviation", ("ais", "adsb", "acars", "vdl2", "hfdl", "navtex", "epirb")),
+        ("Weather and broadcast", ("wxsat", "sonde", "same", "dab")),
+        ("Digital voice and networks", ("tetra", "p25dmr")),
+    )
+    headings = []
+    by_key = {card.spec.key: card for card in cards}
+    for title, keys in groups:
+        heading = Intro(title, heading=True)
+        heading.setMinimumHeight(24)
+        headings.append(heading)
+        col.addWidget(heading)
+        for key in keys:
+            col.addWidget(by_key[key])
     col.addStretch(1)
 
     scroll = QScrollArea()
@@ -1026,9 +1808,15 @@ def build_panel(win, Switch=None):
         for card in cards:
             card.refresh()
 
+    def rescan():
+        """Forget the remembered tool lookups and re-read every card, e.g. after a decoder is installed."""
+        clear_tool_cache()
+        refresh()
+
     def recolour():
         intro.update()
-        intro2.update()
+        for heading in headings:
+            heading.update()
         for card in cards:
             card.recolour()
 
@@ -1059,7 +1847,18 @@ def build_panel(win, Switch=None):
         return [alert for card in cards if isinstance(card.adapter, SameAdapter)
                 for alert in card.adapter.new_alerts()]
 
+    def focus_decoder(key):
+        card = by_key.get(key)
+        if card is None:
+            return False
+        scroll.ensureWidgetVisible(card, 0, 8)
+        if card.btn is not None and card.btn.isEnabled():
+            card.btn.setFocus()
+        return True
+
+    scroll.focus_decoder = focus_decoder
     scroll.recolour = recolour
+    scroll.rescan = rescan
     scroll.positions = positions
     scroll.track_reports = track_reports
     scroll.same_alerts = same_alerts

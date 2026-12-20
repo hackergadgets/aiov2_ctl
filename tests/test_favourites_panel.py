@@ -155,7 +155,7 @@ def test_compact_layout_and_live_skin_at_short_screen():
     from tests.test_text_fit_short_screen import assert_full_depth_label
 
     qt = QApplication.instance()
-    before_depth, before_skin, before_sheet = style.DEPTH_CONTROLS, style.SPECTRAL, qt.styleSheet()
+    before_depth, before_skin = style.DEPTH_CONTROLS, style.SPECTRAL
     win = SimpleNamespace(theme="dark")
     panel, _, _ = fp.build_panel(win)
     panel._doc = _fresh_doc()
@@ -167,7 +167,9 @@ def test_compact_layout_and_live_skin_at_short_screen():
                 style.set_depth_controls(depth)
                 for theme in ("dark", "light"):
                     win.theme = theme
-                    qt.setStyleSheet(style.stylesheet(theme))
+                    # Apply the live skin to this panel and its children only. Other
+                    # modules can leave closed windows awaiting Qt deletion.
+                    panel.setStyleSheet(style.stylesheet(theme))
                     panel.refresh()
                     panel.resize(1280, 320)
                     panel.show()
@@ -195,4 +197,125 @@ def test_compact_layout_and_live_skin_at_short_screen():
         panel.close()
         style.set_depth_controls(before_depth)
         style.set_spectral(before_skin)
-        qt.setStyleSheet(before_sheet)
+
+
+def test_import_button_saves_bookmarks_and_preserves_existing_items(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QFileDialog, QPushButton
+
+    path = tmp_path / "favourites.json"
+    source = tmp_path / "local.csv"
+    source.write_text("Location,Name,Frequency,Mode\n1,Local repeater,145.725,NFM\n")
+    doc = _fresh_doc()
+    fp.add_favourite(doc, "Calling", 145500000)
+    favourites.save(doc, path=path)
+    monkeypatch.setattr(favourites, "FAVOURITES_PATH", str(path))
+    monkeypatch.setattr(favourites, "FM_FAVOURITES_PATH", str(tmp_path / "old-fm.json"))
+    monkeypatch.setattr(favourites, "STATIONS_PATH", str(tmp_path / "old-sdr.json"))
+    panel, activate, deactivate = fp.build_panel(SimpleNamespace())
+    button = next(b for b in panel.findChildren(QPushButton) if b.text() == "Import")
+    try:
+        activate()
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(source), ""))
+        button.click()
+        assert panel.list.rowCount() == 1
+        assert panel.list.item(0, 0).text() == "Local repeater"
+        assert panel.list.item(0, 1).text() == "145.725 MHz  NFM"
+        assert "Imported 1" in panel.note.text()
+        saved = favourites.load()
+        assert favourites.group(saved, "fav")["items"][0]["n"] == "Calling"
+        assert favourites.group(saved, "chirp")["items"][0]["f"] == 145725000
+
+        before = path.read_bytes()
+        button.click()  # the existing importer recognises covered channels
+        assert "No new groups" in panel.note.text()
+        assert path.read_bytes() == before
+        source.write_text('{"lists": []}')
+        button.click()
+        assert path.read_bytes() == before
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: ("", ""))
+        button.click()
+        assert path.read_bytes() == before
+    finally:
+        deactivate()
+        panel.close()
+
+
+def test_scan_range_button_navigates_and_starts_existing_seeker():
+    from types import SimpleNamespace
+
+    from PyQt6.QtTest import QTest
+    from ops_gui.sdr_panel import Seeker
+
+    calls = []
+    engine = SimpleNamespace(tune_limits=lambda: (24, 1700), modulations=["AM"],
+                             sample_rate=2400000, if_bw_khz=8,
+                             request_tune=lambda mhz, **kw: calls.append(mhz))
+    page = SimpleNamespace(sdr=None, starting=True, _activation=1,
+                           bias_busy=False, seeker=Seeker(), halt=lambda: calls.append("halt"),
+                           set_mode=lambda mode: calls.append(mode), say=calls.append)
+    win = SimpleNamespace(names=["Favourites", "SDR"], pages={"SDR": page},
+                          current_name=lambda: "SDR" if calls else "Favourites",
+                          goto=lambda index: calls.append(index))
+    panel, _, _ = fp.build_panel(win)
+    panel._doc = _fresh_doc()
+    fp.add_favourite(panel._doc, "Calling", 145500000)
+    ok, _, extra = favourites.change(panel._doc, "range_new", {
+        "n": "Air test", "start": 118000000, "stop": 118050000, "step": 25000, "m": "am"})
+    assert ok
+    try:
+        panel.refresh()
+        assert not panel.scan_button.isEnabled()
+        panel.groups.setCurrentIndex(panel.groups.findData(extra["g"]))
+        assert panel.scan_button.isEnabled()
+        panel.scan_button.click()
+        assert calls == [1]
+        assert not page.seeker.active
+        page.sdr = engine
+        page.starting = False
+        QTest.qWait(150)
+        assert calls[:4] == [1, "halt", "AM", 118.0]
+        assert page.seeker.active and page.seeker.scanning
+        assert (page.seeker.low, page.seeker.high) == (118.0, 118.05)
+        assert [c["freq_mhz"] for c in page.seeker.channels] == [118.0, 118.025, 118.05]
+        assert "Scanning Air test" in calls[-1]
+    finally:
+        panel.close()
+
+
+def test_stale_and_failed_edits_reload_disk_without_claiming_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QInputDialog
+
+    path = tmp_path / "favourites.json"
+    monkeypatch.setattr(favourites, "FAVOURITES_PATH", path)
+    monkeypatch.setattr(favourites, "migrate_legacy", lambda *_: False)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("Renamed", True))
+    doc = _fresh_doc()
+    fp.add_favourite(doc, "Calling", 145500000)
+    favourites.save(doc)
+    panel, activate, deactivate = fp.build_panel(SimpleNamespace())
+    try:
+        activate()
+        panel.list.selectRow(0)
+        favourites.group(doc, "fav")["items"].append(favourites.place("Camp", 52, 0))
+        favourites.save(doc)
+        panel._rename()
+        assert "changed elsewhere" in panel.note.text()
+        assert panel.list.rowCount() == 2
+        assert panel.list.item(0, 0).text() == "Calling"
+        assert panel.list.item(1, 0).text() == "Camp"
+
+        def fail(*a, **kw):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(favourites, "atomic_write_text", fail)
+        panel.list.selectRow(1)
+        panel._remove()
+        assert "disk full" in panel.note.text()
+        assert panel.list.rowCount() == 2
+        assert favourites.load() == doc
+    finally:
+        deactivate()
+        panel.close()

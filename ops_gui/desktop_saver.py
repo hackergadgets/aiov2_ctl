@@ -14,6 +14,22 @@ import tempfile
 import time
 
 
+WHICH_TTL = 30.0
+_which_cache = {}
+
+
+def which(program):
+    """shutil.which, remembered per PATH for a short while: the idle tick asks every few seconds."""
+    key = (program, os.environ.get("PATH"))
+    now = time.monotonic()
+    hit = _which_cache.get(key)
+    if hit is not None and now - hit[0] < WHICH_TTL:
+        return hit[1]
+    found = shutil.which(program)
+    _which_cache[key] = (now, found)
+    return found
+
+
 def applications_home():
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
 
@@ -62,7 +78,7 @@ def installed():
                         or row.getboolean("Hidden", False) or row.getboolean("Terminal", False)):
                     continue
                 argv = shlex.split(row["Exec"])
-                if argv and shutil.which(argv[0]) and not any("%" in arg for arg in argv):
+                if argv and which(argv[0]) and not any("%" in arg for arg in argv):
                     entries["desktop:" + path.name] = (row["Name"], argv)
             except (OSError, KeyError, ValueError, configparser.Error):
                 continue
@@ -81,11 +97,13 @@ def launcher_command(argument):
 def idle_command(kind, minutes, lock_minutes=0):
     from . import screensaver
 
-    swayidle = shutil.which("swayidle")
-    if not os.getenv("WAYLAND_DISPLAY") or not swayidle:
+    if not os.getenv("WAYLAND_DISPLAY"):
+        return None
+    swayidle = which("swayidle")
+    if not swayidle:
         return None
     saver_seconds = screensaver.minutes_of(minutes) * 60
-    locker = shutil.which("swaylock") if lock_minutes in LOCK_MINUTES[1:] else None
+    locker = which("swaylock") if lock_minutes in LOCK_MINUTES[1:] else None
     lock_seconds = lock_minutes * 60 if locker else 0
     supported = ((kind in dict(screensaver.KINDS) and kind != "signals")
                  or (bool(kind) and kind.startswith("desktop:") and kind in installed()))

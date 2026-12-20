@@ -5,7 +5,7 @@ The game side (Proton, Steam setup) lives in the ace-os repo, docs/python-and-ga
 detects streaming and decides whether to suggest powering the stronger USB-rail Wi-Fi card.
 """
 
-STREAM_PROCESSES = ("steamlink", "steam-link", "streaming_client", "steamremoteplay")
+STREAM_PROCESSES = ("steamlink", "steam-link", "streaming_client", "streaming_clien", "steamremoteplay")
 # Steam Remote Play / In-Home Streaming UDP ports.
 STREAM_UDP_PORTS = frozenset({27031, 27036})
 
@@ -14,7 +14,7 @@ def process_streaming(names):
     """True when any running process name looks like Steam Link or a Steam streaming client."""
     for name in names or ():
         low = str(name or "").strip().lower()
-        if any(p in low for p in STREAM_PROCESSES):
+        if low in STREAM_PROCESSES:
             return True
     return False
 
@@ -34,11 +34,14 @@ def streaming_active(process_names=(), udp_ports=()):
     return process_streaming(process_names) or udp_streaming(udp_ports)
 
 
-def parse_proc_udp(text):
+def parse_proc_udp(text, connected_only=False):
     """Local ports from the text of /proc/net/udp (or udp6)."""
     ports = []
     for line in (text or "").splitlines()[1:]:
         parts = line.split()
+        # A listening discovery socket can belong to idle desktop Steam.
+        if connected_only and (len(parts) < 4 or parts[3] != "01"):
+            continue
         if len(parts) > 1 and ":" in parts[1]:
             try:
                 ports.append(int(parts[1].rsplit(":", 1)[1], 16))
@@ -53,15 +56,26 @@ def should_suggest_wifi(streaming, strong_card_present, rail_on):
 
 
 def read_process_names(proc="/proc"):
-    """Cheap scan of /proc/*/comm. Best effort; returns [] on any failure."""
+    """Read process names, disambiguating only the native Pi client's generic shell name."""
     import os
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    native = os.path.join(data, "SteamLink", "bin", "shell")
     names = []
     try:
         for pid in os.listdir(proc):
             if pid.isdigit():
                 try:
-                    with open(os.path.join(proc, pid, "comm")) as fh:
-                        names.append(fh.read().strip())
+                    with open(os.path.join(proc, pid, "comm"), errors="replace") as fh:
+                        name = fh.read().strip()
+                    # The Pi launcher ends with exec shell. Compare file identities
+                    # without reading command lines or returning executable paths.
+                    if name == "shell" and os.path.isabs(native) and os.path.isfile(native):
+                        try:
+                            if os.path.samefile(native, os.path.join(proc, pid, "exe")):
+                                name = "steamlink"
+                        except OSError:
+                            pass  # process exited or the executable is inaccessible
+                    names.append(name)
                 except OSError:
                     pass
     except OSError:
@@ -74,7 +88,7 @@ def read_udp_ports(paths=("/proc/net/udp", "/proc/net/udp6")):
     for path in paths:
         try:
             with open(path) as fh:
-                ports.extend(parse_proc_udp(fh.read()))
+                ports.extend(parse_proc_udp(fh.read(), connected_only=True))
         except OSError:
             pass
     return ports

@@ -11,11 +11,32 @@ Click a picture to see it full size.
 
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 
-When the app asks you to confirm something, or tells you something went wrong, it draws its own small box in the
-app's pixel style, with the cut corners and the pixel font the rest of the app wears, rather than the system's
-plain message box. Enter presses the highlighted button and Esc closes it, as you would expect.
+I use shared dialogs for confirmations, notices and errors across the app. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
 
 Right-click opens a context menu for whatever is under the pointer: a rail or antenna card (turn it on or off, open its tab, info), a list row (copy and the actions for that row), a Flipper item, a map waypoint, an app tile, a power finding (look closer), and painted panels and single cards as well. Each surface offers only what makes sense there. Over genuinely empty background right-click still goes back a level, and back is always on **Esc** and the **B** button too. The top tabs are the one exception: they have no menu. To reorder them, drag a tab along the row with the right button, as below.
+
+## Kit modes
+
+I use **Settings > Kit modes** or the tray's **Kit modes** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Choosing a layout alone leaves rails and services unchanged. It never enables a missing tab.
+
+Under **Edit a layout**, I pick a mode, enter the tab names in order, separated by commas, then choose **Save layout**. Edited layouts and the active choice are small JSON files under `$XDG_CONFIG_HOME/ops_gui/kit-modes/` (normally `~/.config/ops_gui/kit-modes/`). **Usual tab order** restores the saved order and turns drag reordering back on.
+
+From the same desktop account with the Ops app installed, I can use `aiov2_ctl --mode list`, `aiov2_ctl --mode aircraft`, `aiov2_ctl --mode mesh-only`, `aiov2_ctl --mode walk-survey`, `aiov2_ctl --mode low-power` or `aiov2_ctl --mode off`. The app picks up tray and command line changes on the next refresh.
+
+### Apply setup and layout
+
+In **Settings > Kit modes**, I can edit the optional setup for each layout and save it. **Tabs only** disables setup for that mode. I use **Apply setup and layout** in Settings or the tray, or run `aiov2_ctl --mode aircraft --apply` with the chosen mode name. I review the changes and confirm each time. On the command line I type `APPLY`.
+
+| Mode | Optional setup |
+|---|---|
+| Aircraft | Power SDR and start readsb, or power SDR alone |
+| Mesh only | Power LoRa and start meshtasticd. The configured mesh may transmit. Other rails stay as they were. |
+| Walk survey | Power GPS. No survey starts automatically. |
+| Low power | Apply the temporary Battery profile for CPU speed and Wi-Fi power saving. No rails or services are stopped. |
+
+Setup requires a supported v2 board profile, current power readings and permission to use the controller and services. Mesh setup also needs the matching controller and an available radio silence guard. If an app already owns GPS or LoRa, I use Settings in that app. I finish active radio work before applying changes.
+
+I check Power and Services if setup fails. The layout only changes after verification. An earlier step such as powering SDR can remain in effect. Returning to the usual tab order leaves any applied setup alone.
 
 ## Which tabs you see
 
@@ -36,6 +57,8 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Wiki | when the Local wiki feature is installed |
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
+| Local chat | when the local models folder exists |
+| AI Console | when Claude Code or Codex is found on PATH |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
@@ -57,6 +80,7 @@ You can reorder the tabs by dragging one along the top row with the right button
 | `F` or `F11` | full screen on or off |
 | `Esc` | leave full screen, close the drawer |
 | `I` | Flipper live display (read only), when a Flipper is plugged in |
+| `Y` (keyboard) | stop the app’s radio receivers from any tab |
 | `Q` | quit |
 
 Rails:
@@ -86,6 +110,21 @@ Moving round with the D-pad:
 
 [![Moving round the app with the D-pad](img/clips/dpad.webp)](img/clips/dpad.webp)
 
+## Guided tours
+
+I have built a guided tour into the window. On the first showing it explains the tab row and status row, then walks through the rails, vitals, live features and controls if Home is open. Follow **Next** and **Back**, or use **Skip** or the close button to leave it.
+
+To replay the introduction, open Settings > General and press **General tour**. Open Home first for the full Home introduction. Each enabled section with a tour has its own walkthrough of its available controls. Open that section, press the **?** in the header and choose **Tour this section**. Settings > General also offers **Tour this section** for Settings itself. You can repeat any of these tours as often as you like.
+
+<!-- image: ops-guided-tour.png - the introduction over Home -->
+<!-- image: ops-section-tour.png - the walkthrough for an enabled section -->
+
+## Live kit status
+
+I show the current radio activity in the header as a now-line. It names active decoders, their counts or status, and the frequency of the SDR when listening, scanning, holding or seeking. It clears when the activity ends. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
+
+<!-- image: ops-kit-header.png - radio now-line and kit-status chips -->
+
 ## The activity drawer
 
 `X` slides a panel up over the bottom of the app, so you do not have to leave full screen to see what the app has been doing. It is the app's own log and nothing more: read only, with no command line of its own.
@@ -112,6 +151,14 @@ Home does not mention a Flipper Zero unless one is plugged in. While one is, a s
 
 ### Everything
 
+**Review readings** opens a local coverage check without starting a session or scan.
+It separates the last 20 seconds of cached Wi-Fi, Bluetooth and SDR readings from
+the selected session's recorded values. A fresh survey update can contain old
+observations, so the review also checks when each observation was last heard.
+A recorded value may be zero or repeated. The SDR covers only its receiver window.
+The report does not identify devices, retain addresses or establish whether a space is clear.
+
+
 One session that records what every source that is already on can hear, side by side: Wi-Fi networks and device addresses, Bluetooth addresses, GPS satellites, the mesh, the SDR, and aircraft if `readsb` is already running.
 
 - It never switches a rail on and never starts a service. A source that is off is greyed with the reason, joins if its rail comes on, and drops out if it goes off.
@@ -121,7 +168,7 @@ One session that records what every source that is already on can hear, side by 
 - "What changed together" means two counts changed in the same minute, and nothing more. Beside each pair is a plain line: whether the two rose or fell together or one rose as the other fell, over how many minutes and readings, and "strongly" (in half the minutes compared or more) or "loosely", with the figure. With fewer than 12 readings behind a pair it says there are too few to compare. The list ends by saying that readings that change together are not shown to be connected: both can follow a third thing, such as the time of day or the uConsole being moved.
 - It cannot say where anything else is, which way it is, whether a device is a person, or whether two addresses are the same device, and it does not try.
 
-After Stop, or for a saved session, there is a map of the uConsole's own track with a mark for each network or address from a log saved during the session. A mark is where the uConsole was when it heard that thing strongest, not where the thing is. There are no map tiles and nothing is fetched. The track and marks can be saved as GPX or GeoJSON beside the session, privately.
+After Stop, or for a saved session, there is a map of the uConsole's own track with a mark for each network or address from a log saved during the session. A mark is where the uConsole was when it heard that thing strongest, not where the thing is. The walk map reads saved tiles from the same cache as Map and never fetches a tile. Outside coverage it keeps a plain background. The track and marks can be saved as GPX or GeoJSON beside the session, privately.
 
 A cross marks a position reported by a mesh node itself. Tap it to see the age of its reported fix at the
 time the session captured it. A fix with no timestamp shows an unknown age. Mesh crosses can appear even
@@ -170,6 +217,15 @@ Survey and monitor-mode sensing need the USB rail on and the `listening` feature
 
 ### Bluetooth
 
+When a passive scan receives an Auracast announcement, a list appears beneath the
+Bluetooth table. Use the arrow keys or trackball to review the broadcast ID and
+any advertised name, encryption status, quality, programme and language. Missing
+encryption information is unknown. The app does not join a broadcast, play audio
+or read encrypted content. When the report includes a complete Basic Audio
+Announcement (BASE), each stream shows its BIS number, codec and any recognised
+LC3 sample rate and channel locations. A standalone BASE has no broadcast ID.
+The passive scanner does not request periodic sync, so these details may be absent.
+
 The Bluetooth Low Energy devices advertising around you, heard passively on the internal card. It never sends a scan request, connects, pairs or advertises. A scan stops by itself.
 
 - Each row has a name if the device sends one, who made it, what sort of address it uses and how strong its signal is here. The main scan also uses decoded advertisement hints and shows decoded fields in the row tooltip.
@@ -197,6 +253,26 @@ The MAC addresses are covered in this picture.
 
 Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
 
+### MQTT and Home Assistant
+
+I turn on **MQTT and Home Assistant** in Settings > Platform, enter the broker
+and choose sources. **Save broker settings** does not connect. **Start bridge**
+saves the choices and starts publication for this session. **Stop bridge**,
+turning the feature off or closing the app ends it. The desktop and CLI share
+the same settings and only one session can run at a time.
+
+I use a trusted local network because MQTT here is unencrypted, including
+broker credentials. Editing the host or port clears credentials and sharing
+choices. The app reads existing battery, rail, GPS, sensor and mesh data. It
+does not start a receiver. GPS shares fix status and satellite count. **Share
+my GPS position** adds this kit's coordinates. Mesh reports contain recent
+signal and battery measurements without messages or positions. Sensor and
+node names use local aliases.
+
+Home Assistant discovery uses retained configuration under `homeassistant`.
+Measurements use the selected base topic and are not retained by the bridge.
+Stopping publication does not delete earlier history from Home Assistant.
+
 <!-- image: tab-network-traffic.png - passive traffic and MQTT status -->
 
 ### GPS, LoRa and SDR
@@ -216,7 +292,7 @@ The Marauder tab runs the passive Wi-Fi scans of an ESP32 Marauder board; no att
 
 ### Settings
 
-Settings groups the app preferences into pages, including Display for the Pixel and Spectral skins.
+Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
 
 [![Settings](img/app/app-06-settings.webp)](img/app/app-06-settings.webp)
 
@@ -228,7 +304,7 @@ The tabs with their number keys, the keys, each rail's key with whether that rai
 
 ### Credits
 
-Beside Help, the Credits panel thanks contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
+Beside Help, the Credits panel thanks Vileer (Vileer / Hacker Gadgets) for the original code and hardware, along with other contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
 
 ### Wiki
 
@@ -252,7 +328,7 @@ Off until you switch it on: **Settings > General > Show the Apps tab**. It shows
 
 Choose a tile and press **Open**, `Enter` or **A** to start it; a program that draws in a terminal is opened in one. The D-pad and the arrow keys move from tile to tile in all four directions, up to the sub-tabs and down to the buttons. **Look again**, `R`, or **X** on the gamepad rereads the list after you install or remove something.
 
-The app only starts the program. It downloads nothing and sends nothing.
+The **Store** sub-tab searches apt and Flathub packages and lists suggested apps, including Greenlight for Xbox streaming, Moonlight, Steam and Steam Link. Select an available package to install it or an installed one to remove it. See [Applications](Applications) for package management and game streaming options.
 
 [![Apps](img/app/app-08-apps.webp)](img/app/app-08-apps.webp)
 
@@ -260,7 +336,7 @@ The app only starts the program. It downloads nothing and sends nothing.
 
 ### Media
 
-The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
+The recommended Media feature browses local music by artist, album and track. Videos and Downloads have flat lists. Open a track or video in fullscreen, then move the ball to reveal playback controls. Audio keeps playing when you change tabs. The left-edge now-playing drawer controls Media or FM Radio from anywhere in the window. Video continues in picture-in-picture when you leave Media. See [Media player](Media-Player) for cover art, the visualiser and returning from fullscreen.
 
 ### Terminal
 
@@ -268,6 +344,73 @@ The recommended **Terminal** feature supports multiple shell tabs. A real, inter
 can work in a shell without leaving the window or opening a second terminal program. It runs your own login shell
 in a pseudo terminal, as you and never as root, so full-screen programs such as `top`, `nano` and `less` work
 here. This is where the small shell that used to live in the drawer has gone.
+
+### GPS time
+
+In GPS > Live, **Refresh** reads chrony's selected source, local stratum and
+clock offset. A network source means the system is using network time.
+An unavailable reading gives no evidence of a lock.
+
+Turn on **GPS time discipline** in Settings to see setup controls. Refresh to
+compare the GPS fragment on disk with the choices for the next Apply. Neither
+is proof of live NTP reachability. **NTP adapter...** lists adapters. Choose
+one and review its exact client networks. Untick the old adapter to change it.
+Older selections with multiple adapters stay saved until you narrow the list.
+
+Chrony's [binddevice directive](https://chrony-project.org/doc/4.6/chrony.conf.html)
+supports one Linux interface and affects all its NTP and NTS server sockets.
+Unticking the last adapter and applying removes this fragment's binding and
+client rules. Review other chrony rules first, as removing the binding may
+make other services available through additional interfaces.
+
+**Apply GPS time** replaces the app's chrony fragment and restarts chrony
+after confirmation. It can adjust the system clock. The default uses gpsd.
+Select direct PPS only after checking that the pulse on `/dev/pps0` comes from
+GPS. That device name alone cannot establish the board wiring. Switching the
+setting off hides the controls and leaves the applied configuration in place.
+
+`aiov2_ctl --gps-time` only reads status. The CLI's `--apply` preserves the
+exact client networks and binding already in the app's file. Older files with
+only subnet rules stay unbound until you choose an adapter in GPS and apply.
+Pending GUI selections never grant access through the CLI. Unrecognised files
+are left alone. Add `--pps` for a verified direct input.
+If the restart fails, the file may already have changed. Check the service
+and refresh the status before relying on the clock.
+
+### Local chat
+
+This optional tab uses a trusted GGUF file you already have. Create
+`~/.local/share/aiov2_ctl/models/`, place your model files directly inside it and
+restart Ops. The Python environment running Ops needs `llama-cpp-python` available
+in isolated mode. This excludes user-site and `PYTHONPATH` packages. Nothing is
+downloaded. The picker puts LFM2.5 2.6B Q4_K_M first when it recognises the filename.
+
+Press **Refresh** to find new files while the tab is open. **Set default** saves
+only the selected filename and backend in Ops settings. If that choice disappears,
+select another model explicitly or restore the missing file and press **Refresh**.
+The only bundled adapter is llama.cpp. Settings cannot load plug-ins or remote URLs.
+
+Choose a model and press **Send**. **Stop** cancels generation. The model loads for
+each reply and is released afterwards. The chat keeps up to four earlier exchanges
+as context and trims older ones to fit. **Clear** or a model change drops the
+transcript. The app does not save chats to disk. Replacing a model under the same name
+clears its previous conversation when you refresh. If a change is detected
+on Send, review the model and press **Refresh** before trying again.
+
+Choose **Battery and charger**, **Board rails** or **Include radio states**
+to use readings already held by Ops. Press **Send** and check each preview.
+Cancelling any preview cancels the whole question. The controls reset after
+each attempt. No coordinates, device names or received messages are attached.
+A completed question with readings and its reply stay visible until cleared.
+Neither is included in later prompts. Choose the readings again for a follow-up.
+
+Replies are plain text and cannot operate the
+shell, network or rails. Power warnings or stale battery readings block new requests
+and stop a running reply. Performance on the uConsole still needs measurement.
+
+### AI Console
+
+When Claude Code or Codex is installed and on PATH at startup, AI Console appears beside Terminal (or its nearest available tab). Choose an available assistant and explicitly start its interactive session. It uses the same pseudo-terminal and screen model as Terminal, running the installed CLI as your own user. Use Stop to end the session. The CLI handles its own account, permissions and network access. AIO has no in-app MCP server. See [Ops Console](Ops-Console) for SSH and headless use.
 
 ### Radio
 
@@ -295,11 +438,17 @@ Saves map tiles for an area to disk so the Map tab can draw it with no signal. T
 
 ### Web access
 
-A read-only status page a paired phone can reach over the local network. It is opt-in, serves nothing until you open it and has no action endpoints. See [Web Access](Web-Access).
+An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to save Reduce motion and Edge glow during the current HTTPS session. See [Web Access](Web-Access).
 
 ### Tool index
 
-A searchable index of every tool in the app, reachable from Help and opt-in. It shows the tab each tool lives on and whether it is ready.
+Enable **Tool index** in Settings > Platform. Search by name, alias or decoder program.
+The Tool index button in Help carries your search across. Select a result to see its
+location and choose **Go** to open a visible tab. The index includes the registered
+decoder cards and Platform controls. It refreshes installer status in the background
+each time you open it. Check Decoders for the individual programs each card needs.
+The remaining groups explain planned tools, deliberate exclusions and tools specific
+to PortaPack hardware.
 
 ## Settings pages
 
@@ -347,7 +496,7 @@ Starfield (most stars plain, one in four in the feature colour and one in twelve
 
 ### Notifications
 
-What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
+What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. New SAME weather and emergency alerts can appear here even while another tab is open. See [Decoders](Decoders). **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
 
 [![Settings, Notifications](img/app/settings-02-notifications.webp)](img/app/settings-02-notifications.webp)
 
@@ -365,7 +514,7 @@ Which rails come on at boot, and the measured power of each rail, with **Clear m
 
 ### LoRa
 
-How `meshtasticd` starts: with the LoRa rail by default, or also at boot with `aiov2_ctl --mesh-on-boot`.
+Switching the LoRa rail on manually starts `meshtasticd`. To start the mesh at boot, save the LoRa rail as on and enable service autostart with `aiov2_ctl --mesh-on-boot`.
 
 **Ask for acknowledgement** is off unless you switch it on. When it is on, each message you send asks for an acknowledgement and the mesh retries a message that is not acknowledged, so the radio sends more. See [LoRa Mesh](LoRa-Mesh).
 
@@ -385,9 +534,24 @@ Everything Flipper related is optional and only appears when one is plugged in.
 
 ### Features
 
+I check **Installed release** in the Updates card for the release on disk. It matches a local release tag or cached release reference to the exact checkout and checks the installed controller fingerprint. Local changes, missing or conflicting labels and mismatched controllers are shown separately. The comparison itself stays offline. **Settings > Debug > Prepare report** includes the full controller SHA-256 and the controller's own version string, which can still be a development version.
+
 What the installer has set up, with a button to add or remove each feature. Adding or removing one runs the same installer as the command line and asks first. Removing never uninstalls a package, switches a rail or deletes your saved settings. **Open the installer window** does several at once and repairs what is missing. The update channel is here too: **Switch channel** moves between stable and beta, and switching to beta turns on crash saving. If an update was left unfinished, a note says which kind: a newer version fetched into the checkout but never put in place (the old one is still running), or a new version in place whose installer has not run. Update finishes either. A feature whose packages have updates waiting, or are missing, says so ("2 updates", "1 missing") and has an **Update** button that updates only that feature's packages. **Refresh package lists** fetches fresh lists, the one step that contacts the package servers. See [Installation](Installation) and [Updates and Channels](Updates-and-Channels).
 
 [![Settings, Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
+
+### Utilities
+
+I put a few small offline tools in Settings > Utilities.
+
+- Stopwatch with start, pause, lap times and reset.
+- Antenna length calculator. Enter the frequency to see quarter, half and five-eighths wave lengths.
+- Password generator with a choice of 8 to 128 characters, optional symbols and a Copy button.
+
+Settings > Platform has **Run self-check**, which exercises the built-in decoders against known fixtures and displays the results.
+
+<!-- image: settings-utilities.png - stopwatch, antenna calculator and password generator -->
+<!-- image: settings-self-check.png - the built-in decoder self-check -->
 
 ### Updates
 
@@ -395,13 +559,14 @@ The system's own package updates, read from the package lists already on the uCo
 
 ### Debug
 
-- **Keep a local log of what the app does.** With it on, the app also keeps a field log: the GPS reading every few seconds, and the rails, battery, temperature and what each scan has gathered every half minute. The field log holds positions and is never put into a report.
-- **Save a local crash report if the app crashes.**
-- **Report a problem** prepares a report you can read first, with your user name, host name, IP and MAC addresses removed, then opens a blank GitHub issue for you to paste it into.
+- **Keep a local log** defaults to on for beta and off for stable until I save a choice. Field logs can contain GPS positions and stay out of the report.
+- **Save crash reports** controls local crash capture separately.
+- **Check local models** checks transcription and chat requirements without loading a model or downloading anything.
+- **Prepare report** shows a preview. I review it for private details before sharing. **Open a GitHub issue** copies the report for me to paste.
 - **Find this crash on GitHub** searches for reports with the same crash code.
-- **Delete local log and crash reports.**
+- **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses and Everything sessions, including bookmarks, recovery files and exports in the session folder.
 
-The log and field log are in `~/.local/state/ops_gui`.
+Logs are under `$XDG_STATE_HOME/ops_gui`, normally `~/.local/state/ops_gui`.
 
 See [Reporting Problems](Reporting-Problems).
 
@@ -453,6 +618,125 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 
 ## Display
 
-Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > Display**. The app redraws live using the chosen palette. See [Spectral Skin](Spectral-Skin).
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** adds a click-through overlay beside the I/O ports, with a choice of theme or individual port colours. Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
+
+### SDR recordings in Media
+
+On SDR, press **REC IQ** for raw cu8 samples and a JSON note with capture settings, or turn on **Listen** and press **REC AUD** for mono WAV. Press the same button again to finish. A retune also ends recording. At 2.4 MS/s, I/Q takes 288 MB per minute plus the note. At 48 kHz, mono audio takes about 5.76 MB per minute.
+
+#### Compare waterfall speed with I/Q off and on
+
+1. Keep the SDR tab visible with a steady signal, both recordings off and no
+   scheduled captures due. Use the same power source and SD card throughout.
+   Wait for the waterfall to settle. Right-click it and choose **Measure
+   waterfall FPS (30 s)**. The same menu offers cancellation during a run.
+2. Once the off result appears, press **REC IQ** yourself. Wait a few seconds,
+   then repeat the measurement. Keep tuning, gain, Listen and window size
+   unchanged. At 2.4 MS/s allow about 144 MB per 30 seconds plus extra time
+   and the recorder's free-space reserve.
+3. When the on result appears, stop **REC IQ** yourself. Right-click the chart
+   and choose **Waterfall FPS report** to read or copy the pair. The measurement
+   never starts or ends a recording. Repeat three pairs and compare the median
+   FPS difference, noting the board, storage and power source.
+
+The copied report includes the tuned frequency, mode, IF bandwidth, RF gain,
+correction, converter offset and fixed-time setting. The dimensions describe
+the plot inside the app. Check the details before sharing the report. A writer
+running at a different sample rate cannot be compared with the baseline.
+
+FPS counts distinct fresh rows painted at the top of the waterfall per elapsed
+second. A skipped row was superseded before its own paint. A pending row was
+still awaiting paint when the window ended. Neither means lost I/Q. The
+writer counts bytes written and bytes dropped by its queue during the window.
+Buffered writes can cross a boundary. These figures do not measure USB loss,
+physical screen refresh or final file size. Real CM4 results are still pending.
+
+In **Media**, press **Refresh**, select a file under **SDR RECORDINGS** and press **Play**. WAV plays as audio. I/Q opens an offline spectrum with pause and seek. It samples short windows across the recording, so brief bursts may be missed. It does not demodulate audio. Keep the JSON note beside the cu8 file.
+
+**Trim recording** saves a copy. Enter start and end times in seconds, or just the start to keep everything from there. Leave room on disk for the copy.
+
+### Timed recordings
+
+Keep the app open and the SDR rail on. From SDR, open Scheduled captures in
+the Decode menu, choose I/Q or audio, set a delay and length in minutes,
+then choose Add tuned. From Satellites, choose a pass with a downlink to
+schedule I/Q with a minute of padding at each end. Only one job can run at
+a time. Avoid retuning or taking the receiver for another tab while recording.
+Check Notifications for the result.
+
+For a weather picture, choose **Meteor-M** in Scheduled captures, set the
+delay and duration, then choose **Add 137.9**. Alternatively, select a
+Meteor-M pass in Satellites and choose **Schedule capture** then **Decode
+Meteor-M**. Pass predictions require a fix and local weather orbit data
+within two days of its epoch. This option does not fetch orbit data.
+
+Keep the SDR rail on and the receiver free. Use **Release idle SDR** in
+Scheduled captures if the SDR screen still holds it. A busy receiver
+can cause a missed pass. Decoding uses SatDump, nice and GNU timeout,
+at 137.9 MHz for at most 30 minutes including padding. Remove the job to
+stop it early. Files / Satellite passes holds any output. Finishing the
+time window does not guarantee a picture.
+
+### Files vault
+
+Enable Files and install age. Choose Unlock vault and confirm a fresh passphrase.
+Keep it safe. A forgotten passphrase cannot be recovered. Stop any recording
+before moving a file. Files checks the encrypted copy, then attempts to overwrite
+and remove the original. Flash storage may retain old blocks. File names remain
+visible in the encrypted folder. Move only standalone files without attached notes.
+
+Unlocking needs enough space in /dev/shm for all files. The private working
+folder uses RAM and may be swapped. Lock vault saves changes and clears the
+working copies. Closing the main window also locks the vault. If the app crashes
+or saving fails, check the private folder named in the warning before rebooting.
+Recover any unsaved edits to safe storage before removing that folder. Rebooting
+clears the working copies. The last saved encrypted files remain on disk.
+
+### Kit alerts
+
+On LoRa, choose a private Meshtastic channel used only by your own kits.
+Enable Kit alerts only if you want notification titles and short descriptions
+shared with everyone who has that channel key. Check the Watch and Trackers
+switches. The app rejects channels marked for internet forwarding, public
+defaults and unknown privacy settings. It cannot verify who holds a key or
+what another device does with received text. Leave sharing off if unsure.
+
+Alerts are limited to three per minute and 200 bytes each. They do not request
+acknowledgements. Radio silence takes priority. There is no automatic last
+transmission when switching to silence.
+
+To announce a plan before going silent, enable **Kit alerts** and **Allow
+sending** on the connected Meshtastic radio. Choose **Pre-silence notice**.
+Check the channel number and message. Select **Send once** only if the
+channel is private to your kits. The notice does not change radio silence
+or confirm delivery. It is never queued for reconnection or retried. Use
+the separate radio silence switch when ready.
+
+### Recorded 406 MHz beacons
+
+The EPIRB decoder reads saved I/Q files. A valid message in an old recording
+cannot establish that anyone is in distress now. Check the recording time,
+country code and 15 Hex ID. A missing position is not a position at zero.
+See [Cospas-Sarsat C/S T.001, Annex A](https://sar.mot.go.th/document/THMCC/T001-MAR-26-2021%20SPECIFICATION%20FOR%20COSPAS-SARSAT%20406%20MHz%20DISTRESS%20BEACONS.pdf)
+for protocol and test identifiers. Do not transmit a test signal.
+
+For a current UK emergency at sea, [call 999 and ask for the Coastguard](https://www.gov.uk/guidance/hm-coastguard-rescue-coordination-centre-contact-details).
+
+### Optional RF summaries
+
+In Favourites, select a saved place and choose Learn RF. The confirmation explains
+what the app keeps locally. You can use Forget RF to remove that summary. No radio
+is started by this feature.
+
+With a GPS fix within 150 metres, the app samples existing radio readings for
+90 seconds. It ignores old readings, inactive receivers and random Bluetooth
+addresses. After two visits with readings, the next visit can produce notices
+for newly heard names or a rise in the SDR noise floor. Compare like for like,
+using the same receiver, antenna, gain and frequencies. A notice cannot tell
+you why a signal has changed.
+
+The private summary includes place coordinates, names, radio identifiers and
+signal statistics. It contains no raw recordings. Forget RF before removing a
+saved place. Back up the summary before repairing a damaged file.

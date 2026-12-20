@@ -1,0 +1,9 @@
+[Unit]
+Description=AIO v2 check readsb RTL-SDR sample flow every minute
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target

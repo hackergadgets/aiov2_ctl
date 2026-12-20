@@ -78,6 +78,16 @@ Lists the Bluetooth Low Energy devices advertising nearby: name, address, maker 
 - It uses the internal card's Bluetooth radio, so it needs the USB rail on.
 - It cannot tell you where a device is, how far away it is or who it belongs to. Phones, watches and earbuds change their address every few minutes, so one device can appear several times.
 
+### Ring my tracker
+
+I added **Ring my tracker…** to the Bluetooth page for a tracker you own. Select a named tracker with a fixed address and mark it as yours. The button appears when the first and latest sightings are at least 30 minutes apart and the latest was within the last minute. The scan itself stays passive.
+
+When you press the button, I check the existing BlueZ connection on the internal card using `busctl`. The tracker must already be paired, trusted, connected and offer the standard Immediate Alert Service. A tracker label alone does not establish support. I never initiate pairing, discovery or a connection here.
+
+Check the address in the confirmation. **No** is the default. **Yes** requests one mild alert after a second check. Radio silence blocks the request. The tracker decides how long to sound. Activity records cancellation, failure or BlueZ acceptance without the address. Acceptance cannot confirm you heard a sound.
+
+I took the idea from Stephen Paul's [Spectral tracker feature](https://github.com/stephenbuildsstuff/spectral/blob/03bb220081a10cb979cd83a4a0694973f77b7489/share/tagwatch.py) (MIT).
+
 ## The wired network
 
 ```bash
@@ -111,12 +121,33 @@ The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab a
 
 Sense is the single sensing system. It uses Wi-Fi signal variation to show motion and disturbances against a learned baseline and offers a presence scope within the same page. Where the board and firmware support it, select CSI (channel state information) as a source; it needs a CM4 with compatible nexmon_csi firmware and the listening rule. These are coarse measurements, and interference or changes in transmitter power can resemble movement. The scope is a signal-strength visualisation and does not measure a person's location or distance.
 
+The presence scope shows anonymous Wi-Fi circles and Bluetooth squares. Near, mid and far describe signal strength. The angle is a display slot with no directional meaning. When the kit moves, the scope pauses the sweep and shows a relearning notice. Unchanged readings reuse the existing marks, and the sweep stops while the view is hidden or presentation is paused.
+
+With **Button and toggle sounds** enabled in Settings > Platform, the visible Sense radar plays local beeps based on the strength of the contacts it hears and a ping when it detects movement. The stronger signals beep more often. The sounds follow the measurements already on screen.
+
+<!-- image: sense-radar-sounds.png - the Sense radar during a reading -->
+
 ### Survey and Bluetooth
 
-The Wi-Fi Survey wardrive export uses the same logger and WiGLE CSV writer as `--wardrive`. Enable Wardrive and wait for a GPS fix to collect positions. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
+I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
 
 <!-- image: wifi-sense.png - the integrated Sense page -->
 <!-- image: wifi-survey.png - Survey with wardrive logging -->
+<!-- image: survey-log.png - the Survey log controls and GPS fix status -->
 <!-- image: bluetooth-advert.png - Bluetooth advertisement details -->
 
 For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-adv --help`, `--remote-id --help` and `--flock --help`. The optional [Steam Link Wi-Fi hint](Steam-Link) can suggest powering the stronger Wi-Fi card.
+
+## Remote ID
+
+I use **Drones** on the Bluetooth page to view unverified Remote ID reports
+already present in Bluetooth readings. This button does not start a scan.
+**Devices** clears the list and its map markers. The view adds no file,
+notification or network feed.
+
+On the map, diamonds indicate reported aircraft and squares indicate reported
+ground points. A ground point may be a takeoff site or a fixed reference.
+It does not establish where a person is. Positions disappear after 15 seconds
+without a fresh report, even if other messages arrive. The list drops old
+rows after two minutes and holds up to 128 entries. Wi-Fi survey summaries
+do not include the message bytes needed by this view.

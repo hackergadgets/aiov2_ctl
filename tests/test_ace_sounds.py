@@ -64,3 +64,90 @@ def test_radar_and_flock_notice_share_sound_gate(monkeypatch):
     flags["alert_tones"] = True
     ace_sounds.flock_notice(win, high)
     assert played == ["beep", "flock"]
+
+
+@pytest.mark.parametrize("settings, expected", [
+    ({}, []),
+    ({"alert_tones": True}, [("flock", 100)]),
+    ({"alert_tones": True, "alert_volume": 35}, [("flock", 35)]),
+    ({"alert_tones": True, "quiet_mode": True}, []),
+    ({"alert_tones": True, "alert_volume": 0}, []),
+])
+def test_notification_alert_playback(monkeypatch, settings, expected):
+    from types import SimpleNamespace
+    from ops_gui import notify
+
+    played = []
+
+    class ImmediateThread:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(notify.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(alert_tones, "play", lambda name, volume: played.append((name, volume)))
+    win = SimpleNamespace(settings=settings, flag=settings.get,
+                          activity=SimpleNamespace(add=lambda text: None))
+    centre = notify.build(win, {"notifications": {"toasts": False}})
+    assert centre.add("flock", "High match", level="hot") is not None
+    assert played == expected
+    assert centre.history[-1]["title"] == "High match"
+
+
+def test_alert_settings_persist_and_refresh(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+    from ops_agent import mqtt_bridge
+    from ops_gui import settings_sections
+
+    settings, saved, controls = {}, {}, {}
+    monkeypatch.setattr(mqtt_bridge, "load_settings", lambda: {})
+    monkeypatch.setattr(settings_sections.data, "load_settings", lambda: dict(saved))
+    monkeypatch.setattr(settings_sections.data, "save_settings", saved.update)
+
+    def set_flag(key, value):
+        settings[key] = saved[key] = value
+
+    def page():
+        widget = QWidget()
+        return widget, QVBoxLayout(widget)
+
+    def columns(layout):
+        left, right = QVBoxLayout(), QVBoxLayout()
+        layout.addLayout(left)
+        layout.addLayout(right)
+        return left, right
+
+    def card(title, layout):
+        section = QVBoxLayout()
+        layout.addLayout(section)
+        return section
+
+    def onoff(changed):
+        box = QPushButton()
+        box.setCheckable(True)
+        box.clicked.connect(changed)
+        return box
+
+    def setting(layout, title, hint, control):
+        controls[title] = control
+        layout.addWidget(control)
+
+    win = SimpleNamespace(settings=settings, flag=settings.get, set_flag=set_flag)
+    widget, refresh = settings_sections.build_platform(
+        win, page, columns, card, onoff, setting, lambda text, muted=False: QLabel(text), QPushButton)
+    volume = controls["Alert volume"]
+    quiet = controls["Quiet mode"]
+    assert volume.value() == 100
+    assert not saved
+    volume.setValue(35)
+    quiet.click()
+    assert settings == saved == {"alert_volume": 35, "quiet_mode": True}
+    settings["alert_volume"] = 75
+    refresh()
+    assert volume.value() == 75
+    assert saved["alert_volume"] == 35
+    assert quiet.isChecked()
+    widget.deleteLater()

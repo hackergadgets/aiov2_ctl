@@ -200,10 +200,11 @@ TAB_PURPOSE = {
     "Terminal": "Open shells in separate terminal tabs.",
     "Wi-Fi+": "View the operator controls for Wi-Fi+.",
     "Satellites": "See upcoming satellite passes and tune to a downlink.",
+    "Occupancy": "Sweep a band for hours and see what was busy, and when.",
     "Favourites": "Open your saved frequencies, channels and places.",
     "Files": "Browse your saved captures and notes, and jot a quick note.",
     "Offline maps": "Save map tiles for an area so the Map works without a signal.",
-    "Web access": "Open a read only status page a paired phone can reach over the local network.",
+    "Web access": "Open a paired phone status page. Display changes need separate permission on the kit.",
     "Tool index": "A searchable index of every tool and tab with its one-line purpose, so you can find any feature by name or by a name another gadget uses.",
 }
 
@@ -477,6 +478,26 @@ TAB_ICONS["Ghost hunt"] = [                            # a bedsheet ghost, for t
 ]
 
 
+TAB_ICONS["Occupancy"] = [                         # a time by frequency heatmap
+    "................",
+    "................",
+    ".##############.",
+    ".#............#.",
+    ".#.oo.....o...#.",
+    ".#.oo....ooo..#.",
+    ".#.o.....o.o..#.",
+    ".#.oo...oo.o..#.",
+    ".#..o....o....#.",
+    ".#.ooo..ooo.o.#.",
+    ".#..o....o..o.#.",
+    ".#............#.",
+    ".##############.",
+    "..#..#..#..#....",
+    "................",
+    "................",
+]
+
+
 TAB_ICONS["Satellites"] = [                        # an orbiting satellite over a dish, for satellite passes
     "................",
     "............ooo.",
@@ -640,12 +661,10 @@ def companion_rows(comp_result, snapshot, pad_text, flip_shown=False, card=None)
     # aiov2_ctl calls the list "devices"; "companions" is what this page was first written against
     items = (comp_result.get("devices") or comp_result.get("companions")) if isinstance(comp_result, dict) else None
     items = [d for d in (items or []) if isinstance(d, dict)]
-    flip = next((d for d in items if "flipper" in str(d.get("label") or d.get("name") or "").lower()), None)
+    flip = next((d for d in items if d.get("kind") == "flipper" or "flipper" in str(d.get("label") or d.get("name") or "").lower()), None)
     rows = []
     if flip or flip_shown:
-        rows.append(("FLIPPER", (flip or {}).get("tty", "").replace("/dev/", "") or "found", "present"))
-    else:
-        rows.append(("FLIPPER", "not plugged in", "absent"))
+        rows.append(("FLIPPER", ((flip or {}).get("tty") or "").replace("/dev/", "") or "found", "present"))
     pad = (pad_text or "").strip()
     if pad and "waiting" not in pad.lower():
         rows.append(("GAMEPAD", pad.replace("Gamepad: ", "")[:34], "present"))
@@ -670,7 +689,7 @@ def build(win, card):
     from PyQt6.QtCore import QPoint, QRect, Qt
     from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
     from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
-                                 QWidget)
+                                 QPushButton, QWidget)
     from . import skin, style
 
     cache = {}
@@ -816,7 +835,7 @@ def build(win, card):
     for name, purpose in TAB_PURPOSE.items():
         text = f"{name}: {purpose}"
         row = Row((), tab_icon(name), text, keycol=36)
-        if name == "Wi-Fi+":
+        if name in ("Wi-Fi+", "Flipper", "Marauder"):
             row.setProperty("requiresVisibleTab", name)
         if name in directory:
             row.setToolTip(directory[name])
@@ -854,6 +873,16 @@ def build(win, card):
     search.setPlaceholderText("Filter Help")
     search.setAccessibleName("Filter Help")
     search.setClearButtonEnabled(True)
+    index = QPushButton("Tool index")
+    index.hide()
+
+    def open_index():
+        names = getattr(win, "names", ())
+        if "Tool index" in names:
+            win.goto(names.index("Tool index"))
+            win.pages["Tool index"].find_tool(search.text())
+
+    index.clicked.connect(open_index)
     empty = QLabel("No matching Help entries.")
     empty.hide()
 
@@ -885,6 +914,7 @@ def build(win, card):
     def refresh(names, comp_result, snapshot, pad_text):
         if state["names"] != tuple(names):
             state["names"] = tuple(names)
+            index.setVisible("Tool index" in names)
             clear(tabs_l, tab_rows)
             ctx = data.action_context(names)
             for a in data.ACTIONS:
@@ -935,7 +965,10 @@ def build(win, card):
     panel = QWidget()
     layout = QVBoxLayout(panel)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.addWidget(search)
+    filters = QHBoxLayout()
+    filters.addWidget(search, 1)
+    filters.addWidget(index)
+    layout.addLayout(filters)
     layout.addWidget(empty)
     layout.addWidget(area, 1)
     return panel, refresh

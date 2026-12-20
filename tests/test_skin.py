@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ops_gui import skin, style
 
@@ -80,6 +81,12 @@ class ImageTests(unittest.TestCase):
 
 class StylesheetTests(unittest.TestCase):
     PATHS = {n: f"/tmp/skin/{n}.png" for n in skin.SPECS}
+
+    def setUp(self):
+        # Exercise the default pixel sheet even when an earlier window left
+        # depth controls enabled. Avoid installing or removing Qt event filters.
+        self.enterContext(patch.multiple(style, DEPTH_CONTROLS=False, SPECTRAL=None,
+                                         FONT_OVERRIDE=None, _MODE=style.theme(), TOKENS=style.BASE_TOKENS))
 
     def test_the_sheet_uses_the_skin_when_given_one(self):
         sheet = style.stylesheet("dark", self.PATHS)

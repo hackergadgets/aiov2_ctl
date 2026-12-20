@@ -1,9 +1,10 @@
+import fcntl
 import json
 import os
 import tempfile
 from datetime import datetime
 
-from .persistence import atomic_write_bytes, atomic_write_text, file_matches_text, sync_directory
+from .persistence import atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text, sync_directory
 
 
 PREFERENCES_DIR = os.path.expanduser("~/.config/ops-agent")
@@ -79,19 +80,23 @@ def _corrupt_path():
     return PREFERENCES_PATH + ".corrupt"
 
 
+def _valid_preferences(data):
+    return isinstance(data, dict) and all(isinstance(data[k], dict) for k in _DICT_KEYS if k in data)
+
+
 def _keep_last_good(raw=None):
     """Best effort, without truncating an earlier valid recovery copy."""
     try:
         if raw is None:
             with open(PREFERENCES_PATH, "r", encoding="utf-8") as handle:
                 raw = handle.read()
-        if not isinstance(json.loads(raw), dict):
+        if not _valid_preferences(json.loads(raw)):
             return False
         if file_matches_text(_last_good_path(), raw):
             return True
         atomic_write_text(_last_good_path(), raw)
         return True
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
 
@@ -99,7 +104,7 @@ def _recover_preferences():
     try:
         with open(_last_good_path(), "r", encoding="utf-8") as handle:
             return coerce_preferences(json.load(handle))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -112,14 +117,17 @@ def load_preferences():
     try:
         raw = raw_bytes.decode("utf-8")
         data = json.loads(raw)
-    except ValueError:
-        try:
-            atomic_write_bytes(_corrupt_path(), raw_bytes)
-        except OSError:
-            pass
-        return _recover_preferences()
-    _keep_last_good(raw)
-    return coerce_preferences(data)
+    except (ValueError, RecursionError):
+        data = None
+    if _valid_preferences(data):
+        _keep_last_good(raw)
+        return data
+    # A damaged group need not cost the other settings or replace the last complete backup.
+    try:
+        atomic_write_bytes(_corrupt_path(), raw_bytes)
+    except OSError:
+        pass
+    return coerce_preferences(data) if isinstance(data, dict) else _recover_preferences()
 
 
 def save_preferences(data):
@@ -128,15 +136,75 @@ def save_preferences(data):
     False can mean directory sync failed after replacement: the visible new file is not rolled back, and
     the previous last-good copy is retained because power-loss durability could not be confirmed.
     """
-    if not isinstance(data, dict):
+    if not _valid_preferences(data):
         return False
     try:
         raw = json.dumps(data, indent=2, sort_keys=True) + "\n"
         atomic_write_text(PREFERENCES_PATH, raw)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
     _keep_last_good(raw)
     return True
+
+
+def _preferences_for_update():
+    """A display fallback after a read error is not permission to overwrite the file."""
+    try:
+        with open(PREFERENCES_PATH, "rb") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        raw = None
+    data = None
+    if raw is not None:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            pass
+        if _valid_preferences(data):
+            return data
+        # Refuse the update if we cannot first preserve the damaged input.
+        atomic_write_bytes(_corrupt_path(), raw)
+    try:
+        with open(_last_good_path(), encoding="utf-8") as handle:
+            backup = json.load(handle)
+    except FileNotFoundError:
+        if raw is not None and not isinstance(data, dict):
+            raise ValueError("no usable preferences to update")
+        backup = {}
+    if not _valid_preferences(backup):
+        raise ValueError("invalid preferences recovery copy")
+    if not isinstance(data, dict):
+        return backup
+    clean = coerce_preferences(data)
+    # Repair only explicitly damaged groups. Absent keys may have been deleted.
+    for key in _DICT_KEYS:
+        if key in data and key not in clean and key in backup:
+            clean[key] = backup[key]
+    return clean
+
+
+def update_preferences(changes):
+    """Apply a small edit to the latest document, keeping other panels' settings."""
+    if not _valid_preferences(changes):
+        return False
+    try:
+        folder = os.path.dirname(PREFERENCES_PATH) or "."
+        ensure_directory(folder)
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # Replacing the JSON file changes its inode. Lock the stable parent.
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            data = _preferences_for_update()
+            for key, value in changes.items():
+                if key in _DICT_KEYS:
+                    data.setdefault(key, {}).update(value)
+                else:
+                    data[key] = value
+            return save_preferences(data)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def _stage_private(folder, stem, text, suffix=".json", tries=1000):

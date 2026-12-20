@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import aiov2_ctl as a
 
@@ -30,6 +31,7 @@ class VoltageEstimateTests(unittest.TestCase):
         self.assertIsNone(a.percent_from_voltage(0))
 
 
+@patch.object(a, "battery_path", lambda: "/mock-battery")
 class StuckGaugeTests(unittest.TestCase):
     def test_a_gauge_saying_full_at_half_charge_is_not_believed(self):
         self.assertTrue(a.gauge_unbelievable(100, a.percent_from_voltage(3.65, -2.7)))
@@ -94,6 +96,7 @@ class StatusWordingTests(unittest.TestCase):
         self.assertIn("flat", a.gauge_warning_text(self.FLAT))
 
 
+@patch.object(a, "battery_path", lambda: "/mock-battery")
 class FullWhileChargingTests(unittest.TestCase):
     """A gauge saying full is not believed while the battery is still taking a real charge."""
 

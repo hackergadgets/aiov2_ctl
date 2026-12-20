@@ -2,6 +2,336 @@
 
 ## Unreleased on fork beta
 
+- I added explicit saves for radiosonde weather readings and a Meteor-M picture index in Files > Notes. I reuse the Spectral-based decoder and file helpers credited to Stephen Paul (#466).
+
+- I've made Flipper USB permissions optional on fresh installs. The picker offers them when the device is present and ordinary updates keep existing choices (#39).
+
+- I've made the installer verify cached wiki pictures against their checksums when it reports what needs repair. It also reports a failed directory sync when saving a download (#246).
+
+- I keep Local chat from reusing earlier messages when a replacement model has the same filename. I check the selected file again before loading it (#218).
+
+- I've stopped the running console overwriting newer preferences when I change its layout or save radio settings. These edits now keep unrelated settings and report unconfirmed console saves (#304).
+
+- I keep transcript searches read-only even if saved text disappears after you select a recording. Media flags older or empty text for review (#491).
+
+- I've stopped an older Favourites view overwriting places saved elsewhere. The panel now reports unconfirmed edits and changing radio presets keeps places in the same group (#304).
+
+- I separated the IGA tab and standalone history controls in Settings and show the saved value if a browser preference cannot be confirmed (#109).
+
+- I discard late DAB text, signal reports and errors from an earlier station. A delayed metadata response can no longer restart audio after the decoder exits (#456).
+
+- I now check Chrony again after applying GPS time settings. The GPS tab clears the clock reading after a minute so an old offset cannot pass for a live measurement (#467).
+
+- I keep the unfinished install record when a selection leaves out previously recorded features. I point to the repair preview so skipped work can be checked before resuming (#246).
+
+- I've moved power supply discovery to pathlib and added types for absent batteries, unavailable readings and unknown charger states (#18).
+
+- I typed the GPIO and USB rail helpers and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
+
+- I've added type hints to the controller's command line and service checks, including separate states for an invalid boot preference and an unavailable service reading (#18).
+
+- I've fixed boot preferences so that “off” and “false” no longer count as on. Invalid Meshtastic settings are flagged and the installer reports failures to disable newly added services (#18).
+
+- I reject speech comparisons if either model or the prepared audio changes during timing. I report missing models and failed runs without printing speech from tool errors (#491).
+
+- I've stopped old GPS speed, course and time readings lingering after a lost fix. The satellite display now distinguishes a missing sky report from a receiver seeing zero satellites (#245, #473).
+
+- I hide empty and unreadable files in Local chat and check again before loading a model (#218).
+
+- I've stopped a connected peripheral's battery or USB supply being mistaken for the uConsole's own power source. The controller also skips batteries reported absent (#11).
+
+- I restore the previous Meshtastic repository key and source if publishing the pair fails. I report any incomplete rollback and leave the legacy files in place (#18).
+
+- I've stopped the SDR watchdog cycling the rail on missing or malformed readsb statistics. It still acts on valid stale reports, zero samples or a logged tuner failure. I've also linked p35h0z to the petardenev name in Credits (#16).
+
+- I bounded the console status and username checks so a stalled command cannot block the console indefinitely. Password prompts and package installs keep their existing behaviour (#18).
+
+- I've made firmware GPIO retries confirm that the original backup reached disk before changing the boot file. If cleanup fails I keep the boot unit, controller and install record available for another attempt (#8, #12).
+
+- I stopped Favourites replacing damaged presets with defaults on opening. I keep a private recovery copy and preserve damaged bytes before saving edits (#304).
+
+- I've added the relearning notice to the presence scope when the kit moves. The scope reuses unchanged marks and dial geometry, and clears the sweep when presentation pauses (#508).
+
+- I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
+
+- I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
+
+- I've fixed the Wi-Fi hint missing native Steam Link when its process is called shell. Ops checks the executable so unrelated shells do not trigger it (#519).
+
+- I've added an optional decoder log summary to the Steam check. It flags software decoding after a V4L2 failure without printing private log details (#519).
+
+- I've stopped Settings reporting a successful update when only the controller copy finished. Failed and interrupted jobs now take precedence over an earlier success record (#246).
+
+- I've included the tuning and display settings in copied waterfall FPS reports. The check rejects mismatched I/Q sample rates and cancels if counters reset (#451).
+
+- I've made antenna A/B headings unambiguous for similar names, included stations exactly half a channel apart and withheld floor differences when fixed gain is unknown. The guide rechecks names before saving (#488).
+
+- I added the exact local release to Settings > Features and the problem report. I show the checkout and controller fingerprint separately when a release cannot be confirmed.
+
+- I've kept the Wiki picture download counts visible after a failed update. Retrying checks the cached pictures and reuses only those that match, even when an old picture has the same size.
+
+- I've fixed R renaming a selected sensor when the main window also uses R for Refresh. Long readings now wrap in the history pane, which keeps its scroll position as readings age. The decoder card shows its active band (#455).
+
+- I corrected the Debug logging defaults and deletion warning, documented the local model check and made the report preview save privately even when replacing a file.
+
+- I've added a warning to updates and --doctor when older Meshtastic APT files remain. The check leaves package sources and trusted keys alone (#16).
+
+- I've aligned the return compass with the GPS page's five-second fix limit. A dropped fix now shows the last known position and malformed coordinates cannot produce an arrow or a saved start (#473).
+
+- I've made the Store show installed apps before slow catalogue checks finish. You can still open Steam Link while it checks (#519).
+
+- I've fixed the SDR chart losing its arrow keys to page navigation and made the key guide fit the uConsole screen. Clicks through the guide and empty channel lists no longer cause unexpected retunes (#247).
+
+- I added Check local models under Settings > Debug so I can check the offline transcription and chat requirements without loading a model or opening a recording (#491, #218).
+
+- I made every visible tab searchable by name in Ctrl+K, including Apps beyond the first nine. Number keys still open tabs 1 to 9.
+
+- I've stopped closed Ops windows handling input for the next window. Cancelling an exit keeps the controls active (#17).
+
+- I added the controller version and fingerprint to problem reports and linked saved crashes to the app session that logged them. I keep field readings out of the report.
+
+- I can bind NTP to one reviewed adapter in GPS and compare the file on disk
+  with my next selection. CLI clock updates preserve existing client rules (#467).
+
+- I now choose direct PPS only after verifying the GPS pulse source. The GPS
+  tab and CLI show uncertain synchronisation and failed clock changes (#467).
+
+- I added a confirmed mild alert for my own connected, paired and trusted trackers with standard Immediate Alert support. I log the result and respect radio silence. Thanks to Stephen Paul for the idea in Spectral (#474).
+
+- I've excluded peripheral batteries and absent packs from the kit's iPhone charging rule (#510). I've also reset missed pings when the tether changes and kept the radio quiet even if the silence marker contains a number (#511).
+
+- I've connected the phone battery card to controller status. Unknown rails no longer appear switched off (#479).
+
+- I've put AppIndicator guidance in the GNOME fallback window and preserved custom PyGPSClient paths so that adding apps no longer moves the virtual environment ahead of system Python (#17).
+
+- I now keep the previous IGA launcher intact if its replacement fails before
+  the swap. A failed first launcher install switches the new tab back off, and
+  repairing a missing start-menu entry shows what changed (#109).
+
+- I now keep the last good preferences file when a settings group is damaged. I still load the readable groups and keep a copy of the damaged file for review (#304).
+
+- I now load long occupancy recordings one pass at a time, skip damaged rows and only show a position for a cell with a reading (#489).
+
+- I've stopped the return compass using an old heading after a pause and hidden the arrow at the target (#473).
+
+- I've added a local timing comparison for the tiny and base whisper.cpp
+  models (#491). It uses the same audio for both runs and leaves saved
+  transcripts alone.
+
+- I can preview battery, charger, board rail and radio states in Local chat.
+  I approve each reading for one question and can cancel before sending (#218).
+
+- I now stop an upgrade if its rollback copy or progress journal cannot be
+  synced. I also check the controller syntax and configuration format before
+  restoring a previous copy (#246, #304).
+
+- I have made the command-line MQTT bridge use the same battery and rail checks as the desktop so I only share known rail states and valid readings with Home Assistant (#465, #516).
+
+- I've added an optional setup action to Kit modes in Settings, the tray and the CLI. I can review and confirm the rail, service or Battery profile changes before applying a layout. Ordinary layout selection still changes tabs only (#485).
+
+- I've added a separate permission on the kit for paired, signed-in HTTPS
+  browsers to save Reduce motion and Edge glow (#479). Permission resets
+  when access closes. Thanks to Stephen Paul for Spectral's Web Access.
+
+- I can compare waterfall FPS before and during I/Q recording from the SDR
+  chart menu. I see skipped paints separately from dropped recording bytes (#451).
+
+- I've made missing or blocked sudo report a failed exit without a traceback. I've checked the no-tray launcher and the permission checks for system changes (#17).
+
+- I've stopped late DAB slideshow pictures from appearing after a retune
+  or when the station withdraws its slide (#456). A logo appears only if
+  the broadcaster includes it in the slideshow.
+
+- I've added a one-off LoRa notice for when I plan to switch on radio silence. I confirm my private kit channel and the exact message first. Switching on silence never sends a notice (#487).
+
+- I've switched the shared controller and configuration helpers to typed paths.
+  I tested firmware links and config recovery in temporary folders (#18).
+
+- I've moved the remaining controller commands to subprocess.run. I kept the
+  existing time limits, exit codes and handling of command output (#18).
+
+- I've added a separate option to prefer the uConsole layout when Steam Link has different face buttons saved. It starts off and leaves the saved mapping alone (#519).
+
+- I've taught the Steam check to distinguish a Raspberry Pi downloader from an installed client and flag different saved face buttons without changing the controller layout (#519).
+
+- I've added a read-only Steam check for the uConsole joystick, Apps launchers, mapping preferences and Wi-Fi hint. It runs without starting a client (#519).
+
+- I've added codec, sample rate and channel details to the Auracast list
+  when the supplied broadcast report includes a complete BASE (#490).
+  The scan stays passive. Thanks to Stephen Paul for Spectral's Bluetooth work.
+
+- I've added the latest speed measurement to the Network report. I can save it on its own without a scan. The report leaves out the test server and download address (#476).
+
+- I've fixed Apps showing an installed Steam or Steam Link Flatpak as unavailable when the catalogue cannot be reached (#519).
+
+- I've extended the optional uConsole gamepad mapping to Steam and Steam Link Flatpak desktop launches from Apps. Existing launch arguments and sandbox permissions stay unchanged (#519).
+
+- I can refresh the offline model list and save my preferred local chat model.
+  If it goes missing, I choose a replacement before sending a question (#218).
+
+- I've moved command selection into argparse and kept the exact arguments passed to each delegated tool (#13).
+
+- I have tied the I/Q replay timer to its dialog so queued updates cannot outlive playback (#451).
+
+- I now release the DAB receiver before reporting that playback has stopped.
+
+- I've added a Web access countdown and close button across the Ops app.
+  Closing the app ends its access window. Phone users can jump between
+  status sections without changing anything on the kit (#479). Thanks
+  to Stephen Paul for Spectral's web access work.
+
+- I've added four editable tab layouts in Settings > Kit modes, the tray
+  and `--mode` (#485). They show setup suggestions and keep rails and
+  services unchanged. Use `--mode off` to restore your usual tab order.
+
+- I've connected the Meteor-M, ACARS, VDL2, RS41 and pager cards to the
+  shared receiver lock (#466). SatDump writes to the satellite pictures
+  folder. Thanks to Vileer and Hacker Gadgets for the controller and
+  Stephen Paul for the Spectral decoder work.
+
+- I've hidden absent companions from the tray and tool index and added
+  optional local sound and light alerts for an attached Flipper (#39).
+  Alerts are off by default and carry no message text.
+
+- I've kept unavailable CSI sources visible in Sense with a disabled entry
+  and the board check result. A missing explanation still blocks selection
+  (#499). Thanks to Stephen Paul for the Spectral motion work.
+
+- I've added an offline-buildable Python distribution with the standalone
+  controller, its source modules and assets, the Ops app and console, fonts
+  and IGA. The optional setup command keeps desktop files in the user's
+  account. The wheel carries the credits for Vileer / Hacker Gadgets and
+  Stephen Paul's Spectral.
+
+- I've added an optional RF summary to saved places in Favourites. After two
+  visits I compare fresh Wi-Fi, Bluetooth and SDR readings on arrival and
+  show changes in Notifications. Forget RF removes the summary (#484).
+
+- I've connected the 406 MHz recording reader from Stephen Paul's Spectral
+  to the watch list. I've labelled recorded signals separately from live
+  emergencies and filtered tests, cancellations and failed checks (#502).
+
+- I've set Python 3.11 as the minimum and kept the existing JSON settings
+  and rail names. The app installer now uses apt-get and a deb822 Meshtastic
+  source with its own signing key. I've also tightened the boot service (#18).
+
+- I've reviewed the community changes from phutur1st, j1n6 and petardenev.
+  Recovery now checks the SDR rail and receiver before cycling power, EEPROM
+  edits reject ambiguous output and the tray lets Qt choose its display (#16).
+
+- I've split the controller into Python modules and install assets. The build
+  still produces one standalone script. The parser checks command arguments
+  before hardware access and reports GPIO and service timeouts (#13).
+
+- I've added system board selection, discovery of USB chargers and a live
+  under-voltage check before restoring a measured rail. The revised board
+  still needs a confirmed pinout (#11).
+
+- I've added an opt-in firmware GPIO sync for the v2 board. It checks for
+  conflicting settings, keeps the original backup and removes its own block
+  on uninstall (#8).
+
+- I've added optional watch and tracker alerts between kits on a private
+  Meshtastic channel. Sharing is off by default. I block it when the radio
+  silence state is present or cannot be checked (#487).
+
+- I've integrated Stephen Paul's Spectral iPhone Bluetooth tether keeper with
+  the Net tab. It yields during Bluetooth scans and radio silence, and backs
+  off differently when the phone is absent or refuses a connection (#511).
+
+- I've brought Stephen Paul's Spectral USB charging control to Power and
+  `--phone-charge status|on|off|auto`. The optional aiov2-phone-charge.service
+  applies the battery threshold once enabled and selected in Power (#510).
+
+- I've made the LoRa composer recover when a send result is uncertain.
+  It keeps the draft and never resends the message automatically (#245).
+
+- I've added a passphrase vault to Files using age. I've made the app check
+  the encrypted copy before removing the original and stop closing if it
+  cannot save changes. File names remain visible while locked (#481).
+
+- I've added offline transcription and transcript search to Media with whisper.cpp. Run
+  `python -m ops_agent.transcribe FILE.wav` and the text lands beside the
+  recording as a .txt with timestamps, then `--search WORDS` finds the moment
+  in any recording. It wants whisper-cli and a tiny.en or base.en model, and
+  tells you how to get them if they're missing. I've still to time it on the
+  uConsole itself.
+
+- I've added timed I/Q and audio captures from SDR and Satellites. The app
+  reports missed and interrupted recordings separately from completed ones (#480).
+
+- I've added HFDL frequency presets, flight messages and the time of the
+  last position fix to the decoder card (#460).
+
+- I've added 518 and 490 kHz channel selection to the NAVTEX card, with the
+  upconverter setting and full messages grouped by station and subject (#458).
+
+- I've added station playback to the DAB card. With welle-cli and mpg123,
+  ffplay or mpv installed, I can see the station text and slideshow when
+  broadcast. With welle-cli alone, playback uses the direct audio output.
+- I've added a guided antenna A/B test to SDR. Right-click ANT or enter
+  `test ab` to measure the same stations twice and save each antenna's readings (#488).
+
+- I have added long-term spectrum occupancy. Leave the SDR sweeping a band
+  (airband, PMR446, marine, 433 or 868 MHz and a few more) for hours and get a
+  heatmap of what was busy and when, with a position for each pass that had
+  a live GPS fix. It drives rtl_power the way Stephen Paul's Spectral does, keeps each pass
+  to a byte per column so a long run stays small, and lists the busiest
+  channels. Open a saved session and use the arrow keys to inspect each cell.
+- I've added a band plan editor under Settings > SDR. Saving updates the waterfall strip
+  and jump list immediately. Invalid edits leave the previous plan in place (#463).
+
+- I've added a Sensors screen to Decoders with the latest rtl_433 readings,
+  recent history and charts. Press R to rename a device or P to pin it.
+  Thanks to Stephen Paul for the Sensors work in Spectral (MIT).
+- I've adapted Stephen Paul's Spectral motion checks to pause room readings
+  while the kit is moving and relearn each link once it settles (#498).
+
+- I've added a sweep to the Sense presence scope, adapted from Stephen Paul's
+  Spectral. The scope groups existing Wi-Fi and Bluetooth readings by signal
+  strength and shows no device names or addresses. The angle is only for layout.
+
+- I've connected steady Bluetooth beacons to Stephen Paul's Spectral motion
+  analysis using the existing Bluetooth scan. Sense drops links that look carried (#497).
+
+- I've connected Stephen Paul's Spectral level-shift test to the presence indicator.
+  A sustained signal change can now register without a burst of movement (#496).
+
+- I've added Auracast announcements to Bluetooth. The list shows the broadcast
+  name and ID, encryption status, quality, programme and language when announced.
+  It uses the passive scan and does not play audio (#490).
+
+- I've connected Stephen Paul's Spectral field notes to the Files tab. Notes
+  follow renamed captures. Files asks before deleting both and explains the
+  limits of overwriting data on flash storage (#506).
+
+- I've connected the Tool index to the app's tabs, decoder cards, Platform switches
+  and installer features. Help can pass a search to the index, which keeps familiar
+  names and the reasons for exclusions from Stephen Paul's Spectral (#482).
+
+- I've added NTP client network selection under GPS time discipline. Pick the
+  adapters, then review their networks before applying the chrony settings.
+  If an address changes before Apply, I'll ask you to refresh and check again.
+- I've added saved map tiles behind Everything walks using the same cache
+  as aircraft, ships and APRS. Walk playback stays offline. Thanks to Stephen
+  Paul for the Spectral tile cache (MIT).
+- I've tightened signed updates to check both the release tag and commit on stable
+  and beta. I've also added firmware GPIO preview and removal, power supply
+  discovery and undervoltage reports. Boot rail edits now reject malformed settings.
+
+- I've added `--version` to show the controller's development version and SHA-256
+  fingerprint. Stable and beta updates and channel switches now prefer the latest
+  matching release tag and follow the branch tip until one exists.
+
+- The Satellites tab now follows the Doppler shift during a pass. Pick an FM bird or
+  the ISS, press Tune and I keep the SDR on the downlink as the satellite comes over
+  and drops away, with Offset keys (or [ and ]) for a manual nudge in 500 Hz steps
+  and 0 to clear it. Before the pass starts it sits on the frequency expected at AOS.
+  Following pauses for manual and scheduled recordings.
+
+- I've put a large fox hunt meter over the waterfall, with peak hold and a
+  heading from GPS movement. The meter works with Listen off. The VOR decoder
+  and fox hunt are adapted from Stephen Paul's Spectral.
 - The Radio tab is restyled as a classic receiver (a tuning dial and needle, a
   big frequency readout, a stereo light and RDS name, presets and seek), so it is
   clearly its own thing next to the SDR tab.
@@ -10,6 +340,9 @@
   theme gets stepped pixel keys, Orbiter and Cyber smooth vector and soft keys,
   and Terminal a wired outline. It layers on top of the theme rather than being
   a theme of its own, and is off by default.
+- I've added 36, 28 and 24-bit IEEE maker lookup to the controller and
+  the list date to Doctor. Thanks to Stephen Paul for Spectral's lookup
+  and register builder (MIT).
 - Optional thocky click sounds for buttons and toggles, with an on/off switch in
   Settings; off by default.
 - The Home battery gauge is about a third wider with more cells, and the bottom
@@ -46,6 +379,8 @@ New:
   pixel font with a little tune, crediting everyone whose installed modules are
   present (me, Stephen Paul for the Spectral parts, Vileer from Hacker Gadgets for
   the hardware, Hacker Gadgets and the past GitHub contributors).
+- I've added an optional uConsole D-pad and face button mapping for Steam Link
+  and Proton games launched from Apps. Switch it on in Settings > Platform.
 - A Steam Link hint: when streaming is running and the stronger USB-rail Wi-Fi is
   off, the app offers to power it for a smoother picture. Off by default; it only
   offers, never switches a rail itself.
@@ -59,7 +394,8 @@ reusing the same tested backend as the app:
   capture step and report that plainly for now.)
 - `--record`, `--calibrate` and `--fm` for the SDR.
 - `--satpasses`, `--tiles` and `--gps-time` for location and time.
-- `--webaccess`, `--mqtt` and `--meshcore` for connectivity.
+- I've added foreground Web Access, MQTT and receive-only MeshCore controls for SSH.
+  A second terminal can check or stop the session. MQTT sources start disabled.
 - `--transmit <mode>` through the one audited txguard gate, dry run by default; a
   real send needs an explicit flag, a callsign on amateur bands, and passes the
   radio lock and the time, byte, sample-rate and band-edge caps.
@@ -116,10 +452,17 @@ and Flock hits.
   kept at the top. The look is Stephen's design, credited in the app.
 - The field and debug log now defaults on for the beta channel and off for
   stable, until you choose; your own toggle always wins.
+- I now use the existing receiver backends from `--decode` over SSH, including
+  Stephen Paul’s Spectral work (MIT). DMR reports public sync patterns only.
+- I've connected the Bluetooth advert hints to raw scan reports using Stephen Paul's
+  Spectral decoder (MIT). I keep the eight most recent distinct packets per device
+  during the scan and recognise 16, 32 and 128 bit service data. Only public
+  fields are interpreted.
 - The DMR burst classifier is a clean-room build from the public ETSI specs,
   receive and classify only, and never exposes encrypted voice.
 
 - Restore the previous Wiki article's scroll position and clear its search highlight when Find is cleared.
 - Reduce background polling for the taskbar, mini-player and keyboard focus ring.
 - Keep Mandelbrot dismissible if its fallback renderer cannot start.
+- I now use the bundled bluetooth-numbers tables in the controller scan. Thanks to Stephen Paul for the Spectral lookup code (MIT) and Koen Vervloesem for the names.
 - Write Bluetooth memory, Survey recovery checkpoints, field exports and mesh telemetry exports durably.

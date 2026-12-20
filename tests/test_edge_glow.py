@@ -1,0 +1,101 @@
+"""Render the port overlay at the short-screen size in both skins."""
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QApplication, QPushButton, QWidget
+
+from ops_gui import style
+from ops_gui.edge_glow import UCONSOLE_PORT_MAP, build
+
+
+@pytest.fixture(params=[None, "terminal"], ids=["pixel", "spectral"])
+def skin(request):
+    original = style.SPECTRAL
+    style.set_spectral(request.param)
+    try:
+        yield
+    finally:
+        style.set_spectral(original)
+
+
+@pytest.fixture
+def window():
+    win = QWidget()
+    win.resize(1280, 480)
+    win.setStyleSheet("background: #000000;")
+    win.show()
+    try:
+        yield win
+    finally:
+        win.close()
+
+
+def test_default_ports(window, skin):
+    overlay = build(window)
+    image = window.grab().toImage()
+    tokens = style.TOKENS[style.theme()]
+    role_tokens = {"power-in": "toast_good", "data-out": "accent2", "data-in": "toast_info"}
+    assert {port["role"] for port in UCONSOLE_PORT_MAP} == set(role_tokens)
+    for port in UCONSOLE_PORT_MAP:
+        x = 0 if port["edge"] == "left" else 1279
+        start, length = port["offset"], port["length"]
+        expected = QColor(tokens[role_tokens[port["role"]]])
+        assert image.pixelColor(x, start) == expected
+        assert image.pixelColor(x, start + length - 1) == expected
+        assert image.pixelColor(x, start - 1) == QColor("black")
+        assert image.pixelColor(x, start + length) == QColor("black")
+    assert image.pixelColor(640, 240) == QColor("black")
+    assert overlay.geometry() == window.rect()
+
+
+def test_custom_geometry_and_colours(window, skin):
+    ports = [dict(edge=edge, offset=30, length=40, role="data-in", colour=colour)
+             for edge, colour in zip(("left", "right", "top", "bottom"),
+                                     ("#ff0000", "#00ff00", "#0000ff", "#ffff00"))]
+    build(window, ports, use_theme=False)
+    image = window.grab().toImage()
+    for x, y, colour in [(0, 30, "red"), (1279, 30, "lime"),
+                         (30, 0, "blue"), (30, 479, "yellow")]:
+        assert image.pixelColor(x, y) == QColor(colour)
+    assert image.pixelColor(0, 69) == QColor("red")
+    assert image.pixelColor(0, 70) == QColor("black")
+    assert image.pixelColor(1, 30) == QColor("black")  # chamfer
+    assert 0 < image.pixelColor(1, 50).red() < 255
+    assert 0 < image.pixelColor(7, 50).red() < image.pixelColor(1, 50).red()
+    assert image.pixelColor(8, 50) == QColor("black")
+
+
+def test_live_tokens_and_resize(window, skin, monkeypatch):
+    button = QPushButton("Under glow", window)
+    button.setGeometry(0, 30, 100, 40)
+    # An earlier app window can leave a pixel border image over the test background.
+    button.setStyleSheet("background: #334455; border: none; border-image: none;")
+    button.show()
+    overlay = build(window, [dict(edge="right", offset=45, length=30,
+                                  role="data-in", colour="#ff0000")])
+    assert overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert overlay.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert window.childAt(10, 50) is button
+    assert window.grab().toImage().pixelColor(10, 35) == QColor("#334455")
+    monkeypatch.setitem(style.TOKENS[style.theme()], "toast_info", "#112233")
+    overlay.update()
+    assert window.grab().toImage().pixelColor(1279, 50) == QColor("#112233")
+    window.resize(640, 240)
+    QApplication.processEvents()
+    assert overlay.geometry() == window.rect()
+    assert window.grab().toImage().pixelColor(639, 50) == QColor("#112233")
+
+
+def test_empty_and_clipped_map(window, skin):
+    empty = build(window, [])
+    assert window.grab().toImage().pixelColor(0, 0) == QColor("black")
+    empty.hide()
+    build(window, [dict(edge="left", offset=-10, length=14, role="data-in", colour="#ff0000"),
+                   dict(edge="right", offset=500, length=10, role="data-in", colour="#ff0000")],
+          use_theme=False)
+    image = window.grab().toImage()
+    assert image.pixelColor(0, 0) == QColor("red")
+    assert image.pixelColor(0, 3) == QColor("red")
+    assert image.pixelColor(0, 4) == QColor("black")
+    assert image.pixelColor(1279, 479) == QColor("black")

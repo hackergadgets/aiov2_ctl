@@ -72,6 +72,12 @@ def test_downlink_label_and_missing_norad():
     assert satpass_panel.downlink_label({}) == "No listed downlink"
 
 
+def test_offset_carries_only_for_the_same_pass():
+    assert satpass_panel.carried_offset_hz("a", 1500.0, "a") == 1500.0
+    assert satpass_panel.carried_offset_hz("a", 1500.0, "b") == 0.0
+    assert satpass_panel.carried_offset_hz(None, 1500.0, None) == 0.0
+
+
 def test_visible_passes_filters_and_sorts_with_stable_ties():
     unknown = _pass(norad=999, aos=1100, id="unknown")
     uhf = _pass(norad=27607, aos=1200, id="uhf")
@@ -91,3 +97,13 @@ def test_visible_passes_filters_and_sorts_with_stable_ties():
     assert ids("receivable", "frequency") == ["vhf", "same", "uhf"]
     assert satpass_panel.visible_passes([unknown], 1000, "receivable") == []
     assert passes == [same, vhf, done, unknown, uhf]
+
+
+def test_unreadable_schedule_blocks_tuning(tmp_path):
+    from types import SimpleNamespace
+    from ops_agent import capture_schedule
+
+    path = tmp_path / "captures.json"
+    path.write_text("{")
+    schedule = capture_schedule.Schedule(str(path))
+    assert "Cannot verify" in satpass_panel.recording_block(SimpleNamespace(), schedule, 1234)

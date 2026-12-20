@@ -17,7 +17,8 @@ class FakeSDR:
 
     def __init__(self):
         self.freq_mhz = 98.0
-        self.active = False
+        self.active = True                      # the dongle is powered while the radio panel is in use
+        self.modulation = "WFM"                 # an FM receiver: the now-playing snapshot needs WFM
         self.audio_enabled = False
         self.band_profile_name = None
         self.preset_name = None
@@ -26,7 +27,7 @@ class FakeSDR:
         self.audio_stops = 0
 
     def set_modulation(self, mode):
-        pass
+        self.modulation = mode
 
     def request_tune(self, mhz, recenter=False):
         self.tunes += 1

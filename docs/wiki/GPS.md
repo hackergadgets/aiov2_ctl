@@ -46,6 +46,12 @@ The picture was taken indoors, a minute after the rail came on, so there is no f
 
 Track and waypoint files are private to your account (mode 600) and never leave the uConsole.
 
+### Back
+
+Choose the start of the recorded walk or a saved place. **Mark start here** saves a place only with a live fix. The compass checks again when you press the button.
+
+The arrow is relative to your direction of travel while there is enough recent movement in the track. When you stop, it shows a bearing from north. If the receiver loses its fix, the link drops or the reading is more than five seconds old, any remaining direction and distance are labelled as coming from the last known position. Invalid coordinates give no arrow.
+
 ## Where else the position is used
 
 - **Wi-Fi Survey and Bluetooth** can keep a log with a position for each thing heard. The position is where the uConsole was, not where the network or device is. Both need the GPS rail on and a fix, and neither switches the rail for you.

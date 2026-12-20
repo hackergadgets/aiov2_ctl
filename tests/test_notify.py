@@ -1,4 +1,8 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
 
 from ops_gui import notify as n
 
@@ -148,6 +152,43 @@ class HistoryViewTests(unittest.TestCase):
         self.assertNotIn("\n", bare)
 
 
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_history_view_uses_theme_colours_when_filtering(monkeypatch, mode):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QWidget
+    from ops_gui import notify_history, style
+
+    centre = n.Center(clock=Clock())
+    entry = centre.add("gps", "GPS fix lost", "searching", "warn")
+    monkeypatch.setattr(style, "_MODE", mode)
+    tokens = style.TOKENS[mode]
+
+    sheets = {}
+
+    def inspect_dialog():
+        dialog = QApplication.activeModalWidget()
+        try:
+            row = next(label for label in dialog.findChildren(QLabel)
+                       if label.text() == notify_history.row_text(entry))
+            sheets["row"] = row.styleSheet()
+            severity = next(box for box in dialog.findChildren(QComboBox)
+                            if box.accessibleName() == "Filter by severity")
+            severity.setCurrentIndex(severity.findData("hot"))
+            empty = next(label for label in dialog.findChildren(QLabel)
+                         if label.text() == "Nothing to show.")
+            sheets["empty"] = empty.styleSheet()
+        finally:
+            dialog.accept()
+
+    parent = QWidget()
+    QTimer.singleShot(0, inspect_dialog)
+    notify_history.view(parent, centre)
+    assert f'color: {tokens["text"]};' in sheets["row"]
+    assert f'6px solid {tokens["toast_warn"]};' in sheets["row"]
+    assert f'color: {tokens["muted"]};' in sheets["empty"]
+    assert centre.unread == 0
+
+
 class WatcherTests(unittest.TestCase):
     def test_same_batch_uses_worst_alert_and_keeps_count_visible(self):
         warning = {"event_name": "Tornado Warning", "kind": "warning",
@@ -162,6 +203,49 @@ class WatcherTests(unittest.TestCase):
         self.assertTrue(n.config({})["same"])
         center = n.Center(n.config({"notifications": {"same": False}}))
         self.assertIsNone(center.add("same", title, body, level))
+
+    def test_ethernet_carriers_only_reads_physical_wired_interfaces(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            for name, kind, carrier in (("eth0", "1", "1"), ("eth1", "1", "0"),
+                                        ("wlan0", "1", "1"), ("lo", "772", "1"),
+                                        ("eth2", "1", "")):
+                path = base / name
+                path.mkdir()
+                (path / "type").write_text(kind)
+                (path / "carrier").write_text(carrier)
+            (base / "wlan0" / "wireless").mkdir()
+            virtual = base / "devices" / "virtual" / "net" / "bridge"
+            virtual.mkdir(parents=True)
+            (virtual / "type").write_text("1")
+            (virtual / "carrier").write_text("1")
+            (base / "bridge").symlink_to(virtual)
+            self.assertEqual(n.ethernet_carriers(base), {"eth0": True, "eth1": False})
+
+    def test_ethernet_loss_is_debounced_and_only_after_carrier(self):
+        clock = Clock()
+        watcher = n.EthernetWatcher(clock)
+        self.assertEqual(watcher.update({}), [])
+        self.assertEqual(watcher.update({"eth0": False}), [])
+        clock.t += 10
+        self.assertEqual(watcher.update({"eth0": False}), [])
+        self.assertEqual(watcher.update({"eth0": True, "eth1": True}), [])
+        self.assertEqual(watcher.update({"eth0": False, "eth1": True}), [])
+        clock.t += 1
+        self.assertEqual(watcher.update({"eth0": True, "eth1": True}), [])
+        self.assertEqual(watcher.update({"eth0": False, "eth1": True}), [])
+        clock.t += 2
+        event, = watcher.update({"eth0": False, "eth1": True})
+        self.assertEqual((event[0], event[2]), ("Ethernet link lost", "warn"))
+        self.assertIn("Wi-Fi", event[1])
+        self.assertIn("cable or antenna", event[1])
+        clock.t += 10
+        self.assertEqual(watcher.update({"eth0": False, "eth1": True}), [])
+        watcher.update({"eth0": True})
+        watcher.update({})
+        self.assertEqual(watcher.update({"eth0": False}), [])
+        clock.t += 2
+        self.assertEqual(len(watcher.update({"eth0": False})), 1)
 
     def test_gps_events(self):
         w = n.GpsWatcher()

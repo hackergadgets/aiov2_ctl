@@ -194,7 +194,9 @@ def eddystone(d):
             '%.2f V' % (mv / 1000) if mv else 'not given',
             '%.1f °C' % temp if temp != -128 else 'no temperature', cnt, ago(up))
     if t == 0x20:
-        return 'Eddystone telemetry (encrypted, not read)'
+        if len(d) >= 2 and d[1] == 1:
+            return 'Eddystone telemetry (encrypted, not read)'
+        return 'Eddystone telemetry (incomplete or unknown version)'
     if t == 0x30:
         return 'Eddystone EID (rotating id, not read)'
     if t in (0x40, 0x41):
@@ -223,11 +225,222 @@ def service_data(u, d):
                 (d[0], 'with its owner' if d[1] & 1 else 'SEPARATED from its owner'))
     if u == 0xFCD2:
         return 'BTHome sensor data'
+    if u == 0x1851:
+        streams = basic_audio(d)
+        return ('Basic audio: ' + ', '.join(map(stream_text, streams)) if streams
+                else 'Basic audio announcement (invalid or incomplete)')
+    if u == 0x1852:
+        if len(d) >= 3:
+            return 'Auracast broadcast: Broadcast ID %06X' % int.from_bytes(d[:3], 'little')
+        return 'Auracast broadcast (Broadcast ID cut short)'
+    if u == 0x1856:
+        p = _pbp(d)
+        if p is None:
+            return 'Auracast public broadcast (cut short)'
+        bits = ['encrypted' if p['encrypted'] else 'not encrypted'] + ([p['quality']] if p['quality'] else [])
+        bits += ['programme "%s"' % p['program']] if p['program'] else []
+        bits += ['language %s' % p['language']] if p['language'] else []
+        return 'Auracast public broadcast: ' + ', '.join(bits)
     return '%s: %s' % (service(u), hexs(d))
+
+
+def _public_text(data):
+    return ''.join(c for c in data.decode('utf-8', 'replace') if c.isprintable()).strip()
+
+
+def _ltvs(b):
+    """Length-type-value metadata (as in LE Audio): [(type, bytes)]. Stops at a truncated entry."""
+    res, i = [], 0
+    while i < len(b):
+        ln = b[i]
+        if ln == 0 or i + 1 + ln > len(b):
+            break
+        res.append((b[i + 1], bytes(b[i + 2:i + 1 + ln])))
+        i += 1 + ln
+    return res
+
+
+def _pbp(d):
+    """The Public Broadcast Announcement (0x1856): features byte, metadata length, metadata LTVs. None when empty."""
+    if not d:
+        return None
+    f = d[0]
+    quality = ' and '.join(q for bit, q in ((2, 'standard quality'), (4, 'high quality')) if f & bit)
+    program = language = ''
+    if len(d) >= 2:
+        for t, v in _ltvs(d[2:2 + d[1]]):
+            if t == 0x03:
+                program = _public_text(v)
+            elif t == 0x04 and len(v) == 3 and v.isalpha():
+                language = v.decode('ascii')
+    return {'encrypted': bool(f & 1), 'quality': quality, 'program': program, 'language': language}
+
+
+# Bluetooth SIG Basic Audio Profile 1.0.3, Basic Audio Announcement (BASE).
+# Only LC3 has its configuration interpreted here. Other codecs have their own formats.
+_LC3_RATES = {1: 8000, 3: 16000, 5: 24000, 6: 32000, 7: 44100, 8: 48000}
+_LOCATIONS = ("front left", "front right", "front centre", "LFE 1", "back left", "back right",
+              "front left of centre", "front right of centre", "back centre", "LFE 2",
+              "side left", "side right", "top front left", "top front right", "top front centre",
+              "top centre", "top back left", "top back right", "top side left", "top side right",
+              "top back centre", "bottom front centre", "bottom front left", "bottom front right",
+              "front left wide", "front right wide", "left surround", "right surround")
+
+
+def _complete_ltv(data):
+    entries = _ltvs(data)
+    if sum(len(value) + 2 for _, value in entries) != len(data):
+        raise ValueError("incomplete LTV")
+    return entries
+
+
+def _lc3_config(data):
+    config = {}
+    sizes = {1: 1, 2: 1, 3: 4, 4: 2, 5: 1}
+    for kind, value in _complete_ltv(data):
+        if kind in sizes:
+            if kind in config or len(value) != sizes[kind]:
+                raise ValueError("invalid LC3 parameter")
+            config[kind] = int.from_bytes(value, "little")
+    return config
+
+
+def basic_audio(data):
+    """Read public 0x1851 service data without its UUID. Discard an incomplete BASE as a unit."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) > 252:
+        return []
+    offset = 0
+
+    def take(size):
+        nonlocal offset
+        if offset + size > len(data):
+            raise ValueError("short BASE")
+        offset += size
+        return data[offset - size:offset]
+
+    def byte():
+        return take(1)[0]
+
+    streams = []
+    seen = set()
+    try:
+        take(3)  # presentation delay
+        groups = byte()
+        if not 1 <= groups <= 31:
+            return []
+        for group in range(1, groups + 1):
+            count = byte()
+            if not 1 <= count <= 31 - len(seen):
+                return []
+            codec = take(5)
+            if codec[0] != 0xff and any(codec[1:]):
+                return []
+            shared = take(byte())
+            lc3 = codec[0] == 6
+            common = _lc3_config(shared) if lc3 else {}
+            _complete_ltv(take(byte()))  # metadata, separate from audio configuration
+            for _ in range(count):
+                index = byte()
+                if not 1 <= index <= 31 or index in seen:
+                    return []
+                seen.add(index)
+                specific = take(byte())
+                stream = {"group": group, "bis": index, "codec": "LC3" if lc3 else "ID " + codec.hex()}
+                if lc3:
+                    # BAP rule 4: a BIS overrides matching subgroup parameters.
+                    config = {**common, **_lc3_config(specific)}
+                    rate = _LC3_RATES.get(config.get(1))
+                    if rate:
+                        stream["rate_hz"] = rate
+                    mask = config.get(3, 0)
+                    if mask and not mask >> len(_LOCATIONS):
+                        stream["channels"] = [label for i, label in enumerate(_LOCATIONS) if mask & (1 << i)]
+                streams.append(stream)
+    except ValueError:
+        return []
+    return streams if offset == len(data) else []
+
+
+def stream_text(stream):
+    parts = ["BIS %d" % stream["bis"], stream["codec"]]
+    if "rate_hz" in stream:
+        parts.append("%g kHz" % (stream["rate_hz"] / 1000))
+    if "channels" in stream:
+        parts.append(" + ".join(stream["channels"]))
+    return " ".join(parts)
+
+
+def auracast(src):
+    """An Auracast (LE Audio broadcast) source read from one advert, or None when it is not one.
+    `src` is a --bt-scan device dict or a list of (type, bytes) AD fields. Use BASE only if supplied
+    in this report. Never associate a separate periodic report with an ID by address alone."""
+    if isinstance(src, dict):
+        # An address can advertise more than one programme. Never combine the metadata
+        # from an earlier ID or a scan response with a later announcement.
+        history = src.get('advertisements')
+        if history:
+            for packet in _reports(src):
+                fs = fields(_from_hex(packet) or b'')
+                if any(t == 0x16 and v[:2] in (b'\x52\x18', b'\x51\x18') for t, v in fs):
+                    return auracast(fs)
+            return None
+        raw = src.get('adv')
+        if isinstance(raw, str) and raw and isinstance(src.get('adv_len'), int):
+            data = _from_hex(raw) or b''
+            split = src['adv_len']
+            if 0 <= split <= len(data):
+                return auracast(fields(data[:split])) or auracast(fields(data[split:]))
+        fs = fields(_from_hex(device_advert(src)) or b'')
+        if src.get('broadcast_name'):
+            fs.append((0x30, str(src['broadcast_name']).encode('utf-8', 'replace')))
+    else:
+        fs = list(src or [])
+    bid = pbp = None
+    bases = []
+    name = ''
+    for t, v in fs:
+        if t == 0x16 and len(v) >= 2:
+            u = int.from_bytes(v[:2], 'little')
+            if u == 0x1851:
+                bases.append(v[2:])
+            elif u == 0x1852 and len(v) >= 5:
+                bid = int.from_bytes(v[2:5], 'little')
+            elif u == 0x1856:
+                pbp = _pbp(v[2:]) or pbp
+        elif t == 0x30 and v:
+            name = _public_text(v)
+        elif t in (0x08, 0x09) and v and not name:
+            name = _public_text(v)
+    streams = basic_audio(bases[0]) if len(bases) == 1 else []
+    if bid is None and not streams:
+        return None
+    pbp = pbp or {}
+    result = {'broadcast_id': '%06X' % bid if bid is not None else None,
+              'name': name, 'encrypted': pbp.get('encrypted'), 'quality': pbp.get('quality', ''),
+              'program': pbp.get('program', ''), 'language': pbp.get('language', '')}
+    if streams:
+        result['streams'] = streams
+    return result
 
 
 def _appearance(a, unknown):
     return APPEAR_HID.get(a) or (APPEAR[a >> 6] if a >> 6 < len(APPEAR) else unknown % (a >> 6))
+
+
+def _service_id(raw):
+    """Collapse Bluetooth base UUIDs to their assigned short numbers, retaining private UUIDs."""
+    if len(raw) == 16:
+        uid = uuid128(raw)
+        if not uid.endswith('-0000-1000-8000-00805F9B34FB'):
+            return uid
+        return int(uid[:8], 16)
+    return int.from_bytes(raw, 'little')
+
+
+def _service_label(uid):
+    if isinstance(uid, int) and uid > 0xFFFF:
+        return '0x%08x' % uid
+    return service(uid)
 
 
 def ad_lines(fs):
@@ -237,18 +450,28 @@ def ad_lines(fs):
         if t == 0x01 and v:
             out.append(['Flags', ', '.join(n for i, n in enumerate(FLAGS) if v[0] >> i & 1) or 'none'])
         elif t in (0x08, 0x09, 0x30):
-            out.append([AD[t], v.decode('utf-8', 'replace')])
+            out.append([AD[t], ''.join(c for c in v.decode('utf-8', 'replace') if c.isprintable())])
         elif t == 0x0A and v:
             out.append(['Transmit power', '%d dBm' % s8(v[0])])
         elif t in (0x02, 0x03, 0x14):
             us = [int.from_bytes(v[i:i + 2], 'little') for i in range(0, len(v) - 1, 2)]
             out.append([AD[t], ', '.join('%s (%04X)' % (service(u), u) for u in us) or 'none'])
+        elif t in (0x04, 0x05):
+            us = [_service_id(v[i:i + 4]) for i in range(0, len(v) - 3, 4)]
+            out.append([AD[t], ', '.join(_service_label(u) for u in us) or 'none'])
         elif t in (0x06, 0x07, 0x15):
             us = [uuid128(v[i:i + 16]) for i in range(0, len(v) - 15, 16)]
-            out.append([AD[t], ', '.join('%s (%s)' % (names().get('svc128', {}).get(u, 'service'), u)
+            out.append([AD[t], ', '.join('%s (%s)' % (btnames.service(u, tables=names()), u)
                                          for u in us) or 'none'])
-        elif t == 0x16 and len(v) >= 2:
-            out.append(['Service data', service_data(int.from_bytes(v[:2], 'little'), v[2:])])
+        elif t in (0x16, 0x20, 0x21):
+            width = {0x16: 2, 0x20: 4, 0x21: 16}[t]
+            if len(v) < width:
+                continue
+            u = _service_id(v[:width])
+            body = v[width:]
+            value = (service_data(u, body) if isinstance(u, int) and u <= 0xFFFF
+                     else '%s: %s' % (_service_label(u), hexs(body)))
+            out.append([AD[t], value])
         elif t == 0x19 and len(v) == 2:
             a = int.from_bytes(v, 'little')
             out.append(['Appearance', '%s (0x%04X)' % (_appearance(a, 'category %d'), a)])
@@ -264,7 +487,9 @@ def ad_lines(fs):
             elif len(v) > 2:
                 out.append(['Maker data', hexs(v[2:])])
         elif t == 0x24 and v:
-            out.append(['Web address', v[1:].decode('utf-8', 'replace')])
+            out.append(['Web address', ''.join(c for c in v[1:].decode('utf-8', 'replace') if c.isprintable())])
+        elif t == 0x31:
+            out.append(['Encrypted advertising data', 'not read'])
         elif t in AD:
             out.append([AD[t], hexs(v)])
         else:
@@ -304,10 +529,33 @@ def _dev_bytes(value):
     return b''
 
 
+def raw_advert(dev):
+    """Combine complete AD structures across separate packets, as lower hex; None when
+    absent, empty or not valid hex."""
+    raw = dev.get('adv') if isinstance(dev, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        data = bytes.fromhex(raw)
+        split = dev.get('adv_len')
+        if isinstance(split, int) and 0 <= split < len(data):
+            # Parse each packet independently. Padding or a truncated AD field
+            # must never consume the next packet's type and length.
+            complete = fields(data[:split]) + fields(data[split:])
+            return ''.join((bytes((len(v) + 1, t)) + v).hex() for t, v in complete) or None
+        return data.hex() or None
+    except ValueError:
+        return None
+
+
 def device_advert(dev):
-    """Rebuild a passive --bt-scan device dict into advertising AD structures, as hex, so hint() and
-    describe_hex() can interpret it the same way they do a raw advert. Lossless for the maker and
-    service data; a best effort for the name and the listed 16-bit service UUIDs."""
+    """A passive --bt-scan device dict as advertising AD structures, in hex, for hint() and describe_hex().
+    The raw bytes the scanner kept (dev['adv']) are used when present and valid, so flags, appearance and
+    every other field are seen; otherwise the advert is rebuilt, lossless for the maker and service data
+    and a best effort for the name and the listed 16-bit service UUIDs."""
+    raw = raw_advert(dev)
+    if raw:
+        return raw
     out = bytearray()
     name = (dev or {}).get('name')
     if name:
@@ -315,7 +563,7 @@ def device_advert(dev):
         out += bytes([len(nb) + 1, 0x09]) + nb
     for u in (dev or {}).get('service_uuids') or []:
         try:
-            n = int(str(u), 16)
+            n = u if isinstance(u, int) else int(str(u), 16)
         except (ValueError, TypeError):
             continue
         if 0 <= n <= 0xFFFF:
@@ -327,28 +575,53 @@ def device_advert(dev):
             continue
         if not 0 <= c <= 0xFFFF:
             continue
-        payload = c.to_bytes(2, 'little') + _dev_bytes(data)
+        payload = c.to_bytes(2, 'little') + _dev_bytes(data)[:252]
         out += bytes([len(payload) + 1, 0xFF]) + payload
     for u, data in ((dev or {}).get('service_data') or {}).items():
         try:
-            n = int(str(u), 16)
+            n = u if isinstance(u, int) else int(str(u), 16)
         except (ValueError, TypeError):
             continue
         if not 0 <= n <= 0xFFFF:
             continue
-        payload = n.to_bytes(2, 'little') + _dev_bytes(data)
+        body = _dev_bytes(data)
+        if n == 0x1851 and len(body) > 252:
+            continue  # clipping a BASE can turn invalid input into an apparently complete record
+        payload = n.to_bytes(2, 'little') + body[:252]
         out += bytes([len(payload) + 1, 0x16]) + payload
     return out.hex()
 
 
+def _reports(dev):
+    """Each raw packet has its own AD boundaries, including in snapshots saved by earlier builds."""
+    history = (dev or {}).get('advertisements')
+    if isinstance(history, (list, tuple)):
+        packets = [p for p in history[:8] if isinstance(p, (str, bytes)) and _from_hex(p)]
+        if packets:
+            return packets
+    return [device_advert(dev)]
+
+
 def device_hint(dev):
     """A short word for a --bt-scan device row ('AirPods Pro 2', 'Windows laptop', 'SEPARATED'); '' for none."""
-    return hint(device_advert(dev))
+    return hint(_reports(dev))
 
 
 def device_lines(dev):
     """The decoded advertisement fields for a --bt-scan device, as [[label, value], ...]; [] for none."""
-    return describe_hex(device_advert(dev))
+    rows = []
+    broadcast_seen = False
+    for packet in _reports(dev):
+        fs = fields(_from_hex(packet) or b'')
+        announcement = any(t == 0x16 and v[:2] in (b'\x52\x18', b'\x51\x18') for t, v in fs)
+        if broadcast_seen:
+            fs = [(t, v) for t, v in fs if t != 0x30 and not (
+                t == 0x16 and v[:2] in (b'\x51\x18', b'\x52\x18', b'\x56\x18'))]
+        broadcast_seen |= announcement
+        for row in ad_lines(fs):
+            if row not in rows:
+                rows.append(row)
+    return rows
 
 
 def _hint_one(fs):
@@ -369,14 +642,18 @@ def _hint_one(fs):
                 h = microsoft(v[2:])[0]
             elif not h:
                 h = short_company(cid)
-        elif t == 0x16 and len(v) >= 2:
-            u = int.from_bytes(v[:2], 'little')
+        elif t in (0x16, 0x20, 0x21):
+            width = {0x16: 2, 0x20: 4, 0x21: 16}[t]
+            if len(v) < width:
+                continue
+            u = _service_id(v[:width])
+            v = v[width:]
             if u in MEMBER:
                 h = MEMBER[u]
-                if u == 0xFCB2 and len(v) >= 4 and not v[3] & 1:
+                if u == 0xFCB2 and len(v) >= 2 and not v[1] & 1:
                     h = 'SEPARATED'
             elif u == 0xFEAA:
-                h = 'Find My Device' if len(v) > 2 and v[2] in (0x40, 0x41) else 'Eddystone'
+                h = 'Find My Device' if v and v[0] in (0x40, 0x41) else 'Eddystone'
             elif u == 0xFE2C and not h:
                 h = 'Fast Pair'
             elif u == 0xFD6F and not h:

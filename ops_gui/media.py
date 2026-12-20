@@ -24,6 +24,7 @@ The Cassette treatment uses the media clock and the shared Ace Controls transpor
 """
 import math
 import os
+import stat
 import time
 
 TAB = "Media"
@@ -453,6 +454,67 @@ def _sdr_recordings():
         return []
 
 
+def transcript_action(path):
+    """Choose a label using metadata only. Leave imports and text parsing to the worker."""
+    try:
+        saved = os.stat(os.path.splitext(path)[0] + ".txt", follow_symlinks=False)
+    except FileNotFoundError:
+        return "transcribe"
+    except OSError:
+        return "review"
+    try:
+        wav = os.stat(path)
+    except OSError:
+        return "review"
+    if (stat.S_ISREG(saved.st_mode) and saved.st_size and stat.S_ISREG(wav.st_mode)
+            and saved.st_mtime_ns >= wav.st_mtime_ns):
+        return "search"
+    return "review"
+
+
+def run_transcript_action(path, action):
+    """A click on saved text must never turn into a new recognition job."""
+    from ops_agent import transcribe
+    from ops_agent.files_store import FilesStore
+    recording = FilesStore().recording_path(path)
+    if action == "transcribe":
+        return transcribe.transcribe(recording)
+    segments = transcribe.read_transcript(recording)
+    if not segments:
+        raise transcribe.TranscribeError(
+            "Saved text is missing, older than the WAV or unreadable. Review the .txt beside the "
+            "recording. No speech recognition was started.")
+    return transcribe.transcript_path(recording), segments
+
+
+def transcript_dialog(parent, path, segments):
+    """Search the local transcript without invoking the recogniser again."""
+    from PyQt6.QtWidgets import QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout
+    from ops_agent.transcribe import format_transcript
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(os.path.basename(path))
+    dialog.resize(700, 350)
+    layout = QVBoxLayout(dialog)
+    query = QLineEdit()
+    query.setPlaceholderText("Find words in this transcript...")
+    query.setAccessibleName("Search transcript")
+    query.setClearButtonEnabled(True)
+    layout.addWidget(query)
+    text = QPlainTextEdit()
+    text.setReadOnly(True)
+    layout.addWidget(text, 1)
+
+    def update(words):
+        needle = words.strip().casefold()
+        matches = [seg for seg in segments if needle in seg[2].casefold()]
+        text.setPlainText(format_transcript(matches) or "No matching lines.")
+
+    query.textChanged.connect(update)
+    update("")
+    query.setFocus()
+    return dialog
+
+
 def build(win):
     """The Media page: the file list on the left, the player on the right. QtMultimedia is imported here."""
     loaded = _load_qt()
@@ -878,6 +940,11 @@ def build(win):
     browse_count = QLabel("")
     browse_count.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
     browser_layout.addWidget(browse_count)
+    transcribe_b = QPushButton("Transcribe offline")
+    transcribe_b.setObjectName("row")
+    transcribe_b.setToolTip("Use local whisper.cpp to save and search timestamped text beside this WAV.")
+    transcribe_b.hide()
+    browser_layout.addWidget(transcribe_b)
 
     right = QWidget()
     rlay = QVBoxLayout(right)
@@ -1081,7 +1148,7 @@ def build(win):
                 order.append(entry)
                 _track_item(head, entry["path"], entry["name"], entry["kind"])
 
-        # SDR recordings (#451): audio plays like any track; I/Q is listed for Delete and Trim only.
+        # SDR recordings (#451): audio joins the playlist. Raw I/Q has a separate spectrum player.
         recs = _sdr_recordings()
         if recs:
             head = _heading(side, "SDR RECORDINGS")
@@ -1092,9 +1159,9 @@ def build(win):
                     item = _track_item(head, entry["path"], entry["name"], "audio")
                     item.setText(0, sdr_extras.recording_label(entry))
                 else:
-                    item = QTreeWidgetItem(head, [sdr_extras.recording_label(entry)])
-                    item.setSizeHint(0, QSize(0, 34))
-                    item.setToolTip(0, entry["path"])
+                    item = _track_item(head, entry["path"], entry["name"], "iq")
+                    item.setText(0, sdr_extras.recording_label(entry))
+                    item.setToolTip(0, "Play the recorded spectrum offline: " + entry["path"])
                 item.setData(0, Qt.ItemDataRole.UserRole + 2, entry["path"])
 
         side.expandAll()
@@ -1111,12 +1178,13 @@ def build(win):
         for index in range(side.topLevelItemCount()):
             restore(side.topLevelItem(index))
         if not order and state["path"] is None:
-            now_playing.setText(EMPTY_NOTE)
+            now_playing.setText("Select an I/Q recording and press Play." if recs else EMPTY_NOTE)
             stack.setCurrentIndex(0)
         selected = rows.get(picked_file) or picked_node or rows.get(state["path"])
         if selected is not None:
             side.setCurrentItem(selected)
         side.blockSignals(False)
+        sync_recording_buttons()
         filter_browser(search.text())
 
     def filter_browser(text):
@@ -1143,7 +1211,7 @@ def build(win):
         current = side.currentItem()
         if current is not None and current.isHidden() and visible:
             side.setCurrentItem(visible[0])
-        browse_count.setText(f"{len(visible)} of {len(order)} files" if needle else f"{len(order)} files")
+        browse_count.setText(f"{len(visible)} of {len(rows)} files" if needle else f"{len(rows)} files")
 
     search.textChanged.connect(filter_browser)
 
@@ -1271,9 +1339,27 @@ def build(win):
         stack.setCurrentIndex(0)
 
     def play_path(path):
+        if path.lower().endswith(".cu8"):
+            from ops_agent.files_store import Denied, FilesStore
+            from . import dialogs, iq_playback
+            try:
+                replay = iq_playback.Replay(FilesStore().recording_path(path))
+                dialog = iq_playback.build(box, replay)
+            except (Denied, OSError, ValueError) as exc:
+                dialogs.info(box, str(exc), title="I/Q playback")
+                return
+            if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                player.pause()
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+            return
         entry = entry_for(path)
         if entry is None:
             return
+        if entry["kind"] != "video":
+            pip_stop()
         state["path"] = path
         item = rows.get(path)
         if item is not None and side.currentItem() is not item:
@@ -1281,7 +1367,10 @@ def build(win):
         player.setSource(QUrl.fromLocalFile(path))
         if entry["kind"] == "video":
             music_view.vis.stop()                              # nothing to visualise over a film
-            stack.setCurrentIndex(1)
+            if pip_state["active"]:
+                pip_title.setText(os.path.basename(path))
+            else:
+                stack.setCurrentIndex(1)
         else:
             # Audio: show the music interface (art, info, visualiser) in place of the blank video surface.
             music_view.now_playing(tags_for(path), path)
@@ -1312,8 +1401,12 @@ def build(win):
 
     def toggle():
         """Play or pause. With nothing loaded yet, start the highlighted file (or the first one)."""
+        selected = selected_path()
+        if selected and selected.lower().endswith(".cu8"):
+            play_path(selected)
+            return
         if state["path"] is None:
-            path = selected_path() or (order[0]["path"] if order and not search.text().strip() else None)
+            path = selected or (order[0]["path"] if order and not search.text().strip() else None)
             if path:
                 play_path(path)
             return
@@ -1344,6 +1437,16 @@ def build(win):
         rec_auto_b.setVisible(on)
         import shutil
         path = recording_at() or ""
+        wav = path.lower().endswith(".wav")
+        transcribe_b.setVisible(wav)
+        if wav and transcribe_b.isEnabled():
+            action = transcript_action(path)
+            transcribe_b.setProperty("transcript_action", action)
+            transcribe_b.setText({"search": "Search transcript", "review": "Check saved text",
+                                  "transcribe": "Transcribe offline"}[action])
+            transcribe_b.setToolTip("Use local whisper.cpp to create a timestamped transcript."
+                                    if action == "transcribe" else
+                                    "Read the saved text only. This never runs speech recognition.")
         rec_replay_b.setVisible(path.endswith(".cu8") and shutil.which("rtl_433") is not None)
 
     def delete_recording():
@@ -1378,12 +1481,19 @@ def build(win):
         if window is None:
             QMessageBox.information(box, "Trim recording", "Give a start, and an end after it, in seconds.")
             return
-        try:
-            recorder.trim(path, *window)
-        except (ValueError, OSError) as e:
-            QMessageBox.information(box, "Trim recording", f"Could not trim it: {e}")
-            return
-        populate()
+        from ops_agent.files_store import FilesStore
+        rec_trim_b.setEnabled(False)
+        rec_trim_b.setText("Trimming...")
+
+        def done(result):
+            rec_trim_b.setEnabled(True)
+            rec_trim_b.setText("Trim recording")
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Trim recording", f"Could not trim it: {result}")
+            else:
+                populate()
+
+        in_background(lambda: recorder.trim(FilesStore().recording_path(path), *window), done)
 
     def in_background(work, done):
         """Run work() off the GUI thread, then done(result or exception) back on it."""
@@ -1454,6 +1564,33 @@ def build(win):
             QMessageBox.information(box, "Decode with rtl_433", sdr_extras.replay_words(result))
         in_background(lambda: recorder.replay_433(path), done)
 
+    def transcribe_recording():
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QMessageBox
+        path = recording_at()
+        if not path or not path.lower().endswith(".wav"):
+            return
+        action = transcribe_b.property("transcript_action")
+        transcribe_b.setEnabled(False)
+        transcribe_b.setText("Transcribing..." if action == "transcribe" else "Reading saved text...")
+
+        def work():
+            return run_transcript_action(path, action)
+
+        def done(result):
+            if sip.isdeleted(box):
+                return
+            transcribe_b.setEnabled(True)
+            sync_recording_buttons()
+            if isinstance(result, Exception):
+                QMessageBox.information(box, "Offline transcription", str(result))
+            elif recording_at() == path and box.isVisible():
+                dialog = transcript_dialog(box, *result)
+                dialog.exec()
+                dialog.deleteLater()
+        in_background(work, done)
+
+    transcribe_b.clicked.connect(transcribe_recording)
     rec_auto_b.clicked.connect(auto_trim)
     rec_replay_b.clicked.connect(replay_recording)
     rec_delete_b.clicked.connect(delete_recording)
@@ -1602,17 +1739,16 @@ def build(win):
         sync_transport()
 
     def now_playing_state():
-        """A small, read-only snapshot of what is playing, or None when nothing is loaded: the path, its kind,
-        its cached tags, whether it is playing, and the position and length. This is the seam a persistent
-        bottom-bar mini-player can build on later (issue #370: play controls in the bottom bar when audio is on,
-        picture-in-picture for video) without reaching into this tab's internals. Left here deliberately so #370
-        is a small addition rather than a refactor; nothing in #368 drives it yet."""
+        """Read-only playback state for the global drawer, including cached tags and artwork."""
         if state["path"] is None:
             return None
         entry = entry_for(state["path"])
+        playback = player.playbackState()
+        playing = playback == QMediaPlayer.PlaybackState.PlayingState
+        stopped = playback == getattr(QMediaPlayer.PlaybackState, "StoppedState", 0)
         return {"path": state["path"], "kind": entry["kind"] if entry else None,
                 "tags": tag_cache.get(state["path"]),
-                "playing": player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
+                "playing": playing, "status": "Playing" if playing else "Stopped" if stopped else "Paused",
                 "position": player.position(), "duration": player.duration()}
 
     class Fullscreen(QWidget):
@@ -1983,11 +2119,13 @@ def build(win):
     pip_title = QLabel("")
     pip_title.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px;')
     pip_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    pip_return = QPushButton("Return")
+    pip_return = ace_controls.DepthButton("Return")
     pip_return.setObjectName("row")
-    pip_close = QPushButton("x")
+    pip_close = ace_controls.DepthButton("x")
     pip_close.setObjectName("row")
     for b in (pip_return, pip_close):
+        b.setProperty("aceCompact", True)
+        b.setFixedHeight(26)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     pip_bar.addWidget(pip_title, 1)
     pip_bar.addWidget(pip_return)
@@ -2060,9 +2198,9 @@ def build(win):
     box.refresh = populate
     box.recolour = recolour
     box.player, box.side = player, side
-    # The playback controls the bottom-bar mini-player drives (issue #370), exposed as plain callables so it need
-    # not know this tab's layout. app.py reads now_playing_state() and calls these from the status bar.
+    # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
+    box.stop_playback = player.stop
     box.play_next = lambda: jump(1)
     box.play_prev = lambda: jump(-1)
     box.now_playing_state = now_playing_state

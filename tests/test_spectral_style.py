@@ -76,6 +76,55 @@ def test_stylesheet_scales():
     assert f"font-size: {round(14 * 1.5)}px" in ss.stylesheet("orbiter", scale=1.5)
 
 
+@pytest.mark.parametrize("lid", [None, *ss.look_ids()])
+@pytest.mark.parametrize("mode", ["dark", "light"])
+@pytest.mark.parametrize("high_contrast", [False, True])
+def test_status_bar_paints_directly_on_background(lid, mode, high_contrast, tmp_path):
+    from PyQt6.QtGui import QColor, QPalette
+    from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QWidget
+    from ops_gui import skin, style
+    from ops_gui.statusbar import contrast
+
+    previous = style.SPECTRAL, style.HIGH_CONTRAST
+    app = QApplication.instance()
+    window = QWidget()
+    try:
+        style.set_spectral(lid)
+        style.set_contrast(high_contrast)
+        tokens = style.TOKENS[mode]
+        paths = None if lid else skin.build(mode, tokens, str(tmp_path))
+        window.setStyleSheet(style.stylesheet(mode, paths))
+        palette = window.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(tokens["bg"]))
+        window.setPalette(palette)
+        window.setAutoFillBackground(True)
+        window.resize(1280, 480)
+        bar = QFrame(window)
+        bar.setObjectName("statusbar")
+        bar.setGeometry(0, 456, 1280, 24)
+        foot = QLabel("Status", bar)
+        foot.setObjectName("statusFoot")
+        foot.setGeometry(6, 0, 100, 24)
+        stats = QLabel("CPU", bar)
+        stats.setObjectName("statusStats")
+        stats.setGeometry(1100, 0, 100, 24)
+        window.show()
+        app.processEvents()
+        assert bar.contentsRect() == bar.rect()
+        image = window.grab().toImage()
+        for y in range(456, 480):
+            for x in (0, 640, 1279):
+                assert image.pixelColor(x, y).name() == tokens["bg"]
+        for label in (foot, stats):
+            ink = label.palette().color(QPalette.ColorRole.WindowText).name()
+            assert contrast(ink, tokens["bg"]) >= 4.5
+        assert foot.palette().color(QPalette.ColorRole.WindowText).name() == tokens["muted"]
+    finally:
+        window.close()
+        style.set_spectral(previous[0])
+        style.set_contrast(previous[1])
+
+
 def test_brackets():
     bars = ss.bracket_rects(100, 50)
     assert len(bars) == 8

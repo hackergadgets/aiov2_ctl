@@ -3,15 +3,20 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 
-from . import dashboard, data, features, reports, settings_sections, updates
+from . import dashboard, data, dialogs, features, kit_modes, reports, settings_sections, updates
 from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
 UPDATE_OFFER_KEY = "settings:update"     # tags the update offer so it can be withdrawn once none is pending
+
+
+def set_text(widget, text):
+    """setText only when the text differs: an identical one still schedules a relayout and repaint."""
+    if widget.text() != text:
+        widget.setText(text)
 
 
 def update_offer_action(notice, offered):
@@ -25,6 +30,15 @@ def update_offer_action(notice, offered):
 MESH_ACK_HINT = ("Off unless you switch it on. When on, each message you send asks for an acknowledgement, and the "
                  "mesh retries a message that is not acknowledged, so the radio sends more. Your messages then show "
                  "as acknowledged, failed or not acknowledged. When off, a message only shows as handed to the radio.")
+
+
+def offer_ops_restart(win, restart):
+    """Later, Escape and closing all leave Ops running."""
+    if dialogs.confirm(win, "Restart Ops to load the new version. This closes and reopens Ops only. "
+                       "Your device stays on. Choose Later if you need to save your work first.",
+                       title="Update installed", yes="Restart Ops", no="Later"):
+        return restart()
+    return False
 
 
 def run_settings_job(argv, event, emit, *, result_record=None):
@@ -44,33 +58,26 @@ def run_settings_job(argv, event, emit, *, result_record=None):
 
 
 def register_utilities_index():
-    """Promote the existing pocket utilities entry through the index's configurable entry table."""
+    """Compatibility hook. The index now registers Utilities when the catalogue is built."""
     from . import tool_index
 
-    entries = tuple(entry._replace(name="Calculator, stopwatch and password generator",
-                                   aliases="calculator antenna length stopwatch laps password generator rand pwd",
-                                   group="inside", tab="Settings",
-                                   text="Open the stopwatch, antenna length calculator and password generator "
-                                        "in Settings, under Utilities.")
-                    if entry.key == "pack-utils" else entry for entry in tool_index.ENTRIES)
-    if entries != tool_index.ENTRIES:
-        original_search, original_counts = tool_index.search, tool_index.group_counts
+    return tool_index.ENTRIES
 
-        def search(query="", group=None, entries=entries):
-            return original_search(query, group, entries)
 
-        def group_counts(entries=entries):
-            return original_counts(entries)
+def follow_companion(win, bridge, tabs, panel):
+    """Follow the main window's detection result, including unplug while Settings is open."""
+    def sync(*_):
+        tabs.setTabVisible(tabs.indexOf(panel), bool(getattr(win, "flip_shown", False)))
 
-        tool_index.ENTRIES = entries
-        tool_index.search = search
-        tool_index.group_counts = group_counts
+    sync()
+    if hasattr(bridge, "flipper"):
+        bridge.flipper.connect(sync)
 
 
 def build_settings(win, Bridge_signals):
     """Return (widget, hooks). `win` is the main window; it provides ask(), set_theme_choice()
     and the shared settings. Imports are local so the module loads without PyQt6 in tests."""
-    from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl
+    from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
     from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                  QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget,
                                  QVBoxLayout, QWidget)
@@ -152,16 +159,29 @@ def build_settings(win, Bridge_signals):
         v.addWidget(line)
         return line
 
+    # The window builds Power with its shared Switch class before Settings.
+    Switch = type(win.power_page.auto_switch)
+
     def onoff(changed):
-        """A switch that says what it is: ON or OFF."""
-        b = QPushButton("OFF")
-        b.setCheckable(True)
-        b.setFixedWidth(92)
-        b.setStyleSheet("font-size: 13pt;")
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        b.toggled.connect(lambda on: b.setText("ON" if on else "OFF"))
+        """Use the rail switch, keeping its knob in sync with both clicks and refreshes."""
+        b = Switch()
+        b.toggled.connect(b.show_state)
         b.clicked.connect(changed)
+        b.clicked.connect(lambda: b.show_state(b.isChecked()))
         return b
+
+    def switch_checkboxes(root):
+        """Present switches for pages built by the existing Dashboard and Map builders."""
+        for check in root.findChildren(QCheckBox):
+            layout = check.parentWidget().layout()
+            # The original control owns its page's callbacks; keep its state and click wiring intact.
+            box = onoff(lambda _on, original=check: original.click())
+            check.toggled.connect(box.setChecked)
+            box.setChecked(check.isChecked())
+            row = setting(layout, check.text(), "", box)
+            layout.removeWidget(row)
+            layout.replaceWidget(check, row)
+            check.hide()
 
     def choices(options, chosen):
         """A row of buttons of which one is down. Returns (the row, {value: its button})."""
@@ -227,6 +247,8 @@ def build_settings(win, Bridge_signals):
     depth_box = onoff(win.set_depth_controls)
     setting(v, "Depth controls", helpview.TOUR_GUIDANCE["Depth controls"], depth_box)
 
+    refresh_edge_glow = settings_sections.build_edge_glow(win, v, onoff, choices, setting)
+
     from . import sdr_panel
 
     def save_ramp(name):
@@ -243,6 +265,7 @@ def build_settings(win, Bridge_signals):
                                     "straight away.", ramp_row)
 
     def refresh_theme():
+        refresh_edge_glow()
         depth_box.setChecked(bool(win.flag(style.DEPTH_KEY)))
         for choice, b in theme_buttons.items():
             b.setChecked(choice == win.saved_theme)
@@ -255,7 +278,7 @@ def build_settings(win, Bridge_signals):
             b.setChecked(choice == sdr_panel.waterfall_ramp())
         family = win.flag("font") or ""
         font_own.setChecked(not family)
-        if family:
+        if family and font_box.currentFont().family() != QFont(family).family():
             font_box.blockSignals(True)
             font_box.setCurrentFont(QFont(family))
             font_box.blockSignals(False)
@@ -307,12 +330,16 @@ def build_settings(win, Bridge_signals):
 
     def refresh_start_screen():
         chosen = win.flag("start_screen")
-        start_screen.blockSignals(True)
-        start_screen.clear()
-        start_screen.addItem("First tab", None)
+        items = [("First tab", None)]
         for name in list(getattr(win, "names", ()) or ()) + ([chosen] if isinstance(chosen, str) else []):
-            if start_screen.findData(name) < 0:
-                start_screen.addItem(name, name)
+            if all(data_ != name for _, data_ in items):
+                items.append((name, name))
+        have = [(start_screen.itemText(i), start_screen.itemData(i)) for i in range(start_screen.count())]
+        start_screen.blockSignals(True)
+        if have != items:                       # rebuilding the same list would relayout the combo for nothing
+            start_screen.clear()
+            for text, value in items:
+                start_screen.addItem(text, value)
         start_screen.setCurrentIndex(max(0, start_screen.findData(chosen)))
         start_screen.blockSignals(False)
 
@@ -321,20 +348,13 @@ def build_settings(win, Bridge_signals):
         hidden = [n for n in (hidden if isinstance(hidden, list) else []) if n != name]
         save_value(home_panel.HIDDEN_TILES_KEY, hidden if on else hidden + [name])
 
-    tiles_holder = QWidget()
-    tiles_row = QHBoxLayout(tiles_holder)
-    tiles_row.setContentsMargins(0, 0, 0, 0)
-    tiles_row.setSpacing(4)
+    v = card("Home tiles", right)
+    v.addWidget(label("Which live tiles the Home tab's feature view shows. A tile also needs its tab to be open.", True))
     tile_buttons = {}
     for tile_name in home_panel.HOME_TILES:
-        b = button(tile_name)
-        b.setCheckable(True)
-        b.setProperty("aceCompact", True)
-        b.clicked.connect(lambda on, n=tile_name: toggle_tile(n, on))
-        tiles_row.addWidget(b)
+        b = onoff(lambda on, n=tile_name: toggle_tile(n, on))
+        setting(v, tile_name, "", b)
         tile_buttons[tile_name] = b
-    setting(v, "Home tiles", "Which live tiles the Home tab's feature view shows. A tile also needs its "
-                             "tab to be open.", tiles_holder)
 
     def refresh_home_tiles():
         hidden = win.flag(home_panel.HIDDEN_TILES_KEY)
@@ -378,7 +398,7 @@ def build_settings(win, Bridge_signals):
         def _fit(self):
             metrics = self.fontMetrics()
             width = max(0, self.contentsRect().width() - metrics.horizontalAdvance(self.prefix))
-            self.setText(self.prefix + metrics.elidedText(self.path, Qt.TextElideMode.ElideMiddle, width))
+            set_text(self, self.prefix + metrics.elidedText(self.path, Qt.TextElideMode.ElideMiddle, width))
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -401,7 +421,7 @@ def build_settings(win, Bridge_signals):
             start_note.show()
         result = startup.diagnostic()
         start_box.setChecked(result.status == "enabled")
-        start_diagnostic.setText(result.detail)
+        set_text(start_diagnostic, result.detail)
         desktop_entry.set_path("Desktop entry: ", result.path)
         configured_repo.setVisible(bool(result.configured_repo))
         if result.configured_repo:
@@ -481,13 +501,29 @@ def build_settings(win, Bridge_signals):
     capture_total = label("Checking capture storage…", True)
     v.addWidget(capture_total)
     retention = QComboBox()
+    retention.setPlaceholderText("Cleanup paused. Choose again to save.")
+    retention_pending = False
     for days in (0, 7, 14, 30, 90):
         retention.addItem(f"{days} days" if days else "Keep indefinitely", days)
     def save_retention(index):
+        nonlocal retention_pending
         days = retention.itemData(index)
-        if days is not None:
+        if days is None:
+            return
+        if data.save_settings(dict(data.load_settings(), capture_keep_days=days)):
+            retention_pending = False
             win.settings["capture_keep_days"] = days
-            data.save_settings(dict(data.load_settings(), capture_keep_days=days))
+            return
+        # A failed sync may leave either policy on disk. Do not delete files
+        # under an unconfirmed policy or write again from the combo signal.
+        retention_pending = True
+        win.settings["capture_keep_days"] = 0
+        blocked = retention.blockSignals(True)
+        try:
+            retention.setCurrentIndex(-1)
+        finally:
+            retention.blockSignals(blocked)
+        win.say("Retention save unconfirmed. Cleanup paused for this session. Recheck after restart.", 15)
     retention.currentIndexChanged.connect(save_retention)
     setting(v, "Capture retention", "When the next Everything capture starts, remove ordinary sessions, exports and field logs older than this. Bookmarks and recovery files are kept.", retention)
 
@@ -501,9 +537,46 @@ def build_settings(win, Bridge_signals):
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "General")
+    modes_page, win.refresh_kit_modes = kit_modes.editor(win, page, card, label, button)
+    sub.addTab(modes_page, "Kit modes")
 
     from . import system_settings
-    sub.addTab(system_settings.build(win), "System")
+    system_page = system_settings.build(win)
+
+    def system_switch(original, title, current):
+        # System controls request an authorised change, then read back the actual OS state.
+        def sync():
+            box.setChecked(current())
+            box.setEnabled(original.isEnabled())
+
+        def request():
+            sync()
+            original.click()
+
+        box = onoff(request)
+        box.setAccessibleName(title)
+        system_page.layout().replaceWidget(original, box)
+        original.hide()
+
+        class EnabledWatcher(QObject):
+            def eventFilter(self, watched, event):
+                if event.type() == QEvent.Type.EnabledChange:
+                    sync()
+                return False
+
+        watcher = EnabledWatcher(original)
+        original.installEventFilter(watcher)
+        system_page.process.finished.connect(sync)
+        system_page.process.errorOccurred.connect(sync)
+        sync()
+
+    def ssh_on():
+        _, command = system_settings.ssh_plan(system_page.state.get("units", {}))
+        return bool(command and command[1] == "disable")
+
+    system_switch(system_page.ssh, "Remote login (SSH)", ssh_on)
+    system_switch(system_page.ntp, "Network time", lambda: system_page.state.get("clock", {}).get("NTP") == "yes")
+    sub.addTab(system_page, "System")
 
     accessibility, apply_reading, refresh_accessibility, refresh_trackball = settings_sections.build_accessibility(
         win, sub, reading_layouts, page, columns, card, onoff, setting, choices)
@@ -514,6 +587,7 @@ def build_settings(win, Bridge_signals):
     sub.addTab(notifications, "Notifications")
 
     dash_page = dashboard.build_page(win)
+    switch_checkboxes(dash_page)
     win.dash_refresh = dash_page.refresh
     sub.addTab(dash_page, "Dashboard")
 
@@ -527,7 +601,7 @@ def build_settings(win, Bridge_signals):
     wifi = settings_sections.build_wifi(win, texts, page, card, onoff, setting, label)
     sub.addTab(wifi, "Wi-Fi")
 
-    watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, setting, label, button)
+    watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, onoff, setting, label, button)
     sub.addTab(watch_settings, "Watch list")
 
     sdr_settings, refresh_sdr = settings_sections.build_sdr(win, page, card, onoff, setting, label)
@@ -537,18 +611,20 @@ def build_settings(win, Bridge_signals):
     sub.addTab(transmit_settings, "Transmit")
 
     from . import mapview
-    sub.addTab(mapview.build_settings(win), mapview.TAB)
+    map_settings = mapview.build_settings(win)
+    switch_checkboxes(map_settings)
+    sub.addTab(map_settings, mapview.TAB)
 
     flipper = settings_sections.build_flipper(texts, page, card, label)
     sub.addTab(flipper, "Flipper")
+    follow_companion(win, Bridge_signals, sub, flipper)
 
     platform, refresh_platform = settings_sections.build_platform(
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(platform, "Platform")
 
-    utilities = settings_sections.build_utilities(win, page, columns, card, setting, label, button)
+    utilities = settings_sections.build_utilities(win, page, columns, card, onoff, setting, label, button)
     sub.addTab(utilities, "Utilities")
-    register_utilities_index()
     # The existing index's Go action opens Settings. Select its utility subpage when that entry is chosen.
     index_page = getattr(win, "pages", {}).get("Tool index")
     if index_page is not None:
@@ -557,13 +633,18 @@ def build_settings(win, Bridge_signals):
                       if widget.accessibleName() == "Tools by category"), None)
         go = next((widget for widget in index_page.findChildren(QPushButton) if widget.text() == "Go"), None)
         if tools is not None and go is not None:
-            def open_utilities():
+            def open_section():
                 item = tools.currentItem()
                 entry = item.data(Qt.ItemDataRole.UserRole) if item else None
                 if entry and entry["key"] == "pack-utils":
                     sub.setCurrentWidget(utilities)
 
-            go.clicked.connect(open_utilities)
+                elif entry and entry["key"].startswith("platform:"):
+                    sub.setCurrentWidget(platform)
+                elif entry and entry["key"].startswith("feature:"):
+                    sub.setCurrentWidget(feature_page)
+
+            go.clicked.connect(open_section)
 
     if getattr(win, "iga_on", False):
         iga_settings = settings_sections.build_iga(win, page, card, choices, onoff, setting, label, button)
@@ -579,7 +660,7 @@ def build_settings(win, Bridge_signals):
     feat_note = label("Checking...")
     v.addWidget(feat_note)
     # Beside the result it belongs to: the Updates card is at the foot of the page, off the screen.
-    restart_b = button("Restart the app")
+    restart_b = button("Restart Ops")
     restart_b.hide()
     v.addWidget(restart_b, 0, Qt.AlignmentFlag.AlignLeft)
     feat_log = QPlainTextEdit()
@@ -608,6 +689,9 @@ def build_settings(win, Bridge_signals):
     channel_l = label(features.CHANNEL_WAIT)
     channel_l.setStyleSheet("font-size: 13pt; font-weight: bold;")
     v.addWidget(channel_l)
+    texts["installed_release"] = label("Checking the local build…", True)
+    texts["installed_release"].setTextFormat(Qt.TextFormat.PlainText)
+    v.addWidget(texts["installed_release"])
     incoming_l = label("", True)
     incoming_l.hide()
     v.addWidget(incoming_l)
@@ -632,6 +716,7 @@ def build_settings(win, Bridge_signals):
         card("Registered tools", right).addWidget(plugin_panel.build(win, registry))
     right.addStretch(1)
     lay.addStretch(1)
+    feature_page = scroll
     sub.addTab(scroll, "Features")
     feat = {"report": None, "buttons": [], "busy": None, "channel": None, "job": None, "after": None}
 
@@ -681,6 +766,7 @@ def build_settings(win, Bridge_signals):
         return feat["busy"] is not None or sysu["busy"]
 
     def sync_install_button():
+        restart_b.setEnabled(not apt_busy())
         reason = updates.install_block_reason(sysu["report"], apt_busy(), sysu.get("checked", False))
         sys_install_b.setEnabled(not reason)
         sys_install_reason.setText(reason)
@@ -755,6 +841,9 @@ def build_settings(win, Bridge_signals):
         sysu["busy"] = False
         sync_install_button()
         done = json.loads(payload)
+        decoder = getattr(win, "dec_widget", None)
+        if hasattr(decoder, "rescan"):
+            decoder.rescan()
         sys_result.setText(updates.install_result(done["code"], done["out"]))
         sys_result.show()
         refresh_features(keep_note=True)
@@ -847,7 +936,7 @@ def build_settings(win, Bridge_signals):
 
     def start_job(what):
         report, ch = feat["report"], feat["channel"]
-        if feat["busy"] is not None:
+        if apt_busy():
             return
         other = features.other_channel(ch)
         name = other["name"] if what == "switch" and other else ""
@@ -858,7 +947,12 @@ def build_settings(win, Bridge_signals):
             subprocess.Popen(features.job_argv(what, name, terminal=True), start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
-        if not win.ask(features.job_confirm_text(what, ch, name)):
+        question = features.job_confirm_text(what, ch, name)
+        accepted = dialogs.confirm_update(win, question) if what == "update" else win.ask(question)
+        if not accepted or apt_busy():
+            return
+        if ch != feat["channel"]:
+            win.say("The update details have changed. Please review them again.")
             return
         if what == "switch" and name == "beta":
             win.set_flag("crash_reports", True)         # the question just asked says so
@@ -867,6 +961,7 @@ def build_settings(win, Bridge_signals):
         feat["job"] = (what, name)
         for b in (*feat["buttons"], update_b, switch_b):
             b.setEnabled(False)
+        feat["restart"] = False
         restart_b.hide()
         feat_note.setText(features.job_start_text(what, name))
         feat_note.show()
@@ -883,20 +978,27 @@ def build_settings(win, Bridge_signals):
         feat["busy"] = None
         sync_install_button()
         done = json.loads(payload)
-        feat_note.setText(features.job_result_text(what, name, done["code"], done.get("record")))
+        record = done.get("record")
+        feat_note.setText(features.job_result_text(what, name, done["code"], record, done["out"]))
         feat_note.show()
         feat_log.setPlainText(features.tail(done["out"]))
-        feat_log.setVisible(done["code"] != 0 and bool(done["out"].strip()))
-        restart_b.setVisible(done["code"] == 0)
+        outcome = (done.get("record") or {}).get("outcome")
+        show_details = done["code"] != 0 or outcome in ("partial", "failed")
+        feat_log.setVisible(show_details and bool(done["out"].strip()))
+        decoder = getattr(win, "dec_widget", None)
+        if hasattr(decoder, "rescan"):
+            decoder.rescan()
+        feat["restart"] = features.restart_required(done["code"], record)
+        restart_b.setVisible(feat["restart"])
         feat_scroll.verticalScrollBar().setValue(0)
+        if feat["restart"] and not apt_busy() and offer_ops_restart(win, restart_app):
+            return
         refresh_features(keep_note=True)
 
     def restart_app():
-        root = os.path.dirname(os.path.dirname(os.path.abspath(features.__file__)))
-        subprocess.Popen(features.restart_argv(sys.executable), cwd=root, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        win.close()
-        QApplication.instance().quit()
+        if apt_busy() or not feat.get("restart"):
+            return False
+        return win.restart_ops()
 
     update_b.clicked.connect(lambda: start_job("update"))
     switch_b.clicked.connect(lambda: start_job("switch"))
@@ -910,7 +1012,25 @@ def build_settings(win, Bridge_signals):
             elif item.layout():
                 clear_layout(item.layout())
 
+    def features_view_state():
+        """What the feature rows were last built for, and what other code may have changed since."""
+        try:
+            switches = repr(getattr(win, "optional_switches", lambda: {})())
+        except Exception:
+            switches = object()
+        busy = apt_busy()
+        return ((switches, busy, feat["busy"], bool(win.flag("reading_preset")), getattr(win, "theme", None)),
+                (feat_note.text(), feat_note.isHidden(), update_note.text(), update_note.isHidden(),
+                 tuple(b.isEnabled() for b in feat["buttons"])))
+
     def show_features(text):
+        # Every Settings visit re-reads the report; rebuilding identical rows relayouts the whole page.
+        if feat.get("shown") is not None and feat["shown"] == (text, features_view_state()):
+            return
+        build_features(text)
+        feat["shown"] = (text, features_view_state())
+
+    def build_features(text):
         report = features.parse_report(text)
         feat["report"] = report
         feat["buttons"] = []
@@ -1005,6 +1125,7 @@ def build_settings(win, Bridge_signals):
             feat_log.show()
             return
         dialog = QDialog(win)
+        dialogs.opaque_panel(dialog)
         dialog.setWindowTitle("Package preview • " + row["title"])
         layout = QVBoxLayout(dialog)
         layout.addWidget(label(features.confirm_text(row, features.titles(feat["report"]), "add") if what == "add"
@@ -1067,6 +1188,9 @@ def build_settings(win, Bridge_signals):
         sync_install_button()
         lists_b.setEnabled(True)
         done = json.loads(payload)
+        decoder = getattr(win, "dec_widget", None)
+        if what == "update" and hasattr(decoder, "rescan"):
+            decoder.rescan()
         feat_note.setText(updates.feature_update_result(title, done["code"]) if what == "update"
                           else updates.refresh_result(done["code"]))
         feat_note.show()
@@ -1126,6 +1250,9 @@ def build_settings(win, Bridge_signals):
         feat["busy"] = None
         sync_install_button()
         done = json.loads(payload)
+        decoder = getattr(win, "dec_widget", None)
+        if hasattr(decoder, "rescan"):
+            decoder.rescan()
         record = done.get("record")
         left = what == "add" and done["code"] == 0 and record is None and features.left_out(done["out"])
         feat_note.setText(features.result_text(what, title, done["code"], left, record))
@@ -1146,10 +1273,27 @@ def build_settings(win, Bridge_signals):
         if not keep_note:
             feat_log.hide()
         feat["keep_note"] = keep_note
+        def local_build():
+            from . import installed_release
+            try:
+                text = installed_release.summary(reports.build_info())
+                Bridge_signals.text.emit("installed_release", text)
+            except RuntimeError:
+                pass  # Window closed before the local check finished.
+
+        threading.Thread(target=local_build, daemon=True).start()
         run_text("features_json", features.REPORT_ARGS)
         look_at_channel()
 
+    # The tool index only needs the installer report. Do not run the update check or rebuild Settings.
+    win.refresh_tool_index = lambda: run_text("tool_index_features", features.REPORT_ARGS)
+
     def on_features(key, value):
+        if key in ("features_json", "tool_index_features"):
+            win.features_report = features.parse_report(value)
+            panel = getattr(win, "pages", {}).get("Tool index")
+            if panel is not None and panel.isVisible():
+                panel.refresh_index()
         if key == "features_json":
             keep = feat.pop("keep_note", False)
             note = feat_note.text()
@@ -1179,9 +1323,9 @@ def build_settings(win, Bridge_signals):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Privacy first", left)
-    v.addWidget(label("Nothing is sent anywhere by this app. Logging and crash reports are off until "
-                      "you turn them on, they stay on this uConsole, and sharing is always a step you "
-                      "take yourself.", True))
+    v.addWidget(label("Logging defaults to on for beta and off for stable. Your saved choice takes priority. "
+                      "Crash reports have their own switch. Logs and reports stay on this uConsole until "
+                      "you share them.", True))
     log_box = onoff(lambda on: win.set_flag("debug_log", on))
     crash_box = onoff(lambda on: win.set_flag("crash_reports", on))
     setting(v, "Keep a local log", "What the app does, kept on this uConsole.", log_box)
@@ -1195,10 +1339,36 @@ def build_settings(win, Bridge_signals):
     texts["crashes"] = label("", True)
     v.addWidget(texts["crashes"])
 
+    v = card("Offline models", left)
+    model_button = button("Check local models")
+    v.addWidget(model_button)
+    texts["offline_models"] = label("Check transcription and chat requirements without loading or downloading models.", True)
+    texts["offline_models"].setTextFormat(Qt.TextFormat.PlainText)
+    v.addWidget(texts["offline_models"])
+
+    def check_models():
+        model_button.setEnabled(False)
+        texts["offline_models"].setText("Checking local files…")
+
+        def work():
+            try:
+                from . import model_check
+                result = model_check.summary()
+            except Exception:
+                result = "Could not check local models."
+            try:
+                Bridge_signals.text.emit("offline_models", result)
+            except RuntimeError:
+                pass  # Window closed during the check.
+
+        threading.Thread(target=work, daemon=True).start()
+
+    model_button.clicked.connect(check_models)
+
     v = card("Report a problem", right)
     v.addWidget(label("Prepare a report to read it first. It has versions, the status and --doctor output "
-                      "and the recent log, with your username, host name, IP and MAC addresses removed. "
-                      "No Wi-Fi scans or captures are included.", True))
+                      "and the recent app log. Field logs are excluded. Check the preview for private details "
+                      "before copying or sharing it.", True))
     prepare = button("Prepare report")
     v.addWidget(prepare)
     preview = QPlainTextEdit()
@@ -1267,9 +1437,13 @@ def build_settings(win, Bridge_signals):
     def do_save():
         path, _ = QFileDialog.getSaveFileName(win, "Save report", os.path.expanduser("~/uconsole-report.txt"))
         if path:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(preview.toPlainText())
+            from ops_agent.persistence import atomic_write_text
+            try:
+                atomic_write_text(path, preview.toPlainText(), mode=0o600)
+            except (OSError, UnicodeError):
+                from . import dialogs
+                dialogs.info(win, "Could not confirm saving the report. Check the destination and free space.",
+                             title="Save report")
 
     def do_issue():
         do_copy()
@@ -1313,14 +1487,15 @@ def build_settings(win, Bridge_signals):
     clear_b = button("Delete")
 
     def do_clear():
-        if win.ask("Delete the local log and every saved crash report?"):
+        if win.ask("Delete app and field logs, crash reports, remembered Bluetooth addresses and all "
+                   "Everything sessions, including bookmarks, recovery files and CSV, GPX and GeoJSON exports?"):
             n = reports.clear_all()
             texts["crashes"].setText(f"Deleted {n} file(s).")
             preview.clear()
 
     clear_b.clicked.connect(do_clear)
-    setting(v, "Delete the local log and crash reports", "The log, the field log and every saved crash report.",
-            clear_b)
+    setting(v, "Delete local data", "Logs, crash reports, remembered Bluetooth addresses and Everything "
+            "sessions with their saved exports.", clear_b)
 
     # A deliberately unadvertised operator control for the opt-in Wi-Fi+ feature. It is NOT on the Features
     # list (features.visible keeps it off, on or off) and nothing points at it: it is revealed only by a
@@ -1342,15 +1517,22 @@ def build_settings(win, Bridge_signals):
     wa_cv.addWidget(label(wa.CONTROL_HINT, True))
     wa_status = label("", True)
     wa_cv.addWidget(wa_status)
-    wa_btn = button("Enable")
-    wa_btn.setFixedWidth(140)
+    def wa_toggle():
+        # The switch shows the installed state while the privileged change is pending.
+        wa_btn.setChecked(wa_present())
+        if wa_state["row"] is not None:
+            change_feature(wa_state["row"], wa.control_action(wa_present()))
+        wa_refresh()
+
+    wa_btn = onoff(wa_toggle)
+    wa_btn.setAccessibleName(wa.CONTROL_TITLE)
     wa_cv.addWidget(wa_btn, 0, Qt.AlignmentFlag.AlignLeft)
     wa_card.hide()
 
     def wa_refresh():
         present = wa_present()
         wa_status.setText(wa.control_status(present))
-        wa_btn.setText(wa.control_label(present))
+        wa_btn.setChecked(present)
         wa_btn.setEnabled(wa_state["row"] is not None and not apt_busy())
 
     def wa_on_report(value):
@@ -1367,12 +1549,6 @@ def build_settings(win, Bridge_signals):
             wa_fetch()
         wa_refresh()
     feat["after"] = wa_after
-
-    def wa_toggle():
-        if wa_state["row"] is not None:
-            change_feature(wa_state["row"], wa.control_action(wa_present()))
-
-    wa_btn.clicked.connect(wa_toggle)
 
     def wa_reveal():
         wa_card.setVisible(not wa_card.isVisible())
@@ -1408,25 +1584,81 @@ def build_settings(win, Bridge_signals):
         threading.Thread(target=work, daemon=True).start()
 
     def on_text(key, value):
+        if key == "offline_models":
+            model_button.setEnabled(True)
         if key in texts:
-            texts[key].setText(value)
+            set_text(texts[key], value)
 
     Bridge_signals.text.connect(on_text)
 
-    def refresh():
+    def capture_summary():
         from . import everything, fieldlog
         entries = everything.capture_entries()
         totals = everything.storage_totals(entries)
         free = everything.disk_free()
-        capture_total.setText(
-            f"{totals['files']} files · {fieldlog.human_bytes(totals['bytes'])} saved · "
-            f"{fieldlog.human_bytes(totals['kept_bytes'])} kept"
-            + (f" · {fieldlog.human_bytes(free)} free" if free is not None else " · free space unavailable"))
+        return (f"{totals['files']} files · {fieldlog.human_bytes(totals['bytes'])} saved · "
+                f"{fieldlog.human_bytes(totals['kept_bytes'])} kept"
+                + (f" · {fieldlog.human_bytes(free)} free" if free is not None else " · free space unavailable"))
+
+    def scans_text():
+        folder = os.path.expanduser("~/aiov2-captures")
+        try:
+            n = len([f for f in os.listdir(folder) if f.startswith("wifi-scan-")])
+            return f"{folder}: {n} saved scan(s)."
+        except OSError:
+            return "No saved scans yet."
+
+    def refresh_signature():
+        """Everything the synchronous part of refresh() reads, as plain values. When it matches what was last
+        shown, the page already shows it and refresh() leaves every widget alone (each set call would cost a
+        relayout or repaint). Something unreadable makes the signature unique, so the page refreshes."""
+        from . import fieldlog
+
+        def safe(read):
+            try:
+                return repr(read())
+            except Exception:
+                return object()
+
+        notifier = getattr(win, "notifier", None)
+        watch = getattr(win, "watchlist", None)
+        return (
+            safe(lambda: win.settings), safe(lambda: getattr(win, "dash", None)),
+            getattr(win, "theme", None), getattr(win, "saved_theme", None),
+            style.SPECTRAL, style.HIGH_CONTRAST, safe(sdr_panel.waterfall_ramp),
+            getattr(win, "refresh_seconds", None), getattr(win, "trackball_left_click", None),
+            safe(lambda: tuple(getattr(win, "names", ()) or ())),
+            safe(lambda: notifier.cfg), safe(lambda: notifier.daemon_available()),
+            safe(lambda: watch.rules),
+            safe(capture_summary), safe(scans_text), safe(data.load_rail_power),
+            os.path.exists(os.path.expanduser("~/.config/autostart/aiov2_ctl.desktop")),
+            safe(startup.diagnostic), safe(lambda: getattr(win, "startup_result", None)), start_note.text(),
+            safe(lambda: fieldlog.status_text(getattr(win, "fieldlog", None), bool(win.flag("debug_log")))),
+            safe(lambda: len(reports.pending_crashes())),
+            safe(lambda: (getattr(win, "flip_status", {}) or {}).get("declared_modules")),
+        )
+
+    shown = {"sig": None}
+
+    def refresh_probes():
+        """The background reads: their answers arrive later through Bridge_signals and fill labels in."""
+        run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
+        run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
+        refresh_features()
+        look_at_system()
+
+    def refresh():
+        sig = refresh_signature()
+        if sig == shown["sig"]:
+            refresh_probes()
+            return
+        shown["sig"] = sig
+        set_text(capture_total, capture_summary())
         days = win.flag("capture_keep_days") or 0
         retention.blockSignals(True)
         if retention.findData(days) < 0:
             retention.addItem(f"{days} days", days)
-        retention.setCurrentIndex(retention.findData(days))
+        retention.setCurrentIndex(-1 if retention_pending else retention.findData(days))
         retention.blockSignals(False)
         refresh_accessibility()
         refresh_theme()
@@ -1465,25 +1697,17 @@ def build_settings(win, Bridge_signals):
         crash_box.setChecked(bool(win.flag("crash_reports")))
         from . import fieldlog
         note = fieldlog.status_text(getattr(win, "fieldlog", None), bool(win.flag("debug_log")))
-        texts["fieldlog"].setText(note)
+        set_text(texts["fieldlog"], note)
         texts["fieldlog"].setVisible(bool(note))
         n = len(reports.pending_crashes())
-        texts["crashes"].setText(f"{n} saved crash report(s) on this device." if n else "No crash reports saved.")
+        set_text(texts["crashes"], f"{n} saved crash report(s) on this device." if n else "No crash reports saved.")
         refresh_platform()
         refresh_measured()
-        run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
-        run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
-        refresh_features()
-        look_at_system()
-        folder = os.path.expanduser("~/aiov2-captures")
-        try:
-            n = len([f for f in os.listdir(folder) if f.startswith("wifi-scan-")])
-            texts["captures"].setText(f"{folder}: {n} saved scan(s).")
-        except OSError:
-            texts["captures"].setText("No saved scans yet.")
+        refresh_probes()
+        set_text(texts["captures"], scans_text())
         st = getattr(win, "flip_status", {}) or {}
         mods = st.get("declared_modules") or []
-        texts["flipper"].setText("Declared add-on boards: " + (", ".join(mods) if mods else "none"))
+        set_text(texts["flipper"], "Declared add-on boards: " + (", ".join(mods) if mods else "none"))
 
     # Look for an update shortly after the app starts, then a few times a day, so the notice can offer it.
     QTimer.singleShot(20000, look_at_channel)

@@ -287,6 +287,37 @@ def station_label(entry, now=None):
     return f"{star}{name}   {entry['mhz']:.4f} MHz{tail}"
 
 
+def start_range_scan(panel, group):
+    """Start the SDR panel's ordinary spectrum Scan with a saved range's channel plan."""
+    plan = favourites.scan_plan(group)
+    if not plan or plan["kind"] != "range":
+        return False, "Select a saved range group."
+    engine = panel.sdr
+    if engine is None or panel.bias_busy:
+        return False, "The SDR receiver is not ready."
+    start, stop, step = (plan[key] for key in ("start_hz", "stop_hz", "step_hz"))
+    low, high = start / 1e6, stop / 1e6
+    minimum, maximum = engine.tune_limits()
+    if not minimum <= low <= high <= maximum:
+        return False, "The saved range is outside the receiver's tuning limits."
+    mode = plan["mode"].upper()
+    if mode not in engine.modulations:
+        return False, "The receiver does not support %s." % mode
+
+    channels = [{"freq_mhz": hz / 1e6} for hz in range(start, stop + 1, step)]
+    panel.halt()
+    if getattr(engine, "seek_active", False):
+        engine.stop_seek()
+    panel.set_mode(mode)
+    engine.preset_name = None
+    engine.request_tune(low, recenter=True)
+    panel.seeker.begin(1, low, low, high, engine.sample_rate, time.monotonic(), scanning=True,
+                       modulation=mode, channels=channels, channel_khz=engine.if_bw_khz)
+    panel.seeker.from_edge = True  # include the first channel on this pass
+    engine.dirty = True
+    return True, "Scanning %s. Press SCAN again to stop." % group["name"]
+
+
 def files(path=None):
     """Every file this store may have written, for a Clear local data action."""
     path = path or STATIONS_PATH

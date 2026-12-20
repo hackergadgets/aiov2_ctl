@@ -10,15 +10,22 @@ Everything above build_panel is pure (layout sums, wording, squelch and seek log
 without a screen or a dongle.
 """
 import math
+from functools import lru_cache
 import os
 
 import numpy as np
 
-# Kept here, not imported: ops_agent.sdr must only load after bootstrap.np is set (see build_panel).
+from . import antenna_ab
+
+AB_CELL_CHARS = 27              # one station cell of the A/B table: '  88.100 +12.3 +14.0  +1.7'
+
+# The radio engine loads NumPy on its worker when a receiver is constructed.
 # tests/test_upconverter.py checks this matches the engine.
 UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", 125.0))
 
 TICK_MS = 100
+SCHEDULE_TICK_MS = 1000        # #480: how often the capture schedule is checked, whichever tab is showing
+SCHEDULE_WAKE_S = 15.0         # #480: how long to wait before asking a sleeping receiver to start again for a capture
 WATERFALL_ROWS = 180            # the most history kept; a short screen shows fewer (waterfall_rows)
 WATERFALL_COLS = 600
 MODES = ("WFM", "FM", "NFM", "AM", "USB", "LSB", "CW")
@@ -403,6 +410,9 @@ def set_waterfall_ramp(name):
 def waterfall_row(spectrum, width, floor_db, ceil_db):
     """One waterfall line as (width, 3) uint8 colours."""
     cols = downsample(spectrum, width)
+    if 0 < cols.size < width:
+        # Short FFTs still need to fill one fixed-width history row.
+        cols = cols[np.arange(width) * cols.size // width]
     span = max(1.0, ceil_db - floor_db)
     idx = np.clip(((cols - floor_db) / span) * 255, 0, 255).astype(np.uint8)
     return _ramp["lut"][idx]
@@ -497,11 +507,34 @@ def fit(text, chars):
 
 # ---- colours: every painted colour comes from the theme, asked for at paint time
 
+@lru_cache(maxsize=128)
+def _plot_ink(ink, base, text):
+    """Preserve a custom accent unless it fades into the plotting surface."""
+    from .pixel import blend
+    if contrast(ink, base) >= 3:
+        return ink
+    for step in range(1, 10):
+        candidate = blend(ink, text, step / 10)
+        if contrast(candidate, base) >= 3:
+            return candidate
+    return text
+
+
 def contrast(a, b):
     """WCAG contrast ratio of two hex colours, 1 (the same) to 21 (black on white)."""
     from .colour import luminance
     la, lb = sorted((luminance(a), luminance(b)), reverse=True)
     return (la + 0.05) / (lb + 0.05)
+
+
+def fox_meter_fill(base, text, accent):
+    """Keep the label readable across both sides of the moving fill."""
+    from .pixel import blend
+    for step in range(10, 0, -1):
+        fill = blend(base, accent, step / 10)
+        if contrast(text, fill) >= 4.5:
+            return fill
+    return base
 
 
 def colours(mode):
@@ -512,18 +545,20 @@ def colours(mode):
     m = "light" if mode == "light" else "dark"
     t = style.TOKENS[m]
     base = t["card"] if m == "light" else t["field"]
+    trace = _plot_ink(t["accent"], base, t["text"])
+    peak = _plot_ink(t["accent2"], base, t["text"])
     return {"base": base, "grid": blend(base, t["text"], 0.14), "text": t["text"], "muted": style.MUTED[m],
-            "trace": t["accent"], "peak": t["accent2"], "tuned": t["text"], "strip": base, "strip_edge": t["border"],
+            "trace": trace, "peak": peak, "tuned": t["text"], "strip": base, "strip_edge": t["border"],
             "meter_on": style.good_colour(m), "meter_off": blend(base, t["text"], 0.18),
             "waterfall_marker": style.TOKENS["dark"]["text"],
             # the antenna aid: better, worse, and the highlighted quarter wave
-            "good": style.good_colour(m), "warn": t["accent2"], "accent": t["accent"]}
+            "good": style.good_colour(m), "warn": peak, "accent": trace}
 
 
 # ---- wording: every sentence the page can show
 
 PLACEHOLDER = "Freq or CB: 98.8  cb 19"
-ENTRY_TIP = "Type a frequency in MHz (98.8, 145.5, 27.185) or a CB channel (cb 19) and press Enter."
+ENTRY_TIP = "Type a frequency in MHz (98.8, 145.5, 27.185) or a CB channel (cb 19) and press Enter. Type test ab to compare antennas."
 BIAS_WARNING = "Bias-T puts voltage on the antenna lead. Keep it off unless an amplified antenna or LNA needs it."
 BIAS_TIP = ("Bias-T feeds a few volts up the antenna lead to power an amplified antenna, LNA or upconverter. "
             "It can damage an antenna that is a DC short. It is never switched on for you, and it is switched "
@@ -720,7 +755,7 @@ BW_LIMITS = {
     "WFM": (200.0, 80.0, 250.0),
     "FM":  (50.0, 20.0, 120.0),
     "NFM": (12.5, 6.0, 25.0),
-    "AM":  (9.0, 3.0, 20.0),
+    "AM":  (9.0, 3.0, 25.0),
     "USB": (2.7, 1.5, 4.0),
     "LSB": (2.7, 1.5, 4.0),
     "CW":  (0.5, 0.1, 2.0),
@@ -831,18 +866,18 @@ TOP_DB = 6.0                    # a signal's frequency is the middle of its top 
 DC_SPIKE_RATIO = 4.0            # ~6 dB: how far the centre bin must stand over its near neighbours to be a spike
 
 
-_ENGINE_MEASURE = None
+_ENGINE_MODULE = None
 
 
-def _channel_above_noise():
+def _measurement_engine():
     """The engine's shared channel-power-above-noise measurement, resolved on first use. Deferred on
     purpose: the engine module must load only after numpy is set up (see build_panel), and the panel must
     not pull it in at import time."""
-    global _ENGINE_MEASURE
-    if _ENGINE_MEASURE is None:
+    global _ENGINE_MODULE
+    if _ENGINE_MODULE is None:
         import importlib
-        _ENGINE_MEASURE = importlib.import_module("ops_agent.sdr").channel_above_noise_db
-    return _ENGINE_MEASURE
+        _ENGINE_MODULE = importlib.import_module("ops_agent.sdr")
+    return _ENGINE_MODULE
 
 
 def smooth_db(spectrum, bins=SMOOTH_BINS):
@@ -883,7 +918,21 @@ def signal_db(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
     if i < 0 or i >= n:
         return None
     power = 10.0 ** (np.asarray(spectrum, dtype=np.float64) / 10.0)
-    return float(_channel_above_noise()(np, power, i, half))
+    return float(_measurement_engine().channel_above_noise_db(np, power, i, half))
+
+
+def local_floor(spectrum, center_mhz, sample_rate, mhz, if_bw_khz):
+    """Use exactly the same adjacent reference bins as signal_db."""
+    n = len(spectrum) if spectrum is not None else 0
+    if n < SMOOTH_BINS * 2 or center_mhz is None or mhz is None:
+        return None
+    bin_mhz = sample_rate / 1e6 / n
+    i = int(round((mhz - center_mhz) / bin_mhz)) + n // 2
+    if not 0 <= i < n:
+        return None
+    half = max(1, int(if_bw_khz / 1000.0 / bin_mhz) // 2)
+    power = 10.0 ** (np.asarray(spectrum, dtype=np.float64) / 10.0)
+    return float(10 * np.log10(_measurement_engine().local_noise_power(np, power, i, half) + 1e-12))
 
 
 def _signals(level, hot, gap, lo_i, hi_i):
@@ -1312,6 +1361,64 @@ def depth_key_height(base):
         h += 1
 
 
+# Match recognised services conservatively. A suggestion identifies the service; each external
+# decoder still uses its own receiver configuration and existing Start/take-over workflow.
+DECODER_BANDS = (
+    ("ais", 161.960, 162.040),
+    ("same", 162.400, 162.550),
+    ("aprs", 144.785, 144.815),
+    ("aprs", 144.375, 144.405),
+    ("sensors", 433.05, 434.79),
+    ("sensors", 868.0, 870.0),
+    ("adsb", 1089.5, 1090.5),
+    ("dab", 174.0, 240.0),
+    ("navtex", 0.489, 0.491),
+    ("navtex", 0.517, 0.519),
+    ("epirb", 406.0, 406.1),
+    ("sonde", 400.0, 406.0),
+    ("hfdl", 8.940, 8.944),
+    ("hfdl", 8.955, 8.959),
+    ("hfdl", 8.975, 8.979),
+    ("acars", 131.715, 131.735),
+    ("vdl2", 136.965, 136.985),
+)
+
+
+def decoder_for_frequency(mhz, mode=None):
+    """Return a decoder key for a recognised tuned service, or None."""
+    if mhz is None:
+        return None
+    for key, low, high in DECODER_BANDS:
+        if low <= mhz <= high:
+            return key
+    if 87.5 <= mhz <= 108.0 and mode == "WFM":
+        return "rds"
+    if mode == "CW":
+        return "morse"
+    return None
+
+
+def decoder_choices(suggestion=None):
+    """Menu entries with the applicable service first, followed by the existing decoder cards."""
+    from .decoders_panel import DECODERS, EXTRAS
+    entries = [("rds", "RDS (FM)"), ("morse", "Morse (CW)")]
+    entries.extend((spec.key, spec.title) for spec in DECODERS + EXTRAS)
+    return sorted(entries, key=lambda entry: entry[0] != suggestion)
+
+
+def open_decoder(win, key):
+    """Reveal the decoder card through normal tab navigation; Start retains radio arbitration."""
+    panel = getattr(win, "pages", {}).get("Decoders")
+    if panel is None or not hasattr(panel, "focus_decoder"):
+        return False
+    if "Decoders" not in win.names:
+        win.set_flag("decoders_tab", True)
+    if "Decoders" not in win.names:
+        return False
+    win.goto(win.names.index("Decoders"))
+    return win.current_name() == "Decoders" and panel.focus_decoder(key)
+
+
 def layout(width, height, depth=False, extra_h=EXTRA_H):
     """Rectangles (x, y, w, h) for the spectrum and every control. Twelve equal columns; three rows of keys
     and one line of small print fill the bottom, the spectrum and waterfall take everything above. With the
@@ -1378,8 +1485,8 @@ def layout(width, height, depth=False, extra_h=EXTRA_H):
 
     return {
         "key_h": kh,
-        "view": (m, m, inner, max(60, ye - m)),
-        "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 3), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
+        "view": (m, m, inner, max(1, ye - m)),
+        "plan": extra(0, 3), "hunt": extra(3, 2), "decode": extra(5, 2), "decoder": extra(7, 1), "rec_iq": extra(8, 2), "rec_audio": extra(10, 2),
         "entry": key(y1, 0, 3), "band": key(y1, 3, 2), "cb": key(y1, 5, 2), "preset": key(y1, 7, 2),
         "upconv": key(y1, 9, 2), "ant": end_key(y1),
         "modes": strip(0, 7),
@@ -1440,6 +1547,16 @@ def fixed_time_plan(filled, height, row_px=WATERFALL_ROW_PX):
     row_px = max(1, int(row_px))
     fits = max(0, int(height) // row_px)
     return min(filled, waterfall_rows(height), fits), row_px
+
+
+def empty_state_layout(width, height, retry=False):
+    """Use the chart area for the reason and next step, with room beside it for Retry."""
+    pad = 8
+    button_w = min(140, width // 3)
+    button_h = min(48, max(1, height - 2 * pad))
+    button = (width - pad - button_w, (height - button_h) // 2, button_w, button_h)
+    right = button[0] - pad if retry else width - pad
+    return (pad, pad, max(1, right - pad), max(1, height - 2 * pad)), button
 
 
 def view_layout(width, height, freq_chars=12, status_chars=0):
@@ -1517,16 +1634,16 @@ def hover_region(fraction, width, plot_h, label_px=0):
 
 
 HELP_LINES = (
-    ("Click / tap", "Tune the spectrum here on release (receive only)"),
-    ("< >", "Step one channel; << >> seek to the next signal"),
-    ("Arrows", "Fine tune (left/right), coarse (up/down)"),
-    ("Shift + arrows", "Finer step on SSB and CW, for netting and zero-beat"),
-    ("Home", "Recentre the window on the tuned frequency"),
-    ("G", "Snap arrow tuning to the channel grid, where a band has one"),
-    ("Drag edge", "Set the IF bandwidth from the passband edge"),
-    ("L", "Lock or unlock the display level range"),
-    ("T", "Fixed-time waterfall on or off"),
-    ("? or H", "Show or hide this help"),
+    ("Click / tap", "Tune on release. Drag to cancel."),
+    ("< > / << >>", "Step / seek the next signal"),
+    ("Arrows", "Left/right fine, up/down coarse"),
+    ("Shift + Left/Right", "Finer SSB and CW steps"),
+    ("PgUp / PgDn", "Named list, also Shift + Up/Down"),
+    ("Home", "Recentre on the tuned frequency"),
+    ("G", "Snap to a grid where available"),
+    ("Drag edge", "Set the IF bandwidth"),
+    ("L / T", "Lock level range / fixed-time waterfall"),
+    ("? / H / F1", "Show help. Esc closes it."),
 )
 
 
@@ -1600,6 +1717,35 @@ def parse_antenna_command(text):
     if not (ANT_MIN_CM <= cm <= ANT_MAX_CM):
         return "bad", None
     return "set", cm
+
+
+def parse_test_command(text):
+    """Typed band-test / antenna A/B commands (#488):
+    'test' -> ('toggle', None); 'test save whip' -> ('save', 'whip'); 'test cmp whip dipole' ->
+    ('cmp', ('whip', 'dipole')); 'test list' -> ('list', None); 'test off' -> ('off', None) closes the table;
+    'test' with anything else -> ('bad', None). Not a test command -> None."""
+    from .antenna_ab import valid_name
+    words = (text or "").strip().split()
+    if not words or words[0].lower() != "test":
+        return None
+    rest = words[1:]
+    if not rest:
+        return "toggle", None
+    verb = rest[0].lower()
+    if verb == "ab" and len(rest) == 1:
+        return "ab", None
+    if verb == "save" and len(rest) == 2 and valid_name(rest[1]):
+        return "save", rest[1]
+    if verb in ("cmp", "compare") and len(rest) == 3 and valid_name(rest[1]) and valid_name(rest[2]):
+        return "cmp", (rest[1], rest[2])
+    if verb in ("list", "ls") and len(rest) == 1:
+        return "list", None
+    if verb in ("off", "close") and len(rest) == 1:
+        return "off", None
+    return "bad", None
+
+
+TEST_CMD_HELP = "test ab, test save <name>, test cmp <A> <B>, test list, test off"
 
 
 def parse_ppm_command(text):
@@ -2395,7 +2541,7 @@ class BandTest:
         if self.state != "running":
             return False
         for s in self.stations:
-            s["baseline"] = s["now"] = s["best"] = None
+            s["baseline"] = s["now"] = s["best"] = s["floor"] = None
         self.trend = None
         self._start_pass("baseline", now)
         return True
@@ -2493,11 +2639,17 @@ class BandTest:
             self._start_pass("baseline", now)
             return None, f"Testing on {len(self.stations)} stations. Slide the antenna."
         for s in t["group"]:
+            floors = [local_floor(sp, c, self.sample_rate, s["mhz"], self.channel_khz)
+                      for sp, c in t["frames"]]
+            floors = [f for f in floors if f is not None]
+            floor = sum(floors) / len(floors) if floors else None
             vals = [v for v in (signal_db(sp, c, self.sample_rate, s["mhz"], self.channel_khz)
                                 for sp, c in t["frames"]) if v is not None]
             if not vals:
                 continue
             reading = sum(vals) / len(vals)
+            if floor is not None:           # the channel's local floor, kept for the A/B comparison (#488)
+                s["floor"] = floor if s.get("floor") is None else 0.5 * s["floor"] + 0.5 * floor
             if self.state == "baseline":
                 s["baseline"] = s["now"] = s["best"] = reading
             else:
@@ -2652,9 +2804,10 @@ def build_panel(win, Switch):
     from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal, QObject
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
-                                 QListWidget, QListWidgetItem, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                                 QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+    from ops_agent import capture_schedule
     from . import style
-    from . import sdr_stations
+    from . import sdr_stations, waterfall_fps
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -2664,6 +2817,12 @@ def build_panel(win, Switch):
     class Signals(QObject):
         ready = pyqtSignal(object)
         bias = pyqtSignal(object)
+
+    class TuningPicker(QComboBox):
+        def wheelEvent(self, event):
+            # A closed combo emits activated on wheel input, even when the
+            # frequency field has focus. Leave scrolling to the open list.
+            event.ignore()
 
     class Entry(QLineEdit):
         """The frequency box. The app hands every widget a plain palette when the theme changes, which leaves
@@ -2721,6 +2880,7 @@ def build_panel(win, Switch):
             self.filled = 0
             self._wf_center = None       # the centre and rate the waterfall history was captured at
             self._wf_rate = None
+            self.fps = waterfall_fps.Comparison()
             self._frame = 0              # bumped on every fresh frame, so caches know a new spectrum arrived
             self._trace_key = None       # cache the downsampled trace geometry: rebuilt per fresh frame/resize
             self._trace_pts = None
@@ -2740,6 +2900,7 @@ def build_panel(win, Switch):
             self.ant_length_cm = None   # what the user typed with 'ant 70', for the marks on the spectrum
             self.ant_range = None       # the graph's current y axis (low, high) dB, kept between paints
             self.band_test = None       # the Panel's BandTest, drawn in zone B while it runs
+            self.ab_result = None       # an antenna A/B comparison (#488), drawn in zone B until 'test off'
             self.on_aid_tap = None      # the Panel's handler for taps on the strip
             self.scan = None            # the scan strip (#277): a dict from scan_strip while a seek/scan runs
 
@@ -2789,7 +2950,25 @@ def build_panel(win, Switch):
             self.filled = min(cap, self.filled + 1)
             self.update()
 
+        def owns_tuning_arrows(self):
+            return bool(self.spectrum) and self.hasFocus()
+
+        def event(self, event):
+            # Qt shortcuts run before keyPressEvent. Claim only the plot's own keys.
+            if event.type() == QEvent.Type.ShortcutOverride and self.owns_tuning_arrows():
+                key, mods = event.key(), event.modifiers()
+                plain = mods == Qt.KeyboardModifier.NoModifier
+                if ((plain and key in (Qt.Key.Key_H, Qt.Key.Key_F1, Qt.Key.Key_L, Qt.Key.Key_T, Qt.Key.Key_G))
+                        or (plain and key == Qt.Key.Key_Escape and self.show_help)
+                        or (key == Qt.Key.Key_Question and mods in (
+                            Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier))):
+                    event.accept()
+                    return True
+            return super().event(event)
+
         def mousePressEvent(self, e):
+            if self.show_help:
+                return
             # Left button only: right-click is the context menu (handled on release by the window), and
             # the trackball feature replays a left press/release for its own clicks.
             if e.button() != Qt.MouseButton.LeftButton:
@@ -2899,14 +3078,21 @@ def build_panel(win, Switch):
             key = e.key()
             steps = {Qt.Key.Key_Left: (-1, False), Qt.Key.Key_Right: (1, False),
                      Qt.Key.Key_Down: (-1, True), Qt.Key.Key_Up: (1, True)}
+            if e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier |
+                                Qt.KeyboardModifier.MetaModifier):
+                return super().keyPressEvent(e)
+            if self.show_help and (key in steps or key in (Qt.Key.Key_Home, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)):
+                e.accept()
+                return
             shifted_list = (key in (Qt.Key.Key_Up, Qt.Key.Key_Down)
                             and e.modifiers() == Qt.KeyboardModifier.ShiftModifier)
             page_list = key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown)
-            if self.spectrum and self.on_named_tune and (shifted_list or page_list):
-                direction = 1 if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else -1
-                if self.on_named_tune(direction):
-                    e.accept()
-                    return
+            if self.spectrum and (shifted_list or page_list):
+                if self.on_named_tune:
+                    self.on_named_tune(1 if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else -1)
+                # No list must never turn Shift+Up/Down into a coarse frequency jump.
+                e.accept()
+                return
             if self.spectrum and key in steps and self.on_key_tune:
                 direction, coarse = steps[key]
                 # Shift on the fine Left/Right asks for the finer SSB/CW step (#242).
@@ -2921,6 +3107,7 @@ def build_panel(win, Switch):
             # display-only toggles: the level-range lock, the fixed-time waterfall and the help sheet.
             # None of these touch the engine or how audio is produced.
             if key in (Qt.Key.Key_Question, Qt.Key.Key_H, Qt.Key.Key_F1):
+                self._press = self.pending_mhz = self._bw_drag = None
                 self.show_help = not self.show_help
                 self.update()
                 e.accept()
@@ -2985,11 +3172,22 @@ def build_panel(win, Switch):
             self._trace_key, self._trace_pts = key, pts
             return pts
 
-        def paintEvent(self, _):
+        def paintEvent(self, event):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             w, h = self.width(), self.height()
             col = colours(theme())                  # asked for now, so a theme change shows on the next paint
+            if self.message and not self.spectrum:
+                # An empty receiver has no frequency axis or signal meter to draw. Give the
+                # message the whole chart height, including on the short depth-control layout.
+                rect, _ = empty_state_layout(w, h, self.parentWidget().retry_btn.isVisible())
+                p.fillRect(self.rect(), QColor(col["strip"]))
+                p.setPen(QColor(col["text"]))
+                p.setFont(style.pixel_font(16))
+                p.drawText(QRectF(*rect), Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value,
+                           self.message)
+                p.end()
+                return
             lay = view_layout(w, h, max(10, len(self.freq_text)), len(self.status))
             plot_h = lay["plot_h"]
             text = QColor(col["text"])
@@ -3060,10 +3258,6 @@ def build_panel(win, Switch):
                         lw = len(label) * 8 + 8
                         lx = min(max(2, mx + 4), w - lw - 2)
                         p.drawText(QRectF(lx, plot_h - 52, lw, 20), LEFT, label)
-            elif self.message:
-                p.setPen(text)
-                p.drawText(QRectF(12, lay["strip"][1] + lay["strip"][3], w - 24, max(20, plot_h - lay["strip"][3] - 6)),
-                           Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value, self.message)
 
             # the level legend: an honest scale up the right of the plot, marked relative/uncalibrated
             # because an RTL-SDR runs automatic gain and its dB are not a calibrated power
@@ -3093,6 +3287,8 @@ def build_panel(win, Switch):
                 shown = np.ascontiguousarray(self.rows[order])
                 img = QImage(shown.data, shown.shape[1], n, shown.shape[1] * 3, QImage.Format.Format_RGB888)
                 p.drawImage(QRectF(wx, wy, ww, draw_h), img)
+                if self.fps.running and event.region().intersects(QRect(wx, wy, ww, 1)):
+                    self.fps.paint(self._frame)
                 # a line across each retune seam: rows below it were captured at the old frequency
                 seam_pen = QPen(QColor(col["waterfall_marker"]), 1, Qt.PenStyle.DashLine)
                 p.setPen(seam_pen)
@@ -3208,32 +3404,55 @@ def build_panel(win, Switch):
             p.drawText(QRectF(w - 8 * (len(note) + 1), 2, 8 * len(note), 16),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, note)
 
-        def paint_help(self, p, col, w, h):
-            """The keyboard help sheet: a chamfered panel listing the keys, dismissed with ? / H / Esc."""
+        def help_layout(self, w, h):
+            """Size both columns using the active font, including desktop font overrides."""
+            from PyQt6.QtGui import QFontMetrics
             rows = help_lines()
-            line_h = 22
-            pad = 14
-            key_w = 8 * 12
-            text_w = max(len(desc) for _k, desc in rows) * 8
-            panel_w = min(w - 24, key_w + text_w + 3 * pad)
-            panel_h = min(h - 24, len(rows) * line_h + 3 * pad + 20)
-            px = (w - panel_w) // 2
-            py = (h - panel_h) // 2
+            pad = 8
+            for size in (16, 14, 12, 10):
+                font = style.pixel_font(size)
+                metrics = QFontMetrics(font)
+                line_h = metrics.height() + 2
+                key_w = max(metrics.horizontalAdvance(key) for key, _ in rows) + 2
+                text_w = max(metrics.horizontalAdvance(desc) for _, desc in rows) + 2
+                for columns in (1, 2):
+                    count = (len(rows) + columns - 1) // columns
+                    width = columns * (key_w + text_w + 2 * pad) + pad
+                    height = (count + 1) * line_h + 2 * pad
+                    if width <= w and height <= h:
+                        break
+                else:
+                    continue
+                break
+            x, y = (w - width) // 2, (h - height) // 2
+            labels = [("SPECTRUM KEYS", "accent", QRectF(x + pad, y + pad, width - 2 * pad, line_h))]
+            for i, (key, desc) in enumerate(rows):
+                column, row = divmod(i, count)
+                left = x + pad + column * (key_w + text_w + 2 * pad)
+                top = y + pad + (row + 1) * line_h
+                labels.append((key, "peak", QRectF(left, top, key_w, line_h)))
+                labels.append((desc, "text", QRectF(left + key_w + pad, top, text_w, line_h)))
+            return font, (x, y, width, height), labels
+
+        def paint_help(self, p, col, w, h):
+            font, rect, labels = self.help_layout(w, h)
+            # Very small split windows can be shorter than even the two-column sheet.
+            p.save()
+            scale = min(1.0, w / rect[2], h / rect[3])
+            if scale < 1:
+                p.translate(w / 2, h / 2)
+                p.scale(scale, scale)
+                p.translate(-w / 2, -h / 2)
             back = QColor(col["strip"])
             back.setAlpha(240)
             p.setPen(QPen(QColor(col["strip_edge"]), 1))
             p.setBrush(back)
-            p.drawPolygon(QPolygonF([QPointF(a, b) for a, b in chamfer_points(px, py, panel_w, panel_h)]))
-            p.setFont(style.pixel_font(16))
-            p.setPen(QColor(col["accent"]))
-            p.drawText(QRectF(px + pad, py + pad, panel_w - 2 * pad, 18), LEFT, "SPECTRUM KEYS")
-            y = py + pad + 24
-            for keys, desc in rows:
-                p.setPen(QColor(col["peak"]))
-                p.drawText(QRectF(px + pad, y, key_w, 18), LEFT, keys)
-                p.setPen(QColor(col["text"]))
-                p.drawText(QRectF(px + pad + key_w + pad, y, panel_w - key_w - 3 * pad, 18), LEFT, desc)
-                y += line_h
+            p.drawPolygon(QPolygonF([QPointF(a, b) for a, b in chamfer_points(*rect)]))
+            p.setFont(font)
+            for text, colour, box in labels:
+                p.setPen(QColor(col[colour]))
+                p.drawText(box, LEFT, text)
+            p.restore()
 
         def paint_focus(self, p, col, w, h, plot_h):
             """An orange border plus the arrow-key hint, shown while the chart has keyboard focus. Orange is
@@ -3329,8 +3548,10 @@ def build_panel(win, Switch):
             if test and lay["test_plot"]:
                 self.paint_test(p, col, lay, test, small)
 
+            if lay["graph"] and not test and self.ab_result is not None:
+                self.paint_ab(p, col, lay, small)
             # zone B: the last 30 seconds, on an axis fitted to them
-            if lay["graph"] and not test:
+            elif lay["graph"] and not test:
                 g = lay["graph"]
                 gx, gy, gw, gh = g
                 rng = graph_range(meter.history, meter.best if meter.has_signal() else None,
@@ -3465,6 +3686,27 @@ def build_panel(win, Switch):
                     taken.append((lx, lw))
                     p.setPen(QColor(col["muted"]))
                     p.drawText(QRectF(lx, lab[1], lw, 16), LEFT, bar["label"])
+
+        def paint_ab(self, p, col, lay, small):
+            """Zone B showing an antenna A/B comparison: station rows, then the summary and any warning."""
+            bx, by, bw, bh = lay["zone_b"]
+            x, y0, w = bx + 8, by + 6, bw - 16
+            result = self.ab_result
+            footer = 1 + min(1, len(result["warnings"]))
+            rows_fit = max(1, (bh - 12) // 16 - 1 - footer)
+            columns = max(1, (w // 8 + 3) // (AB_CELL_CHARS + 3))
+            lines, summary, warnings = antenna_ab.table_lines(result, rows_fit, columns)
+            chars = max(1, w // 8)
+            p.setFont(small)
+            for i, line in enumerate(lines):
+                p.setPen(QColor(col["muted"] if i == 0 else col["text"]))
+                p.drawText(QRectF(x, y0 + 16 * i, w, 16), LEFT, fit(line, chars))
+            y = by + bh - 6 - 16 * footer
+            p.setPen(QColor(col["accent"]))
+            p.drawText(QRectF(x, y, w, 16), LEFT, fit(summary, chars))
+            if warnings:
+                p.setPen(QColor(col["peak"]))
+                p.drawText(QRectF(x, y + 16, w, 16), LEFT, fit(warnings[0], chars))
 
     PIXEL_16 = 'font-family: "Spleen 8x16"; font-size: 16px;'
     PIXEL_24 = 'font-family: "Spleen 12x24"; font-size: 24px;'
@@ -3671,6 +3913,150 @@ def build_panel(win, Switch):
                 self.panel.tune_station(sid)
                 self.accept()
 
+    class CaptureList(CardDialog):
+        """Scheduled captures (#480): the jobs in time order, Up and Down (or the trackball) to pick, Delete or
+        Remove to drop one, and a row to add a capture of the tuned frequency at a set time. Passes are added
+        from the Satellites tab; the panel's one second timer does the recording."""
+
+        def __init__(self, panel):
+            super().__init__(panel, "Scheduled captures")
+            box = self.card_layout
+            card = self.card
+            self.list = QListWidget(card)
+            self.list.setStyleSheet(ROW_SHEET)
+            self.list.setMinimumSize(560, 220)
+            box.addWidget(self.list)
+            self.status = QLabel("", card)
+            self.status.setStyleSheet(PIXEL_16 + " color: %s;" % style.TOKENS[theme()]["muted"])
+            self.status.setWordWrap(True)
+            box.addWidget(self.status)
+            add = QHBoxLayout()
+            self.kind = QComboBox(card)
+            self.kind.addItem("I/Q", "iq")
+            self.kind.addItem("Audio", "audio")
+            self.kind.addItem("Meteor-M", "meteor")
+            self.kind.setAccessibleName("What to record")
+            self.start_in = QSpinBox(card)
+            self.start_in.setRange(0, 24 * 60)
+            self.start_in.setValue(1)
+            self.start_in.setPrefix("in ")
+            self.start_in.setSuffix(" min")
+            self.start_in.setAccessibleName("Start in minutes")
+            self.length = QSpinBox(card)
+            self.length.setRange(1, 240)
+            self.length.setValue(10)
+            self.length.setPrefix("for ")
+            self.length.setSuffix(" min")
+            self.length.setAccessibleName("Length in minutes")
+            add_btn = QPushButton("Add tuned", card)
+            add_btn.clicked.connect(self.add_tuned)
+
+            def update_kind():
+                weather = self.kind.currentData() == "meteor"
+                self.length.setMaximum(30 if weather else 240)
+                add_btn.setText("Add 137.9" if weather else "Add tuned")
+                self.status.setText("SatDump needs a free receiver and SDR power on." if weather else "")
+
+            self.kind.currentIndexChanged.connect(update_kind)
+            for w in (self.kind, self.start_in, self.length, add_btn):
+                w.setStyleSheet(PIXEL_16)
+                add.addWidget(w)
+            box.addLayout(add)
+            keys = QHBoxLayout()
+            remove = QPushButton("Remove", card)
+            remove.clicked.connect(self.remove)
+            close = QPushButton("Close", card)
+            close.clicked.connect(self.reject)
+            release = QPushButton("Release idle SDR", card)
+            release.clicked.connect(self.release_idle)
+            for w in (remove, release, close):
+                w.setStyleSheet(PIXEL_16)
+                keys.addWidget(w)
+            box.addLayout(keys)
+            self.fill()
+            self.list.setFocus()
+            self.finish()
+
+        def fill(self, keep=None):
+            keep = keep if keep is not None else self.selected_id()
+            self.list.clear()
+            jobs = self.panel.schedule.list()
+            for job in jobs:
+                item = QListWidgetItem(capture_schedule.describe(job))
+                item.setData(Qt.ItemDataRole.UserRole, job.id)
+                item.setToolTip("\n".join(filter(None, (job.note, job.path))))
+                self.list.addItem(item)
+            if not jobs:
+                blank = QListWidgetItem("Nothing scheduled. Add a pass from the Satellites tab, or the tuned "
+                                        "frequency below.")
+                blank.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.list.addItem(blank)
+                return
+            ids = [j.id for j in jobs]
+            self.list.setCurrentRow(ids.index(keep) if keep in ids else 0)
+
+        def selected_id(self):
+            item = self.list.currentItem()
+            return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+        def remove(self):
+            jid = self.selected_id()
+            if not jid:
+                return
+            row = self.list.currentRow()
+            job = self.panel.schedule.get(jid)
+            try:
+                if job is not None and job.state == "running":
+                    self.panel.finish_capture(job, "Removed while recording.")
+                self.panel.schedule.remove(jid)
+            except OSError as err:
+                self.status.setText(f"Could not remove capture: {err}")
+                return
+            self.status.setText("Removed.")
+            self.fill(keep="")
+            jobs = self.panel.schedule.list()
+            if jobs:
+                self.list.setCurrentRow(min(row, len(jobs) - 1))
+
+        def release_idle(self):
+            p = self.panel
+            e = p.sdr
+            held = getattr(win, "res_held", {})
+            if (not e or held.get("sdr") != "SDR" or p.bias_busy or p.starting or p.rig_server
+                    or e.iq_recorder or e.audio_recorder or e.pending_freq is not None or any(p.tuning_activity())):
+                self.status.setText("No idle SDR to release. Listening, recording and other users keep the receiver.")
+                return
+            held.pop("sdr", None)
+            p.deactivate()
+            self.status.setText("Receiver released. Keep SDR power on for the pass.")
+
+        def add_tuned(self):
+            e = self.panel.sdr
+            weather = self.kind.currentData() == "meteor"
+            if not weather and e is None:
+                self.status.setText("Start the SDR first: the tuned frequency is what gets scheduled.")
+                return
+            start = time.time() + self.start_in.value() * 60.0
+            try:
+                freq = 137.9 if weather else e.pending_freq or e.freq_mhz
+                job = capture_schedule.make_job(self.kind.currentData(), freq, start,
+                                                start + self.length.value() * 60.0)
+                self.panel.schedule.add(job, time.time())
+            except capture_schedule.ScheduleError as err:
+                self.status.setText(str(err))
+                return
+            except OSError as err:
+                self.status.setText(f"Could not save the schedule: {err}")
+                return
+            self.status.setText("Scheduled. Release idle SDR before the pass." if weather else "Scheduled.")
+            self.fill(keep=job.id)
+
+        def keyPressEvent(self, ev):
+            if ev.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                self.remove()
+            else:
+                super().keyPressEvent(ev)
+
     class PlanStrip(QWidget):
         """The band plan under the waterfall (#463): bands and segments for the span on screen. Hover names the
         allocation and its source; a click opens a menu of bands to jump to."""
@@ -3684,7 +4070,7 @@ def build_panel(win, Switch):
             self.extras = sdr_extras
             self.plan = plan
             self.center, self.rate, self.tuned = 98.0, 2.4e6, None
-            self.on_jump = None
+            self.on_jump = self.on_edit = self.on_reload = None
             self.setMouseTracking(True)
 
         def follow(self, center, rate, tuned):
@@ -3705,9 +4091,28 @@ def build_panel(win, Switch):
             for name, centre_hz, _span in bandplan.jump_list(self.plan):
                 act = menu.addAction(f"{name}  {centre_hz / 1e6:.3f} MHz")
                 act.setData(centre_hz / 1e6)
+            menu.addSeparator()
+            menu.addAction("Edit band plan…").setData("edit")
+            menu.addAction("Reload band plan").setData("reload")
             chosen = menu.exec(ev.globalPosition().toPoint())
-            if chosen is not None and self.on_jump:
-                self.on_jump(chosen.data())
+            if chosen is None:
+                return
+            self.choose(chosen.data())
+
+        def choose(self, data):
+            """Act on a menu pick: a frequency jumps, 'edit' seeds the user copy, 'reload' rereads it."""
+            if data == "edit":
+                if self.on_edit:
+                    self.on_edit()
+            elif data == "reload":
+                if self.on_reload:
+                    self.on_reload()
+            elif data is not None and self.on_jump:
+                self.on_jump(data)
+
+        def set_plan(self, plan):
+            self.plan = plan
+            self.update()
 
         def paintEvent(self, _):
             p = QPainter(self)
@@ -3734,6 +4139,129 @@ def build_panel(win, Switch):
                 p.setPen(QPen(QColor(col["tuned"]), 2))
                 p.drawLine(tx, 0, tx, h)
             p.end()
+
+    class AntennaComparison(CardDialog):
+        """One baseline pass on A, then exactly the same station centres on B."""
+
+        def __init__(self, panel):
+            super().__init__(panel, "Compare antennas")
+            self.first = None
+            self.measuring = False
+            self.path = antenna_ab.data_path()
+            self.resize(630, 340)
+            self.card_layout.addWidget(QLabel("Antenna A/B  ·  dB above local noise"))
+            self.note = QLabel("Fit A and give it a new name. Keep both antennas in the same position. "
+                               "Use fixed gain. Listening pauses during measurement.")
+            self.note.setWordWrap(True)
+            self.card_layout.addWidget(self.note)
+            self.name = QLineEdit()
+            self.name.setPlaceholderText("Antenna A name")
+            self.name.setAccessibleName("Antenna name")
+            self.name.setMaxLength(20)
+            self.card_layout.addWidget(self.name)
+            self.results = QListWidget()
+            self.results.setStyleSheet(PIXEL_16)
+            self.results.hide()
+            self.card_layout.addWidget(self.results)
+            row = QHBoxLayout()
+            self.measure = QPushButton("Measure A")
+            self.measure.clicked.connect(self.begin)
+            row.addWidget(self.measure)
+            close = QPushButton("Close")
+            close.clicked.connect(self.reject)
+            row.addWidget(close)
+            self.card_layout.addLayout(row)
+            self.finished.connect(self.closed)
+            self.finish()
+
+        def closed(self, *_):
+            if self.measuring:
+                self.panel.stop_test()
+            self.panel.ab_dialog = None
+            self.deleteLater()
+
+        def begin(self):
+            panel, name = self.panel, self.name.text().strip()
+            e = panel.sdr
+            if self.measuring or not e or not self.measure.isVisible():
+                return
+            if not antenna_ab.valid_name(name):
+                self.note.setText("Use 1 to 20 letters, digits, dots, dashes or underscores.")
+                return
+            if antenna_ab.load_record(self.path, name):
+                self.note.setText("That name is already saved. Choose a new one.")
+                return
+            if e.rf_gain_mode == "auto" or e.effective_rf_gain_db() is None:
+                self.note.setText("Close this guide and choose a fixed RF gain before measuring.")
+                return
+            if getattr(e, "bias_t_enabled", False) or panel.bias_busy:
+                self.note.setText("Switch Bias-T off before changing antennas.")
+                return
+            if panel.rec_iq.isChecked() or panel.rec_audio.isChecked():
+                self.note.setText("Stop recording before testing antennas.")
+                return
+            if e.changing_freq or e.pending_freq is not None:
+                self.note.setText("Wait for tuning to finish and try again.")
+                return
+            if self.first and (self.signature != panel._aid_signature(e) or self.first["modulation"] != e.modulation
+                               or self.first["sample_rate"] != e.sample_rate):
+                self.note.setText("Settings changed. Restore the original settings or start again.")
+                return
+            self.signature = panel._aid_signature(e)
+            panel.toggle_test()
+            test = panel.band_test
+            if self.first:
+                test.stations = [dict(mhz=row["mhz"], baseline=None, best=None, now=None)
+                                 for row in self.first["stations"]]
+                test.groups = group_stations(test.stations, test.sample_rate)
+                test._start_pass("baseline", time.monotonic())
+            self.measuring = True
+            self.name.setEnabled(False)
+            self.measure.setEnabled(False)
+            self.note.setText(test.progress())
+
+        def advance(self, message=None):
+            if not self.measuring:
+                return
+            test = self.panel.band_test
+            if test.active and test.state != "running":
+                self.note.setText(test.progress())
+                return
+            self.measuring = False
+            self.name.setEnabled(True)
+            self.measure.setEnabled(True)
+            if not test.active:
+                self.note.setText(message or "Test stopped. Check the settings and try again.")
+                return
+            self.panel.stop_test()
+            record = self.panel.last_test
+            if not record or len(record["stations"]) < test.MIN_STATIONS:
+                self.note.setText("Too few readings. Please try again.")
+                return
+            try:
+                saved = antenna_ab.save_record(self.path, self.name.text().strip(), record, replace=False)
+            except (OSError, ValueError) as exc:
+                self.note.setText(f"Could not save readings: {exc}")
+                return
+            if self.first is None:
+                self.first = saved
+                self.name.clear()
+                self.name.setPlaceholderText("Antenna B name")
+                self.name.setFocus()
+                self.measure.setText("Measure B")
+                self.note.setText(f"Saved {saved['name']}. Fit B and give it a name. "
+                                  f"I'll repeat the same {len(saved['stations'])} frequencies.")
+                return
+            result = antenna_ab.compare(self.first, saved)
+            self.measure.hide()
+            self.name.hide()
+            self.results.show()
+            self.results.addItem("MHz          A       B       B-A      Floor A   Floor B")
+            for (mhz, a, b, delta), (fa, fb) in zip(result["rows"], result["floors"]):
+                self.results.addItem(f"{mhz:9.5f}  {a:6.1f}  {b:6.1f}  {delta:+6.1f}    "
+                                     f"{antenna_ab._db(fa)}     {antenna_ab._db(fb)}")
+            _, summary, warnings = antenna_ab.table_lines(result, test.LIMIT)
+            self.note.setText(summary + " " + " ".join(warnings))
 
     class Panel(QWidget):
         def __init__(self):
@@ -3822,8 +4350,12 @@ def build_panel(win, Switch):
                 button.setProperty("aceCompact", True)
                 button.setStyleSheet("min-height: 0px; padding: 0px 3px; font-size: 14px;")
             self.ant_btn.setCheckable(True)
-            self.ant_btn.setToolTip(ANT_TIP)
-            self.band_test = BandTest()         # TEST on the strip; nothing of it is saved
+            self.ant_btn.setToolTip(ANT_TIP + " Right-click for antenna A/B comparison.")
+            self.ant_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.ant_btn.customContextMenuRequested.connect(lambda _: self.open_ab())
+            self.ab_dialog = None
+            self.band_test = BandTest()         # TEST on the strip; saved only by 'test save <name>'
+            self.last_test = None               # the last finished run, an antenna_ab record
             self.view.band_test = self.band_test
             self.view.on_aid_tap = self.aid_tap
 
@@ -3867,21 +4399,43 @@ def build_panel(win, Switch):
             # #451 recording, #453 decoder line, #463 band plan strip, #457 rigctl server
             from . import bandplan, sdr_extras
             self.extras = sdr_extras
-            self.plan_strip = PlanStrip(self, bandplan.load())
+            self.plan_strip = PlanStrip(self, bandplan.load(bandplan.user_path()))
             self.plan_strip.on_jump = self.jump_to
+            self.plan_strip.on_edit = self.edit_band_plan
+            self.plan_strip.on_reload = self.reload_band_plan
             self.hunt_btn = self.button("HUNT", lambda _=False: self.open_hunt())
             self.hunt_btn.setToolTip("Scan all supported bands and watch for signals.")
+            self.fox_meter = QProgressBar(self.view)
+            self.fox_meter.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.fox_meter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.fox_palette = None
+            self.fox_meter.hide()
             self.decode = self.label("", PIXEL_16)
             self.decode_text = ""
+            self.decoder_btn = self.button("Decode", self.open_decoder_menu)
+            self.decoder_btn.setProperty("aceCompact", True)
+            self.decoder_btn.setAccessibleName("Decoders")
+            self.decoder_btn.setToolTip("Open a decoder for the tuned signal.")
+            self.decoder_suggestion = None
             self.rec_iq = self.button("REC IQ", lambda _=False: self.toggle_record("iq"))
             self.rec_audio = self.button("REC AUD", lambda _=False: self.toggle_record("audio"))
             for b in (self.rec_iq, self.rec_audio):
                 b.setCheckable(True)
             self.rec_iq.setToolTip("Record the raw I/Q stream to the recordings folder, about 288 MB per minute "
-                                   "at 2.4 MS/s. A retune stops it.")
+                                   "at 2.4 MS/s. A retune stops it. Right-click the waterfall to measure FPS.")
             self.rec_audio.setToolTip("Record what you hear as a WAV. Needs Listen on. A retune stops it.")
             self.rig_bridge = None
             self.rig_server = None
+            # #480 scheduled captures: the file is shared with the Satellites tab; this timer does the work
+            self.schedule = capture_schedule.Schedule()
+            self.schedule_woke_sdr = False
+            self.capture_runner = capture_schedule.Runner(
+                self.schedule, lambda title, body, level: win.notify_user("capture", title, body, level),
+                wake=self.wake_for_capture, say=lambda text: self.say(text, 6.0), before_tune=self.stop_hunt,
+                wake_s=SCHEDULE_WAKE_S)
+            self.sched_timer = QTimer(self)
+            self.sched_timer.timeout.connect(self.run_schedule)
+            self.sched_timer.start(SCHEDULE_TICK_MS)
 
             self.view.message = "The SDR starts when this tab is open."
             self.set_enabled(False)
@@ -3905,7 +4459,8 @@ def build_panel(win, Switch):
             return lab
 
         def combo(self, first):
-            c = QComboBox(self)
+            c = TuningPicker(self)
+            c.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             c.setView(QListView())                  # a plain list, so the rows below can be made finger sized
             c.setStyleSheet("QComboBox { combobox-popup: 0; min-height: 0px; padding-top: 0px; padding-bottom: 0px; font-size: 14px; }"
                             "QComboBox QAbstractItemView::item { min-height: 36px; }")
@@ -3925,15 +4480,18 @@ def build_panel(win, Switch):
                          self.hunt_btn.fontMetrics().height() + 6)
             self.view.setGeometry(*lay["view"])
             vx, vy, vw, vh = lay["view"]
-            bw, bh = 140, 48
-            self.retry_btn.setGeometry(vx + (vw - bw) // 2, vy + int(vh * 0.64), bw, bh)
+            _, (bx, by, bw, bh) = empty_state_layout(vw, vh, retry=True)
+            self.retry_btn.setGeometry(vx + bx, vy + by, bw, bh)
+            meter_h = min(44, max(1, vh - 10))
+            self.fox_meter.setGeometry(10, max(0, vh - meter_h - 10), max(1, vw - 20), meter_h)
             for name in ("entry", "band", "cb", "preset", "upconv", "vol_down", "vol_value", "vol_up",
                          "sq_down", "sq_up", "hint"):
                 getattr(self, name).setGeometry(*lay[name])
             self.gain_btn.setGeometry(*lay["gain"])
-            for name, rect in (("plan_strip", "plan"), ("hunt_btn", "hunt"), ("decode", "decode"), ("rec_iq", "rec_iq"),
+            for name, rect in (("plan_strip", "plan"), ("hunt_btn", "hunt"), ("decode", "decode"), ("decoder_btn", "decoder"), ("rec_iq", "rec_iq"),
                                ("rec_audio", "rec_audio")):
                 getattr(self, name).setGeometry(*lay[rect])
+            self.decode.setText(fit(self.decode_text, max(1, self.decode.width() // 8)))
             self.scan_btn.setGeometry(*lay["scan"])
             self.ant_btn.setGeometry(*lay["ant"])
             for buttons, rects in ((self.mode_buttons.values(), lay["modes"]), (self.step_buttons, lay["steps"])):
@@ -3969,6 +4527,22 @@ def build_panel(win, Switch):
             for w in self.controls():
                 w.setEnabled(on)
 
+        def edit_band_plan(self):
+            from . import bandplan
+            bandplan.edit_dialog(self, self.plan_strip.set_plan)
+
+        def reload_band_plan(self):
+            """Keep the last working strip if the file cannot be read."""
+            from . import bandplan
+            try:
+                plan = bandplan.parse_edit(bandplan.user_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+                self.say(f"Band plan unchanged: {exc}", 8.0)
+                return None
+            self.plan_strip.set_plan(plan)
+            self.say(f"Band plan reloaded: {len(plan['bands'])} bands.")
+            return plan
+
         def say(self, text, seconds=5.0):
             """A passing message on the line under the frequency."""
             self.note_text = text or ""
@@ -3982,6 +4556,11 @@ def build_panel(win, Switch):
             self.activate()
 
         def activate(self):
+            if self.capture_runner.meteor:
+                self.view.message = "Scheduled Meteor-M pass in progress. Retry after it finishes."
+                self.retry_btn.show()
+                self.view.update()
+                return
             if self.sdr or self.starting or self.bias_busy:
                 return
             self.starting = True
@@ -3993,12 +4572,8 @@ def build_panel(win, Switch):
 
             def work():
                 try:
-                    # The console fills bootstrap.np through its interactive dependency check, which
-                    # can prompt and exit. The app only needs numpy itself, so hand it over directly
-                    # before the engine module is imported.
-                    import numpy
-                    from ops_agent import bootstrap
-                    bootstrap.np = numpy
+                    # The engine resolves NumPy here even if another panel imported
+                    # its helpers first. A missing dependency follows the GUI error path.
                     from ops_agent.sdr import SDR
                     engine = SDR()
                 except Exception as e:      # missing numpy, no tools, anything else
@@ -4052,6 +4627,7 @@ def build_panel(win, Switch):
         def show_no_radio(self, reason):
             """The persistent empty-state card: the reported reason, the next step, and a Retry. Shown when a
             start finds no dongle, a rail that is off, missing tools, or a failed engine dependency."""
+            self.fox_meter.hide()
             self.view.message = no_radio_message(reason)
             self.view.update()
             self.retry_btn.show()
@@ -4059,7 +4635,16 @@ def build_panel(win, Switch):
 
         def deactivate(self):
             """Give the dongle back. Safe to call at any time."""
+            if getattr(win, "_closing", False):
+                self.sched_timer.stop()
+                try:
+                    self.capture_runner.stop_meteor("App closed during the pass.")
+                except OSError:
+                    pass
             self.timer.stop()
+            self.view.fps.cancel()
+            self.view.fps.baseline = None
+            self.schedule_woke_sdr = False
             self.pending_ghost_station = None
             self._activation += 1               # cancel any start still in flight: its result will be ignored
             self.starting = False               # so a later activate is not blocked by the cancelled start
@@ -4075,9 +4660,13 @@ def build_panel(win, Switch):
             for b in (self.rec_iq, self.rec_audio):
                 b.setChecked(False)
             self.decode_text = ""
+            self.fox_meter.hide()
             self.decode.setText("")
+            self.update_decoder_suggestion(None)
             self.seeker.stop()
             self.stop_hunt(restore=False)
+            if self.ab_dialog:
+                self.ab_dialog.reject()
             self.band_test.stop()               # the engine is being given back: nothing to restore
             self.note_text = ""
             self.ant_meter.freq = None
@@ -4108,9 +4697,20 @@ def build_panel(win, Switch):
             if getattr(self, "rig_bridge", None) is not None:
                 self.serve_rig(e)
             e.apply_pending_tune()
+            if getattr(self.view, "fps", None) and self.view.fps.running:
+                self.measure_fps()
             read_spectrum_input(e, self.frames, time.monotonic)
             now = time.monotonic()
-            message = run_seek(self.seeker, e, now) or run_band_test(self.band_test, e, now)
+            fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
+            if self.band_test.active and (self._aid_signature(e) != self.test_signature
+                                          or self.band_test.modulation != e.modulation
+                                          or self.band_test.sample_rate != e.sample_rate):
+                self.stop_test()
+                self.last_test = None
+                self.say("Settings changed. Restart the antenna test.", 6.0)
+            message = run_seek(self.seeker, e, now) or run_band_test(self.band_test, e, now, fresh)
+            if getattr(self, "ab_dialog", None) is not None:
+                self.ab_dialog.advance(message)
             if message:
                 self.say(message, 6.0)
             if self.band_test.ended:            # it stopped by itself (too few stations, radio silent)
@@ -4120,7 +4720,6 @@ def build_panel(win, Switch):
                 e.dirty = True
             if self.seeker.active:          # keep the scan strip's hold countdown ticking down live
                 e.dirty = True
-            fresh = self.frames.accept(e.panadapter_fd, e.spectrum)
             if self.hunt.active:
                 message = run_band_test(self.hunt, e, now, fresh=fresh)
                 if self.hunt.ended:
@@ -4149,6 +4748,8 @@ def build_panel(win, Switch):
                 self._noise_rise_db = None
                 self.noise_rise.reset(self._aid_signature(e))
                 self.peak_hold.reset()
+                if getattr(e, "foxhunt", None) is not None:
+                    e.foxhunt.reset()
                 self.ant_meter.reset()
 
         def refresh_measurements(self, e, captured_at):
@@ -4163,6 +4764,7 @@ def build_panel(win, Switch):
             e = self.sdr
             if not e:
                 return
+            self.update_decoder_suggestion(decoder_for_frequency(e.freq_mhz, e.modulation))
             chart_geometry = self.view.overlay_geometry()
             problem = (e.last_error if e.link_state != "ok" and e.last_error else None) or e.audio_error
             self.view.freq_text, self.view.requested = freq_readout(e.freq_mhz, e.pending_freq)
@@ -4262,6 +4864,8 @@ def build_panel(win, Switch):
                 self.say("Band test stopped.", 3.0)
                 return
             self.halt()
+            self.view.ab_result = self.last_test = None
+            self.test_signature = self._aid_signature(e)
             start_band_test(self.band_test, e, time.monotonic())
             self.say("Band test: finding steady stations. Slide the antenna once it has its start reading.", 6.0)
             self.view.update()
@@ -4269,10 +4873,72 @@ def build_panel(win, Switch):
         def stop_test(self):
             """End the band test and put the frequency, mode and listening back."""
             if self.band_test.active or self.band_test.ended:
+                self.keep_test_snapshot()
                 if self.sdr:
                     finish_band_test(self.band_test, self.sdr)
                 else:
                     self.band_test.stop()
+            self.view.update()
+
+        def keep_test_snapshot(self):
+            """Remember the band test's stations as it finishes, for 'test save <name>' (#488)."""
+            if self.band_test.active:
+                self.last_test = None
+            if (self.band_test.state == "running" and self.sdr
+                    and self._aid_signature(self.sdr) == self.test_signature):
+                snap = antenna_ab.snapshot(self.band_test, self._aid_signature(self.sdr))
+                if snap:
+                    self.last_test = snap
+
+        def open_ab(self):
+            if self.sdr and self.ab_dialog is None:
+                if self.band_test.active or self.seeker.active or self.hunt.active:
+                    self.say("Stop the current scan or test first.")
+                    return
+                self.ab_dialog = AntennaComparison(self)
+                self.ab_dialog.open()
+
+        def do_test_command(self, command):
+            """'test ...' typed on the strip: start/stop, save the last run under an antenna name, list the saved
+            ones, or put a side-by-side comparison of two in zone B."""
+            kind, arg = command
+            path = antenna_ab.data_path()
+            if kind == "ab":
+                self.open_ab()
+            elif kind == "toggle":
+                self.toggle_test()
+            elif kind == "save":
+                self.keep_test_snapshot()               # a running test can be saved as it stands
+                if not self.last_test:
+                    self.say("Run the band test first (TEST), then: test save <name>", 6.0)
+                    return
+                try:
+                    antenna_ab.save_record(path, arg, self.last_test)
+                except (OSError, ValueError) as exc:
+                    self.say(f"Could not save: {exc}", 6.0)
+                    return
+                self.say(f"Saved {len(self.last_test['stations'])} stations as '{arg}'.", 5.0)
+            elif kind == "list":
+                names = antenna_ab.list_names(path)
+                self.say("Saved: " + ", ".join(f"{n} ({c})" for n, _s, c in names) if names
+                         else "No antennas saved yet: run TEST, then test save <name>", 8.0)
+            elif kind == "cmp":
+                a, b = (antenna_ab.load_record(path, n) for n in arg)
+                missing = [n for n, r in zip(arg, (a, b)) if r is None]
+                if missing:
+                    self.say(f"Not saved: {', '.join(missing)}. Type test list to see the names.", 6.0)
+                    return
+                self.stop_test()
+                if not self.ant_btn.isChecked():        # the table lives on the aid's strip: show it
+                    self.ant_btn.setChecked(True)
+                    self.toggle_ant()
+                self.view.ab_result = antenna_ab.compare(a, b)
+                warn = self.view.ab_result["warnings"]
+                self.say(warn[0] if warn else f"{arg[1]} against {arg[0]}. Type test off to close.", 8.0)
+            elif kind == "off":
+                self.view.ab_result = None
+            else:
+                self.say(TEST_CMD_HELP, 6.0)
             self.view.update()
 
         def halt(self):
@@ -4439,13 +5105,70 @@ def build_panel(win, Switch):
             if v.ant_on and aid_hit(antenna_strip_layout(w, v.height()), x, y):
                 return None
             self._menu_mhz = x_to_mhz(x / w, v.center, v.sample_rate)
-            return ("sdr_spectrum", {})
+            return ("sdr_spectrum", {"fps": "Cancel FPS measurement" if v.fps.running else
+                                      "Measure waterfall FPS (30 s)", "report": bool(v.fps.report)})
+
+        def measure_fps(self, start=False):
+            view, e = self.view, self.sdr
+            if not e:
+                return
+            meter = view.fps
+            if start and meter.running:
+                self.say(meter.cancel())
+                return
+            if not view.isVisible() or e.audio_recorder is not None:
+                meter.cancel()
+                self.say("Keep the SDR visible and audio recording off to compare I/Q.")
+                return
+            settings = (e.sample_rate, view.width(), view.height(), e.audio_enabled,
+                        e.freq_mhz, e.modulation, self._aid_signature(e), view.fixed_time)
+            action = meter.begin if start else meter.poll
+            note = action(time.monotonic(), view._frame, e.panadapter_fd, settings, e.iq_recorder)
+            if note:
+                self.say(note, waterfall_fps.SECONDS if meter.running else 10.0)
+
+        def show_fps(self):
+            from PyQt6.QtWidgets import QScrollArea
+
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Waterfall FPS")
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box = QVBoxLayout(dialog)
+            report = self.view.fps.report
+            label = QLabel(report)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            scroll = QScrollArea()
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(label)
+            box.addWidget(scroll, 1)
+            copy = QPushButton("Copy report")
+            copy.clicked.connect(lambda: win.copy_text(report, "FPS report copied."))
+            box.addWidget(copy)
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.close)
+            box.addWidget(close)
+            # Measure wrapped text with the active font. On short screens only the report scrolls.
+            dialog.ensurePolished()
+            available = self.screen().availableGeometry().size().boundedTo(self.window().size())
+            width = min(available.width(), max(480, label.fontMetrics().averageCharWidth() * 65))
+            margins = box.contentsMargins()
+            text_height = label.heightForWidth(max(1, width - margins.left() - margins.right()))
+            controls = copy.sizeHint().height() + close.sizeHint().height() + 2 * box.spacing()
+            height = text_height + margins.top() + margins.bottom() + controls
+            dialog.resize(width, min(height, available.height() - 40))
+            dialog.show()
 
         def spectrum_menu_do(self, item_id):
             mhz = getattr(self, "_menu_mhz", None)
             if mhz is None:
                 return
-            if item_id == "tune":
+            if item_id == "fps":
+                self.measure_fps(start=True)
+            elif item_id == "fps_report":
+                self.show_fps()
+            elif item_id == "tune":
                 self.click_tune(mhz)
             elif item_id == "copy_freq":
                 win.copy_text(format_freq(mhz), "Frequency copied.")
@@ -4459,6 +5182,11 @@ def build_panel(win, Switch):
             ppm_cmd = parse_ppm_command(text)
             if ppm_cmd:
                 self.do_ppm(ppm_cmd)
+                self.entry.clear()
+                return
+            test_cmd = parse_test_command(text)
+            if test_cmd:
+                self.do_test_command(test_cmd)
                 self.entry.clear()
                 return
             command = parse_antenna_command(text)
@@ -4944,13 +5672,120 @@ def build_panel(win, Switch):
                 b.setChecked(rec is not None)
                 b.setText(self.extras.record_button_label(kind, rec is not None))
 
+        # ---- #480 scheduled captures (the bookkeeping is ops_agent.capture_schedule)
+        def open_schedule(self):
+            CaptureList(self).exec()
+
+        def run_schedule(self):
+            try:
+                now = time.time()
+                held = getattr(win, "res_held", {})
+                busy = (held.get("sdr") not in (None, "SDR") or self.bias_busy
+                        or any(self.tuning_activity()[:3]))
+                rail = ((getattr(win, "snap", None) or {}).get("rails") or {}).get("SDR")
+                self.capture_runner.meteor_ready = (rail == "on" and not self.starting and not self.bias_busy
+                                                    and not getattr(win, "_closing", False))
+                self.capture_runner.block_start = busy
+                self.capture_runner.step(self.sdr, now)
+                if self.schedule_woke_sdr:
+                    if self.isVisible() or busy:
+                        self.schedule_woke_sdr = False
+                    elif not any(j.live and j.start_ts <= now for j in self.schedule.jobs):
+                        if not self.sdr or not (self.sdr.iq_recorder or self.sdr.audio_recorder):
+                            held.pop("sdr", None)
+                            self.deactivate()
+            except OSError as err:
+                self.say(f"Schedule not saved: {err}", 6.0)
+            if self.sdr is not None:
+                self.sync_record_buttons(self.sdr)
+
+        def wake_for_capture(self):
+            if (not self.starting and not getattr(win, "_closing", False)
+                    and (getattr(win, "snap", None) or {}).get("rails", {}).get("SDR") == "on"):
+                win.res_held["sdr"] = "SDR"
+                self.schedule_woke_sdr = True
+                self.activate()
+
+        def finish_capture(self, job, note=""):
+            self.capture_runner.finish(self.sdr, job, note)
+            if self.sdr is not None:
+                self.sync_record_buttons(self.sdr)
+
+        def update_decoder_suggestion(self, key):
+            if key == self.decoder_suggestion:
+                return
+            self.decoder_suggestion = key
+            names = dict(decoder_choices())
+            short = {"sensors": "433/868", "adsb": "ADS-B", "epirb": "EPIRB",
+                     "morse": "Morse", "navtex": "NAVTEX"}
+            self.decoder_btn.setText((short.get(key, key.upper()) + "?") if key else "Decode")
+            self.decoder_btn.setToolTip(
+                f"Suggested decoder: {names[key]}. Open decoder choices." if key else
+                "Open a decoder for the tuned signal.")
+
+        def open_decoder_menu(self, _checked=False):
+            menu = QMenu(self.decoder_btn)
+            waiting = sum(1 for j in self.schedule.list() if j.live)
+            menu.addAction(f"Scheduled captures ({waiting})").setData("schedule")
+            menu.addSeparator()
+            for key, title in decoder_choices(self.decoder_suggestion):
+                verb = "Enable " if key in ("rds", "morse") else "Open "
+                action = menu.addAction(("Suggested: " if key == self.decoder_suggestion else "") + verb + title)
+                action.setData(key)
+                if key in ("rds", "morse"):
+                    action.setEnabled(self.sdr is not None and
+                                      self.sdr.modulation in (("WFM",) if key == "rds" else ("USB", "LSB", "CW")))
+            chosen = menu.exec(self.decoder_btn.mapToGlobal(self.decoder_btn.rect().bottomLeft()))
+            if chosen is not None and chosen.data() == "schedule":
+                self.open_schedule()
+            elif chosen is not None:
+                self.choose_decoder(chosen.data())
+
+        def choose_decoder(self, key):
+            if key == "rds" and self.sdr and self.sdr.modulation == "WFM":
+                win.set_flag("sdr_rds", True)
+                self.sdr.rds_enabled = True
+            elif key == "morse" and self.sdr and self.sdr.modulation in ("USB", "LSB", "CW"):
+                self.sdr.morse_enabled = True
+            elif key not in ("rds", "morse"):
+                if not open_decoder(win, key):
+                    self.say("Decoder tab unavailable.")
+
+        def show_fox_meter(self, active):
+            # The antenna aid and help use the same part of the chart.
+            self.fox_meter.setVisible(active and not self.view.ant_on and not self.view.show_help
+                                      and not self.view.message and self.retry_btn.isHidden())
+
         def refresh_extras(self, e, fresh):
             stopped, e.recording_stopped = e.recording_stopped, []
             if stopped:
                 self.say("The retune ended the recording: " + ", ".join(os.path.basename(p) for p in stopped), 6.0)
+            if getattr(e, "recording_error", None):
+                self.say(e.recording_error, 10.0)
+                e.recording_error = None
             self.sync_record_buttons(e)
             readout = self.extras.record_readout(e.iq_recorder, e.audio_recorder)
-            fox = e.foxhunt.state() if getattr(e, "foxhunt", None) is not None else None
+            fox = None
+            meter = getattr(e, "foxhunt", None)
+            self.show_fox_meter(meter is not None)
+            if meter is not None:
+                from . import position
+                col = colours(theme())
+                palette = col["base"], col["text"], col["meter_on"]
+                if palette != self.fox_palette:
+                    base, ink, accent = self.fox_palette = palette
+                    fill = fox_meter_fill(base, ink, accent)
+                    self.fox_meter.setStyleSheet(
+                        f"QProgressBar {{background:{base};color:{ink};selection-color:{ink};"
+                        f"font-size:18px;font-weight:bold;border:1px solid {ink};}}"
+                        f"QProgressBar::chunk {{background:{fill};}}")
+                fix = self.extras.fox_fix(position.current(win))
+                waiting = e.pending_freq is not None or e.changing_freq or (not fresh and self._frame_label)
+                if waiting and meter.level is not None:
+                    meter.reset()
+                fox = meter.feed_snr(self.view.snr if fresh and not waiting else None, fix)
+                self.fox_meter.setValue(round(100 * snr_fraction(fox["level_db"])))
+                self.fox_meter.setFormat(self.extras.fox_meter_text(fox))
             if fox is not None:
                 big, detail = self.extras.fox_lines(fox)
                 text = readout or f"FOX {big}, {detail}"

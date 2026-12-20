@@ -51,6 +51,24 @@ def purge_profile(folder=None):
         shutil.rmtree(folder)
 
 
+def clear_saved_history(*, standalone=False):
+    """Delete only the chosen profile's visited-page list, without following directory links."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root = os.open(user_folder(), flags)
+        try:
+            folder = os.open("standalone", flags, dir_fd=root) if standalone else root
+            try:
+                os.unlink(os.path.basename(browser.history_path("")), dir_fd=folder)
+            finally:
+                if standalone:
+                    os.close(folder)
+        finally:
+            os.close(root)
+    except FileNotFoundError:
+        pass
+
+
 def profile_folder(home=None):
     return os.path.join(user_folder(home), "profile")
 
@@ -95,6 +113,49 @@ def pending_folder(home=None):
     """Where a download is written while you choose where it goes: in IGA's own private folder."""
     return os.path.join(user_folder(home), "pending")
 
+
+def pad_action(page, action, back, fullscreen):
+    """Handle joystick events only inside the active browser, including Chromium's focus proxy."""
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication, QAbstractButton, QTabBar
+
+    window = page.window()
+    focus = QApplication.focusWidget()
+    if (QApplication.activeWindow() is not window or window.isMinimized() or not page.isVisible()
+            or QApplication.activeModalWidget() or QApplication.activePopupWidget()
+            or focus is None or not page.isAncestorOf(focus)):
+        return False
+
+    if action == "b":
+        back()
+    elif action == "x":
+        page.key_act("reload")
+    elif action == "y":
+        fullscreen()
+    elif action == "down" and isinstance(focus, QTabBar):
+        page.arrive()
+    elif action == "a" and isinstance(focus, QAbstractButton):
+        focus.click()
+    else:
+        keys = {"up": Qt.Key.Key_Up, "down": Qt.Key.Key_Down, "left": Qt.Key.Key_Left,
+                "right": Qt.Key.Key_Right, "a": Qt.Key.Key_Return}
+        key = keys.get(action)
+        if key is None:
+            return False
+        mods = Qt.KeyboardModifier.NoModifier
+        # The web view has many links but is a single widget to Ops.
+        widget = focus
+        while widget is not page and widget is not None:
+            if widget.property("typing_zone") and action in ("left", "right"):
+                key = Qt.Key.Key_Tab
+                if action == "left":
+                    mods = Qt.KeyboardModifier.ShiftModifier
+                break
+            widget = widget.parentWidget()
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(focus, QKeyEvent(kind, key, mods))
+    return True
 
 
 def build(win, standalone=False, initial_url=None):

@@ -10,7 +10,7 @@ WIDGETS = ("battery", "rails", "companions", "radios", "system", "gps", "lora", 
 LABELS = {
     "battery": "Battery and power",
     "rails": "Rails and their switches",
-    "companions": "Companions (the Flipper, when plugged in, shows inside it)",
+    "companions": "Companions",
     "radios": "Wi-Fi radios",
     "system": "System",
     "gps": "GPS status (when the GPS rail is on)",

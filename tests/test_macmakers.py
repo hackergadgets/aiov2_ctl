@@ -54,3 +54,41 @@ def test_bundled_list_is_cached_and_real():
     assert macmakers.lookup("00:00:00:11:22:33") == "XEROX CORPORATION"
     pre9 = next(iter(a[9]))
     assert macmakers.lookup(pre9 + "000") == a[9][pre9]
+
+
+def test_system_miss_and_bad_addresses(tmp_path):
+    p = _write(tmp_path, [("A0BB3E", "Big Co"), ("001BC5", macmakers.SPLIT)])
+    system = tmp_path / "oui.csv"
+    system.write_text("MA-L,001BC5,Wrong parent\nMA-L,18C7A1,System Co\nMA-L,101112,IEEE Registration Authority\n")
+    assert macmakers.lookup("18c7.a1ff.2211", p, (system,)) == "System Co"
+    assert macmakers.lookup("001bc5112233", p, (system,)) == ""
+    assert macmakers.lookup("101112112233", p, (system,)) == ""
+    for bad in ("A0BB3E", "A0BB3E112233zz", "000000000000", "01:00:5e:11:22:33", 42):
+        assert macmakers.lookup(bad, p, (system,)) == ""
+        assert macmakers.block(bad, p) == ("", 0)
+
+
+def test_partial_bundle_still_uses_specific_blocks(tmp_path):
+    p = _write(tmp_path, [("001BC5009", "Small Co")])
+    assert macmakers.lookup("001BC5009ABC", p, ()) == "Small Co"
+    assert "1 MA-S/IAB" in macmakers.summary(p)
+
+
+def test_local_builder_is_reproducible_and_keeps_good_output(tmp_path):
+    import pytest
+    from ops_agent.data import build_macmakers as build
+    for file, prefix in (("oui.csv", "001bc5"), ("mam.csv", "001bc51"),
+                         ("oui36.csv", "001bc5123"), ("iab.csv", "001bc5456")):
+        (tmp_path / file).write_text(f'Registry,Assignment,Organisation,Address\nTest,{prefix},"{file}, Ltd",private\n')
+    out = tmp_path / "out.gz"
+    build.main(tmp_path, out, "2026-01-02")
+    good = out.read_bytes()
+    assert "private" not in gzip.decompress(good).decode()
+    assert macmakers.date(out) == "2026-01-02"
+    assert macmakers.lookup("00:1b:c5:12:34:56", out) == "oui36.csv, Ltd"
+    build.main(tmp_path, out, "2026-01-02")
+    assert out.read_bytes() == good
+    (tmp_path / "mam.csv").write_text("not data")
+    with pytest.raises(ValueError, match="mam.csv"):
+        build.main(tmp_path, out, "2026-01-02")
+    assert out.read_bytes() == good

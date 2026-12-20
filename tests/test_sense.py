@@ -502,5 +502,118 @@ class ConfidenceTests(unittest.TestCase):
         self.assertEqual(s.visual_snapshot(tr, reliability=1.0, links=1)["confidence"], "firm")
 
 
+class CsiSourceEntryTests(unittest.TestCase):
+    """The CSI entry is always in the source list; when the board cannot run it, it is greyed with the reason."""
+
+    def _combo(self, support, options=(("wlan0", "wlan0  -50 dBm"),)):
+        from unittest import mock
+        from PyQt6.QtWidgets import QComboBox
+        from ops_agent import csi
+        combo = QComboBox()
+        with mock.patch.object(csi, "support", return_value=support):
+            s.fill_sources(combo, list(options), s.csi_option())
+        return combo
+
+    def test_blocked_csi_is_listed_disabled_with_reason(self):
+        why = "CM5 has no nexmon_csi firmware; CSI needs a CM4."
+        combo = self._combo((False, why))
+        at = combo.findData(s.CSI_SOURCE)
+        self.assertGreaterEqual(at, 0)
+        item = combo.model().item(at)
+        self.assertFalse(item.isEnabled())
+        self.assertTrue(combo.itemText(at).startswith("CSI on wlan0 - unavailable: "))
+        self.assertEqual(item.toolTip(), why)
+        self.assertEqual(item.statusTip(), why)
+        self.assertTrue(combo.model().item(combo.findData("wlan0")).isEnabled())
+
+    def test_unavailable_without_detail_is_still_disabled(self):
+        combo = self._combo((False, ""), options=())
+        item = combo.model().item(combo.findData(s.CSI_SOURCE))
+        self.assertFalse(item.isEnabled())
+        self.assertTrue(item.toolTip())
+        self.assertIsNone(combo.currentData())
+
+    def test_supported_csi_is_enabled(self):
+        combo = self._combo((True, ""))
+        item = combo.model().item(combo.findData(s.CSI_SOURCE))
+        self.assertTrue(item.isEnabled())
+        self.assertEqual(item.toolTip(), "")
+
+    def test_placeholder_only_when_nothing_usable(self):
+        blocked = self._combo((False, "CM5"), options=())
+        self.assertIsNone(blocked.itemData(0))
+        self.assertEqual(blocked.itemText(0), "no connected Wi-Fi")
+        ok = self._combo((True, ""), options=())
+        self.assertEqual(ok.itemData(0), s.CSI_SOURCE)
+
+    def test_csi_option_reason_text(self):
+        from unittest import mock
+        with mock.patch.object(s, "csi_blocker", return_value=("CSI cannot run on this board.", "CM5")):
+            self.assertEqual(s.csi_option(),
+                             (s.CSI_SOURCE, "CSI on wlan0 - unavailable: CSI cannot run on this board.", "CM5"))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+# -- #498: the kit itself moving, fed from gpsd and the accelerometer ------------------------------------------------
+def _run_kit(feed, speeds, start=0.0, seconds=140):
+    """Drive an Engine a second at a time with four steady links, feeding the kit state through `feed` first.
+    speeds: {second: TPV speed}. Returns [(second, events)] and the engine."""
+    eng, out, tpv = s.Engine(), [], {}
+    feed.tpv = lambda: tpv.get("now")
+    for sec in range(seconds):
+        now = start + sec
+        tpv["now"] = {"class": "TPV", "mode": 3, "speed": speeds[sec], "eps": 0.1} if sec in speeds else None
+        for k in range(4):
+            for i in range(10):
+                eng.add("l%d" % k, now + i * 0.1, -60.0 - k + (0.3 if i % 2 else -0.3))
+        feed.feed(eng, now)
+        out.append((sec, eng.step(now + 0.95)))
+    return out, eng
+
+
+def test_fake_tpv_stream_moves_kit_and_relearns():
+    speeds = {t: 0.1 for t in range(60, 80)}
+    speeds.update({t: 1.5 for t in range(80, 92)})
+    speeds.update({t: 0.1 for t in range(92, 115)})
+    feed = s.KitFeed(accel=lambda: None)
+    out, eng = _run_kit(feed, speeds)
+    flat = [(sec, k) for sec, ev in out for k in ev]
+    moving = [sec for sec, k in flat if k == "kit_moving"]
+    still = [sec for sec, k in flat if k == "kit_still"]
+    assert moving and 80 <= moving[0] < 92
+    assert still and still[0] > moving[0]
+    assert ("relearn" in dict(out)[still[0]]) and eng.kit.relearns == 1
+    assert eng.kit_label() is None and feed.has_accel is False
+
+
+def test_kit_moving_logged_with_its_own_words():
+    for kind in ("kit_moving", "kit_still", "kit_moved", "relearn"):
+        text = s.event_text(kind, 0).split("  ", 1)[1]
+        assert text != kind and text
+
+
+def test_no_gps_and_no_accelerometer_leave_the_kit_state_alone():
+    out, eng = _run_kit(s.KitFeed(accel=lambda: None), {})
+    assert eng.track_kit and eng.kit.state == "unknown" and eng.kit.relearns == 0
+    assert not any(k.startswith("kit_") or k == "relearn" for _sec, ev in out for k in ev)
+    assert eng.state != "calibrating"
+
+
+def test_kit_feed_throttles_gps_and_reads_accelerometer_each_tick():
+    asked, got = [], []
+
+    class Eng:
+        def gps_fix(self, mode, speed, eps=None, t=None):
+            got.append(("gps", mode, speed, eps, t))
+
+        def accel(self, g, t=None):
+            got.append(("acc", g, t))
+    feed = s.KitFeed(tpv=lambda: asked.append(1) or {"class": "TPV", "mode": 2, "speed": 0.4}, accel=lambda: 1.01)
+    for i in range(10):
+        feed.feed(Eng(), 100.0 + i * 0.2)
+    assert len(asked) == 2 and sum(1 for g in got if g[0] == "acc") == 10
+    assert ("gps", 2, 0.4, None, 100.0) in got
+    assert s.kit_fix(None) is None and s.kit_fix({"class": "TPV", "mode": 1}) is None

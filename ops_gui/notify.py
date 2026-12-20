@@ -4,14 +4,17 @@ Notifications: pixel toasts inside the app, and optional system notifications.
 Things worth knowing about (a mesh message arriving, a GPS fix gained or lost, a low battery, a hot CPU) go to one
 place, the notification centre. It decides whether to show them (per source switches in Settings), drops
 repeats, rate limits bursts, keeps a short history, and hands each one to a toast and, if you turned them on,
-to the desktop's own notification daemon. Nothing is ever sent anywhere else.
+to the desktop's own notification daemon. An explicit session opt-in can also alert an attached companion.
 The helpers at the top are pure so they can be tested without a screen.
 """
+from pathlib import Path
+import os
+import subprocess
 import threading
 import time
 
 SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes heard"), ("gps", "GPS fix gained or lost"),
-           ("rails", "Rails switched on or off"), ("warnings", "Warnings: battery, heat, power"),
+           ("rails", "Rails switched on or off"), ("warnings", "Warnings: battery, heat, power, Ethernet"),
            ("sense", "Wi-Fi sensing: activity nearby"), ("survey", "Wi-Fi survey: deauthentication bursts"),
            ("netsec", "Networks: security that changes, or a known name with none"),
            ("netnew", "Networks: ones never heard before"),
@@ -22,10 +25,12 @@ SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes he
            ("watch", "Watch list: a callsign, aircraft, ship, pager or node you are watching"),
            ("gnss", "GPS: possible jamming or spoofing"),
            ("flock", "Flock camera watch: a probable or high match"),
-           ("same", "SAME weather and emergency alerts"))
+           ("same", "SAME weather and emergency alerts"),
+           ("capture", "Scheduled captures: finished, failed or missed"),
+           ("steamlink", "Steam Link streaming suggestions"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
-            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True}
+            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True, "steamlink": True, "capture": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0
@@ -42,6 +47,10 @@ def config(settings):
 def offer_allowed(cfg, source):
     """True when a notice with buttons may be shown: pop-ups are on, and so is this kind of notice."""
     return bool(cfg.get("toasts") and (source not in DEFAULTS or cfg.get(source)))
+
+
+# Sources whose body is an instruction that must be read in full (a distress beacon's "call the Coastguard").
+FULL_BODY_SOURCES = ("epirb",)
 
 
 def shorten(text, limit):
@@ -98,7 +107,7 @@ class Center:
         """Record a notification and tell the listeners. Returns the entry, or None when it was held back."""
         if source in DEFAULTS and not self.cfg.get(source):
             return None
-        title, body = shorten(title, 40), shorten(body, 160)
+        title, body = shorten(title, 40), shorten(body, 384 if source in FULL_BODY_SOURCES else 160)
         if not title:
             return None
         now = self.clock()
@@ -150,6 +159,52 @@ class GpsWatcher:
             event = ("GPS fix", f"{'3D' if mode >= 3 else '2D'} fix", "good")
         self.had = has
         return event
+
+
+def ethernet_carriers(base="/sys/class/net"):
+    """Known carrier states of physical wired interfaces; unreadable states are unknown."""
+    try:
+        interfaces = list(Path(base).iterdir())
+    except OSError:
+        return {}
+    states = {}
+    for path in interfaces:
+        try:
+            if (path / "type").read_text().strip() != "1" or (path / "wireless").is_dir() or \
+                    "/devices/virtual/" in str(path.resolve()):
+                continue
+            carrier = (path / "carrier").read_text().strip()
+            if carrier in ("0", "1"):
+                states[path.name] = carrier == "1"
+        except OSError:
+            continue
+    return states
+
+
+class EthernetWatcher:
+    """Warn once when a previously linked wired interface loses carrier for two seconds."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.up = set()
+        self.lost_at = {}
+
+    def update(self, carriers):
+        events = []
+        now = self.clock()
+        self.lost_at = {name: at for name, at in self.lost_at.items() if carriers.get(name) is False}
+        for name, linked in carriers.items():
+            if linked:
+                self.up.add(name)
+            elif name in self.up:
+                at = self.lost_at.setdefault(name, now)
+                if now - at >= 2:
+                    self.up.remove(name)
+                    self.lost_at.pop(name)
+                    events.append(("Ethernet link lost",
+                                   f"{name}: a cable or antenna may have come loose. Try switching to Wi-Fi.",
+                                   "warn"))
+        return events
 
 
 class GnssAlerter:
@@ -240,6 +295,35 @@ def system_args(title, body, level):
     """Arguments for the desktop notification call: (summary, body, urgency 0 to 2, timeout ms)."""
     urgency = {"hot": 2, "warn": 1}.get(level, 0)
     return shorten(title, 60), shorten(body, 200), urgency, 8000 if urgency < 2 else 0
+
+
+class FlipperAlerts:
+    """Best-effort alerts, with at most one serial command in flight."""
+
+    def __init__(self):
+        self.busy = threading.Lock()
+
+    def __call__(self, entry):
+        if os.environ.get("AIO_FLIPPER_ALERTS") != "1":
+            return
+        if entry.get("source") not in ("mesh", "rails", "warnings"):
+            return
+        from . import data
+        if not data.flipper_plugged() or not self.busy.acquire(blocking=False):
+            return
+        try:
+            threading.Thread(target=self.send, daemon=True).start()
+        except RuntimeError:
+            self.busy.release()
+
+    def send(self):
+        try:
+            subprocess.run(["aiov2_ctl", "--flipper", "alert", "--yes"], timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            self.busy.release()
 
 
 def build(win, settings):
@@ -395,21 +479,25 @@ def build(win, settings):
             return False
 
     def play_alert_tone(entry):
-        """A watch-list or Flock hit plays an alert tone (#509), gated by the alert_tones Settings switch.
+        """A watch-list or Flock hit plays an alert tone (#509), gated by the alert tones and quiet mode Settings switches.
         Off (the default) stays silent. The tone is rendered and played off the Qt thread so it never blocks
         the UI, and a missing sound device costs only the tone."""
         flag = getattr(win, "flag", None)
-        if not (callable(flag) and flag("alert_tones") is True):
+        if not (callable(flag) and flag("alert_tones") is True) or flag("quiet_mode") is True:
             return
         from ops_agent import alert_tones
         name = alert_tones.tone_for(entry.get("source"), entry.get("level"))
         if not name:
             return
-        threading.Thread(target=lambda: alert_tones.play(name), daemon=True).start()
+        volume = alert_tones.volume_percent(flag("alert_volume"))
+        if volume == 0:
+            return
+        threading.Thread(target=lambda: alert_tones.play(name, volume=volume), daemon=True).start()
 
     centre.listeners.append(show_toast)
     centre.listeners.append(lambda e: win.activity.add(f"{e['title']}: {e['body']}".strip(": ")))
     centre.listeners.append(play_alert_tone)
+    centre.listeners.append(FlipperAlerts())
     centre.stack, centre.reposition, centre.daemon_available = stack, place, daemon_available
     centre.offer = offer
     centre.withdraw = withdraw

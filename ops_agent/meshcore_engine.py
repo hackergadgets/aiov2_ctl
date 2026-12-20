@@ -476,7 +476,7 @@ class MeshSwitch:
             waited += 0.5
         return not self.meshtastic_active()
 
-    def _stop_meshcore(self):
+    def _stop_meshcore(self, release=True):
         """Stop the MeshCore engine and release the radio lock. Returns True only when the engine fully
         stopped; if its workers did not join in time the lock is kept, so the radio is not handed to
         anything else while our workers may still be driving it."""
@@ -485,7 +485,7 @@ class MeshSwitch:
             stopped = self.engine.close()
             if stopped:
                 self.engine = None
-        if stopped:
+        if stopped and release:
             self.lock.drop()
         return stopped
 
@@ -498,46 +498,48 @@ class MeshSwitch:
                 j = job_network(self.job_prefix, self.run)
                 if j:
                     return False, f"A job network is up ({j}): MeshCore stays off"
-                if not self._stop_meshtastic():
-                    return False, "Meshtastic did not let go of the radio"
-                if not self._stop_meshcore():
-                    return False, "MeshCore workers did not stop; not switching"
-                if not self.lock.take():
-                    return False, "Something else holds the LoRa radio"
-                self._cmd([self.aio, "LORA", "on"])
-                eng = self.engine_factory(job_prefix=self.job_prefix) if self.job_prefix else self.engine_factory()
-                if not eng.connect():
-                    why = eng.connection_status
-                    eng.close()
+            # A fresh CLI switch has no engine of its own. Another process
+            # may still hold the radio. Lock before changing service or rail.
+            if not self.lock.take():
+                return False, "Something else holds the LoRa radio"
+            if not self._stop_meshcore(release=False):
+                return False, "MeshCore workers did not stop; not switching"
+            try:
+                if target == "meshcore":
+                    if not self._stop_meshtastic():
+                        return False, "Meshtastic did not let go of the radio"
+                    if not self._cmd([self.aio, "LORA", "on"]):
+                        return False, "Could not confirm LoRa rail power"
+                    self.engine = (self.engine_factory(job_prefix=self.job_prefix) if self.job_prefix
+                                   else self.engine_factory())
+                    if not self.engine.connect():
+                        why = self.engine.connection_status
+                        self._stop_meshcore(release=False)
+                        self.mesh = "off"
+                        return False, f"MeshCore did not start: {why}"
+                    self.mesh = "meshcore"
+                    return True, "MeshCore is on the air as a companion"
+                if target == "meshtastic":
+                    if not self._cmd([self.aio, "LORA", "on"]):
+                        return False, "Could not confirm LoRa rail power"
+                    self._cmd(["systemctl", "reset-failed", self.service])
+                    ok = self.meshtastic_active() or self._cmd(["systemctl", "start", self.service])
+                    self.mesh = "meshtastic" if ok else "off"
+                    return ok, "Meshtastic is running" if ok else "Meshtastic did not start"
+                stopped = self._stop_meshtastic()
+                rail_off = self._cmd([self.aio, "LORA", "off"])
+                self.mesh = "off" if stopped else "meshtastic"
+                if stopped and rail_off:
+                    return True, "MeshCore and Meshtastic off, LoRa rail off"
+                parts = []
+                if not stopped:
+                    parts.append("Meshtastic did not stop")
+                if not rail_off:
+                    parts.append("the LoRa rail did not turn off")
+                return False, "Radio may still be transmitting: " + "; ".join(parts)
+            finally:
+                if self.engine is None:
                     self.lock.drop()
-                    self.mesh = "off"
-                    return False, f"MeshCore did not start: {why}"
-                self.engine, self.mesh = eng, "meshcore"
-                return True, "MeshCore is on the air as a companion"
-            if target == "meshtastic":
-                if not self._stop_meshcore():
-                    return False, "MeshCore workers did not stop; not switching"
-                self._cmd([self.aio, "LORA", "on"])
-                self._cmd(["systemctl", "reset-failed", self.service])
-                ok = self.meshtastic_active() or self._cmd(["systemctl", "start", self.service])
-                self.mesh = "meshtastic" if ok else "off"
-                return ok, "Meshtastic is running" if ok else "Meshtastic did not start"
-            mesh_stopped = self._stop_meshcore()
-            stopped = self._stop_meshtastic()
-            rail_off = self._cmd([self.aio, "LORA", "off"])
-            if mesh_stopped and stopped and rail_off:
-                self.mesh = "off"
-                return True, "MeshCore and Meshtastic off, LoRa rail off"
-            # The radio may still be transmitting: report failure rather than claim it is off.
-            self.mesh = "meshcore" if not mesh_stopped else ("meshtastic" if not stopped else "off")
-            parts = []
-            if not mesh_stopped:
-                parts.append("MeshCore workers did not stop")
-            if not stopped:
-                parts.append("Meshtastic did not stop")
-            if not rail_off:
-                parts.append("the LoRa rail did not turn off")
-            return False, "Radio may still be transmitting: " + "; ".join(parts)
 
     def status(self):
         return {"mesh": self.mesh, "meshtastic": self.meshtastic_active(),

@@ -8,6 +8,36 @@ import time
 from . import data, notify
 
 
+def _set_text(widget, text):
+    """setText only when the text differs: an identical one still schedules a relayout and repaint."""
+    if widget.text() != text:
+        widget.setText(text)
+
+
+def build_edge_glow(win, layout, onoff, choices, setting):
+    """Display controls for the optional port-aligned edge lighting."""
+    enabled = onoff(lambda on: win.set_flag("edge_glow", on))
+    setting(layout, "Edge glow", "Light the screen edges beside the uConsole I/O ports.", enabled)
+
+    def select_mode(use_theme):
+        win.set_flag("edge_glow_theme", use_theme)
+        refresh()
+
+    row, buttons = choices(((True, "Theme"), (False, "Per port")), select_mode)
+    for button in buttons.values():
+        button.setProperty("aceCompact", True)
+    setting(layout, "Edge glow colours", "Follow the theme or use a colour for each port.", row)
+
+    def refresh():
+        enabled.setChecked(bool(win.flag("edge_glow")))
+        use_theme = win.flag("edge_glow_theme") is not False
+        for mode, button in buttons.items():
+            button.setChecked(mode == use_theme)
+
+    refresh()
+    return refresh
+
+
 def build_notifications(win, page, columns, card, onoff, setting, label, button):
     scroll, lay = page()
     left, right = columns(lay)
@@ -44,7 +74,7 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
     def refresh_notifications():
         for key, box in note_boxes.items():
             box.setChecked(bool(win.notifier.cfg.get(key)))
-        daemon_note.setText("A desktop notification service is running." if win.notifier.daemon_available() else
+        _set_text(daemon_note, "A desktop notification service is running." if win.notifier.daemon_available() else
                             "No desktop notification service found, so only in-app notices will show. "
                             "To get desktop ones install one: sudo apt install dunst")
 
@@ -118,7 +148,7 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button):
     def refresh_measured():
         cache = data.load_rail_power()
         lines = [f"{data.RAIL_LABEL.get(n, n)}: {data.rail_power_text(n, cache)}" for n in data.RAILS if n in cache]
-        texts["measured"].setText("\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
+        _set_text(texts["measured"], "\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
         clear_row.setVisible(bool(lines))
 
     return scroll, refresh_measured
@@ -208,12 +238,31 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
 
     def save_iga(key, value, opening=False):
         """Only what the person changes is written (iga.setting_to_save): never on opening the page."""
-        change = iga.setting_to_save(iga_data.load_settings(), key, value, opening)
-        if change is None:
-            return
+        if opening:
+            return True
+        saved = iga_data.load_settings()
+        change = iga.setting_to_save(saved, key, value)
+        confirmed = change is None or iga_data.save_settings(dict(saved, **{key: value}))
+        if not confirmed:
+            # Directory sync can fail after the new value is visible. Re-read without retrying the write.
+            value = iga.settings_from(iga_data.load_settings())[key]
+            win.say("Could not confirm saving this IGA setting. Check the value before browsing.")
+        cur[key] = value
         if isinstance(getattr(win, "settings", None), dict):
             win.settings[key] = value
-        iga_data.save_settings(dict(iga_data.load_settings(), **{key: value}))
+        return confirmed
+
+    def browser_switch(key, restart=False):
+        def changed(on):
+            if not save_iga(key, bool(on)):
+                switch.setChecked(cur[key])
+            elif restart:
+                win.say("Restart IGA or the Ops app to apply this browser setting.")
+            if key == "iga_status_bar" and callable(getattr(win, "apply_chrome", None)):
+                win.apply_chrome()
+        switch = onoff(changed)
+        switch.setChecked(cur[key])
+        return switch
 
     v = card("Search from the address bar", lay)
     custom = IgaLine(cur["iga_search_custom"])
@@ -228,7 +277,8 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
                             "Until it does, nothing is searched.")
 
     def pick_search(value, opening=False):
-        save_iga("iga_search", value, opening)
+        if not save_iga("iga_search", value, opening):
+            value = cur["iga_search"]
         for key, b in search_buttons.items():
             b.setChecked(key == value)
         custom.setEnabled(value == "custom")
@@ -239,48 +289,48 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
     v.addWidget(label("Custom search address, with %s where the words go:", True))
     v.addWidget(custom)
     v.addWidget(custom_note)
-    custom.editingFinished.connect(lambda: (save_iga("iga_search_custom", custom.text().strip()), note_custom()))
+    def finish_custom():
+        if not save_iga("iga_search_custom", custom.text().strip()):
+            custom.setText(cur["iga_search_custom"])
+        note_custom()
+
+    custom.editingFinished.connect(finish_custom)
     pick_search(cur["iga_search"], opening=True)          # shows the choice; writes nothing
     note_custom()
 
-    open_links = onoff(lambda on: save_iga("iga_open_links", bool(on)))
-    open_links.setChecked(cur["iga_open_links"])
+    open_links = browser_switch("iga_open_links")
     setting(v, "Open AIO web links in IGA", "Open clicked links in the standalone IGA window.", open_links)
 
     v = card("Kept on this uConsole", lay)
-    def browser_pref(key):
-        def changed(on):
-            save_iga(key, bool(on))
-            win.say("Restart IGA or the Ops app to apply this browser setting.")
-        return changed
-
-    keep_sites = onoff(browser_pref("iga_keep_site_data"))
-    keep_sites.setChecked(cur["iga_keep_site_data"])
+    keep_sites = browser_switch("iga_keep_site_data", restart=True)
     setting(v, "Keep site logins and data", "Off by default. A private session keeps site data in memory. "
                                            "Restart the browser after changing this.", keep_sites)
-    images = onoff(browser_pref("iga_load_images"))
-    images.setChecked(cur["iga_load_images"])
+    images = browser_switch("iga_load_images", restart=True)
     setting(v, "Load page images", "Turn off to use less bandwidth. Restart the browser to apply.", images)
-    history_b = onoff(lambda on: save_iga("iga_history", bool(on)))
-    history_b.setChecked(cur["iga_history"])
+    history_b = browser_switch("iga_history")
     setting(v, "Remember visited pages", "Off unless you switch it on. Up to 500 pages, kept in "
                                          "~/.local/share/aiov2_ctl/iga and readable only by you.", history_b)
-    wipe_b = onoff(browser_pref("iga_clear_on_close"))
-    wipe_b.setChecked(cur["iga_clear_on_close"])
+    wipe_b = browser_switch("iga_clear_on_close", restart=True)
     setting(v, "Clear the session on exit", "Uses a private session and clears IGA history on close. "
                                            "Existing saved profiles and bookmarks are kept.", wipe_b)
-    def status_switched(on):
-        save_iga("iga_status_bar", bool(on))
-        if callable(getattr(win, "apply_chrome", None)):
-            win.apply_chrome()                  # at once, no restart
-
-    status_b = onoff(status_switched)
-    status_b.setChecked(cur["iga_status_bar"])
+    status_b = browser_switch("iga_status_bar")
     setting(v, "Show the app's status bar on the IGA tab", "Keeps the battery, CPU and key-hint line in view, "
                                                            "at the cost of one line of the web page.", status_b)
-    forget_b = button("Clear history")
-    forget_b.clicked.connect(lambda: (iga.clear_history(iga.user_folder()), win.say("IGA's history is cleared.")))
-    setting(v, "Visited pages", "Removes the list of visited pages now.", forget_b)
+
+    def forget_history(standalone, title):
+        try:
+            iga.clear_saved_history(standalone=standalone)
+        except OSError:
+            win.say(f"Could not clear {title} history. Check the IGA folder permissions.")
+        else:
+            win.say(f"Cleared {title} history. Bookmarks are unchanged.")
+
+    for standalone, title in ((False, "IGA tab"), (True, "Standalone IGA")):
+        forget = button("Clear history")
+        forget.setAccessibleName(f"Clear {title} history")
+        forget.clicked.connect(lambda _=False, app=standalone, name=title: forget_history(app, name))
+        setting(v, f"{title} history",
+                "Clears only this browser's visited pages. Bookmarks and site data are kept.", forget)
 
     v = card("Tor Browser", lay)
     from vendor.iga.iga_browser import tor_browser
@@ -348,14 +398,16 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
                 original = widget.styleSheet()
                 widget.setProperty("readingOriginal", original)
             if reading:
+                sheet = style.muted_sheet(original, win.theme) + ' font-family: "Spleen 12x24"; font-size: 24px;'
+                if widget.property("readingActive") and widget.styleSheet() == sheet:
+                    continue                   # already in the preset: setFont and setStyleSheet would relayout
                 widget.setProperty("readingActive", True)
                 font = widget.font()
                 font.setFamily("Spleen 12x24")
                 font.setPixelSize(24)
                 font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
                 widget.setFont(font)
-                widget.setStyleSheet(style.muted_sheet(original, win.theme) +
-                                     ' font-family: "Spleen 12x24"; font-size: 24px;')
+                widget.setStyleSheet(sheet)
             else:
                 if widget.property("readingActive"):
                     widget.setProperty("readingActive", False)
@@ -392,9 +444,9 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
 SDR_RDS_HINT = "Show the station name, RadioText and programme type on broadcast FM. Uses a little more CPU."
 SDR_VOR_HINT = ("In AM on 108 to 117.95 MHz, show the radial from the aviation beacon and its Morse ident. "
-                "Widen the filter to about 22 kHz.")
-SDR_FOX_HINT = ("Replace the decoder line with a signal meter for finding a transmitter: the level, the peak, "
-                "and whether you are getting warmer or colder.")
+                "Turn Listen on and widen the filter to 25 kHz. For experimentation only.")
+SDR_FOX_HINT = ("Show signal above noise, peak, trend and GPS movement heading over the waterfall. "
+                "Works with Listen off.")
 SDR_RIGCTL_HINT = ("Let Gqrx-style programs and loggers tune the SDR over the rigctl protocol, on this uConsole "
                    "only (127.0.0.1). It runs while the SDR tab has the radio. Receive only: it cannot transmit.")
 SDR_RADIO_HINT = ("Add a retro FM tuner tab beside SDR: a dial, presets and a signal meter that share the one "
@@ -407,6 +459,16 @@ def build_sdr(win, page, card, onoff, setting, label):
     from . import data, sdr_extras
 
     scroll, lay = page()
+    from PyQt6.QtWidgets import QPushButton
+    from . import bandplan
+
+    def edit_plan():
+        panel = win.pages.get("SDR")
+        bandplan.edit_dialog(scroll, panel.plan_strip.set_plan if hasattr(panel, "plan_strip") else None)
+
+    edit = QPushButton("Edit band plan")
+    edit.clicked.connect(edit_plan)
+    setting(card("Waterfall", lay), "Band plan", "Edit the allocations shown under the waterfall in Hz.", edit)
     v = card("Decoding", lay)
 
     def changed(key):
@@ -521,11 +583,11 @@ WATCHLIST_FEED = ("Matching runs against decoder output as it arrives. A decoder
                   "so leave the list in place and it will catch anything the moment that decoder is listening.")
 
 
-def build_watchlist(win, page, card, setting, label, button):
+def build_watchlist(win, page, card, onoff, setting, label, button):
     """#483 Watch list: manage the saved rules that the pure matcher in ops_gui/watchlist checks each decoder
     event against. The rules persist to disk; win.watchlist is the one list the live adapters feed."""
     from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QWidget
+    from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QWidget
     from . import watchlist as wl
 
     if getattr(win, "watchlist", None) is None:
@@ -550,7 +612,6 @@ def build_watchlist(win, page, card, setting, label, button):
     listw = QListWidget()
     listw.setStyleSheet("font-size: 13pt;")
     remove_b = button("Remove")
-    toggle_b = button("Turn on or off")
 
     def hint_for(kind):
         examples = {"word": "any text, for example petrol", "callsign": "for example M0ABC or BA123",
@@ -562,6 +623,7 @@ def build_watchlist(win, page, card, setting, label, button):
     type_box.currentIndexChanged.connect(lambda _=0: hint_for(type_box.currentData()))
 
     def refill():
+        previous = selected()
         listw.clear()
         for r in win.watchlist.rules:
             kind = wl.TYPES.get(r.get("type"), (r.get("type"), ()))[0]
@@ -569,6 +631,9 @@ def build_watchlist(win, page, card, setting, label, button):
             item = QListWidgetItem("%s: %s%s" % (kind, r.get("note") or r.get("value"), state))
             item.setData(Qt.ItemDataRole.UserRole, (r.get("type"), r.get("value")))
             listw.addItem(item)
+            if item.data(Qt.ItemDataRole.UserRole) == previous:
+                listw.setCurrentItem(item)
+        refresh_toggle()
 
     def selected():
         item = listw.currentItem()
@@ -592,20 +657,28 @@ def build_watchlist(win, page, card, setting, label, button):
             win.watchlist.save()
             refill()
 
-    def do_toggle():
+    def refresh_toggle():
+        sel = selected()
+        rule = next((r for r in win.watchlist.rules if (r.get("type"), r.get("value")) == sel), None)
+        toggle_b.setEnabled(rule is not None)
+        toggle_b.setChecked(rule is not None and rule.get("enabled", True))
+
+    def do_toggle(on):
         sel = selected()
         if not sel:
             return
         for r in win.watchlist.rules:
             if (r.get("type"), r.get("value")) == sel:
-                r["enabled"] = not r.get("enabled", True)
+                r["enabled"] = on
         win.watchlist.save()
         refill()
 
     add_b.clicked.connect(do_add)
     value_edit.returnPressed.connect(do_add)
     remove_b.clicked.connect(do_remove)
-    toggle_b.clicked.connect(do_toggle)
+    toggle_b = onoff(do_toggle)
+    toggle_b.setAccessibleName("Selected watch rule enabled")
+    listw.currentItemChanged.connect(refresh_toggle)
 
     add_holder = QWidget()
     add_row = QHBoxLayout(add_holder)
@@ -625,6 +698,7 @@ def build_watchlist(win, page, card, setting, label, button):
     btn_row.setContentsMargins(0, 0, 0, 0)
     btn_row.setSpacing(4)
     btn_row.addStretch(1)
+    btn_row.addWidget(QLabel("Enabled"))
     btn_row.addWidget(toggle_b)
     btn_row.addWidget(remove_b)
     v.addWidget(btn_holder)
@@ -653,9 +727,9 @@ PLATFORM_TOGGLES = (
     ("offline_tiles", "Keep offline map tiles",
      "Cache map tiles so the map works with no network. Off clears nothing but stops new caching."),
     ("mqtt_bridge", "MQTT and Home Assistant",
-     "Publish battery, rails, GPS and sensor readings to an MQTT broker. Host and topics live in the bridge store."),
+     "Show broker and source settings. Publishing requires a separate Start each session."),
     ("gpstime_apply", "GPS time discipline",
-     "Let chrony take time from the GPS once a fix is good. Off leaves the system clock untouched."),
+     "Show GPS time and NTP setup in GPS. Turning this off hides the controls without undoing applied settings."),
     ("iphone_charge_control", "iPhone charge control",
      "Manage charging of a tethered iPhone through the USB port. Off leaves the port at its normal power."),
     ("tether_keeper", "iPhone tether keeper",
@@ -666,14 +740,22 @@ PLATFORM_TOGGLES = (
      "A screen for browsing saved files and keeping short notes. Off keeps it out of the way."),
     ("satpass_on", "Satellite passes",
      "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
+    ("occupancy_on", "Spectrum occupancy",
+     "Leave the SDR sweeping a band for hours and see what was busy, when and where. Off hides the tab."),
     ("alert_tones", "Alert tones",
      "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
+    ("quiet_mode", "Quiet mode",
+     "Silence notification alert tones while keeping notices visible."),
     ("ui_sounds", "Button and toggle sounds",
      "Play a soft click when you press a button or flip a toggle. Off is silent."),
     ("tool_index_on", "Tool index",
      "A searchable index of every tool in the app, reachable from Help. Off keeps Help as it is."),
     ("traffic_monitor", "Passive traffic monitor",
      "Listen to traffic on your own private wired subnet from the Network tab. Off means nothing listens."),
+    ("steamlink_gamepad", "uConsole gamepad for Steam",
+     "Map the D-pad and A, B, X, Y for Steam Link, Steam and Proton games opened from Apps. Use gamepad mode."),
+    ("steamlink_prefer_uconsole", "Prefer uConsole buttons in Steam Link",
+     "With the gamepad option on, use the Apps layout over conflicting saved face buttons in native Steam Link. The saved file stays unchanged."),
     ("steamlink_hint", "Steam Link Wi-Fi hint",
      "When Steam Link is streaming, offer to power the stronger Wi-Fi for a smoother picture. Off never prompts."),
 )
@@ -721,9 +803,9 @@ def self_check_summary(items):
     return summary
 
 
-def build_utilities(win, page, columns, card, setting, label, button):
+def build_utilities(win, page, columns, card, onoff, setting, label, button):
     from PyQt6.QtCore import QTimer
-    from PyQt6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLineEdit,
+    from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit,
                                  QPlainTextEdit, QSpinBox, QWidget)
     from .sdr_panel import length_text
 
@@ -821,9 +903,9 @@ def build_utilities(win, page, columns, card, setting, label, button):
     length.setRange(8, 128)
     length.setValue(20)
     setting(v, "Password length", "Characters", length)
-    symbols = QCheckBox("Include symbols")
+    symbols = onoff(lambda: None)
     symbols.setChecked(True)
-    v.addWidget(symbols)
+    setting(v, "Include symbols", "", symbols)
     password = QLineEdit()
     password.setReadOnly(True)
     password.setAccessibleName("Generated password")
@@ -861,7 +943,8 @@ def build_utilities(win, page, columns, card, setting, label, button):
 
 def build_platform(win, page, columns, card, onoff, setting, label, button):
     """The Platform and mesh Settings page. Returns (scroll, refresh)."""
-    from ops_agent import selfcheck
+    from PyQt6.QtWidgets import QSpinBox
+    from ops_agent import alert_tones, selfcheck
 
     scroll, lay = page()
     left, right = columns(lay)
@@ -876,13 +959,26 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         boxes[key] = box
 
     v = card("Location, time and tools", right)
-    for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on",
-                "favourites_on", "files_notes_on", "alert_tones", "ui_sounds", "tool_index_on",
-                "traffic_monitor", "steamlink_hint"):
+    for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on", "occupancy_on",
+                "favourites_on", "files_notes_on", "alert_tones", "quiet_mode", "ui_sounds", "tool_index_on",
+                "traffic_monitor", "steamlink_hint", "steamlink_gamepad", "steamlink_prefer_uconsole"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
         box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
         setting(v, title, hint, box)
         boxes[key] = box
+
+        if key == "alert_tones":
+            volume = QSpinBox()
+            volume.setRange(0, 100)
+            volume.setSuffix("%")
+            volume.setStyleSheet("font-size: 13pt;")
+
+            def volume_changed(value):
+                win.settings["alert_volume"] = value
+                data.save_settings(dict(data.load_settings(), alert_volume=value))
+
+            volume.valueChanged.connect(volume_changed)
+            setting(v, "Alert volume", "Volume of notification alert tones. 0% is silent.", volume)
 
     # MQTT broker config (#465): host, port, topic and credentials for ops_agent.mqtt_bridge, which keeps its
     # own store (mqtt_bridge.json). The fields are live only when the mqtt_bridge gate is on.
@@ -907,28 +1003,126 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     setting(mqtt_card, "Username", "Blank for an open broker.", mqtt_line("username", ""))
     setting(mqtt_card, "Password", "Held in the bridge store, never shown elsewhere.",
             mqtt_line("password", "", secret=True))
+    from PyQt6.QtCore import QTimer
+    from ops_agent import cli_link
+    from . import mqtt_telemetry
+
+    choices = {}
+    for key, title, hint in (
+        ("battery", "Publish battery", "Charge, voltage, current and charging state."),
+        ("rails", "Publish rails", "Known power switch states."),
+        ("gps", "Publish GPS fix", "Fix availability and satellite count."),
+        ("position", "Share my GPS position", "Also publish this kit's live latitude, longitude and altitude."),
+        ("sensors433", "Publish 433 MHz sensors", "Recent measurements from the Sensors decoder."),
+        ("mesh", "Publish mesh readings", "Recent signal and battery readings. No names, messages or node positions."),
+    ):
+        box = onoff(lambda _on: None)
+        box.setChecked(mqtt_loaded.get("position") is True if key == "position"
+                       else mqtt_loaded.get("allow", {}).get(key) is True)
+        choices[key] = box
+        setting(mqtt_card, title, hint, box)
+
     mqtt_save = button("Save broker settings")
+    mqtt_run = button("Start bridge")
     mqtt_note = label("", True)
+    mqtt_note.setWordWrap(True)
+    setting(mqtt_card, "Save", "Save the broker and source choices without connecting.", mqtt_save)
+    setting(mqtt_card, "Publish", "Use a trusted local broker. MQTT here is unencrypted. "
+            "Start saves these choices and publishes only readings already held by Ops.", mqtt_run)
+    mqtt_card.addWidget(mqtt_note)
+    timer = QTimer(scroll)
+    timer.setInterval(1000)
+    next_sample = 0.0
 
     def save_mqtt():
-        merged = mqtt_bridge.update_fields(
-            mqtt_bridge.load_settings(), host=mqtt_fields["host"].text(), port=mqtt_fields["port"].text(),
-            base_topic=mqtt_fields["base_topic"].text(), username=mqtt_fields["username"].text(),
-            password=mqtt_fields["password"].text())
-        mqtt_bridge.save_settings(merged)
-        mqtt_note.setText("Saved. Host %s, port %d, topic %s." % (merged["host"], merged["port"],
-                                                                  merged["base_topic"]))
-
-    mqtt_save.clicked.connect(save_mqtt)
-    setting(mqtt_card, "Save", "Write the broker settings to the bridge store.", mqtt_save)
-    mqtt_card.addWidget(mqtt_note)
+        if win.flag("mqtt_bridge") is not True:
+            return None
+        try:
+            with cli_link._session("--mqtt") as session:
+                if not session.acquire():
+                    mqtt_note.setText("Stop the other MQTT session before changing settings.")
+                    return None
+                saved = mqtt_bridge.load_settings()
+                merged = mqtt_bridge.update_fields(saved, **{key: field.text() for key, field in mqtt_fields.items()})
+                if (merged["host"], merged["port"]) != (saved.get("host"), saved.get("port")):
+                    merged["alias_seed"] = ""
+                merged["allow"] = {key: choices[key].isChecked() for key in mqtt_bridge.SOURCES}
+                merged["position"] = merged["allow"]["gps"] and choices["position"].isChecked()
+                merged["enabled"] = False
+                if not merged.get("alias_seed"):
+                    merged["alias_seed"] = secrets.token_hex(32)
+                mqtt_bridge.save_settings(merged)
+        except (OSError, ValueError):
+            mqtt_note.setText("Could not save broker settings. The bridge has not started.")
+            return None
+        mqtt_note.setText("Broker and source settings saved.")
+        return merged
 
     def gate_mqtt():
-        on = bool(win.flag("mqtt_bridge"))
-        for e in mqtt_fields.values():
-            e.setEnabled(on)
-        mqtt_save.setEnabled(on)
+        on = win.flag("mqtt_bridge") is True
+        active = getattr(win, "mqtt_bridge", None)
+        busy = active is not None and active.thread.is_alive()
+        for control in (*mqtt_fields.values(), *choices.values(), mqtt_save):
+            control.setEnabled(on and not busy)
+        if not choices["gps"].isChecked():
+            choices["position"].setChecked(False)
+            choices["position"].setEnabled(False)
+        mqtt_run.setEnabled(on and (not busy or not active.done.is_set()))
+        mqtt_run.setText("Stop bridge" if busy else "Start bridge")
 
+    def poll_mqtt():
+        nonlocal next_sample
+        active = getattr(win, "mqtt_bridge", None)
+        if active is None or not active.thread.is_alive():
+            timer.stop()
+            mqtt_note.setText(getattr(active, "last_error", "") or "Bridge stopped.")
+            win.mqtt_bridge = None
+            gate_mqtt()
+            return
+        if win.flag("mqtt_bridge") is not True:
+            active.stop()
+        if active.online and time.monotonic() >= next_sample:
+            next_sample = time.monotonic() + 5
+            active.sample(win)
+        if active.done.is_set():
+            mqtt_note.setText("Stopping bridge...")
+        elif active.online:
+            mqtt_note.setText(f"Connected. {active.sent} messages sent.")
+        gate_mqtt()
+
+    def toggle_mqtt():
+        nonlocal next_sample
+        active = getattr(win, "mqtt_bridge", None)
+        if active is not None and active.thread.is_alive():
+            active.stop()
+            poll_mqtt()
+            return
+        if not any(choices[key].isChecked() for key in mqtt_bridge.SOURCES):
+            mqtt_note.setText("Choose at least one source before starting.")
+            return
+        settings = save_mqtt()
+        if settings is not None:
+            next_sample = 0.0
+            win.mqtt_bridge = mqtt_telemetry.DesktopSession(settings)
+            mqtt_note.setText("Connecting to the broker...")
+            win.mqtt_bridge.thread.start()
+            timer.start()
+            gate_mqtt()
+
+    def changed_broker():
+        # Do not carry credentials or an old location consent across brokers.
+        for key in ("username", "password"):
+            mqtt_fields[key].clear()
+        for box in choices.values():
+            box.setChecked(False)
+        mqtt_note.setText("Broker changed. Choose sources again and enter any credentials.")
+        gate_mqtt()
+
+    for key in ("host", "port"):
+        mqtt_fields[key].textEdited.connect(changed_broker)
+    mqtt_run.clicked.connect(toggle_mqtt)
+    mqtt_save.clicked.connect(lambda _=False: save_mqtt())
+    choices["gps"].clicked.connect(lambda _=False: gate_mqtt())
     boxes["mqtt_bridge"].clicked.connect(lambda _=False: gate_mqtt())
 
     v = card("Self-check", left)
@@ -954,7 +1148,9 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         for key, box in boxes.items():
             on = bool(win.flag(key))
             box.setChecked(on)
-            box.setText("ON" if on else "OFF")
+        volume.blockSignals(True)
+        volume.setValue(alert_tones.volume_percent(win.settings.get("alert_volume")))
+        volume.blockSignals(False)
         gate_mqtt()
 
     refresh_platform()

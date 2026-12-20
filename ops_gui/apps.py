@@ -4,7 +4,7 @@ Optional, off until it is switched on in Settings > General. A program is listed
 .desktop file), which is how the desktop's own menu knows it, so this shows what that menu shows: packages,
 Flatpaks, Snaps and anything a person added themselves. They are sorted into the menu's own sections, Games
 first, one sub-tab each. Starting a program runs the command its menu entry gives, exactly as the menu would.
-The Store sub-tab searches the local apt package lists and lets the user manage packages.
+The Store sub-tab searches apt and Flathub and lets the user manage packages.
 
 Everything above build() is plain Python and is tested without a screen."""
 import os
@@ -384,22 +384,34 @@ def start_app(app, terminal, spawn):
     return started_text(app), proc
 
 
-def _spawn(argv, cwd):
-    return subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+def _spawn(argv, cwd, settings=None):
+    from . import gamepad_mapping
+    argv, env = gamepad_mapping.launch(argv, settings or {}, os.environ)
+    return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 
+# Recognise existing Valve Flatpaks without adding remote searches on the Suggested page.
+VALVE_FLATPAKS = {"Steam": "com.valvesoftware.Steam", "Steam Link": "com.valvesoftware.SteamLink"}
+
 # Alternatives are ordered by preference, with an already installed package taking precedence.
 SUGGESTED = (
-    ("Steam", ("steam-installer", "steam-launcher", "steam"), "Play and test PC games with Steam."),
-    ("Steam Link", ("steamlink",), "Stream games from your PC. Enable the Steam Link Wi-Fi hint in Settings."),
-    ("VLC", ("vlc",), "Play local media and network streams."),
-    ("GParted", ("gparted",), "Inspect and manage storage partitions."),
-    ("Geany", ("geany",), "A lightweight editor for code and scripts."),
-    ("Mosh", ("mosh",), "Keep remote terminal sessions working on patchy connections."),
-    ("PrBoom+", ("prboom-plus", "dsda-doom"), "Play Doom using your own game data."),
+    ("Steam", (("apt", "steam-installer"), ("apt", "steam-launcher"), ("apt", "steam")), "Play and test PC games with Steam."),
+    ("Steam Link", (("apt", "steamlink"),), "Stream games from your PC. Try 720p at 60 FPS over Ethernet or strong Wi-Fi, or 30 FPS if it stutters. Enable the Steam Link Wi-Fi hint in Settings."),
+    ("Xbox Game Streaming (Greenlight)", (("flatpak", "io.github.unknownskl.greenlight"),),
+     "Stream Xbox and Game Pass games over xCloud, or your own Xbox console, with Greenlight. Best on a wired or strong Wi-Fi link."),
+    ("Moonlight", (("apt", "moonlight-qt"), ("flatpak", "com.moonlight_stream.Moonlight")),
+     "Stream games from your own NVIDIA/Sunshine PC at low latency."),
+    ("VLC", (("apt", "vlc"),), "Play local media and network streams."),
+    ("GParted", (("apt", "gparted"),), "Inspect and manage storage partitions."),
+    ("Geany", (("apt", "geany"),), "A lightweight editor for code and scripts."),
+    ("Mosh", (("apt", "mosh"),), "Keep remote terminal sessions working on patchy connections."),
+    ("PrBoom+", (("apt", "prboom-plus"), ("apt", "dsda-doom")), "Play Doom using your own game data."),
 )
+RELATED = ("Related: Shane's Xbox-inspired AceMedia/nexus-launcher project is for Microsoft Store games on x86 Linux. "
+           "On the ARM uConsole, use Steam Link for PC game streaming or Greenlight/xCloud for Xbox streaming.")
+FLATPAK_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*){2,}")
 PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+(?::[a-z0-9-]+)?")
 SEARCH_LIMIT = 100
 
@@ -419,9 +431,12 @@ def suggested_apps(policy):
     """Choose the installed or available variant of each suggestion on this OS."""
     rows = []
     for title, alternatives, description in SUGGESTED:
+        if title in VALVE_FLATPAKS:
+            alternatives = (*alternatives, ("flatpak", VALVE_FLATPAKS[title]))
         package = next((p for p in alternatives if policy.get(p, {}).get("installed")), None)
         package = package or next((p for p in alternatives if policy.get(p, {}).get("candidate")), alternatives[0])
-        rows.append((package, title, description))
+        source, name = package
+        rows.append((name, title, description, source))
     return rows
 
 
@@ -443,26 +458,94 @@ def apt_read(argv, timeout=60):
     return result.stdout
 
 
-def store_results(query):
+def flatpak_search(query, read):
+    """Read Flathub results by application ID, ignoring duplicate branches and other remotes."""
+    output = read(["flatpak", "search", "--columns=application,name,description,remotes", "--", query])
+    matches = {}
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4:
+            continue
+        package, title, description, remotes = (field.strip() for field in fields)
+        if FLATPAK_ID.fullmatch(package) and "flathub" in remotes.replace(",", " ").split():
+            matches.setdefault(package, (package, title or package, description, "flatpak"))
+    return list(matches.values())
+
+
+def store_results(query, read=None, which=None, preview=None):
     from .battery_guard import controller
+    read = read or apt_read
+    which = which or shutil.which
     ctl = controller()
     if ctl is None:
         raise RuntimeError("The package controller is unavailable.")
+    alternatives = [key for _, keys, _ in SUGGESTED for key in keys]
+    apt_rows, flatpak_rows = [], []
+    policy = {}
     if query:
-        matches = parse_search(apt_read(["apt-cache", "search", "--names-only", "--", re.escape(query)]), query)
-        names = [name for name, _ in matches[:SEARCH_LIMIT]]
+        matches = parse_search(read(["apt-cache", "search", "--names-only", "--", re.escape(query.casefold())]), query)
+        apt_rows = [(name, name, description, "apt") for name, description in matches]
     else:
-        names = [name for _, alternatives, _ in SUGGESTED for name in alternatives]
-    policy = ctl.parse_apt_policy(apt_read(["apt-cache", "policy", *names])) if names else {}
-    rows = [(name, name, description) for name, description in matches[:SEARCH_LIMIT]] if query else suggested_apps(policy)
-    note = (f"{len(matches)} packages found" + (f" (showing {SEARCH_LIMIT})" if len(matches) > SEARCH_LIMIT else "")
-            if query else "Suggested apps for your uConsole")
-    return rows, policy, note
+        names = [name for source, name in alternatives if source == "apt"]
+        local = ctl.parse_apt_policy(read(["apt-cache", "policy", *names]))
+        policy.update({("apt", name): info for name, info in local.items()})
+    flatpak_note = ""
+    if which("flatpak") is None:
+        flatpak_note = "Flatpak unavailable."
+    else:
+        try:
+            installed = set(read(["flatpak", "list", "--app", "--columns=application"]).split())
+            # Preserve local results if the remote search fails or the installed branch has disappeared.
+            for name in installed:
+                policy["flatpak", name] = {"installed": True}
+            if query:
+                flatpak_rows = flatpak_search(query, read)
+            else:
+                if preview:
+                    preview(suggested_apps(policy), {k: dict(v) for k, v in policy.items()})
+                for source, name in alternatives:
+                    if source == "flatpak" and name not in installed:
+                        flatpak_rows.extend(row for row in flatpak_search(name, read) if row[0] == name)
+            for name, _, _, _ in flatpak_rows:
+                policy.setdefault(("flatpak", name), {})["candidate"] = True
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            flatpak_rows = []
+            flatpak_note = "Flatpak search unavailable."
+    if query:
+        matched = {row[0] for row in flatpak_rows}
+        for title, _, description in SUGGESTED:
+            name = VALVE_FLATPAKS.get(title)
+            if (name and name not in matched and policy.get(("flatpak", name), {}).get("installed")
+                    and query.casefold() in (title + " " + name).casefold()):
+                flatpak_rows.append((name, title, description, "flatpak"))
+        # Alternate sources so both remain accessible when either has many matches.
+        from itertools import zip_longest
+        matches = [row for pair in zip_longest(apt_rows, flatpak_rows) for row in pair if row is not None]
+        rows = matches[:SEARCH_LIMIT]
+        names = [name for name, _, _, source in rows if source == "apt"]
+        note = f"{len(matches)} packages found" + (f" (showing {SEARCH_LIMIT})" if len(matches) > SEARCH_LIMIT else "")
+    else:
+        note = "Suggested apps for your uConsole"
+    if query and names:
+        apt_policy = ctl.parse_apt_policy(read(["apt-cache", "policy", *names]))
+        policy.update({("apt", name): info for name, info in apt_policy.items()})
+    if not query:
+        rows = suggested_apps(policy)
+    return rows, policy, "  ".join(part for part in (note, flatpak_note) if part)
 
 
-def change_package(package, action, ctl):
-    """Use the controller's quiet apt commands and installer elevation, after a read-only simulation."""
-    if not PACKAGE_NAME.fullmatch(package) or action not in ("install", "remove"):
+def change_package(package, action, ctl=None, source="apt"):
+    """Change a Flatpak or use the controller's quiet apt commands after a read-only simulation."""
+    if source == "flatpak":
+        if not FLATPAK_ID.fullmatch(package) or action not in ("install", "remove"):
+            raise ValueError("Invalid package or action.")
+        argv = (["flatpak", "install", "-y", "flathub", package] if action == "install"
+                else ["flatpak", "uninstall", "-y", package])
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, text=True, capture_output=True)
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout).strip() or f"flatpak exited with {result.returncode}")
+        return
+    if source != "apt" or not PACKAGE_NAME.fullmatch(package) or action not in ("install", "remove"):
         raise ValueError("Invalid package or action.")
     base = package.split(":")[0]
     if action == "remove" and (base in ctl.PROTECTED_PACKAGES or ctl.needs_restart(base)):
@@ -506,7 +589,7 @@ def build(win):
     from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem, QPushButton,
                                  QVBoxLayout, QWidget, QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy, QAbstractItemView)
     from .foldertabs import FolderTabWidget
-    from . import style, dialogs
+    from . import ace_controls, style, dialogs
 
     state = {"apps": None, "dirs": [], "titles": [], "themes": {}, "theme": False}
 
@@ -666,7 +749,7 @@ def build(win):
             layout.setSpacing(4)
             search_row = QHBoxLayout()
             self.search = QLineEdit()
-            self.search.setPlaceholderText("Search OS packages by name")
+            self.search.setPlaceholderText("Search apt and Flathub packages")
             self.search.setMaxLength(100)
             self.search.returnPressed.connect(self.lookup)
             search_row.addWidget(self.search, 1)
@@ -690,7 +773,7 @@ def build(win):
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
             header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
             header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-            self.list.setColumnWidth(0, 205)
+            self.list.setColumnWidth(0, 365)
             self.list.setColumnWidth(2, 135)
             self.list.setColumnWidth(3, 110)
             layout.addWidget(self.list, 1)
@@ -698,10 +781,17 @@ def build(win):
             self.note.setTextFormat(Qt.TextFormat.PlainText)
             self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             layout.addWidget(self.note)
+            self.steamlink_open = self.key("Open Steam Link", lambda: launch(steamlink_app()))
+            self.steamlink_open.hide()
+            layout.addWidget(self.steamlink_open)
+            self.related = QLabel(RELATED)
+            self.related.setWordWrap(True)
+            self.related.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(self.related)
 
         @staticmethod
         def key(title, slot):
-            button = QPushButton(title)
+            button = ace_controls.DepthButton(title)
             button.setProperty("aceCompact", True)
             button.setMinimumHeight(34)
             button.setMaximumHeight(38)
@@ -738,33 +828,42 @@ def build(win):
         def lookup(self):
             if self.busy:
                 return
-            self.query = self.search.text().strip().lower()
+            self.query = self.search.text().strip()
+            related = getattr(self, "related", None)
+            if related is not None:
+                related.setVisible(not self.query)
             query = self.query
             self.message("Searching packages…" if query else "Checking suggested apps…")
             self.list.setRowCount(0)
-            self.run("search", lambda: store_results(query))
+            def preview(rows, policy):
+                self.signals.result.emit("local", (rows, policy), "")
+
+            self.run("search", lambda: store_results(query, preview=preview))
 
         def suggested(self):
             self.search.clear()
             self.lookup()
 
-        def populate(self, active=None):
+        def populate(self, active=None, checking=False):
             self.list.setRowCount(0)
             self.list.setRowCount(len(self.rows))
-            for row, (package, title, description) in enumerate(self.rows):
-                info = self.policy.get(package, {})
-                operation = active[1] if active and active[0] == package else None
+            for row, (package, title, description, source) in enumerate(self.rows):
+                key = (source, package)
+                info = self.policy.get(key, {})
+                operation = active[1] if active and active[0] == key else None
                 status = install_state_text(info, operation)
-                for column, value in enumerate((title, description, status)):
+                if checking and status != "Installed":
+                    status = "Checking…"
+                for column, value in enumerate((f"[{source}] {title}", description, status)):
                     item = QTableWidgetItem(value)
-                    tooltip = package if column == 0 else value
+                    tooltip = f"{title} ({source}: {package})" if column == 0 else value
                     if column == 2 and status == "Unavailable":
                         tooltip = "No candidate in this OS’s configured package sources."
                     item.setToolTip(tooltip)
                     self.list.setItem(row, column, item)
                 self.list.setRowHeight(row, 42)
                 action = "remove" if info.get("installed") else "install"
-                button = self.key(action.capitalize(), lambda _, p=package, a=action: self.change(p, a))
+                button = self.key(action.capitalize(), lambda _, p=package, a=action, s=source: self.change(p, a, s))
                 button.setEnabled(not self.busy and status in ("Installed", "Available"))
                 self.list.setCellWidget(row, 3, button)
             if self.rows:
@@ -777,15 +876,17 @@ def build(win):
                 if button is not None and button.isEnabled():
                     button.click()
 
-        def change(self, package, action):
+        def change(self, package, action, source="apt"):
             if self.busy:
                 return
-            if not dialogs.confirm(self, f"{action.capitalize()} {package} using the OS package manager?",
+            if not dialogs.confirm(self, f"{action.capitalize()} {package} using {source}?",
                                    title=f"{action.capitalize()} package", yes=action.capitalize()):
                 return
             self.message(f"{action.capitalize()} operation for {package}…")
 
             def work():
+                if source == "flatpak":
+                    return change_package(package, action, source=source)
                 from .battery_guard import controller
                 ctl = controller()
                 if ctl is None:
@@ -793,9 +894,14 @@ def build(win):
                 change_package(package, action, ctl)
 
             self.run(action, work)
-            self.populate((package, action))
+            self.populate(((source, package), action))
 
         def finished(self, tag, result, error):
+            if tag == "local":
+                self.rows, self.policy = result
+                self.message("Local packages checked. Checking the Flatpak catalogue…")
+                self.populate(checking=True)
+                return
             self.busy = False
             self.search.setEnabled(True)
             self.search_key.setEnabled(True)
@@ -888,6 +994,9 @@ def build(win):
     def refresh():
         state["dirs"] = data_dirs(os.environ, os.path.expanduser("~"))
         found = find_apps(state["dirs"], os.listdir, read, shutil.which, desktops(os.environ))
+        steamlink_button = getattr(store, "steamlink_open", None)
+        if steamlink_button is not None:
+            steamlink_button.setVisible(steamlink_app(found) is not None)
         if found == state["apps"]:
             return
         was_title = state["titles"][subs.currentIndex()] if 0 <= subs.currentIndex() < len(state["titles"]) else None
@@ -921,12 +1030,23 @@ def build(win):
         subs.blockSignals(False)
         show_about()
 
+    def steamlink_app(found=None):
+        return next((a for a in (found if found is not None else state["apps"] or [])
+                     if a["id"].lower() in ("steamlink", "steam-link", "com.valvesoftware.steamlink")), None)
+
     def play(*_):
-        app = chosen()
+        launch(chosen())
+
+    def launch(app):
         if app is None:
             return
-        text, proc = start_app(app, shutil.which("x-terminal-emulator"), _spawn)
+        def spawn(argv, cwd):
+            return _spawn(argv, cwd, getattr(win, "settings", None))
+
+        text, proc = start_app(app, shutil.which("x-terminal-emulator"), spawn)
         about.setText(text)
+        if subs.currentWidget() is store:
+            store.message(text)
         activity = getattr(win, "activity", None)
         if activity is not None:
             activity.add("Apps: " + text)

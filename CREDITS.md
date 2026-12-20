@@ -1,6 +1,6 @@
 # Credits
 
-This project is a fork of **aiov2_ctl** by hackergadgets, released under the MIT
+This project is a fork of **aiov2_ctl** by **Vileer / Hacker Gadgets**, released under the MIT
 licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
 added in this fork is likewise MIT.
 
@@ -15,6 +15,9 @@ says so at the top. Where we could improve on the original (UK and Europe first,
 receive-first framing, our panel pattern, fail-closed gating) we did, but the
 design, the Spectral-style skin look, and the shape of these tools are his.
 
+The Sensors screen in `ops_gui/sensors_view.py` builds on Stephen Paul’s rtl_433
+work in Spectral through the credited `ops_agent/sensors433.py` backend.
+
 ### ops_agent
 - `ops_agent/ais.py`
 - `ops_agent/alert_tones.py`
@@ -26,7 +29,7 @@ design, the Spectral-style skin look, and the shape of these tools are his.
 - `ops_agent/decoders.py`
 - `ops_agent/epirb.py`
 - `ops_agent/favourites.py`
-- `ops_agent/files_store.py`
+- `ops_agent/files_store.py` (file guards, notes and deletion from Spectral’s `digifiles.py`)
 - `ops_agent/flock.py`
 - `ops_agent/foxhunt.py`
 - `ops_agent/macmakers.py`
@@ -34,6 +37,7 @@ design, the Spectral-style skin look, and the shape of these tools are his.
 - `ops_agent/morse.py`
 - `ops_agent/netprofile.py`
 - `ops_agent/netscan.py`
+- `ops_agent/occupancy.py` (long-term spectrum occupancy, from the general scan in Spectral by Stephen Paul)
 - `ops_agent/phone_charge.py`
 - `ops_agent/phone_link.py`
 - `ops_agent/police.py`
@@ -62,11 +66,14 @@ design, the Spectral-style skin look, and the shape of these tools are his.
 - `ops_agent/webaccess.py`
 
 ### ops_gui
-- `ops_gui/presence_scope.py`
+- `ops_gui/presence_scope.py` (the scope's placement, method colours and the
+  wedge-only sweep repaint, from Stephen's scope.cpp)
+- `ops_gui/sense.py` (the presence scope painter)
 - `ops_gui/sense_extra.py`
 - `ops_gui/spectral_style.py`
 - `ops_gui/tool_index.py`
 - `ops_gui/tool_index_page.py`
+- `ops_gui/web/phone.css` (phone status pages)
 
 The Spectral-style skin look in Settings > Display (Orbiter, Cyber, Terminal) is
 Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.md).

@@ -1,6 +1,6 @@
 import pytest
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QElapsedTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QHBoxLayout,
                              QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
@@ -43,6 +43,20 @@ def test_tokens_and_live_switch(app):
     assert app.styleSheet() == before
 
 
+def wait_for_travel(button, pressed=True):
+    # The animation starts on paint. A loaded worker may not paint immediately.
+    deadline = QElapsedTimer()
+    deadline.start()
+    while deadline.elapsed() < 2000:
+        motion = getattr(button, "_ace_motion", None)
+        if motion is not None:
+            value = motion.currentValue()
+            if (pressed and value == 1.0) or (not pressed and value < 1.0):
+                return
+        QTest.qWait(10)
+    pytest.fail("Depth button travel did not reach the expected state within 2 seconds")
+
+
 def test_native_buttons_and_transport_restore(app):
     root = QWidget()
     row = QHBoxLayout(root)
@@ -61,10 +75,10 @@ def test_native_buttons_and_transport_restore(app):
     assert stop._ace_shoulder == "last"
     assert not play.grab().isNull()
     QTest.mousePress(play, Qt.MouseButton.LeftButton)
-    QTest.qWait(150)
+    wait_for_travel(play)
     assert play._ace_motion.currentValue() == pytest.approx(1.0)
     QTest.mouseRelease(play, Qt.MouseButton.LeftButton)
-    QTest.qWait(150)
+    wait_for_travel(play, pressed=False)
     assert clicks == [True]
     assert play._ace_motion.currentValue() < 1.0
     style.set_depth_controls(False)
@@ -237,7 +251,7 @@ def test_native_pixel_button_render(app):
     assert resting.pixelColor(30, 56) != resting.pixelColor(33, 56)
     button.setDown(True)
     button.update()
-    QTest.qWait(150)
+    wait_for_travel(button)
     pixmap.fill(Qt.GlobalColor.transparent)
     button.render(pixmap)
     assert button._ace_motion.currentValue() == pytest.approx(1.0)
@@ -413,6 +427,11 @@ def test_home_soft_keys_share_cassette(app, look):
     assert home.nav_targets() == targets
     assert home.grab().toImage() == flat
     home.close()
+    # Closing hides the widget. Its child callbacks can keep the whole tree alive
+    # across the next application-wide stylesheet replacement.
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    home.deleteLater()
+    QCoreApplication.sendPostedEvents(home, QEvent.Type.DeferredDelete.value)
 
 
 @pytest.mark.parametrize("variant", ["pixel", "vector", "soft", "wireframe"])
@@ -529,19 +548,19 @@ def test_circle_geometry_and_fixed_floor(app, variant):
     style.switch(app, None, "dark", save=False)
     rect = QRectF(0, 0, 48, 44)
     frame = ace_controls.circle_frame(rect)
-    assert frame == QRectF(7, 5, 34, 34)
+    assert frame == QRectF(8, 5, 32, 34)
     assert ace_controls.circle_frame(QRectF(0, 0, 36, 44)).size() == frame.size()
     u, depth, travel, _ = ace_controls.circle_metrics(frame)
     cap, recess, slab = ace_controls.circle_rects(frame, depth)
     assert cap.width() == cap.height() == recess.width() == recess.height() == 30
-    assert ace_controls.circle_keyway_widths(frame) == (1, 1)
-    assert (u, depth, travel) == (1, 2, 3)
+    assert ace_controls.circle_keyway_widths(frame) == (1, 0)
+    assert (u, depth, travel) == (1, 3, 4)
     assert cap.translated(0, depth) == recess == slab
     assert cap.top() == frame.top()
     path = ace_controls.circle_shape(frame, variant)
-    assert not path.contains(QPointF(7, 5))
+    assert not path.contains(QPointF(8, 5))
     assert path.contains(QPointF(24, 6))
-    assert path.contains(QPointF(8, 22))
+    assert path.contains(QPointF(9, 22))
 
     def render(shift):
         image = QImage(48, 44, QImage.Format.Format_ARGB32)
@@ -554,17 +573,16 @@ def test_circle_geometry_and_fixed_floor(app, variant):
 
     rest, held = render(0), render(travel)
     assert rest.pixelColor(0, 22).alpha() == 0
-    assert rest.pixelColor(7, 5).alpha() == 0
-    assert rest.pixelColor(8, 22).alpha() > 0
-    assert rest.pixelColor(40, 22).alpha() > 0
+    assert rest.pixelColor(8, 5).alpha() == 0
+    assert rest.pixelColor(9, 22).alpha() > 0
+    assert rest.pixelColor(39, 22).alpha() > 0
     assert rest.pixelColor(24, 38).alpha() > 0
     assert rest.pixelColor(24, 6) != held.pixelColor(24, 6)
-    assert rest.pixelColor(24, int(recess.bottom()) - u) == ace_controls.pixel_colours()[-1]
-    # The shallow floor remains dark even where smooth variants antialias
-    # the pressed front edge into its final pixel.
-    floor = held.pixelColor(24, int(recess.bottom()) - u)
     seat = ace_controls.pixel_colours()[-1]
-    assert max(abs(a - b) for a, b in zip(floor.getRgb(), seat.getRgb())) <= 8
+    # Smooth variants antialias the narrow seat into the rim and pressed edge.
+    for image, tolerance in ((rest, 1), (held, 8)):
+        floor = image.pixelColor(24, int(recess.bottom()) - u)
+        assert max(abs(a - b) for a, b in zip(floor.getRgb(), seat.getRgb())) <= tolerance
 
 
 @pytest.mark.parametrize("cls", [QPushButton, ace_controls.DepthButton])
@@ -594,7 +612,7 @@ def test_round_button_entry_points(app, cls, named):
     rest = button.grab().toImage()
     button.setDown(True)
     button.update()
-    QTest.qWait(150)
+    wait_for_travel(button)
     assert button._ace_motion.currentValue() == pytest.approx(1.0)
     assert button.grab().toImage() != rest
     button.close()
@@ -708,7 +726,7 @@ def test_circle_toolbar_footprint_and_restore(app, look):
     assert row.spacing() == 4
     for i in range(row.count()):
         button = row.itemAt(i).widget()
-        assert button.size() == QSize(34, 34)
+        assert button.size() == QSize(32, 34)
         assert ace_controls.round_key(button.rect(), button.text(), button.icon(), button.objectName())
         assert not button.grab().isNull()
     style.set_depth_controls(False)
@@ -753,9 +771,14 @@ def test_circle_glyph_size_independent_of_caller(app, variant):
     assert render(8, text="?") == render(32, text="?")
     assert render(8, icon=icon) == render(32, icon=icon)
 
+    from ops_gui import data, pixelicon
+
+    toolbar_icons = [pixelicon.bitmap_icon(rows, Qt.GlobalColor.white, 2)
+                     for rows in (data.TERMINAL, data.FULLSCREEN, data.SUN, data.MOON)]
     for shift in (0, travel):
         blank = render(17, shift=shift)
-        for content in ({"text": "?"}, {"icon": icon}):
+        for content in ({"text": "?"}, {"icon": icon},
+                        *({"icon": item} for item in toolbar_icons)):
             marked = render(17, shift=shift, **content)
             points = [(x, y) for y in range(36) for x in range(36)
                       if blank.pixel(x, y) != marked.pixel(x, y)]
@@ -763,7 +786,8 @@ def test_circle_glyph_size_independent_of_caller(app, variant):
             top, bottom = min(y for _, y in points), max(y for _, y in points) + 1
             assert (left + right) / 2 == pytest.approx(cap.center().x(), abs=1)
             assert (top + bottom) / 2 == pytest.approx(cap.center().y() + shift, abs=1)
-            if "icon" in content:
+            assert max(right - left, bottom - top) == 17
+            if content.get("icon") is icon:
                 assert right - left == bottom - top == 17
 
 
@@ -787,7 +811,7 @@ def test_compact_depth_button_size_and_paint(app, look):
     QTest.qWait(150)
     rest = compact.grab().toImage()
     QTest.mousePress(compact, Qt.MouseButton.LeftButton)
-    QTest.qWait(150)
+    wait_for_travel(compact)
     assert compact._ace_motion.currentValue() == pytest.approx(1.0)
     assert compact.grab().toImage() != rest
     QTest.mouseRelease(compact, Qt.MouseButton.LeftButton)
@@ -877,3 +901,58 @@ def test_mixed_combo_switch_row_created_with_depth_on(app):
     assert len({widget.geometry().center().y() for widget in (button, combo, switch)}) == 1
     assert not button.grab().isNull()
     root.close()
+
+
+@pytest.mark.parametrize("runtime, clear_first", [("6.4.2", False), ("6.5.0", True), ("6.8.2", False), ("6.8.3", False), ("6.10.1", True)])
+def test_app_sheet_replacement_respects_qt_runtime(monkeypatch, runtime, clear_first):
+    from PyQt6 import QtCore
+
+    class SheetRecorder:
+        def __init__(self):
+            self.calls = ["old"]
+
+        def styleSheet(self):
+            return self.calls[-1]
+
+        def setStyleSheet(self, value):
+            self.calls.append(value)
+
+    monkeypatch.setattr(QtCore, "qVersion", lambda: runtime)
+    recorder = SheetRecorder()
+    assert style.apply_app_sheet(recorder, "new")
+    assert recorder.calls == (["old", "", "new"] if clear_first else ["old", "new"])
+    assert not style.apply_app_sheet(recorder, "new")
+    assert style.apply_app_sheet(recorder, "")
+    assert recorder.calls[-2:] == ["new", ""]
+
+
+@pytest.mark.parametrize("runtime", ["6.4.2", "6.8.2"])
+def test_depth_switch_keeps_sheet_installed_on_debian(app, monkeypatch, runtime):
+    from PyQt6 import QtCore
+
+    monkeypatch.setattr(QtCore, "qVersion", lambda: runtime)
+    style.switch(app, None, "dark", save=False)
+    calls = []
+    original = QApplication.setStyleSheet
+
+    def replace(qt, sheet):
+        calls.append(sheet)
+        original(qt, sheet)
+
+    monkeypatch.setattr(QApplication, "setStyleSheet", replace)
+    root = QWidget()
+    row = QHBoxLayout(root)
+    field = QComboBox()
+    field.setStyleSheet("min-height: 0px;")
+    row.addWidget(field)
+    row.addWidget(ace_controls.DepthButton("Apply"))
+    root.show()
+    try:
+        for enabled in (True, False, True, False):
+            style.set_depth_controls(enabled)
+            style.switch(app, None, "dark", save=False)
+            app.processEvents()
+        assert len(calls) == 4 and all(calls)
+        assert calls[0] == calls[2] and calls[1] == calls[3]
+    finally:
+        root.close()

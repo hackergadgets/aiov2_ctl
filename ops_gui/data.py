@@ -237,6 +237,15 @@ def flipper_plugged(ids=None):
     return FLIPPER_USB in (usb_ids() if ids is None else ids)
 
 
+def companion_status(companions):
+    """Reuse the current device list and never probe a missing serial port."""
+    devices = companions.get("devices") if isinstance(companions, dict) else None
+    plugged = isinstance(devices, list) and any(
+        isinstance(d, dict) and d.get("kind") == "flipper" and d.get("tty") for d in devices
+    )
+    return flipper_report(fetch_flipper_status() if plugged else {}, plugged)
+
+
 def flipper_report(status, plugged):
     """What to tell the window after a Flipper probe. An empty status on its own does not say much: the port may
     just be busy, and then what is on screen should stay. An empty status with no Flipper on USB means it has
@@ -587,7 +596,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
-              offline_maps=False, webaccess=False, tool_index=False):
+              offline_maps=False, webaccess=False, tool_index=False, occupancy=False):
     """Tabs in order: Home, Everything, Wi-Fi, Bluetooth, one per powered antenna, Flipper, Settings,
     Credits, Help. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -617,6 +626,10 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     if satellites:                             # satellite passes, beside the SDR family (needs SDR and GPS)
         anchor = "Radio" if "Radio" in names else ("SDR" if "SDR" in names else None)
         names.insert(names.index(anchor) + 1 if anchor else len(names), "Satellites")
+    if occupancy:                              # long-term spectrum occupancy, beside the SDR family (#489)
+        anchor = ("Satellites" if "Satellites" in names else "Radio" if "Radio" in names
+                  else ("SDR" if "SDR" in names else None))
+        names.insert(names.index(anchor) + 1 if anchor else len(names), "Occupancy")
     if favourites:                             # saved frequencies, channels and places
         anchor = ("Satellites" if "Satellites" in names else "Radio" if "Radio" in names
                   else ("SDR" if "SDR" in names else None))
@@ -739,6 +752,9 @@ def settings_path():
 # than a bad value reaching int() or .get(). Unknown keys are left untouched, so
 # feature toggles and anything a newer build writes survive a round trip.
 SETTINGS_SCHEMA = {
+    "tether_keeper": {"kind": "bool"},
+    "iphone_charge_control": {"kind": "bool"},
+    "iphone_charge_below": {"kind": "int", "min": 5, "max": 95},
     "refresh_s": {"kind": "int", "min": 1, "max": 3600},
     "saver_lock_minutes": {"kind": "int", "min": 0, "max": 60},
     "saver_minutes": {"kind": "int", "min": 1, "max": 1440},
@@ -857,7 +873,7 @@ def _keep_last_good(path, raw=None):
             return True
         atomic_write_text(_last_good_path(path), raw)
         return True
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
 
 
@@ -865,7 +881,7 @@ def _recover_settings(path):
     try:
         with open(_last_good_path(path), encoding="utf-8") as stream:
             return coerce_settings(json.load(stream))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -879,7 +895,9 @@ def load_settings(path=None):
     try:
         raw = raw_bytes.decode("utf-8")
         values = json.loads(raw)
-    except ValueError:
+        if not isinstance(values, dict):
+            raise ValueError("expected a settings object")
+    except (ValueError, RecursionError):
         # Keep damaged bytes aside without risking the validated recovery copy.
         try:
             atomic_write_bytes(_corrupt_path(path), raw_bytes)
@@ -902,7 +920,7 @@ def save_settings(values, path=None):
     try:
         raw = json.dumps(values)
         atomic_write_text(path, raw)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         return False
     _keep_last_good(path, raw)
     return True
@@ -951,7 +969,7 @@ TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "Bluetooth": "bluetooth", "Everything": "growth", "Ghost hunt": "media",
              "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
              "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",
-             "Web access": "server", "Tool index": "search"}
+             "Web access": "server", "Tool index": "search", "Occupancy": "growth"}
 
 SUN = [
     "................",
@@ -1104,6 +1122,13 @@ class Action:
         return bool(self.available(ctx))
 
 
+def _tab_action(index):
+    # Only the first nine positions have keyboard shortcuts.
+    keys = (str(index + 1),) if index < 9 else ()
+    return Action(f"tab-{index + 1}", "open tab", keys, keys, "goto", arg=index,
+                  group="tab", available=lambda ctx: index < len(ctx.names))
+
+
 def _build_actions():
     actions = [
         Action("next-tab", "next tab", ("Tab",), ("Tab",), "step", arg=1,
@@ -1135,10 +1160,7 @@ def _build_actions():
         Action("palette", "open the command palette", ("Ctrl", "+", "K"), ("Ctrl+K",),
                "open_palette", palette=False),
     ]
-    for index in range(9):
-        key = str(index + 1)
-        actions.append(Action(f"tab-{key}", "open tab", (key,), (key,), "goto", arg=index,
-                              group="tab", available=lambda ctx, i=index: i < len(ctx.names)))
+    actions.extend(_tab_action(index) for index in range(9))
     for name in RAILS:
         key = RAIL_KEYS[name].upper()
         actions.append(Action(f"rail-{name.lower()}", f"{RAIL_LABEL[name]} rail",
@@ -1177,7 +1199,23 @@ def palette_items(ctx, query=""):
     """The available actions for the command palette, filtered by `query` against
     the label and the keys, in catalogue order. Pure, so the matching is tested
     without a screen."""
-    return [a for a in ACTIONS if a.palette and a.is_available(ctx) and a.matches(ctx, query)]
+    rows = []
+    for action in ACTIONS:
+        if action.palette and action.is_available(ctx) and action.matches(ctx, query):
+            rows.append(action)
+        if action.id == "tab-9":
+            for index in range(9, len(ctx.names)):
+                tab = _tab_action(index)
+                if tab.matches(ctx, query):
+                    rows.append(tab)
+    return rows
+
+
+def palette_target(ctx, action_id, tab_name):
+    """Resolve a tab by its displayed name in case the live layout changed while filtering."""
+    if tab_name is not None:
+        return _tab_action(ctx.names.index(tab_name)) if tab_name in ctx.names else None
+    return ACTION_BY_ID.get(action_id)
 
 
 def run_privileged(args, timeout):
@@ -1284,7 +1322,7 @@ def rail_warning(name, turning_on, snapshot, radios=None, flipper_shown=False):
 def measure_warning(name):
     extra = " It also stops and restarts meshtasticd." if name == "LORA" else ""
     if name == "USB":
-        extra = " The internal Wi-Fi and the Flipper link drop for a few seconds."
+        extra = " Devices on the USB hub drop for a few seconds."
     return (f"Measuring {RAIL_LABEL.get(name, name)} switches the rail the other way for about 10 seconds "
             f"and puts it back.{extra} On AC power the battery gauge cannot see the load, so the "
             "figure is only trustworthy on battery.")
@@ -1294,7 +1332,7 @@ RAIL_INFO = {
     "GPS": ("GPS", "compass", "u-blox GNSS receiver"),
     "LORA": ("LoRa", "email", "SX1262 mesh radio"),
     "SDR": ("SDR", "search", "RTL-SDR dongle, 24 MHz and up"),
-    "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi, Flipper"),
+    "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi"),
 }
 
 

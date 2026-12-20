@@ -5,16 +5,19 @@ start-menu entry written as the user, both removed again on uninstall. No networ
     python3 -m unittest discover -s tests
 """
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import pytest
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 import aiov2_ctl as a  # noqa: E402
-from ops_gui import iga, launchers  # noqa: E402
+from ops_gui import apps, iga, launchers  # noqa: E402
 
 FACTS = {"aio_board": True, "internal_card": True, "flipper": True, "desktop": True}
 
@@ -55,7 +58,8 @@ class BrowserFeatureTests(unittest.TestCase):
         self.assertEqual([(s["id"], s["kind"], s["root"]) for s in own], [("browser.on", "browser-on", False)])
         self.assertEqual(own[0]["path"], "/home/u/.local/share/aiov2_ctl/iga")
         self.assertEqual(own[0]["source"], "/home/u/aiov2_ctl")
-        for words in ("/enabled", "start-menu entry", "only the pages you ask for", "switches no rail"):
+        for words in ("/enabled", "start-menu entry", "standalone browser window",
+                      "only the pages you ask for", "switches no rail"):
             self.assertIn(words, own[0]["detail"])
         self.assertIsNotNone(a.step_action(own[0]))
 
@@ -80,7 +84,7 @@ class BrowserFeatureTests(unittest.TestCase):
         self.assertEqual(len(seen), 2)
         for cmd, _ in seen:
             self.assertEqual(cmd[:5], ["sudo", "-u", "u", "-H", "--"])
-        self.assertIn("chmod 700", " ".join(seen[0][0]))
+        self.assertIn("folder.chmod(0o700)", " ".join(seen[0][0]))
         self.assertIn("--install-iga-launcher", seen[1][0])
         self.assertEqual(seen[1][1], "/home/u/aiov2_ctl")
         self.assertEqual(a._act_browser_on({"path": "/x"}, {"user": None}, run)[0], "failed")
@@ -146,12 +150,127 @@ class IgaLauncherTests(unittest.TestCase):
             self.assertEqual(launchers.remove_iga(target), [path])
             self.assertEqual(launchers.remove_iga(target), [])
 
+    def test_apps_discovers_the_installed_browser_and_drops_it_on_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "applications")
+
+            def discover():
+                return apps.find_apps([directory], os.listdir,
+                                      lambda path: Path(path).read_text(encoding="utf-8"),
+                                      lambda program: program if program == "/usr/bin/python3" else None)
+
+            self.assertEqual(discover(), [])
+            with mock.patch.object(launchers.os, "geteuid", return_value=1000):
+                launchers.install_iga(REPO, target)
+            entry, = discover()
+            self.assertEqual(entry["id"], "iga-browser")
+            self.assertEqual(entry["argv"], ["/usr/bin/python3", "-m", "ops_gui", "--iga"])
+            self.assertEqual(entry["folder"], REPO)
+            self.assertFalse(entry["terminal"])
+            launchers.remove_iga(target)
+            self.assertEqual(discover(), [])
+
     def test_it_refuses_root(self):
         with mock.patch.object(launchers.os, "geteuid", return_value=0):
             with self.assertRaises(PermissionError):
                 launchers.install_iga(REPO, "/nowhere")
 
 
+def test_missing_engine_is_reported_only_when_the_browser_tab_is_shown(tmp_path):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    application = widgets.QApplication.instance() or widgets.QApplication([])
+    folder = tmp_path / "iga"
+    window = widgets.QWidget()
+    with mock.patch.object(iga, "user_folder", return_value=str(folder)), \
+            mock.patch.object(iga.browser, "load_engine", side_effect=ImportError("missing engine")) as load:
+        page = iga.build(window)
+        try:
+            application.processEvents()
+            load.assert_not_called()
+            page.show()
+            application.processEvents()
+            load.assert_called_once_with()
+            assert "missing engine" in page.findChild(widgets.QLabel).text()
+            assert iga.FIX_COMMAND in page.findChild(widgets.QLabel).text()
+            page.hide()
+            page.show()
+            application.processEvents()
+            load.assert_called_once_with()
+            assert not folder.exists()
+        finally:
+            page.close()
+            page.deleteLater()
+            window.close()
+
+
+def test_iga_switch_launcher_repair_and_removal_in_user_tree(tmp_path, monkeypatch):
+    """Real user marker, launcher and discovery in a disposable home. No system installer or WebEngine."""
+    import subprocess
+    home = tmp_path / "desktop user"
+    share = home / ".local" / "share"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_DATA_HOME", str(share))
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    current = state(home=str(home), app_source=REPO)
+    ctx = {"user": "u"}
+    step, = a._browser_steps("browser", current)
+    folder = Path(step["path"])
+    launcher = share / "applications" / launchers.IGA_FILE
+    marker = folder / "enabled"
+    failing = True
+
+    def run(argv, cwd, timeout):
+        if argv[1:3] == ["-I", "-c"]:
+            assert argv[-1] == str(folder)
+            p = subprocess.run(argv, check=False, cwd=cwd, timeout=timeout, capture_output=True, text=True)
+            return p.returncode, p.stdout, p.stderr
+        if argv[:3] == ["rm", "-f", "--"]:
+            for raw in argv[3:]:
+                assert Path(raw) in (marker, launcher)
+                Path(raw).unlink(missing_ok=True)
+            return 0, "", ""
+        assert argv[1:] == ["-m", "ops_gui", "--install-iga-launcher"]
+        if failing:
+            return 1, "", "disk full"
+        return launchers.command(argv[3:], repo=REPO), "", ""
+
+    def discovered():
+        return apps.find_apps([str(share)], os.listdir, lambda path: Path(path).read_text(),
+                              lambda program: program if program == "/usr/bin/python3" else None)
+
+    assert not iga.wanted()
+    status, reason = a._act_browser_on(step, ctx, run)
+    assert status == "failed" and "disk full" in reason
+    assert not iga.wanted() and not launcher.exists()
+    failing = False
+    assert a._act_browser_on(step, ctx, run)[0] == "done"
+    assert iga.wanted() and discovered()[0]["id"] == "iga-browser"
+    assert folder.stat().st_mode & 0o777 == 0o700
+    bookmark = folder / "bookmarks.json"
+    bookmark.write_text("[]")
+    launcher.unlink()
+    failing = True
+    assert a._act_browser_on(step, ctx, run)[0] == "failed"
+    assert iga.wanted()
+    failing = False
+    status, reason = a._act_browser_on(step, ctx, run)
+    assert status == "done" and "restored" in reason and launcher.exists()
+    remove, = a.uninstall_plan(["browser"], current)
+    assert a._un_user_file(remove, ctx, run)[0] == "done"
+    assert not iga.wanted() and not discovered()
+    assert bookmark.read_text() == "[]"
+
+
+def test_iga_launcher_interrupted_before_swap(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    launcher = tmp_path / launchers.IGA_FILE
+    launcher.write_bytes(b"original")
+    with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+        with pytest.raises(OSError, match="disk full"):
+            launchers.install_iga(REPO, tmp_path)
+    assert launcher.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [launcher]
+
+
 if __name__ == "__main__":
     unittest.main()
-

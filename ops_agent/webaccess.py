@@ -1,5 +1,5 @@
 """
-Phone web access: a small, read-only HTTPS page and JSON API so a phone can see the kit's status
+Phone web access: a small HTTPS status page and JSON API so a phone can see the kit's status
 (battery, power rails, GPS fix, recent decoder events). Off by default.
 
 The security layer is Stephen Paul's from Spectral's digi-phone-web, kept as he built it:
@@ -14,8 +14,8 @@ The security layer is Stephen Paul's from Spectral's digi-phone-web, kept as he 
     with a /cert install-help page;
   * a Host header check against the address being served.
 Added here: a CSRF check (every POST must carry a matching Origin, or Sec-Fetch-Site same-origin), a
-per-IP rate limit on every request and a stricter one on /pair/start, and the read-only API itself.
-Nothing here can change anything on the kit: there are no action endpoints.
+per-IP rate limit on every request and a stricter one on /pair/start. The app can separately allow two
+display preferences for one window. The headless service has no display callback and stays read only.
 
 Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
 
@@ -127,7 +127,10 @@ class Passes:
             return bool(h) and h in _read_json(self.path)
 
     def full(self, cookie_header):
-        h = self.token_hash(cookie_header)
+        return self.full_hash(self.token_hash(cookie_header))
+
+    def full_hash(self, h):
+        """Recheck a queued change without handing a browser cookie to the UI."""
         with self.lock:
             rec = _read_json(self.path).get(h) if h else None
         return isinstance(rec, dict) and bool(rec.get("full"))
@@ -269,12 +272,15 @@ class AccessWindow:
     """Closed by default. open_for() opens it; it closes by itself when the time is up."""
     def __init__(self, clock=time.time):
         self.clock, self.until = clock, 0.0
+        self.display_grant = None  # only the local panel can grant permission
 
     def open_for(self, secs=DEFAULT_WINDOW_S):
+        self.display_grant = None
         self.until = self.clock() + max(0, min(int(secs), MAX_WINDOW_S))
 
     def close(self):
         self.until = 0.0
+        self.display_grant = None
 
     def is_open(self):
         return self.clock() < self.until
@@ -503,16 +509,36 @@ def make_snapshot(battery=None, rails=None, gps=None, events=None, now=None):
 
 
 def default_snapshot():
-    """Battery and rails from the CLI, for when the app gives nothing better."""
+    """Read battery and rails together. Never forward the full controller response."""
     try:
-        from . import power
-        rails = power.get_aio_status()
-    except Exception:
-        rails = {}
-    return make_snapshot(rails=rails)
+        raw = subprocess.check_output(["aiov2_ctl", "--status", "--json"], text=True,
+                                      stderr=subprocess.DEVNULL, timeout=4)
+        status = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return make_snapshot()
+    if not isinstance(status, dict):
+        return make_snapshot()
+    rails = status.get("rails")
+    states = {}
+    if isinstance(rails, dict):
+        states = {key: value == "on" for key, value in rails.items()
+                  if key in ("GPS", "LORA", "SDR", "USB") and value in ("on", "off")}
+    power = status.get("power")
+    battery = {}
+    if isinstance(power, dict):
+        for field, key, limit in (("percent", "capacity", 100), ("volts", "voltage", 20)):
+            value = power.get(key)
+            if type(value) in (int, float) and 0 <= value <= limit:
+                battery[field] = value
+        if power.get("direction") in ("charging", "discharging", "idle"):
+            battery["charging"] = power["direction"] == "charging"
+    return make_snapshot(battery=battery, rails=states)
 
 
 # ------------------------------------------------------------------ the HTTP layer
+DISPLAY_PATHS = {"/api/display/reduce-motion": "reduce_motion", "/api/display/edge-glow": "edge_glow"}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "ops-web"
     sys_version = ""
@@ -626,7 +652,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 log("snapshot failed: %s" % e.__class__.__name__)
                 return self.json(500, {"ok": False, "msg": "status unavailable"})
-            return self.json(200, dict(snap, ok=True, window_left=self.wa.window.left()))
+            result = dict(snap, ok=True, window_left=self.wa.window.left())
+            result.pop("display_grant", None)
+            if self.server.scheme == "https" and self.wa.display_allowed():
+                result["display_grant"] = self.wa.window.display_grant
+            return self.json(200, result)
         if path in STATIC:
             return self.static(path)
         return self.send(404, "not found", "text/plain")
@@ -667,7 +697,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json(401, {"ok": False, "pair": True})
         if path == "/login":
             return self.do_login(cookie)
+        if self.path in DISPLAY_PATHS:
+            return self.change_display(cookie, DISPLAY_PATHS[self.path])
         return self.send(404, "not found", "text/plain")
+
+    def change_display(self, cookie, preference):
+        # A stricter origin check than pairing. A Fetch Metadata header alone is insufficient.
+        h = self.headers
+        if (self.server.scheme != "https" or h.get("Origin") != "https://" + h.get("Host", "")
+                or not self.wa.display_allowed() or "Transfer-Encoding" in h):
+            return self.json(403, {"ok": False})
+        if not self.wa.passes.full(cookie):
+            return self.json(401, {"ok": False, "login": True})
+        grant = h.get("X-Ops-Display")
+        if not grant or grant != self.wa.window.display_grant:
+            return self.json(403, {"ok": False})
+        if h.get("Content-Type") != "application/json" or h.get("Content-Length") not in ("4", "5"):
+            return self.json(400, {"ok": False})
+        body = self.body(5)
+        if body not in (b"true", b"false") or len(body) != int(h["Content-Length"]):
+            return self.json(400, {"ok": False})
+        digest = self.wa.passes.token_hash(cookie)
+        if not self.wa.can_apply_display(grant, digest):
+            return self.json(403, {"ok": False})
+        self.wa.on_display(grant, digest, preference, body == b"true")
+        return self.json(202, {"ok": True})
 
     def do_login(self, cookie):
         try:
@@ -723,7 +777,11 @@ class WebAccess:
         self.state_dir = state_dir
         self.settings_path = os.path.join(state_dir, "adapters.json")
         saved = _read_json(self.settings_path).get("adapters")
-        self.adapters = adapters if adapters is not None else (saved if isinstance(saved, list) else None)
+        # A damaged explicit choice must never broaden access to default links.
+        if os.path.lexists(self.settings_path) and not (
+                isinstance(saved, list) and all(isinstance(name, str) for name in saved)):
+            saved = []
+        self.adapters = adapters if adapters is not None else saved
         self.passes, self.admin = Passes(state_dir), AdminPassword(state_dir)
         self.login, self.pairing, self.window = Login(clock), Pairing(clock), AccessWindow(clock)
         self.certs = Certs(state_dir)
@@ -732,6 +790,19 @@ class WebAccess:
         self.lock = threading.Lock()
         self._stop = threading.Event()
         self._watch = None
+        self.on_display = None
+
+    def allow_display(self, enabled):
+        self.window.display_grant = (secrets.token_urlsafe(24) if enabled and self.tls
+                                     and self.window.is_open() and callable(self.on_display) else None)
+
+    def display_allowed(self):
+        return bool(self.tls and self.window.is_open() and self.window.display_grant and callable(self.on_display))
+
+    def can_apply_display(self, grant, digest):
+        # Check the deadline after reading the saved pass in case storage was slow.
+        return (self.passes.full_hash(digest) and self.display_allowed()
+                and grant == self.window.display_grant)
 
     def notify_code(self):
         if self.on_code:
@@ -769,6 +840,9 @@ class WebAccess:
         if want is None:
             want = link_addrs(self.adapters) if self.window.is_open() else {}
         with self.lock:
+            # An adapter lookup may have overlapped Close. Never bring back a closed listener.
+            if not self.window.is_open():
+                want = {}
             for addr in [a for a in self.servers if a not in want]:
                 srv = self.servers.pop(addr)
                 srv.shutdown()
@@ -806,7 +880,8 @@ class WebAccess:
         self.window.close()
         self._stop.set()
         self.reconcile({})
-        self.pairing.code = None
+        with self.pairing.lock:
+            self.pairing.code = None
         self.notify_code()
 
     def _loop(self):

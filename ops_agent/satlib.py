@@ -20,6 +20,7 @@ import math
 import os
 import re
 import time
+import tempfile
 import urllib.request
 
 TLE_URL = "https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=tle"
@@ -52,28 +53,44 @@ def have_ephem():
     return True
 
 
-def fetch_tle(path=TLE_FILE, url=TLE_URL, max_age=TLE_MAX_AGE, timeout=20, opener=None):
+def fetch_tle(path=TLE_FILE, url=TLE_URL, max_age=TLE_MAX_AGE, timeout=20, opener=None, validate=None):
     """The orbit data file, fetched again when older than max_age; the old one is kept if fetching fails.
     Returns (path or None, age in seconds or None, what happened)."""
     try:
         age = time.time() - os.path.getmtime(path)
     except OSError:
         age = None
-    if age is not None and age < max_age:
+    if age is not None and 0 <= age < max_age:
         return path, age, "cached"
     opener = opener or urllib.request.urlopen
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with opener(req, timeout=timeout) as resp:
-            data = resp.read(MAX_DOWNLOAD)
+            data = resp.read(MAX_DOWNLOAD + 1)
+        if len(data) > MAX_DOWNLOAD:
+            raise ValueError("oversized orbit data")
         text = data.decode("ascii", "replace")
-        if text.count("\n1 ") < 3 or text.count("\n2 ") < 3:
+        if validate is not None:
+            validate(text)
+        elif text.count("\n1 ") < 3 or text.count("\n2 ") < 3:
             raise ValueError("not orbit data")
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="ascii", errors="replace") as f:
-            f.write(text)
-        os.replace(tmp, path)
+        folder = os.path.dirname(path) or "."
+        os.makedirs(folder, exist_ok=True)
+        # A manual refresh and a CLI refresh can overlap. Never share a staging file.
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile("w", dir=folder, delete=False, encoding="ascii", errors="replace") as f:
+                tmp = f.name
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except FileNotFoundError:
+                    pass
         return path, 0.0, "fetched"
     except (OSError, ValueError) as exc:
         if age is not None:
