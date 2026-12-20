@@ -1264,6 +1264,61 @@ class PickerTests(unittest.TestCase):
         p.press("n")
         self.assertEqual(p.selected(), ["core"])
 
+    def test_the_groups_are_the_five_on_offer(self):
+        self.assertEqual([title for _, title, _ in a.FEATURE_GROUPS],
+                         ["Full kit", "Desktop", "Maps & GPS", "Media", "Receiver tools"])
+        for _, _, members in a.FEATURE_GROUPS:
+            for key in members or ():
+                self.assertIn(key, a.feature_keys())
+        with self.assertRaises(a.InstallError):
+            a.feature_group("nothing", a.feature_keys())
+
+    def test_a_group_only_adds_ticks_in_any_order_and_stays_installable(self):
+        names = [name for name, _, _ in a.FEATURE_GROUPS]
+        starts = (["core"], a.default_features(), ["core", "tray", "autostart", "flipper"], a.installable_keys())
+        for start in starts:
+            for count in range(len(names) + 1):
+                for combo in itertools.permutations(names, count):
+                    p = a.FeaturePicker(start, facts=ALL_THERE)
+                    before = set(p.ticked)
+                    wanted = set(before)
+                    for name in combo:
+                        p.add_group(name)
+                        wanted |= set(a.resolve_features(a.feature_group(name, p.keys)[1]))
+                    self.assertEqual(p.ticked, wanted, (start, combo))
+                    self.assertTrue(before <= p.ticked, (start, combo))
+                    self.assertEqual(sorted(p.selected()), sorted(a.resolve_features(p.selected())), (start, combo))
+
+    def test_no_group_ticks_a_device_permission_a_login_start_or_a_hidden_feature(self):
+        p = a.FeaturePicker(["core", "flipper"], facts=ALL_THERE)
+        self.assertIn("flipper", p.keys)
+        p.toggle("flipper")
+        for name, _, _ in a.FEATURE_GROUPS:
+            p.add_group(name)
+        self.assertEqual(p.ticked & {"flipper", "autostart", "wifi-active"}, set())
+        left = set(p.keys) - p.ticked
+        self.assertEqual(left, {"flipper", "autostart"} & set(p.keys))
+
+    def test_a_group_says_what_it_added_and_when_there_was_nothing_to_add(self):
+        p = a.FeaturePicker(["core"], facts=ALL_THERE)
+        p.add_group("maps")
+        self.assertEqual(p.message, "Maps & GPS added: Ops app, GPS.")
+        self.assertEqual(p.selected(), ["core", "app", "gps"])
+        p.add_group("maps")
+        self.assertEqual(p.message, "Everything in Maps & GPS is already ticked.")
+        p.add_group("receivers")
+        self.assertIn("Software radio", p.message)
+        self.assertLessEqual({"sdr", "adsb", "iqfiles", "wxalerts"}, p.ticked)
+
+    def test_a_group_and_a_removal_show_in_the_same_apply_plan(self):
+        recorded = ["core", "tray", "console", "gps"]
+        p = a.FeaturePicker(recorded, facts=ALL_THERE)
+        p.toggle("console")
+        p.add_group("media")
+        changes = a.apply_changes(p.selected(), recorded)
+        self.assertEqual(changes["remove"], ["console"])
+        self.assertLessEqual({"core", "tray", "gps", "app", "media"}, set(changes["install"]))
+
     def test_every_selection_the_picker_can_reach_is_one_the_installer_accepts(self):
         for presses in itertools.product(range(len(a.FEATURES)), repeat=3):
             p = a.FeaturePicker()

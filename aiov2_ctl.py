@@ -13663,6 +13663,29 @@ def restart_line(reboot_required: bool, flagged: _planner.Collection[str]) -> st
 PICKER_KEYS_HELP = "Up/Down move   Space tick or untick   A everything   U the usual set   N only what is needed   Enter go on   Q quit"
 
 
+# Named sets for the pickers. A group only ever adds ticks to what is ticked already. Permissions for companion
+# devices and anything that starts at login stay individual choices, so no group includes them, and a hidden
+# feature is never part of one. Full kit is every other feature on offer.
+GROUP_LEFT_OUT = ("flipper", "autostart")
+FEATURE_GROUPS: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
+    ("full", "Full kit", None),
+    ("desktop", "Desktop", ("tray", "app", "console", "wiki", "wikipics", "terminal")),
+    ("maps", "Maps & GPS", ("app", "gps")),
+    ("media", "Media", ("app", "media")),
+    ("receivers", "Receiver tools", ("sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433")),
+)
+
+
+def feature_group(name: str, offered: Iterable[str]) -> tuple[str, list[str]]:
+    """A group's title and which of the `offered` features belong to it, in the order offered."""
+    for key, title, members in FEATURE_GROUPS:
+        if key == name:
+            return title, [k for k in offered
+                           if k not in GROUP_LEFT_OUT and not feature_row(k).get("hidden")
+                           and (members is None or k in members)]
+    raise InstallError(f"Unknown feature group: {name}")
+
+
 class FeaturePicker:
     """Which features are ticked, and where the cursor is. Ticking one ticks what it needs; unticking one unticks
     whatever cannot work without it; a required feature stays ticked."""
@@ -13712,6 +13735,15 @@ class FeaturePicker:
     def choose(self, keys: Iterable[str], message: str = "") -> None:
         self.ticked = set(resolve_features(keys))
         self.message = message
+
+    def add_group(self, name: str) -> None:
+        """Tick a named group and what it needs, on top of what is ticked already. Nothing is unticked."""
+        title, keys = feature_group(name, self.keys)
+        before = set(self.ticked)
+        self.choose(before | set(keys))
+        added = [feature_row(k)["title"] for k in self.keys if k in self.ticked - before]
+        self.message = (f"{title} added: {', '.join(added)}." if added
+                        else f"Everything in {title} is already ticked.")
 
     def press(self, key: str) -> Literal["accept", "cancel"] | None:
         """One key press, by name. Returns 'accept', 'cancel' or None to carry on."""
@@ -17194,6 +17226,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.message.setObjectName("message")
             self.message.setWordWrap(True)
             col.addWidget(self.message)
+            groups = QHBoxLayout()
+            groups.addWidget(QLabel("Add a group:"))
+            for name, title, _members in FEATURE_GROUPS:
+                b = QPushButton(title.replace("&", "&&"))
+                b.setToolTip(f"Tick {title} as well. Nothing already ticked is changed.")
+                b.clicked.connect(lambda _=False, name=name: self.add_group(name))
+                groups.addWidget(b)
+            groups.addStretch(1)
+            col.addLayout(groups)
             keys = QHBoxLayout()
             for text, name in (("The usual set", "u"), ("Everything", "a"), ("Only what is needed", "n")):
                 b = QPushButton(text)
@@ -17216,6 +17257,10 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
         def preset(self, name: str) -> None:
             self.picker.press(name)
+            self.show_ticks()
+
+        def add_group(self, name: str) -> None:
+            self.picker.add_group(name)
             self.show_ticks()
 
         def show_ticks(self) -> None:

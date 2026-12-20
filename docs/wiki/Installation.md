@@ -85,7 +85,7 @@ In a window, from the start menu ("AIO v2 installer") or:
 aiov2_ctl --installer
 ```
 
-Tick what you want. "The usual set", "Everything" and "Only what is needed" set the ticks for you.
+Tick what you want. "The usual set", "Everything" and "Only what is needed" set the ticks for you. **Add a group** ticks a named set on top of what is ticked already and never unticks anything: **Full kit**, **Desktop** (tray, Ops app, console, wiki and its pictures, terminal), **Maps & GPS** (Ops app and GPS), **Media** (Ops app and Media) and **Receiver tools** (software radio and the receivers and decoders that use it). Full kit is every feature on offer except the Flipper permission and the tray at login, which stay individual choices. The plan on the next page lists anything that would be removed before you confirm.
 
 <!-- image: installer-04-window-picker.png - the feature tiers and selection buttons -->
 
