@@ -41,6 +41,22 @@ def test_unavailable_files_are_skipped_and_rechecked(folder, monkeypatch):
     assert chat.worker() == 2
 
 
+def test_preferred_size_is_exactly_two_point_six_billion(folder):
+    for size in ("26B", "12.6B", "2.6BETA", "x2.6B", "2.6B2"):
+        (folder / f"A-LFM2.5-{size}-Q4_K_M.gguf").write_bytes(b"fixture")
+    assert chat.models()[0].name == "LFM2.5-2.6B-Q4_K_M.gguf"
+
+
+@pytest.mark.parametrize("current,previous,blocked", [
+    (None, 1, True), (None, 0, False), (None, None, False),
+    (0, 1, False), (1, 0, True), (0x10000, 1, False),
+])
+def test_guard_respects_last_warning_until_an_actual_clear(win, current, previous, blocked):
+    win.throttled = None
+    win.throttle_monitor = SimpleNamespace(snapshot=lambda: {"value": current, "last_known": previous})
+    assert bool(chat.power_block(win)) is blocked
+
+
 def test_guard(win):
     assert not chat.power_block(win)
     win.throttled = "throttled=0x1"

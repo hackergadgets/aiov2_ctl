@@ -48,7 +48,9 @@ def models(suffix=".gguf"):
     """Prefer the requested LFM quantisation. Do not follow links outside the model folder."""
     def rank(path):
         name = re.sub("[^a-z0-9]", "", path.stem.lower())
-        return (not ("lfm25" in name and "26b" in name and "q4km" in name), path.name.lower())
+        # Keep the decimal and token boundaries so 26B or 12.6B cannot win the small-model preference.
+        size = re.search(r"(?<![a-z0-9])2\.6b(?![a-z0-9])", path.stem.lower())
+        return (not ("lfm25" in name and size and "q4km" in name), path.name.lower())
     try:
         return sorted((p for p in MODEL_DIR.iterdir() if p.suffix.lower() == suffix
                        and _available(p)), key=rank)
@@ -75,7 +77,16 @@ def _power_block(win):
     if ctl is None or guard is None or not guard.last or guard.last_tick is None or not (
             0 <= time.monotonic() - guard.last_tick <= ctl.TICK_GAP_RESET_S):
         return "Waiting for a fresh power reading."
-    if (guard.active() != "ok" or ctl.undervoltage_now(getattr(win, "throttled", None))
+    throttled = getattr(win, "throttled", None)
+    monitor = getattr(win, "throttle_monitor", None)
+    if monitor is not None:
+        # Match the status bar. A failed poll cannot clear a previously observed warning.
+        sample = monitor.snapshot()
+        if sample["value"] is not None:
+            throttled = sample["value"]
+        elif sample["last_known"] is not None:
+            throttled = sample["last_known"]
+    if (guard.active() != "ok" or ctl.undervoltage_now(throttled)
             or guard.shed or guard.countdown_ends is not None):
         return "Power warning. Wait for the battery guard to clear before asking again."
     if guard.last.get("percent") is None and not guard.last.get("charger"):
