@@ -537,6 +537,7 @@ class DabRunner:
         mine = self.proc
         url = f"http://127.0.0.1:{self.port}/mux.json"
         found, deadline, extended = None, self.clock() + dwell_s, False
+        responded = False
         services = {}
         if end_at is not None:
             deadline = min(deadline, end_at)
@@ -548,7 +549,14 @@ class DabRunner:
                     return False, self._explain("welle-cli", mine.poll())
                 self.sleep(min(POLL_S, max(0, deadline - self.clock())))
                 try:
-                    label, eid, stations = parse_mux_json(self.fetch(url), channel)
+                    snapshot = self.fetch(url)
+                    if isinstance(snapshot, (bytes, str)):
+                        snapshot = json.loads(snapshot)
+                    # An empty object is a valid initial response while tuning.
+                    if not isinstance(snapshot, dict) or (snapshot and not isinstance(snapshot.get("services"), list)):
+                        continue
+                    label, eid, stations = parse_mux_json(snapshot, channel)
+                    responded = True
                 except Exception:
                     continue
                 if label and not extended:
@@ -570,6 +578,8 @@ class DabRunner:
         with self._io_lock:
             if self._cancel.is_set():
                 return False, "Scan cancelled"
+            if not responded:
+                return False, f"{channel}: no usable station list from welle-cli. Check the decoder and retry."
             if not found:
                 return True, f"{channel}: nothing heard"
             self.stations.merge(channel, *found, list(services.values()))

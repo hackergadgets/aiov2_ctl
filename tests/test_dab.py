@@ -643,3 +643,29 @@ def test_inflight_slide_cannot_cross_an_ensemble_change_even_with_same_stamp():
     assert st.has_slide
     runner.fetch = lambda _: b"current picture"
     assert runner.fetch_slide(st.key) == b"current picture"
+
+
+@pytest.mark.parametrize("reply", [None, b"not JSON", b"[]", {"services": 42}, {"unexpected": True}])
+def test_scan_does_not_report_silence_when_no_decoder_response_is_usable(reply):
+    def fetch(url):
+        if reply is None:
+            raise TimeoutError()
+        return reply
+
+    receiver, calls = make_runner(fetch, [FakeProc()])
+    ok, message = receiver.scan(["12B"], dwell_s=3)
+    assert not ok and "welle-cli" in message and "12B" in message
+    assert receiver.lock_fd is None and receiver.proc is None and len(calls) == 1
+
+
+def test_scan_tolerates_startup_timeout_and_recognises_real_empty_ensemble():
+    def fetch(url):
+        if not attempts:
+            attempts.append(url)
+            raise TimeoutError()
+        return {"ensemble": {"id": "0x0000", "label": {"label": ""}}, "services": []}
+
+    attempts = []
+    receiver, _ = make_runner(fetch, [FakeProc()])
+    ok, message = receiver.scan(["12B"], dwell_s=3)
+    assert ok and "0 ensembles" in message and receiver.lock_fd is None
