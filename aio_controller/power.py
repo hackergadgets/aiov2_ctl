@@ -1090,31 +1090,49 @@ def bench_history_path(environ: Mapping[str, str] | None = None) -> str:
     return str(Path(bench_state_dir(environ)) / "benchmark.jsonl")
 
 
-def load_bench_history(path: str | Path) -> list[dict[str, Any]]:
+def _bench_rows(raw: bytes) -> tuple[list[dict[str, Any]], int]:
     rows = []
+    skipped = 0
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+            if (not isinstance(row, dict) or type(row.get("time")) not in (int, float)
+                    or not isinstance(row.get("tests", {}), dict)
+                    or not all(isinstance(result, dict) for result in row.get("tests", {}).values())):
+                raise ValueError("invalid benchmark entry")
+            json.dumps(row, allow_nan=False)
+            # Validate fields used in the text report before exposing a partial record.
+            bench_entry_text(row)
+        except (ValueError, TypeError, AttributeError, OverflowError, OSError, RecursionError, KeyError):
+            skipped += 1
+        else:
+            rows.append(row)
+    if skipped:
+        print(f"Skipped {skipped} damaged benchmark record(s).", file=sys.stderr)
+    return rows, skipped
+
+
+def _history_bytes(path: str | Path) -> bytes:
     try:
-        with Path(path).open() as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    rows.append(row)
-    except OSError:
-        pass
-    return rows
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def load_bench_history(path: str | Path) -> list[dict[str, Any]]:
+    return _bench_rows(_history_bytes(path))[0]
 
 
 def save_bench_entry(path: str | Path, entry: Mapping[str, object],
                      keep: int = BENCH_HISTORY_KEEP) -> list[Mapping[str, object]]:
-    rows: list[Mapping[str, object]] = (load_bench_history(path) + [entry])[-keep:]
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = Path(f"{path}.tmp")
-    with tmp.open("w") as f:
-        for row in rows:
-            f.write(json.dumps(row) + "\n")
-    tmp.replace(path)
+    from .install import _atomic_write
+    raw = _history_bytes(path)
+    valid, skipped = _bench_rows(raw)
+    rows: list[Mapping[str, object]] = (valid + [entry])[-keep:]
+    text = "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows)
+    if skipped:
+        _atomic_write(str(path) + ".corrupt", raw, mode=0o600, binary=True, strict_sync=True)
+    _atomic_write(path, text, mode=0o600, strict_sync=True)
     return rows
 
 
@@ -1173,7 +1191,11 @@ def benchmark_command(args: Sequence[str], history_path: str | Path | None = Non
         return 1
     path = history_path or bench_history_path()
     if which == "history":
-        rows = load_bench_history(path)
+        try:
+            rows = load_bench_history(path)
+        except OSError:
+            print("Could not read benchmark history.", file=sys.stderr)
+            return 1
         if json_out:
             print(json.dumps(rows, indent=2))
         elif not rows:
@@ -1185,15 +1207,17 @@ def benchmark_command(args: Sequence[str], history_path: str | Path | None = Non
     say = lambda text: print(text, file=sys.stderr, flush=True)
     say("The CPU tests take about five seconds each; nothing else should be busy while they run.")
     entry = run(which, folder=folder, progress=say)
+    saved = True
     try:
         save_bench_entry(path, entry)
-    except OSError as e:
-        say(f"Could not keep this run in {path}: {e.strerror or e}")
+    except (OSError, ValueError, TypeError, RecursionError):
+        saved = False
+        say(f"Could not confirm saving this run in {path}.")
     if json_out:
-        print(json.dumps(entry, indent=2))
+        print(json.dumps(dict(entry, history_saved=saved), indent=2))
     else:
         print("\n".join(bench_entry_text(entry)))
-    return 1 if any(r.get("error") for r in entry["tests"].values()) else 0
+    return 1 if not saved or any(r.get("error") for r in entry["tests"].values()) else 0
 
 
 

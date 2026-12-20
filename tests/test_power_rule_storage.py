@@ -51,3 +51,38 @@ def test_rule_sync_failure_is_unsuccessful(ctl, tmp_path, monkeypatch, capsys):
     assert ctl.power_auto_command(["off"], rule_path=path) == 1
     assert path.read_text() == '{"other":42}'
     assert "turned off" not in capsys.readouterr().out
+
+
+def test_benchmark_salvage_and_private_copy(ctl, tmp_path, capsys):
+    path = tmp_path / "history.jsonl"
+    raw = b'{"time":1}\n\xff\n{"time":2,"tests":{"cpu":false}}\n{"time":3}\n'
+    path.write_bytes(raw)
+    assert ctl.load_bench_history(path) == [{"time": 1}, {"time": 3}]
+    assert "Skipped 2" in capsys.readouterr().err
+    assert path.read_bytes() == raw
+    ctl.save_bench_entry(path, {"time": 4})
+    backup = tmp_path / "history.jsonl.corrupt"
+    assert backup.read_bytes() == raw and backup.stat().st_mode & 0o777 == 0o600
+    assert [row["time"] for row in ctl.load_bench_history(path)] == [1, 3, 4]
+
+
+def test_unsaved_benchmark_reports_failure_and_retains_result(ctl, tmp_path, capsys):
+    def fake(*args, **kwargs):
+        return {"time": 1, "tests": {"memory": {"copy_gb_s": 2}}}
+
+    assert ctl.benchmark_command(["memory", "--json"], history_path=tmp_path, run=fake) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["history_saved"] is False and report["tests"]["memory"]["copy_gb_s"] == 2
+    assert ctl.benchmark_command(["history"], history_path=tmp_path) == 1
+    assert "Could not read" in capsys.readouterr().err
+
+
+def test_persisted_failure_is_distinct_from_storage_error(ctl, tmp_path, capsys):
+    path = tmp_path / "report.jsonl"
+
+    def fake(*args, **kwargs):
+        return {"time": 3, "tests": {"memory": {"error": "interrupted"}}}
+
+    assert ctl.benchmark_command(["memory", "--json"], history_path=path, run=fake) == 1
+    assert json.loads(capsys.readouterr().out)["history_saved"] is True
+    assert ctl.load_bench_history(path) == [fake()]
