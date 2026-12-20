@@ -151,6 +151,7 @@ class NowThread:
 def stand_in_for_qt():
     core, gui, widgets = (types.ModuleType(n) for n in ("PyQt6.QtCore", "PyQt6.QtGui", "PyQt6.QtWidgets"))
     core.QObject, core.QTimer, core.pyqtSignal, core.Qt, core.QPoint = object, Timer, Signal, mock.MagicMock(), mock.MagicMock()
+    core.Qt.MouseButton.LeftButton = 1
     gui.QColor, gui.QFont, gui.QPainter = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     gui.QPen, gui.QShortcut, gui.QKeySequence = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
     gui.QPixmap = mock.MagicMock()
@@ -473,12 +474,12 @@ class PageTests(unittest.TestCase):
         self.win.activity.add("Deauthentication burst: 40 frames")
         self.seconds(30)
         p.chart.paintEvent(None)
-        press = types.SimpleNamespace(position=lambda: types.SimpleNamespace(x=lambda: 300.0))
+        press = self.tap(300.0, 0.0)
         p.chart.mousePressEvent(press)
         self.assertIsNotNone(p.chart.scrub)
         self.assertEqual(p.reading.text(), ev.readout(ev.sample_at(p.session, p.chart.scrub)))
         p.chart.paintEvent(None)
-        p.chart.mouseDoubleClickEvent(None)
+        p.chart.mouseDoubleClickEvent(self.tap(300.0, 0.0))
         self.assertIsNone(p.chart.scrub)
         self.assertEqual(p.reading.text(), ev.readout(p.session.samples[-1]))
         p.span_pick.setCurrentIndex(1)
@@ -517,7 +518,8 @@ class PageTests(unittest.TestCase):
         p.stop()
 
     def tap(self, x, y):
-        return types.SimpleNamespace(position=lambda: types.SimpleNamespace(x=lambda: x, y=lambda: y))
+        return types.SimpleNamespace(position=lambda: types.SimpleNamespace(x=lambda: x, y=lambda: y),
+                                     button=lambda: 1, buttons=lambda: 1)
 
     def test_the_map_shows_the_track_and_what_the_saved_logs_heard_during_the_session(self):
         p = self.page(GPS="on")
@@ -557,7 +559,7 @@ class PageTests(unittest.TestCase):
         p.map.paintEvent(None)
         p.map.mousePressEvent(self.tap(5.0, 5.0))                    # nowhere near the track: nothing changes
         self.assertIsNotNone(p.map.here)
-        p.chart.mouseDoubleClickEvent(None)                          # let go of the chart: no moment is picked
+        p.chart.mouseDoubleClickEvent(self.tap(300.0, 0.0))                          # let go of the chart: no moment is picked
         self.assertIsNone(p.map.here)
         p.chart.scrub = p.session.samples[0]["ts"]
         p.chart.scrubbed.emit()
