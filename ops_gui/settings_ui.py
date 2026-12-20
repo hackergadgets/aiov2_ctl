@@ -1,16 +1,62 @@
 """The Settings tab: sub tabs that are always shown, whatever rails are powered."""
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import threading
 import time
+from typing import NamedTuple
 
 from . import dashboard, data, dialogs, features, kit_modes, reports, settings_sections, updates
 from .iga import open_link
 
 REFRESH_CHOICES = (5, 10, 30, 60)
 UPDATE_OFFER_KEY = "settings:update"     # tags the update offer so it can be withdrawn once none is pending
+
+
+class PackageReview(NamedTuple):
+    details: str
+    token: str | None  # blocked previews remain readable but cannot authorise a job
+
+
+def parse_package_preview(value: str) -> PackageReview | None:
+    """Accept only a complete controller v1 review for the supplied transactions."""
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate preview field")
+        return fields
+
+    def strings(items: object) -> bool:
+        return isinstance(items, list) and all(isinstance(item, str) and item.strip() for item in items)
+
+    try:
+        doc = json.loads(value, object_pairs_hook=unique)
+        if (not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1
+                or type(doc.get("risk")) is not bool or not isinstance(doc.get("transactions"), list)
+                or not all(strings(doc.get(field)) for field in ("notes", "errors", "unavailable"))
+                or not (doc["notes"] or doc["errors"])):
+            return None
+        for transaction in doc["transactions"]:
+            if not isinstance(transaction, dict) or not strings(transaction.get("argv")) or not transaction["argv"]:
+                return None
+            changes = transaction.get("changes")
+            if not isinstance(changes, dict) or not strings(changes.get("remove")):
+                return None
+            for kind, keys in (("install", ("name", "to")), ("upgrade", ("name", "from", "to"))):
+                rows = changes.get(kind)
+                if not isinstance(rows, list) or any(
+                        not isinstance(row, dict) or not strings([row.get(k) for k in keys]) for row in rows):
+                    return None
+        # Match package_preview in the standalone controller. It rechecks the plan again before applying.
+        payload = json.dumps([doc["transactions"], doc["unavailable"]], sort_keys=True)
+        token = hashlib.sha256(payload.encode()).hexdigest()
+        if doc.get("token") != token:
+            return None
+        return PackageReview("\n".join(doc["notes"] + doc["errors"]), None if doc["errors"] else token)
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def set_text(widget, text):
@@ -1178,12 +1224,8 @@ def build_settings(win, Bridge_signals):
         _, (what, row) = feat["busy"]
         feat["busy"] = None
         sync_install_button()
-        try:
-            preview = json.loads(value)
-            if preview["version"] != 1 or not preview["token"]:
-                raise ValueError()
-            details = "\n".join(preview["notes"] + preview["errors"])
-        except (KeyError, TypeError, ValueError):
+        preview = parse_package_preview(value)
+        if preview is None:
             feat_note.setText("Package preview unavailable. Check the installed controller and try again.")
             feat_log.setPlainText(value)
             feat_log.show()
@@ -1194,11 +1236,11 @@ def build_settings(win, Bridge_signals):
         layout = QVBoxLayout(dialog)
         layout.addWidget(label(features.confirm_text(row, features.titles(feat["report"]), "add") if what == "add"
                                else updates.feature_update_confirm(row)))
-        view = QPlainTextEdit(details)
+        view = QPlainTextEdit(preview.details)
         view.setReadOnly(True)
         layout.addWidget(view)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        if not preview["errors"]:
+        if preview.token is not None:
             apply = buttons.addButton("Approve changes", QDialogButtonBox.ButtonRole.AcceptRole)
             apply.setAutoDefault(False)
         buttons.rejected.connect(dialog.reject)
@@ -1206,12 +1248,12 @@ def build_settings(win, Bridge_signals):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
         layout.addWidget(buttons)
         dialog.resize(min(720, win.width()), min(440, win.height()))
-        feat_note.setText("Preview complete." if not preview["errors"] else "Installation blocked by readiness checks.")
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        feat_note.setText("Preview complete." if preview.token is not None else "Installation blocked by readiness checks.")
+        if dialog.exec() == QDialog.DialogCode.Accepted and preview.token is not None:
             if what == "update":
-                package_job(what, row, preview["token"])
+                package_job(what, row, preview.token)
             else:
-                change_feature(row, what, preview["token"])
+                change_feature(row, what, preview.token)
 
     def package_job(what, row=None, token=None):
         """Update one feature's packages, or refresh the package lists, in the same way as add and remove."""
