@@ -139,6 +139,7 @@ class SensorsView(QWidget):
         self.title.setWordWrap(True)
         col.addWidget(self.title)
         self.hint = QLabel("R rename  P pin")
+        self.hint.setWordWrap(True)
         col.addWidget(self.hint)
         self.sparks_box = QVBoxLayout()
         self.sparks_box.setSpacing(0)
@@ -262,6 +263,14 @@ class SensorsView(QWidget):
         text, ok = QInputDialog.getText(self, "Name this sensor", "Name (blank resets):", text=current)
         return text if ok else None
 
+    def _save_hint(self, saved):
+        if not saved:
+            self.hint.setText("Save unconfirmed. Next edit retries.")
+        elif self.tracker.store.save_conflict:
+            self.hint.setText("Kept newer changes. Edit again to replace.")
+        else:
+            self.hint.setText("R rename  P pin")
+
     def rename(self):
         key = self.selected_key()
         if key is None:
@@ -270,7 +279,7 @@ class SensorsView(QWidget):
         if name is None:
             return False
         saved = self.tracker.store.set_name(key, name)
-        self.hint.setText("R rename  P pin" if saved else "Name changed for this session only")
+        self._save_hint(saved)
         self.refresh()
         return True
 
@@ -279,7 +288,7 @@ class SensorsView(QWidget):
         if key is None:
             return False
         saved = self.tracker.store.set_pinned(key, key not in self.tracker.store.pinned)
-        self.hint.setText("R rename  P pin" if saved else "Pin changed for this session only")
+        self._save_hint(saved)
         self.refresh()
         return True
 

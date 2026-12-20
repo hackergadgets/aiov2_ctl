@@ -159,9 +159,9 @@ def test_failed_save_is_visible(app, tracker, monkeypatch):
     monkeypatch.setattr(tracker.store, "save", lambda: False)
     view = sv.SensorsView(tracker, ask_name=lambda _: "Garden")
     view.rename()
-    assert "session only" in view.hint.text()
+    assert "Next edit retries" in view.hint.text()
     view.toggle_pin()
-    assert "session only" in view.hint.text()
+    assert "Next edit retries" in view.hint.text()
 
 
 def test_sensor_shortcuts_and_wrapped_history_in_handheld_window(app, tmp_path):
@@ -254,3 +254,21 @@ def test_selected_history_reading_survives_new_packets_until_evicted(app, tracke
         assert "Humidity 24 " in history.item(0).text()
     finally:
         view.close()
+
+
+def test_pending_rename_does_not_hide_newer_name_on_pin(app, tracker, monkeypatch):
+    view = sv.SensorsView(tracker, ask_name=lambda _: "Patio")
+    key = view.selected_key()
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sensors433, "atomic_write_text", full)
+        view.rename()
+    assert "Next edit retries" in view.hint.text()
+    assert sensors433.SensorStore(tracker.store.path).set_name(key, "Balcony")
+    view.toggle_pin()
+    assert tracker.name(key) == "Balcony"
+    assert "newer" in view.hint.text()
+    view.toggle_pin()
+    assert view.hint.text() == "R rename  P pin"
