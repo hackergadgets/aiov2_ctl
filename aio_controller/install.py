@@ -4457,23 +4457,28 @@ def _act_service_off(step: InstallStep, ctx: InstallContext) -> tuple[InstallSta
 def _act_core_copy(step: Mapping[str, object],
                    ctx: CoreCopyContext) -> tuple[Literal["already", "failed", "done"], str]:
     src = ctx["source"][0]
-    if os.path.realpath(src) == os.path.realpath(INSTALLED_PATH):
-        ensure_sudo_path_link(INSTALLED_PATH)
-        return "already", ""
+    # A retry may run from the installed path or an alias of it. Matching
+    # path names alone prove neither valid contents nor a durable rename.
     try:
-        with open(src, "rb") as f:
-            data = f.read()
-    except OSError as exc:
+        source = Path(src)
+        if not source.is_file():
+            return "failed", "the new program could not be read, so nothing was changed: expected a regular file"
+        data = source.read_bytes()
+    except (OSError, ValueError) as exc:
         return "failed", f"the new program could not be read, so nothing was changed: {exc}"
     if not _valid_controller(data):
         return "failed", "the staged controller is empty or has invalid Python syntax"
-    same = False
-    try:
-        with open(INSTALLED_PATH, "rb") as b:
-            same = b.read() == data
-    except OSError:
-        pass
     target = Path(INSTALLED_PATH)
+    try:
+        same = target.is_file() and target.read_bytes() == data
+    except OSError as exc:
+        return "failed", f"could not confirm the installed program: {exc}"
+    if not same:
+        try:
+            if source.resolve() == target.resolve():
+                return "failed", "the installed program changed during the check, please retry"
+        except (OSError, RuntimeError) as exc:
+            return "failed", f"could not confirm the controller paths: {exc}"
     directory = str(target.parent)
     if same:
         # A retry after a post-rename sync error must confirm the visible entry.
