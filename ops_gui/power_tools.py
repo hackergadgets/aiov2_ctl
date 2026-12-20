@@ -498,6 +498,7 @@ def build_panel(win, Switch=None):
 
             box, lay = card("PHONE")
             self.phone_switches = {}
+            self.charge_pending = {}
             for key, words in PHONE_FLAGS:
                 row = QHBoxLayout()
                 sw = Switch() if Switch else QCheckBox()
@@ -586,29 +587,50 @@ def build_panel(win, Switch=None):
             super().hideEvent(event)
             self.timer.stop()
 
+        def save_charge(self, key, value):
+            """The service reads disk. A failed directory sync can leave either value visible."""
+            from . import data
+            try:
+                saved = data.save_settings(dict(data.load_settings(), **{key: value}))
+            except (OSError, ValueError, TypeError, RecursionError):
+                saved = False
+            if not saved:
+                self.charge_pending[key] = value
+                return False
+            self.charge_pending.pop(key, None)
+            win.settings[key] = value
+            return True
+
         def set_phone_flag(self, key, on):
-            setter = getattr(win, "set_flag", None)
-            if callable(setter):
-                setter(key, on)
+            if key == "iphone_charge_control":
+                self.save_charge(key, on)
+            else:
+                setter = getattr(win, "set_flag", None)
+                if callable(setter):
+                    setter(key, on)
             self.draw_phone()
 
         def set_below(self, value):
-            """Save the auto rule's threshold (Ops settings) and redraw; a failed save is shown."""
             from ops_agent import phone_charge
-            try:
-                from . import data
-                value = phone_charge.clamp_below(value)
-                if not data.save_settings(dict(data.load_settings(), iphone_charge_below=value)):
-                    raise OSError("settings write failed")
-                win.settings["iphone_charge_below"] = self.below = value
-            except Exception as e:
-                self.status.setText(f"Could not save the charging threshold: {e}")
+            value = phone_charge.clamp_below(value)
+            if self.save_charge("iphone_charge_below", value):
+                self.below = value
             self.draw_phone()
 
         def draw_phone(self):
-            charge_on = flag_on(win, "iphone_charge_control")
-            self.charge_label.setText(charge_text(charge_on, charge_status() if charge_on else ""))
-            self.below_label.setText(below_text(self.below, charge_on))
+            key = "iphone_charge_control"
+            charge_on = flag_on(win, key)
+            self.phone_switches[key].setChecked(charge_on)
+            if key in self.charge_pending:
+                requested = "on" if self.charge_pending[key] else "off"
+                self.charge_label.setText(f"Charge policy {requested} unconfirmed. Try the switch again.")
+            else:
+                self.charge_label.setText(charge_text(charge_on, charge_status() if charge_on else ""))
+            pending = self.charge_pending.get("iphone_charge_below")
+            if pending is not None:
+                self.below_label.setText(f"Threshold {pending}% unconfirmed. Adjust again from {self.below}%.")
+            else:
+                self.below_label.setText(below_text(self.below, charge_on))
             self.tether_label.setText(tether_text(flag_on(win, "tether_keeper"), *read_tether()))
 
         def refresh(self):
