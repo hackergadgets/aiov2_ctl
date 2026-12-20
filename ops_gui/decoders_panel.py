@@ -154,6 +154,14 @@ def _tetra_tool(which=shutil.which):
 _CHECKS = {"tetra.default_decoder": _tetra_tool, "_p25dmr_tool": _p25dmr_tool}
 
 
+def _local_hfdl():
+    try:
+        from ops_agent import hfdl_setup
+        return hfdl_setup.local_binary()
+    except (ImportError, OSError, ValueError):
+        return None
+
+
 def decoder_status(spec, which=None):
     """(ready, missing) for one decoder. `ready` is True when every tool it needs is present; `missing`
     is the list of tool names that are not, for the card to name. `which` is injected for tests; left out,
@@ -164,6 +172,10 @@ def decoder_status(spec, which=None):
         return (bool(found), [] if found else ["OP25" if spec.key == "p25dmr" else
                                               spec.check.split(".")[-1].replace("_", " ").strip()])
     missing = [name for name in spec.tools if not which(name)]
+    if spec.key == "hfdl" and "dumphfdl" in missing:
+        local = _cached(("local-hfdl",), _local_hfdl) if which is cached_which else _local_hfdl()
+        if local:
+            missing.remove("dumphfdl")
     for name in DECODER_IMPORTS.get(spec.key, ()):
         if not _library_ready(name):
             missing.append(name)
@@ -1389,6 +1401,8 @@ def build_panel(win, Switch=None):
             self.ready = False
             self.missing = []
             self._adapter = None
+            self.setup_busy = False
+            self.review_cancelled = False
             self.decoder_event.connect(self.check_watchlist, Qt.ConnectionType.QueuedConnection)
             self.message = ""
             lay = QVBoxLayout(self)
@@ -1544,7 +1558,67 @@ def build_panel(win, Switch=None):
             font = QFont(self.font().family(), 10, QFont.Weight.Bold)
             return chip, chip, QFontMetrics(font).horizontalAdvance(chip), colour, font
 
+        def setup_hfdl(self):
+            from PyQt6 import sip
+            from .media import in_background
+
+            def closed():
+                return sip.isdeleted(self) or getattr(win, "_closing", False) is True
+
+            def progress(text):
+                self.state.setTextFormat(Qt.TextFormat.PlainText)
+                self.message = text
+                self.state.setText(text)
+                if self.adapter is not None:
+                    self.adapter.status = text
+
+            def finish(message):
+                if closed():
+                    return
+                self.setup_busy = False
+                rescan()
+                progress(message or ("HFDL ready. Choose Start to listen." if self.ready else
+                                     "Setup finished but dumphfdl was not found. Check the installation."))
+
+            def installed(result):
+                finish(f"HFDL setup failed. {result}" if isinstance(result, Exception) else "")
+
+            def reviewed(result):
+                if closed():
+                    return
+                if self.review_cancelled:
+                    finish("Setup cancelled.")
+                    return
+                if isinstance(result, Exception):
+                    finish(f"Could not review HFDL setup. {result}")
+                    return
+                details, command = result
+                text = (details + "\n\nDownload and build dumphfdl? Keep Ops open. "
+                        "This can take several minutes. Reception stays off.")
+                approved = dialogs.confirm(self, text, "Review HFDL setup", yes="Set up",
+                                           default="no", scroll_text=True)
+                if closed():
+                    return
+                if approved is not True or self.review_cancelled:
+                    finish("Setup cancelled.")
+                    return
+                progress("Setting up HFDL… Keep Ops open.")
+                in_background(lambda: hfdl_setup.install(command), installed)
+
+            try:
+                from ops_agent import hfdl_setup
+            except ImportError:
+                progress("HFDL setup unavailable. Update Ops and try again.")
+                return
+            self.setup_busy = True
+            self.review_cancelled = False
+            self.btn.setEnabled(False)
+            progress("Checking HFDL requirements…")
+            in_background(hfdl_setup.preview, reviewed)
+
         def setup_available(self):
+            if self.spec.key == "hfdl":
+                return not self.ready
             return (self.spec.key in SETUP_FEATURES and not self.ready
                     and callable(getattr(win, "show_decoder_feature", None)))
 
@@ -1554,8 +1628,11 @@ def build_panel(win, Switch=None):
         def refresh(self):
             self.ready, self.missing = decoder_status(self.spec)
             if self.btn is not None:
-                self.btn.setEnabled(self.ready or self.running() or self.setup_available())
-                if self.spec.key in SETUP_FEATURES:
+                self.btn.setEnabled(not self.setup_busy and (self.ready or self.running() or self.setup_available()))
+                if self.spec.key == "hfdl":
+                    self.btn.setText(self.action_caption())
+                    self.btn.setToolTip("Review packages and source downloads" if self.setup_available() else "")
+                elif self.spec.key in SETUP_FEATURES:
                     self.btn.setText(self.action_caption())
                     self.btn.setToolTip("Review this decoder in Settings > Features"
                                         if self.setup_available() and not self.running() else "")
@@ -1605,7 +1682,12 @@ def build_panel(win, Switch=None):
             self.state.setText(self.message)
 
         def toggle(self, _checked=False, *, recording=None):
+            if self.setup_busy:
+                return
             if self.setup_available() and not self.running():
+                if self.spec.key == "hfdl":
+                    self.setup_hfdl()
+                    return
                 # Leaving this page stops receivers. Keep a live recording in place.
                 if any(card.running() for card in cards):
                     win.say("Stop the running decoder before opening setup.", 6)
@@ -2053,6 +2135,7 @@ def build_panel(win, Switch=None):
         timer.start()
 
     def deactivate():
+        by_key["hfdl"].review_cancelled = True
         timer.stop()
         for card in cards:
             card.stop()                          # leaving the tab frees the dongle
