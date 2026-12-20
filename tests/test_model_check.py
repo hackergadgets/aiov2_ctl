@@ -61,3 +61,27 @@ def test_debug_button_is_on_demand(tmp_path, monkeypatch):
         win.close()
         win.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_private_chat_runtime_only_uses_same_interpreter(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / ".local/share/aiov2_ctl/chat-runtime"
+    (root / "bin").mkdir(parents=True)
+    root.chmod(0o700)
+    entry = root / "bin/python"
+    entry.symlink_to(sys.executable)
+    assert model_check.chat_python() == sys.executable
+    (root / "pyvenv.cfg").write_text("home = /usr/bin")
+    assert model_check.chat_python() == (str(entry) if os.getuid() else sys.executable)
+    root.chmod(0o755)
+    assert model_check.chat_python() == sys.executable
+    root.chmod(0o700)
+    entry.unlink()
+    entry.write_text("not a Python interpreter")
+    assert model_check.chat_python() == sys.executable
+    entry.unlink()
+    entry.symlink_to(sys.executable)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    assert model_check.chat_python() == sys.executable

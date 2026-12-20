@@ -69,7 +69,7 @@ def test_socket_editor_saves_a_seven_position_mount(monkeypatch, tmp_path, actio
     assert saved["theme"] == "dark"
     assert len(saved["edge_glow_top"]) == 7
     if action == "manual":
-        assert saved["edge_glow_top"][0] == ["sdr", 64]
+        assert saved["edge_glow_top"][0] == ["sdr", 32]
     else:
         assert saved["edge_glow_top"] == proposal[0]
         assert saved["edge_glow_left"] == ["sdr", 100]
@@ -144,3 +144,39 @@ def test_reopening_a_custom_seven_does_not_apply_preset(monkeypatch):
     top_ports.edit(win)
     assert saved == custom
     win.close()
+
+
+@pytest.mark.parametrize("height", [480, 720])
+def test_seven_socket_corner_lights_and_hover(monkeypatch, height):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QHoverEvent
+    from ops_gui import edge_glow
+
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    win = widgets.QWidget()
+    win.resize(1280, height)
+    monkeypatch.setattr(edge_glow.port_activity, "sample", lambda *_: {})
+    monkeypatch.setattr(edge_glow.top_activity, "sample", lambda *_: {"gps": {}, "bt": {}})
+    monkeypatch.setattr(edge_glow.bt_indicator.Monitor, "request", lambda *_: None)
+    win.show()
+    overlay = edge_glow.build(win, use_theme=False)
+    rows = [[role, x] for role, x in zip(top_ports.SEVEN, top_ports.CENTRES[7])]
+    try:
+        overlay.refresh_ports({"edge_glow_top": rows}, {})
+        app.processEvents()
+        overlay._inspect(None)
+        image = overlay.grab().toImage()
+        for x, role in ((0, "bt"), (63, "bt"), (1216, "gps"), (1279, "gps")):
+            assert image.pixelColor(x, 0).name() == top_ports.COLOURS[role]
+            event = QHoverEvent(QEvent.Type.HoverMove, QPointF(x, 0), QPointF(-1, -1), Qt.KeyboardModifier.NoModifier)
+            app.sendEvent(win, event)
+            assert overlay._tab.isVisible() and overlay._tab.content[0] == top_ports.LABELS[role]
+            assert overlay.rect().contains(overlay._tab.geometry())
+        for x in (32, 1248):
+            assert image.pixelColor(x, 10) != image.pixelColor(100, 10)
+        for x in (64, 1215):
+            assert image.pixelColor(x, 0) == image.pixelColor(100, 0)
+    finally:
+        win.close()
+        win.deleteLater()

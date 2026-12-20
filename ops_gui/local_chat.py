@@ -217,6 +217,19 @@ class QuestionTooLong(ValueError):
     """The current question alone exceeds the local prompt budget."""
 
 
+def _local_answer(content, template):
+    """Some GGUF templates supply the opening tag in the assistant prefix."""
+    text = content.strip()
+    prefix = template.rsplit("add_generation_prompt", 1)[-1] if template else ""
+    prefilled = "<think>" in prefix and "</think>" not in prefix
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1].strip()
+    elif prefilled:
+        return ""
+    # Never publish a cut-off block as the reply or carry it into chat history.
+    return "" if "<think>" in text else text
+
+
 def generate(model, messages):
     from llama_cpp import Llama
     engine = Llama(model_path=str(model), n_ctx=2048, n_threads=2, n_threads_batch=2, n_gpu_layers=0, verbose=False)
@@ -228,7 +241,8 @@ def generate(model, messages):
         messages = [messages[0], *messages[3:]]
         del costs[1:3]
     result = engine.create_chat_completion(messages=messages, max_tokens=256, temperature=0.4)
-    return result["choices"][0]["message"]["content"].strip()
+    template = getattr(engine, "metadata", {}).get("tokenizer.chat_template", "")
+    return _local_answer(result["choices"][0]["message"]["content"], template)
 
 
 @dataclass(frozen=True)
@@ -854,7 +868,8 @@ def build(win):
         busy(True)
         started = time.monotonic()
         timer.start()
-        proc.start(sys.executable, args)
+        from . import model_check
+        proc.start(sys.executable if key == REMOTE else model_check.chat_python(), args)
         proc.write(request)
         proc.closeWriteChannel()
 

@@ -395,7 +395,11 @@ and refresh the status before relying on the clock.
 This optional tab uses a trusted GGUF file you already have. Create
 `~/.local/share/aiov2_ctl/models/`, place your model files directly inside it and
 restart Ops. The Python environment running Ops needs `llama-cpp-python` available
-in isolated mode. This excludes user-site and `PYTHONPATH` packages. Nothing is
+in isolated mode. Alternatively, create a private virtual environment at
+`~/.local/share/aiov2_ctl/chat-runtime` with the same Python as Ops, set its
+directory permissions to 0700 and install the binding there. Keep the default
+interpreter symlink. Only the offline model worker and its package check use
+that environment. User-site and `PYTHONPATH` packages are excluded. Nothing is
 downloaded. The picker puts LFM2.5 2.6B Q4_K_M first when it recognises the filename.
 
 Press **Refresh** to find new files while the tab is open. **Set default** saves

@@ -619,3 +619,17 @@ def test_default_model_requires_exact_family_and_quantisation(folder):
     for name in ("LFM2.50-2.6B-Q4_K_M", "LFM2.5-2.6B-Q4_K_Mixed", "LFM2.5-2.6B-Q4_K_M2"):
         (folder / f"A-{name}.gguf").write_bytes(b"fixture")
     assert chat.models()[0].name == "LFM2.5-2.6B-Q4_K_M.gguf"
+
+
+@pytest.mark.parametrize("template,content,expected", [
+    ("if add_generation_prompt assistant <think>", "draft</think>  42", "42"),
+    ("if add_generation_prompt assistant <think>", "cut short", ""),
+    ("", "<think>draft</think>\nFinal", "Final"),
+    ("", "<think>draft", ""),
+    ("", "draft</think>  ", ""),
+    ("", "draft</think><think>again", ""),
+    ("<think>old</think> add_generation_prompt assistant", "plain", "plain"),
+    ("", "<b>plain</b>", "<b>plain</b>"),
+])
+def test_local_answer_only(template, content, expected):
+    assert chat._local_answer(content, template) == expected

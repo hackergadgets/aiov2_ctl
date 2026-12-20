@@ -56,6 +56,8 @@ Open **Settings > General > Display** and select **Edge glow**. A dim mark locat
 
 Select **AIO v2** under **Port layout**, then open **Map sockets**. For seven sockets across the top and one on the left, start with **7 top + left SDR**. From left to right, the top sockets are **Bluetooth, Bluetooth, Wi-Fi, Wi-Fi, Wi-Fi, LoRa and GPS**. The left socket is **SDR**. Check each assignment against your cables.
 
+The seven top centres are 32, 208, 384, 560, 736, 992 and 1248 on the 1280-pixel scale. The first and last lights reach the corners. You can move each marker independently. Opening the editor keeps your saved positions. To switch an existing layout to these positions, choose **7 top + left SDR** and then **Save layout**.
+
 - Drag a numbered marker left or right along the top of the preview to line it up with its socket. Drag the **Left** marker up or down.
 - Drop a marker on another to swap their radio assignments without moving the socket centres. This works between two top markers or between the left marker and any top marker, in either direction. Only the final drop counts.
 - With a keyboard, use **Tab** or **Shift+Tab** to move between controls. Use the arrow keys to choose a radio, then type a centre value or adjust it with **Up** and **Down**. Top centres run from 32 to 1248 on a 1280-pixel scale from the left. Keep them in order and at least 64 pixels apart. The left centre runs from 80 to 136 on a 480-unit scale from the top.
