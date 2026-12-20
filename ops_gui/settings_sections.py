@@ -1094,7 +1094,21 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     timer.setInterval(1000)
     next_sample = 0.0
 
+    def reload_mqtt(saved):
+        nonlocal mqtt_loaded
+        mqtt_loaded = saved
+        for key, field in mqtt_fields.items():
+            value = saved.get(key, "")
+            field.setText("" if value is None else str(value))
+        for key in mqtt_bridge.SOURCES:
+            choices[key].setChecked(saved.get("allow", {}).get(key) is True)
+        choices["position"].setChecked(saved.get("position") is True)
+        gate_mqtt()
+        mqtt_note.setText(saved.get("recovery_warning") or
+                          "Broker settings changed elsewhere. Review the updated settings before continuing.")
+
     def save_mqtt(*, starting=False):
+        nonlocal mqtt_loaded
         if win.flag("mqtt_bridge") is not True:
             return None
         try:
@@ -1103,12 +1117,18 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
             mqtt_note.setText(mqtt_bridge.PORT_ERROR)
             mqtt_fields["port"].setFocus()
             return None
+        if starting and not any(choices[key].isChecked() for key in mqtt_bridge.SOURCES):
+            mqtt_note.setText("Choose at least one source before starting.")
+            return None
         try:
             with cli_link._session("--mqtt") as session:
                 if not session.acquire():
                     mqtt_note.setText("Stop the other MQTT session before changing settings.")
                     return None
                 saved = mqtt_bridge.load_settings()
+                if saved != mqtt_loaded:
+                    reload_mqtt(saved)
+                    return None
                 if saved.get("recovery_warning") and (starting or not mqtt_fields["host"].text().strip()):
                     mqtt_note.setText(saved["recovery_warning"])
                     return None
@@ -1128,6 +1148,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
             mqtt_note.setText("Settings saved. Original kept in mqtt_bridge.json.corrupt. Check sources before starting.")
         else:
             mqtt_note.setText("Broker and source settings saved.")
+        mqtt_loaded = merged
         return merged
 
     def gate_mqtt():
@@ -1153,7 +1174,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
             return
         if win.flag("mqtt_bridge") is not True:
             active.stop()
-        if active.online and time.monotonic() >= next_sample:
+        elif not active.done.is_set() and active.online and time.monotonic() >= next_sample:
             next_sample = time.monotonic() + 5
             active.sample(win)
         if active.done.is_set():
@@ -1169,9 +1190,6 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
             active.stop()
             poll_mqtt()
             return
-        if not any(choices[key].isChecked() for key in mqtt_bridge.SOURCES):
-            mqtt_note.setText("Choose at least one source before starting.")
-            return
         settings = save_mqtt(starting=True)
         if settings is not None:
             next_sample = 0.0
@@ -1181,7 +1199,14 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
             timer.start()
             gate_mqtt()
 
+    def stop_changed_session():
+        active = getattr(win, "mqtt_bridge", None)
+        if active is not None and active.thread.is_alive() and not active.done.is_set():
+            active.stop()
+            poll_mqtt()
+
     def changed_broker():
+        stop_changed_session()
         # Do not carry credentials or an old location consent across brokers.
         for key in ("username", "password"):
             mqtt_fields[key].clear()
@@ -1190,11 +1215,17 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         mqtt_note.setText("Broker changed. Choose sources again and enter any credentials.")
         gate_mqtt()
 
+    def gps_changed(checked):
+        if not checked:
+            stop_changed_session()
+        gate_mqtt()
+
     for key in ("host", "port"):
-        mqtt_fields[key].textEdited.connect(changed_broker)
+        mqtt_fields[key].textChanged.connect(changed_broker)
     mqtt_run.clicked.connect(toggle_mqtt)
     mqtt_save.clicked.connect(lambda _=False: save_mqtt())
-    choices["gps"].clicked.connect(lambda _=False: gate_mqtt())
+    choices["gps"].toggled.connect(gps_changed)
+    choices["position"].toggled.connect(gps_changed)
     boxes["mqtt_bridge"].clicked.connect(lambda _=False: gate_mqtt())
 
     v = card("Self-check", left)
