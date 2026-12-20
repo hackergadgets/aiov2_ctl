@@ -426,7 +426,7 @@ class Charger:
         if state != old:
             self.write_state(state)
         return {"mode": next(iter(modes)) if len(modes) == 1 else "mixed" if modes else None,
-                "changed": bool(results), "battery_pct": pct, "on_mains": mains, "below": below,
+                "changed": "ok" in results, "battery_pct": pct, "on_mains": mains, "below": below,
                 "rc": int(not phones or any(r != "ok" for r in results)), "results": results}
 
     def set_charge(self, mode):

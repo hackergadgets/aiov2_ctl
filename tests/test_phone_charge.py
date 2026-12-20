@@ -248,7 +248,8 @@ def test_apply_rule_no_phone_clears_the_memory(tmp_path):
 def test_apply_rule_refusal_is_not_remembered(tmp_path):
     charger, runner, logs = _rule_charger(tmp_path, 20, result="the phone refused (libusb -1)")
     out = charger.apply_rule(30)
-    assert out["rc"] == 1 and out["changed"]
+    assert out["rc"] == 1 and not out["changed"]
+    assert out["results"] == ["the phone refused (libusb -1)"]
     assert charger.last_mode() is None      # tries again next run
 
 
@@ -487,3 +488,18 @@ def test_status_does_not_present_manual_requests_as_automatic(tmp_path, mode):
     assert charger.last_mode() == mode
     assert len(runner.calls) == 2
     assert status["last_auto_mode"] is None
+
+
+def test_cli_auto_reports_only_successful_requests_as_changes(tmp_path):
+    charger, _ = _charger_with(tmp_path, FakeRunner("refused"), [("05ac", "12a8")] * 2)
+    code, out, _ = _run(["--phone-charge", "auto", "--json"], charger)
+    result = json.loads(out[0])
+    assert code != 0 and result["results"] == ["refused", "refused"]
+    assert result["changed"] is False
+
+    results = iter(["refused", "ok"])
+    charger.runner = lambda *args: next(results)
+    code, out, _ = _run(["--phone-charge", "auto", "--json"], charger)
+    result = json.loads(out[0])
+    assert code != 0 and result["results"] == ["refused", "ok"]
+    assert result["changed"] is True
