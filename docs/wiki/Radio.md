@@ -24,7 +24,7 @@ The tuner shares the receiver that the SDR tab builds, so the SDR rail must be o
 One thumb runs the lot, by the on-screen keys or the keyboard:
 
 - **Tune.** The `−` and `+` tuning keys keys, or the left and right arrows, step one 0.1 MHz click. Stepping off one end of the band wraps round to the other.
-- **Seek.** The `◀` and `▶` seek keys keys, or the up and down arrows, snap to the next strong station in that direction. Only the signal level decides what counts as a station, read from the receiver's own scan; seeking wraps round the band and stays put when nothing is strong enough.
+- **Seek.** The `◀` and `▶` seek keys keys, or the up and down arrows, snap to the next strong station in that direction. Only the signal level decides what counts as a station, read from the receiver's own scan. The scan measures each 100 kHz channel, so a seek lands on the station's own frequency and not the channel beside it. Seeking wraps round the band and stays put when nothing is strong enough.
 - **Save.** The `★ Save` key, or Enter or Space, adds the current station to your presets, or drops it if it is already saved. A new favourite takes the RDS name when there is one.
 
 ## Presets

@@ -26,6 +26,7 @@ class EverythingSDRTests(unittest.TestCase):
         engine.pending_freq = 99
         self.assertEqual(sdr_panel.receive_metrics(engine, frames, 11), {})
         engine.pending_freq, engine.peaks = None, []
+        spectrum[150] = -42.5                   # broadcast FM is read from the spectrum, channel by channel
         self.assertEqual(sdr_panel.receive_metrics(engine, frames, 11)["stations"], 0)
         engine.panadapter_fd = object()
         self.assertEqual(sdr_panel.receive_metrics(engine, frames, 11), {})
