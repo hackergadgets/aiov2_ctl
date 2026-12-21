@@ -70,7 +70,8 @@ def test_page_rows(offline_layout, monkeypatch, depth, height):
         win.flag = lambda key: key == "gpstime_apply"
         gps.live.sync_gpstime_gate()
         app.processEvents()
-        check_rows(gps, [("Refresh", "Apply GPS time", "NTP adapter..."), ("Copy coordinates", "Save waypoint")])
+        check_rows(gps, [("Refresh", "Apply GPS time", "NTP adapter..."), ("Check clock", "Set clock from GPS"),
+                         ("Copy coordinates", "Save waypoint")])
         assert not gps.live.copy_b.isEnabled() and not gps.live.save_b.isEnabled()
         gps.live.set_position_ready(True)
         assert gps.live.copy_b.isEnabled() and gps.live.save_b.isEnabled()

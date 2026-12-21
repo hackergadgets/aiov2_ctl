@@ -14,6 +14,49 @@ FIX_NAMES = {0: "Unknown", 1: "No fix", 2: "2D fix", 3: "3D fix"}
 TICK_MS = 500
 
 
+# ---- the hardware clock (#529) ---------------------------------------------------------------------------------
+# The card only asks the controller: `aiov2_ctl --rtc` to read, and `--rtc-from-gps --yes` to set, which itself
+# refuses without a real GPS fix and never touches the system clock. Nothing here writes a clock.
+CLOCK_CONTROLLER = "/usr/local/bin/aiov2_ctl"
+CLOCK_IDLE = "Hardware clock: press Check clock to read it."
+CLOCK_BUSY = "Hardware clock: working..."
+CLOCK_SET_QUESTION = ("Write GPS time to the hardware clock now?\n\nIt needs a GPS fix, so the GPS rail has to be "
+                      "on with a view of the sky. The system clock is not changed.")
+CLOCK_NEEDS_TERMINAL = ("Hardware clock not changed: setting it needs your password here. "
+                        "In a terminal: sudo aiov2_ctl --rtc-from-gps")
+
+
+def clock_readout(code, text):
+    """One line for the card from what `aiov2_ctl --rtc` printed: its OK, INFO and WARN findings."""
+    found = []
+    for line in (text or "").splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0] in ("OK", "INFO", "WARN"):
+            found.append(parts[1].strip())
+    if not found:
+        return "Hardware clock: could not be read."
+    return "Hardware clock: " + " ".join(found)
+
+
+def clock_set_result(code, text):
+    """One line for the card from what `sudo -n aiov2_ctl --rtc-from-gps --yes` printed."""
+    text = text or ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    if code == 0:
+        return "Hardware clock: " + (last or "set from GPS.")
+    if "password is required" in text or "terminal is required" in text:
+        return CLOCK_NEEDS_TERMINAL
+    return "Hardware clock not changed: " + (last or "the command did not run.")
+
+
+def clock_run(args, run=None, timeout=90):
+    """Run one controller command and return (exit code, everything it printed)."""
+    import subprocess
+    done = (run or subprocess.run)(list(args), capture_output=True, text=True, timeout=timeout)
+    return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
 def fix_label(mode):
     return FIX_NAMES.get(mode, "No fix")
 
@@ -180,6 +223,9 @@ def build_panel(win, Switch=None):
         ready = pyqtSignal(str, bool)
         finished = pyqtSignal()
         networks = pyqtSignal(object)
+
+    class ClockSignals(QObject):
+        done = pyqtSignal(str)
 
     class SkyView(QWidget):
         def __init__(self):
@@ -420,6 +466,30 @@ def build_panel(win, Switch=None):
                 trow.addWidget(b)
             tcl.addLayout(trow)
             tcl.setAlignment(trow, Qt.AlignmentFlag.AlignLeft)
+            # The hardware clock (#529): read it, or set it once from a GPS fix after asking.
+            self.clock_signals = ClockSignals()
+            self.clock_signals.done.connect(self.clock_done)
+            self._clock_busy = False
+            crow = QHBoxLayout()
+            ckeys = QHBoxLayout()
+            ckeys.setProperty("aceCassette", True)
+            self.clock_check_b = QPushButton("Check clock")
+            self.clock_set_b = QPushButton("Set clock from GPS")
+            self.clock_set_b.setToolTip("Writes GPS time to the hardware clock, once. Needs a GPS fix.")
+            for b in (self.clock_check_b, self.clock_set_b):
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                b.setProperty("aceCompact", True)
+                b.setStyleSheet("font-size: 12pt; padding: 0px 12px;")
+                ckeys.addWidget(b)
+            crow.addLayout(ckeys)
+            self.clock_label = QLabel(CLOCK_IDLE)
+            self.clock_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.clock_label.setWordWrap(True)
+            self.clock_label.setStyleSheet("font-size: 11pt;")
+            crow.addWidget(self.clock_label, 1)
+            tcl.addLayout(crow)
+            self.clock_check_b.clicked.connect(self.check_clock)
+            self.clock_set_b.clicked.connect(self.set_clock)
             root.addWidget(timecard)
             self.gpstime_refresh_b.clicked.connect(self.refresh_gpstime)
             self.gpstime_apply_b.clicked.connect(self.apply_gpstime)
@@ -448,6 +518,40 @@ def build_panel(win, Switch=None):
             self.copy_b.setEnabled(live)
             self.save_b.setEnabled(live)
             self.position_note.setText("" if live else "Waiting for a live position.")
+
+        # ---- the hardware clock (#529)
+        def run_clock(self, args, render):
+            if self._clock_busy:
+                return
+            self._clock_busy = True
+            self.clock_check_b.setEnabled(False)
+            self.clock_set_b.setEnabled(False)
+            self.clock_label.setText(CLOCK_BUSY)
+
+            def work():
+                try:
+                    code, text = clock_run(args)
+                except Exception as exc:
+                    code, text = 1, str(exc)
+                self.clock_signals.done.emit(render(code, text))
+            threading.Thread(target=work, daemon=True).start()
+
+        def clock_done(self, text):
+            self._clock_busy = False
+            self.clock_check_b.setEnabled(True)
+            self.clock_set_b.setEnabled(True)
+            self.clock_label.setText(text)
+
+        def check_clock(self):
+            self.run_clock([CLOCK_CONTROLLER, "--rtc"], clock_readout)
+
+        def set_clock(self):
+            if self._clock_busy:
+                return
+            from . import dialogs
+            if not dialogs.confirm(self, CLOCK_SET_QUESTION, "Set hardware clock", yes="Set clock"):
+                return
+            self.run_clock(["sudo", "-n", CLOCK_CONTROLLER, "--rtc-from-gps", "--yes"], clock_set_result)
 
         # ---- GPS time (#467)
         def gpstime_apply_on(self):
