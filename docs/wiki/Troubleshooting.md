@@ -229,6 +229,26 @@ aiov2_ctl --usb-rail-mark     # mark this unit affected, if you know its hardwar
 
 It is a guard, not a fix: it protects the board, but reducing Rset (above) is still what makes Bluetooth reliable.
 
+## Running MeshCore or Reticulum on the LoRa radio
+
+The board has one LoRa radio and only one program can drive it. By default the tool treats that program as Meshtastic and starts `meshtasticd` whenever the LORA rail is switched on, which fights anything else you run on the radio.
+
+Tell the tool who the radio belongs to:
+
+```bash
+aiov2_ctl --lora-owner                 # who it belongs to, what is installed, what is running (read only)
+aiov2_ctl --lora-owner meshcore        # hand the radio to MeshCore
+aiov2_ctl --lora-owner reticulum       # hand the radio to Reticulum
+aiov2_ctl --lora-owner none            # the tool manages nothing on the radio
+aiov2_ctl --lora-owner meshtastic      # back to the default
+```
+
+Handing the radio away from Meshtastic stops `meshtasticd` there and then, and from then on switching the LORA rail on leaves it stopped. The tool does not start MeshCore or Reticulum for you: start yours once the rail is on. Giving the radio back to Meshtastic starts nothing either; `meshtasticd` starts the next time the LORA rail is switched on.
+
+If `meshtasticd` is also set to start at boot, turn that off with `aiov2_ctl --mesh-on-boot off`, or it will take the radio at the next boot.
+
+What the status looks for: Meshtastic by its service, MeshCore by the uConsole MeshCore console (`meshcore-console`), and Reticulum by `rnsd`. The Ops app's own built in MeshCore engine runs inside the app and does not show here. `aiov2_ctl --doctor` warns when a mesh program is running that the radio is not set to belong to, or when two are running at once.
+
 ## A rail says it is on but the device is not there
 
 Switching a rail on drives a pin. It does not prove the thing behind the pin has power: a board that is faulty or not seated properly can show the pin on while the SDR, GPS or card never appears. So after `aiov2_ctl SDR on` (or any rail) the tool waits a few seconds and looks for the device itself, and warns if it has not turned up.

@@ -300,13 +300,16 @@ def check_storage(root_options: str | None, dmesg_text: str | None) -> list[Doct
 
 
 def check_mesh(known: bool | None, active: bool | None, rail: Literal["on", "off"] | None,
-               spi_node: bool) -> list[DoctorFinding]:
+               spi_node: bool, owner: str = "meshtastic") -> list[DoctorFinding]:
     """
     The LoRa radio needs two things: the LORA rail on and meshtasticd running.
     known: meshtasticd has a unit file (None or False means it is not set up,
     so say nothing). active: the service is running. rail: 'on', 'off' or None.
     """
     if not known or rail is None:
+        return []
+    if owner != "meshtastic":
+        # The radio belongs to another mesh program; lora_owner_findings says whether meshtasticd is in its way.
         return []
     if rail == "on" and active:
         if not spi_node:
@@ -1030,8 +1033,13 @@ def doctor_command() -> int:
         autostart_text = None
     tray_up = bool((_doctor_cmd(["pgrep", "-f", "aiov2_ctl --gui"]) or "").strip())
     results += check_tray_autostart(autostart_text, tray_up)
+    from .service import lora_owner, lora_owner_findings, lora_stacks
+    owner = lora_owner()
     results += check_mesh("meshtasticd.service" in units, state == "active", lora_rail,
-                          os.path.exists("/dev/spidev1.0"))
+                          os.path.exists("/dev/spidev1.0"), owner)
+    stacks = lora_stacks()
+    if owner != "meshtastic" or any(s["running"] for name, s in stacks.items() if name != "meshtastic"):
+        results += lora_owner_findings(owner, stacks)
     if notice := meshtastic_repo_notice():
         results.append(("warn", notice))
     from .power import read_rails

@@ -148,3 +148,122 @@ def service_check_due(rail_on: bool, visible: bool, last_asked: float | None, no
         # The clock went backwards. Ask rather than wait an unknown time.
         return True
     return now - last_asked >= interval
+
+
+# ==============================
+# Which mesh program owns the LoRa radio
+# ==============================
+# The board has one SX1262 and only one program can drive it. The tool used to assume that program was
+# meshtasticd and start it whenever the LORA rail came on, which fights anything else the owner runs on the radio.
+LORA_OWNERS = ("meshtastic", "meshcore", "reticulum", "none")
+LORA_OWNER_TITLES = {"meshtastic": "Meshtastic", "meshcore": "MeshCore", "reticulum": "Reticulum",
+                     "none": "nothing managed by this tool"}
+LORA_OWNER_KEY = "lora_owner"
+MESHCORE_DESKTOP_PATH = "/usr/share/applications/meshcore-console.desktop"
+
+
+def lora_owner(config: dict[str, object] | None = None) -> str:
+    """The mesh program the LoRa radio is set to belong to. Meshtastic unless a valid other choice was saved."""
+    value = (load_config() if config is None else config).get(LORA_OWNER_KEY)
+    return value if isinstance(value, str) and value in LORA_OWNERS else "meshtastic"
+
+
+def _quiet_ok(argv: list[str]) -> bool:
+    try:
+        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                              timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def lora_stacks(ok=_quiet_ok, which=None, exists=None) -> dict[str, dict[str, bool]]:
+    """{'meshtastic' | 'meshcore' | 'reticulum': {'installed': bool, 'running': bool}}. Read only.
+
+    Meshtastic is its service. MeshCore is the uConsole MeshCore console (meshcore-console), seen by its
+    program or launcher and by a running process of that name; the Ops app's own built in MeshCore engine runs
+    inside the app and is not seen here. Reticulum is rnsd."""
+    import os
+    import shutil
+    which = which or shutil.which
+    exists = exists or os.path.exists
+    return {
+        "meshtastic": {"installed": bool(which("meshtasticd")) or ok(["systemctl", "cat", "meshtasticd.service"]),
+                       "running": ok(["systemctl", "is-active", "--quiet", "meshtasticd"])},
+        "meshcore": {"installed": bool(which("meshcore-console")) or exists(MESHCORE_DESKTOP_PATH),
+                     "running": ok(["pgrep", "-f", "meshcore[-_]console"])},
+        "reticulum": {"installed": bool(which("rnsd")),
+                      "running": ok(["pgrep", "-x", "rnsd"]) or ok(["systemctl", "is-active", "--quiet", "rnsd"])},
+    }
+
+
+def lora_owner_findings(owner: str, stacks: dict[str, dict[str, bool]]) -> list[tuple[str, str]]:
+    """[(level, words)] about who has the radio against who it is set to belong to. Pure."""
+    title = LORA_OWNER_TITLES.get(owner, owner)
+    running = [name for name, s in stacks.items() if s.get("running")]
+    out: list[tuple[str, str]] = []
+    if len(running) > 1:
+        names = " and ".join(LORA_OWNER_TITLES[n] for n in running)
+        out.append(("warn", f"LoRa: {names} are running at once. The board has one radio and only one program "
+                            "can drive it, so stop all but one."))
+    for name in running:
+        if name != owner:
+            out.append(("warn", f"LoRa: {LORA_OWNER_TITLES[name]} is running, but the radio is set to belong to "
+                                f"{title}. Stop it, or change the setting: aiov2_ctl --lora-owner {name}"))
+    if owner in stacks and not stacks[owner].get("installed"):
+        out.append(("info", f"LoRa: the radio is set to belong to {title}, which does not look installed."))
+    if not out:
+        if owner in running:
+            out.append(("ok", f"LoRa: the radio belongs to {title}, and it is the only mesh program running."))
+        else:
+            out.append(("info", f"LoRa: the radio is set to belong to {title}. No mesh program is running."))
+    return out
+
+
+def print_lora_owner_status() -> int:
+    owner, stacks = lora_owner(), lora_stacks()
+    print(f"LoRa radio belongs to: {LORA_OWNER_TITLES[owner]} ({owner})")
+    for name, s in stacks.items():
+        state = "running" if s["running"] else "stopped"
+        print(f"  {LORA_OWNER_TITLES[name]:<11} {'installed' if s['installed'] else 'not found':<10} {state}")
+    tags = {"ok": "OK  ", "info": "INFO", "warn": "WARN"}
+    for level, msg in lora_owner_findings(owner, stacks):
+        print(f"{tags[level]}  {msg}")
+    print("Change it with: aiov2_ctl --lora-owner meshtastic|meshcore|reticulum|none")
+    return 0
+
+
+def lora_owner_command(state: str) -> int:
+    """--lora-owner: show or set which mesh program the LoRa radio belongs to.
+
+    Setting it away from Meshtastic stops meshtasticd, because you asked, and from then on switching the LORA
+    rail on leaves meshtasticd stopped. Nothing is ever started here, so nothing transmits as a side effect."""
+    from .gpio import GpioController
+    if state == "status":
+        return print_lora_owner_status()
+    config = load_config()
+    config[LORA_OWNER_KEY] = state
+    if not save_config(config):
+        print("Could not save the LoRa owner setting.", file=sys.stderr)
+        return 1
+    title = LORA_OWNER_TITLES[state]
+    print(f"The LoRa radio now belongs to {title}.")
+    stacks = lora_stacks()
+    if state != "meshtastic":
+        if stacks["meshtastic"]["running"]:
+            stopped = GpioController._run_service("stop", "meshtasticd.service") == 0
+            print("Stopped meshtasticd so it lets go of the radio." if stopped else
+                  "Could not stop meshtasticd. Stop it yourself: sudo systemctl stop meshtasticd")
+            if not stopped:
+                return 1
+        print("Switching the LORA rail on will now leave meshtasticd stopped.")
+        if GpioController._service_enabled("meshtasticd"):
+            print("meshtasticd is still set to start at boot. Turn that off with: aiov2_ctl --mesh-on-boot off")
+        if state != "none":
+            print(f"This tool does not start {title} for you. Start it yourself once the LORA rail is on.")
+    else:
+        others = [LORA_OWNER_TITLES[n] for n in ("meshcore", "reticulum") if stacks[n]["running"]]
+        if others:
+            print(f"{' and '.join(others)} still running: close it before switching the LORA rail on, or the "
+                  "two will fight over the radio.")
+        print("meshtasticd starts the next time the LORA rail is switched on. Nothing was started now.")
+    return 0

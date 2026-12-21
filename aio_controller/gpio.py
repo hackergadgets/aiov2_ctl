@@ -12,7 +12,7 @@ import time
 from .common import call_command
 from .config import BOOT_DEFAULTS, GPIO_MAP, read_boot_rail_config
 from .desktop import mark_rails_changed
-from .service import disable_mesh_autostart_if_default
+from .service import LORA_OWNER_TITLES, disable_mesh_autostart_if_default, lora_owner
 
 
 def apply_rails_on_boot(announce: bool = False) -> int:
@@ -196,6 +196,12 @@ class GpioController:
     @staticmethod
     def sync_lora_service(state: bool) -> None:
         if state:
+            owner = lora_owner()
+            if owner != "meshtastic":
+                # The radio belongs to another mesh program: starting meshtasticd would fight it for the radio.
+                print(f"meshtasticd left stopped: the LoRa radio is set to belong to {LORA_OWNER_TITLES[owner]} "
+                      "(aiov2_ctl --lora-owner).")
+                return
             # Allow device enumeration after power-on
             time.sleep(0.5)
             GpioController._run_service("start", "meshtasticd.service")

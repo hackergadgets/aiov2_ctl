@@ -33,7 +33,7 @@ from .install import (
 )
 from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
-from .service import apply_mesh_on_boot, print_mesh_on_boot_status
+from .service import apply_mesh_on_boot, lora_owner_command, print_mesh_on_boot_status
 from .status import (
     _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, home_command,
     radio_silence_command, report_command, show_power_live, show_status, show_watch
@@ -161,6 +161,7 @@ USAGE:
   aiov2_ctl --autostart
   aiov2_ctl --no-autostart
     aiov2_ctl --mesh-on-boot [on|off|status]
+    aiov2_ctl --lora-owner [status|meshtastic|meshcore|reticulum|none]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
@@ -258,6 +259,7 @@ COMMANDS:
   --autostart        Enable GUI autostart on login
   --no-autostart     Disable GUI autostart
         --mesh-on-boot     Enable meshtasticd autostart (or status)
+        --lora-owner       Show or set which mesh program owns the LoRa radio
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
@@ -356,6 +358,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # Parse the controller-owned arguments before doing any hardware work.
     state_commands = {
         "--mesh-on-boot": ("on", "off", "status"),
+        "--lora-owner": ("status", "meshtastic", "meshcore", "reticulum", "none"),
         "--wifi-monitor": ("on", "off", "status"),
         "--sdr-biastee": ("on", "off", "status"),
         "--sdr-recovery": ("prestart", "poststop", "check"),
@@ -401,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = command_parser(arg or "")
     if arg in state_commands:
         choices = state_commands[arg]
-        optional = arg in ("--mesh-on-boot", "--boot-device")
+        optional = arg in ("--mesh-on-boot", "--boot-device", "--lora-owner")
         display = "|".join(choices)
         if optional:
             display = f"[{display}]"
@@ -481,6 +484,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             print_mesh_on_boot_status()
         else:
             sys.exit(0 if apply_mesh_on_boot(parsed.state == "on") else 1)
+    elif arg == "--lora-owner":
+        sys.exit(lora_owner_command(parsed.state))
     elif arg == "--mesh-off-boot":
         sys.exit(0 if apply_mesh_on_boot(False) else 1)
     elif arg == "--boot-rail":
