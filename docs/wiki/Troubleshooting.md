@@ -229,6 +229,25 @@ aiov2_ctl --usb-rail-mark     # mark this unit affected, if you know its hardwar
 
 It is a guard, not a fix: it protects the board, but reducing Rset (above) is still what makes Bluetooth reliable.
 
+## A rail says it is on but the device is not there
+
+Switching a rail on drives a pin. It does not prove the thing behind the pin has power: a board that is faulty or not seated properly can show the pin on while the SDR, GPS or card never appears. So after `aiov2_ctl SDR on` (or any rail) the tool waits a few seconds and looks for the device itself, and warns if it has not turned up.
+
+You can run the same check at any time:
+
+```bash
+aiov2_ctl --rail-check    # for each rail that is on, whether its device has turned up (read only)
+```
+
+It prints PASS, FAIL or INFO for each rail that is on, and exits 1 if a rail is on with nothing behind it. It only reads: it never switches a rail, restarts a service or transmits. What it looks for:
+
+- **SDR**: an RTL-SDR on USB.
+- **USB**: the internal Wi-Fi and Bluetooth card on USB. Not finding it is only a note, because the internal port may have nothing fitted.
+- **GPS**: data arriving from the receiver. It asks gpsd if gpsd is running, and otherwise listens on the serial port without changing its settings. A GPS sends within a second or two of power, with or without a fix.
+- **LORA**: the SPI port. The radio itself is only confirmed when a mesh program starts on it, because checking it directly would mean talking to the radio.
+
+The output is safe to paste into a forum post or an issue. `aiov2_ctl --doctor` includes the same findings.
+
 ---
 
 ### Why This Likely Occurred

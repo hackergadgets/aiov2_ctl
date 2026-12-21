@@ -35,7 +35,7 @@ from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
 from .service import apply_mesh_on_boot, print_mesh_on_boot_status
 from .status import (
-    _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, home_command,
+    _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, home_command,
     radio_silence_command, report_command, show_power_live, show_status, show_watch
 )
 from .telemetry import (
@@ -233,6 +233,7 @@ COMMANDS:
   --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)
   --usb-rail-check [--json]  Whether this unit hits the internal USB-rail brown-out (read only)
+  --rail-check               For each rail that is on, check its device has actually turned up (read only)
   --usb-rail-clear           Forget the USB-rail brown-out marker (after swapping to fixed hardware)
   --usb-rail-mark            Mark this unit affected, if you know its earlier hardware browns out
   --measure    Measure power delta of a feature
@@ -338,6 +339,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--check-update": check_update_interactive, "--autostart": enable_autostart,
         "--no-autostart": disable_autostart, "--apply-boot-rails": apply_rails_on_boot,
         "--add-apps": add_apps, "--doctor": doctor_command,
+        "--rail-check": rail_check_command,
         "--usb-rail-clear": usb_rail_clear_command, "--usb-rail-mark": usb_rail_mark_command,
         "--remove-apps": remove_apps, "--fix-sdr": fix_sdr, "--sync-rtc": sync_rtc,
     }
@@ -512,10 +514,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(measure_feature(**vars(parsed)))
     else:
         if parsed.feature == "USB" and parsed.state == "on":
-            sys.exit(usb_rail_on_guarded())
-        result = GpioController.set_feature(parsed.feature, parsed.state == "on")
+            result = usb_rail_on_guarded()
+        else:
+            result = GpioController.set_feature(parsed.feature, parsed.state == "on")
         if result:
-            sys.exit(1)
+            sys.exit(result)
+        if parsed.state == "on":
+            # The pin being on is not the device being there: look for it, and say so if it is missing.
+            rail_on_followup(parsed.feature)
+        if parsed.feature == "USB":
+            sys.exit(0)
 
 
 if __name__ == "__main__":

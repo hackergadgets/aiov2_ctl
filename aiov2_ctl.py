@@ -7626,6 +7626,155 @@ def check_makers(mk: ModuleType | None, path: str | Path | None = None) -> list[
         return [("info", f"IEEE maker list could not be read ({e})")]
 
 
+INTERNAL_CARD_USB_ID = ("0e8d", "7961")
+
+
+def gps_data_seen(device: str, seconds: float = 3.0, host: str = "127.0.0.1", port: int = 2947) -> bool | None:
+    """True when the GPS is sending, False when it stays silent, None when that could not be told. Read only.
+
+    gpsd is asked first when it is listening, so no bytes are taken from under it. Without gpsd the serial port
+    is opened read only, with its settings left alone, and any byte at all counts as the receiver talking."""
+    import select
+    import socket
+    try:
+        conn = socket.create_connection((host, port), timeout=1)
+    except OSError:
+        conn = None
+    if conn is not None:
+        try:
+            with conn:
+                conn.settimeout(0.5)
+                conn.sendall(b'?WATCH={"enable":true,"json":true};\n')
+                deadline, seen = time.monotonic() + seconds, b""
+                while time.monotonic() < deadline:
+                    try:
+                        chunk = conn.recv(4096)
+                    except TimeoutError:
+                        continue
+                    if not chunk:
+                        break
+                    seen += chunk
+                    if b'"class":"TPV"' in seen or b'"class":"SKY"' in seen:
+                        return True
+                return False
+        except OSError:
+            return None
+    try:
+        fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        ready, _, _ = select.select([fd], [], [], seconds)
+        return bool(ready and os.read(fd, 64))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def check_rail_devices(rails: Mapping[str, str | None], usb_ids: Collection[tuple[str, str]], spi_node: bool,
+                       mesh_active: bool | None, gps_alive: bool | None,
+                       gps_device: str = "/dev/ttyAMA0") -> list[DoctorFinding]:
+    """Whether the thing behind each rail that is on has actually turned up. Pure: takes what was read.
+
+    A rail's pin reading 'on' only says the pin is driven. A faulty or badly seated board can show the pin on
+    while the device it feeds never appears, so each rail that is on is checked by the device, not the pin."""
+    ids = {(v.lower(), p.lower()) for v, p in usb_ids}
+    out: list[DoctorFinding] = []
+    if rails.get("SDR") == "on":
+        if any(i in ids for i in RTLSDR_USB_IDS):
+            out.append(("ok", "SDR: rail on and the receiver is on USB."))
+        else:
+            out.append(("warn", "SDR: the rail is on but no RTL-SDR has appeared on USB. The pin being on does "
+                                "not prove the receiver has power. Check the board is seated on its header, then "
+                                "try: aiov2_ctl --fix-sdr. If it never appears the board may be faulty."))
+    if rails.get("USB") == "on":
+        if INTERNAL_CARD_USB_ID in ids:
+            out.append(("ok", "USB: rail on and the internal Wi-Fi and Bluetooth card is on USB."))
+        else:
+            out.append(("info", "USB: the rail is on but the internal Wi-Fi and Bluetooth card (USB 0e8d:7961) "
+                                "is not on USB. That is expected with nothing fitted to the internal port. With "
+                                "the card fitted, check its seating and see: aiov2_ctl --usb-rail-check"))
+    if rails.get("LORA") == "on":
+        if not spi_node:
+            out.append(("warn", "LORA: the rail is on but /dev/spidev1.0 is missing, so nothing can reach the "
+                                f"radio. Check 'dtoverlay=spi1-1cs' in {DOCTOR_CONFIG_PATH}."))
+        elif mesh_active:
+            out.append(("ok", "LORA: rail on, the SPI port is there and meshtasticd is running. Its own log says "
+                              "whether it found the radio: journalctl -u meshtasticd -n 30"))
+        else:
+            out.append(("info", "LORA: rail on and the SPI port is there. The radio itself is only confirmed "
+                                "when a mesh program starts on it; this check never talks to the radio."))
+    if rails.get("GPS") == "on":
+        if gps_alive:
+            out.append(("ok", "GPS: rail on and the receiver is sending."))
+        elif gps_alive is None:
+            out.append(("info", f"GPS: rail on, but {gps_device} could not be read to see whether the receiver "
+                                "is sending."))
+        else:
+            out.append(("warn", f"GPS: the rail is on but nothing is arriving from the receiver on {gps_device}. "
+                                "It sends within a second or two of power, fix or no fix, so check the board is "
+                                "seated and that the serial port is enabled. If it stays silent the board may be "
+                                "faulty."))
+    return out
+
+
+def gather_rail_devices(rails: Mapping[str, str | None], only: str | None = None,
+                        gps_seconds: float = 3.0) -> list[DoctorFinding]:
+    """Read what check_rail_devices needs for the rails that are on, and nothing else. Changes nothing."""
+    rails = {k: v for k, v in rails.items() if only is None or k == only}
+    gps_device = FEATURE_META.get("GPS", {}).get("device") or "/dev/ttyAMA0"
+    gps_alive = gps_data_seen(gps_device, gps_seconds) if rails.get("GPS") == "on" else None
+    mesh_active = None
+    if rails.get("LORA") == "on":
+        mesh_active = (_doctor_cmd(["systemctl", "is-active", "meshtasticd"]) or "").strip() == "active"
+    return check_rail_devices(rails, usb_ids_present(), os.path.exists("/dev/spidev1.0"), mesh_active,
+                              gps_alive, gps_device)
+
+
+def rail_check_command() -> int:
+    """--rail-check: for each rail that is on, whether its device has turned up. Read only; 1 if one has not."""
+    rails = read_rails()
+    print("aiov2_ctl rail check (read only)")
+    print("--------------------------------")
+    if rails is None:
+        print("FAIL  The rails could not be read.")
+        return 1
+    results = gather_rail_devices(rails)
+    tags = {"ok": "PASS", "info": "INFO", "warn": "FAIL"}
+    for level, msg in results:
+        print(f"{tags[level]}  {msg}")
+    for name in GPIO_MAP:
+        if rails.get(name) != "on":
+            print(f"SKIP  {name}: rail {rails.get(name) or 'unknown'}, so there is nothing to look for.")
+    print("--------------------------------")
+    failed = sum(1 for level, _ in results if level == "warn")
+    if not results:
+        print("No rail is on, so there was nothing to check.")
+        return 0
+    print("Every rail that is on has its device." if not failed else
+          f"{failed} rail(s) on without a device behind them. Nothing was switched or restarted.")
+    return 1 if failed else 0
+
+
+def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], None] = time.sleep) -> bool:
+    """After a rail is switched on, give its device a few seconds to appear and say plainly if it has not.
+    Read only. True unless the device is known to be missing."""
+    deadline = time.monotonic() + wait
+    while True:
+        left = max(0.5, deadline - time.monotonic())
+        results = gather_rail_devices({feature: "on"}, gps_seconds=min(left, 4.0))
+        if not any(level == "warn" for level, _ in results) or time.monotonic() >= deadline:
+            break
+        sleep(0.5)
+    for level, msg in results:
+        if level == "warn":
+            print(f"WARNING: {msg}", file=sys.stderr)
+        else:
+            print(msg)
+    return not any(level == "warn" for level, _ in results)
+
+
 def doctor_command() -> int:
     config = None
     try:
@@ -7685,6 +7834,8 @@ def doctor_command() -> int:
                           os.path.exists("/dev/spidev1.0"))
     if notice := meshtastic_repo_notice():
         results.append(("warn", notice))
+    rails = read_rails() or {}
+    results += gather_rail_devices({k: v for k, v in rails.items() if k != "LORA"})
     results += _doctor_wifi_monitor()
     results += _doctor_groups()
     results += check_makers(_macmakers())
@@ -20172,6 +20323,7 @@ COMMANDS:
   --battery-guard status|on|off|shed|calibrate|check  Battery level, warnings, safe shutdown, calibration
   --brownout-check [--json]  What would help the unit survive a flat battery (read only)
   --usb-rail-check [--json]  Whether this unit hits the internal USB-rail brown-out (read only)
+  --rail-check               For each rail that is on, check its device has actually turned up (read only)
   --usb-rail-clear           Forget the USB-rail brown-out marker (after swapping to fixed hardware)
   --usb-rail-mark            Mark this unit affected, if you know its earlier hardware browns out
   --measure    Measure power delta of a feature
@@ -20277,6 +20429,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--check-update": check_update_interactive, "--autostart": enable_autostart,
         "--no-autostart": disable_autostart, "--apply-boot-rails": apply_rails_on_boot,
         "--add-apps": add_apps, "--doctor": doctor_command,
+        "--rail-check": rail_check_command,
         "--usb-rail-clear": usb_rail_clear_command, "--usb-rail-mark": usb_rail_mark_command,
         "--remove-apps": remove_apps, "--fix-sdr": fix_sdr, "--sync-rtc": sync_rtc,
     }
@@ -20451,10 +20604,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(measure_feature(**vars(parsed)))
     else:
         if parsed.feature == "USB" and parsed.state == "on":
-            sys.exit(usb_rail_on_guarded())
-        result = GpioController.set_feature(parsed.feature, parsed.state == "on")
+            result = usb_rail_on_guarded()
+        else:
+            result = GpioController.set_feature(parsed.feature, parsed.state == "on")
         if result:
-            sys.exit(1)
+            sys.exit(result)
+        if parsed.state == "on":
+            # The pin being on is not the device being there: look for it, and say so if it is missing.
+            rail_on_followup(parsed.feature)
+        if parsed.feature == "USB":
+            sys.exit(0)
 
 
 if __name__ == "__main__":
