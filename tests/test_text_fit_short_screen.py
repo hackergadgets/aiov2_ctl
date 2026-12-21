@@ -112,6 +112,11 @@ def test_radio_presets_clear_caption(win):
             if style.DEPTH_CONTROLS != depth:
                 win.set_depth_controls(depth)
             page = _show(win, "Radio")
+            if not page._preset_buttons:                     # a fresh radio has none: save two to lay out
+                saved = [{"f": 88.1, "n": "Saved one"}, {"f": 98.8, "n": ""}]
+                page._fav_store.load = lambda: [dict(fav) for fav in saved]
+                page._rebuild_presets()
+                QApplication.instance().processEvents()
             caption = _label(page, "Presets")
             caption_bounds = QRect(caption.mapTo(page, caption.rect().topLeft()), caption.size())
             viewport = page.presets_scroll.viewport()

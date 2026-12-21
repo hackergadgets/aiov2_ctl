@@ -1306,11 +1306,15 @@ def build(win):
                                    QColor(gd.heat(0.15 + 0.85 * k, c["ramp"])))
                 return
             top = int(y + (h - len(rows) * 18) // 2)
-            label_w = 9 * 8 + 8 + 3 * 8 + 8                  # 'BLUETOOTH', a gap, the count, a gap
+            p.setFont(style.pixel_font(16))                  # measured, so a wider font keeps name and count apart
+            metrics = p.fontMetrics()
+            name_w = max([9 * 8] + [metrics.horizontalAdvance(title) for _k, title, _b in rows])
+            count_w = max(3 * 8, metrics.horizontalAdvance("000"))
+            label_w = name_w + 8 + count_w + 8               # the longest name, a gap, the count, a gap
             for i, (key, title, bars) in enumerate(rows):
                 ry = top + i * 18
                 words(p, x + 2, ry, title, 16, c["accent"] if key in flares else c["label"])
-                words(p, x + 2 + 9 * 8 + 8, ry, str(len(bars)), 16, c["ink"], "right", 3 * 8)
+                words(p, x + 2 + name_w + 8, ry, str(len(bars)), 16, c["ink"], "right", count_w)
                 room = int(w) - label_w - 4
                 cell = max(3, min(12, room // max(1, len(bars))))
                 for j, k in enumerate(bars[:max(0, room // cell)]):
