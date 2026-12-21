@@ -2,6 +2,7 @@ import json
 """The one installer: the feature list, choosing from it, the plan it makes and carrying the plan out. Nothing here
 needs root, a network or the board: the planner is pure and the runner's commands are caught."""
 import itertools
+import random
 import os
 import shutil
 import subprocess
@@ -215,24 +216,51 @@ def _selections(shard):
             yield prefix + rest
 
 
+_FORBIDDEN_KINDS = frozenset(("pip", "rail", "service-on", "enable", "start"))
+
+
+def _check_selection(chosen):
+    """Two plans for one selection, with the hardware there and not: nothing at boot but the tool's own units."""
+    login = "autostart" in chosen
+    for facts in (ALL_THERE, NOTHING_THERE):
+        plan = a.install_plan(list(chosen), facts, state())
+        for step in plan:
+            for unit in step.get("enables", ()):
+                if unit not in a.OWN_BOOT_UNITS:
+                    raise AssertionError(f"{chosen=} {facts=}: unexpected boot unit {unit!r}")
+            kind = step["kind"]
+            if kind in _FORBIDDEN_KINDS:
+                raise AssertionError(f"{chosen=} {facts=}: forbidden step {kind!r}")
+            if not login and (kind == "autostart" or step.get("starts_at_login")):
+                raise AssertionError(f"{chosen=} {facts=}: unexpected login action {step!r}")
+    return 2
+
+
 def _check_plan_shard(shard):
-    forbidden = frozenset(("pip", "rail", "service-on", "enable", "start"))
-    count = 0
-    for chosen in _selections(shard):
-        login = "autostart" in chosen
-        for facts in (ALL_THERE, NOTHING_THERE):
-            plan = a.install_plan(list(chosen), facts, state())
-            for step in plan:
-                for unit in step.get("enables", ()):
-                    if unit not in a.OWN_BOOT_UNITS:
-                        raise AssertionError(f"{chosen=} {facts=}: unexpected boot unit {unit!r}")
-                kind = step["kind"]
-                if kind in forbidden:
-                    raise AssertionError(f"{chosen=} {facts=}: forbidden step {kind!r}")
-                if not login and (kind == "autostart" or step.get("starts_at_login")):
-                    raise AssertionError(f"{chosen=} {facts=}: unexpected login action {step!r}")
-            count += 1
-    return count
+    return sum(_check_selection(chosen) for chosen in _selections(shard))
+
+
+def _covering_selections(keys, sample=4096, seed=20261221):
+    """Selections that grow with the square and cube of the feature count, not by doubling with each feature.
+
+    Every selection of up to three features, every selection missing up to three, rows in which any three
+    features take all eight on and off choices whatever the rest are doing, and a fixed random sample."""
+    everything = frozenset(keys)
+    picked = set()
+    for n in range(min(3, len(keys)) + 1):
+        for few in itertools.combinations(keys, n):
+            picked.add(frozenset(few))
+            picked.add(everything - frozenset(few))
+    # Number the features in binary. For any three, the parities against every mask, and their complements,
+    # take all eight values.
+    for mask in range(1 << (len(keys) - 1).bit_length() if keys else 0):
+        row = frozenset(k for i, k in enumerate(keys) if bin(i & mask).count("1") % 2)
+        picked.add(row)
+        picked.add(everything - row)
+    rng = random.Random(seed)
+    for _ in range(sample):
+        picked.add(frozenset(k for k in keys if rng.random() < 0.5))
+    return [tuple(k for k in keys if k in chosen) for chosen in sorted(picked, key=lambda c: (len(c), sorted(c)))]
 
 
 class PlanTests(unittest.TestCase):
@@ -309,6 +337,30 @@ class PlanTests(unittest.TestCase):
         self.assertIn("0483:5740", a.HARDWARE_MISSING["flipper"])
 
     def test_no_plan_ever_enables_anything_at_boot_but_the_tools_own_two_units(self):
+        optional = [k for k in a.feature_keys() if k != "core"]
+        picked = _covering_selections(optional)
+        self.assertEqual(len(picked), len(set(picked)))
+        self.assertEqual(sum(_check_selection(chosen) for chosen in picked), 2 * len(picked))
+
+    def test_the_covering_selections_give_any_three_features_all_eight_choices(self):
+        for size in range(11):
+            keys = list(range(size))
+            rows = [set(row) for row in _covering_selections(keys, sample=0)]
+            for trio in itertools.combinations(keys, 3):
+                seen = {tuple(k in row for k in trio) for row in rows}
+                self.assertEqual(len(seen), 8, (size, trio))
+            self.assertIn(set(), rows)
+            self.assertIn(set(keys), rows)
+
+    def test_the_covering_selections_stay_small_as_features_are_added(self):
+        optional = [k for k in a.feature_keys() if k != "core"]
+        count = len(_covering_selections(optional))
+        self.assertGreater(count, 4096)
+        self.assertLess(count, 4096 + 2 * (len(optional) ** 3))
+
+    @unittest.skipUnless(os.environ.get("AIO_EXHAUSTIVE_PLANS") == "1",
+                         "every possible selection takes most of an hour; set AIO_EXHAUSTIVE_PLANS=1 to run it")
+    def test_every_possible_selection_keeps_the_boot_rule(self):
         optional = [k for k in a.feature_keys() if k != "core"]
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
