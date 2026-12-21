@@ -106,6 +106,49 @@ def has_desktop_session() -> bool:
         for v in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE")
     )
 
+
+def ensure_utf8_locale(environ: Any = None, setlocale: Any = None) -> bool:
+    """Give this process a UTF-8 locale before Qt starts. True once it has one.
+
+    Some systems are set up with LANG such as "en_GB", with no UTF-8, which can make a Qt window fail to start
+    or show the wrong characters. A UTF-8 setting is applied as it is. Otherwise the UTF-8 form of the same
+    language is tried, then C.UTF-8, en_GB.UTF-8 and en_US.UTF-8, and the first the system has is put in the
+    environment so that anything this process starts gets it too."""
+    import locale
+    environ = os.environ if environ is None else environ
+    setlocale = setlocale or locale.setlocale
+
+    def is_utf8(value: str | None) -> bool:
+        upper = (value or "").upper()
+        return "UTF-8" in upper or "UTF8" in upper
+
+    configured = environ.get("LC_ALL") or environ.get("LC_CTYPE") or environ.get("LANG") or ""
+    if is_utf8(configured):
+        try:
+            setlocale(locale.LC_CTYPE, "")
+            return True
+        except Exception:
+            pass                      # named in the environment but not generated on this system: look further
+    base = configured.split(".", 1)[0].split("@", 1)[0] if configured else ""
+    candidates = [f"{base}.UTF-8", f"{base}.utf8"] if base and base not in ("C", "POSIX") else []
+    candidates += ["C.UTF-8", "en_GB.UTF-8", "en_US.UTF-8"]
+    for candidate in dict.fromkeys(candidates):
+        try:
+            setlocale(locale.LC_CTYPE, candidate)
+        except Exception:
+            continue
+        environ["LC_CTYPE"] = candidate
+        if not is_utf8(environ.get("LANG", "")):
+            environ["LANG"] = candidate
+        if "LC_ALL" in environ and not is_utf8(environ["LC_ALL"]):
+            del environ["LC_ALL"]     # it outranks the two above, so a non UTF-8 value would undo them
+        return True
+    return False
+
+
+UTF8_LOCALE_WARNING = "Warning: no UTF-8 locale is available on this system, so the window may fail to open."
+
+
 def run_cmd(cmd: Sequence[str], cwd: str | Path | None = None) -> bool:
     try:
         checked_command(cmd, cwd=cwd, timeout=300)

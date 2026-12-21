@@ -8175,6 +8175,9 @@ def run_installer() -> int:
         print("Install it with: sudo apt install python3-pyqt6")
         print("Or use the terminal picker, which needs nothing extra: sudo aiov2_ctl --install --pick")
         return 1
+    from .common import UTF8_LOCALE_WARNING, ensure_utf8_locale
+    if not ensure_utf8_locale():
+        print(UTF8_LOCALE_WARNING)
     app = QApplication(sys.argv[:1])
     window = build_installer_window()
     window.resize(900, 620)

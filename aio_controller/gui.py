@@ -9,7 +9,7 @@ import time
 import typing
 from pathlib import Path
 from . import CONTROLLER_PATH
-from .common import call_command, has_desktop_session, is_ssh_session
+from .common import UTF8_LOCALE_WARNING, call_command, ensure_utf8_locale, has_desktop_session, is_ssh_session
 from .config import GPIO_MAP, INSTALLED_PATH, read_boot_rail_config, load_install_meta
 from .desktop import (
     STATUS_SHARE_SECONDS, menu_counts_as_open, ops_gui_running, ops_open, ops_shortcuts,
@@ -195,6 +195,9 @@ def run_gui() -> None:
         print("No graphical session detected.")
         print("Run the GUI from the device desktop or enable autostart.")
         sys.exit(1)
+
+    if not ensure_utf8_locale():
+        print(UTF8_LOCALE_WARNING)
 
     try:
         from PyQt6.QtWidgets import (
