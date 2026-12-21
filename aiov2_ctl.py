@@ -7820,6 +7820,219 @@ def check_makers(mk: ModuleType | None, path: str | Path | None = None) -> list[
         return [("info", f"IEEE maker list could not be read ({e})")]
 
 
+# ==============================
+# Hardware clock (RTC) and GPS time
+# ==============================
+RTC_SYSFS = "/sys/class/rtc"
+# A clock holding a time before this has lost power and started again from its reset date (the PCF85063 comes
+# back at the year 2000). It is also the earliest GPS time believed, which keeps out a receiver that has not
+# worked out the date yet.
+RTC_RESET_BEFORE = 1704067200           # 2024-01-01 00:00:00 UTC
+RTC_AGREES_S = 2
+RTC_NEAR_S = 60
+
+
+def read_rtcs(base: str = RTC_SYSFS) -> list[dict[str, Any]]:
+    """[{'dev', 'name', 'epoch'}] for each hardware clock, from sysfs. Read only; needs no root."""
+    def read(path: str) -> str | None:
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except OSError:
+            return None
+    try:
+        devs = sorted(d for d in os.listdir(base) if re.fullmatch(r"rtc\d+", d))
+    except OSError:
+        return []
+    out = []
+    for dev in devs:
+        raw = read(f"{base}/{dev}/since_epoch")
+        out.append({"dev": dev, "name": read(f"{base}/{dev}/name") or "",
+                    "epoch": int(raw) if raw and raw.isdigit() else None})
+    return out
+
+
+def span_text(seconds: float) -> str:
+    """A length of time in the largest sensible unit: '3 s', '4 min', '2 h', '5 days'."""
+    s = abs(seconds)
+    if s < 120:
+        return f"{round(s)} s"
+    if s < 2 * 3600:
+        return f"{round(s / 60)} min"
+    if s < 2 * 86400:
+        return f"{round(s / 3600)} h"
+    return f"{round(s / 86400)} days"
+
+
+def utc_text(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(epoch))
+
+
+def rtc_findings(rtcs: Sequence[Mapping[str, Any]], now: float, synced: bool | None) -> list[DoctorFinding]:
+    """What the hardware clock holds against system time, in words. Pure."""
+    if not rtcs:
+        return [("warn", "RTC: no hardware clock was found. See the RTC lines in: aiov2_ctl --doctor")]
+    out: list[DoctorFinding] = []
+    for rtc in rtcs:
+        label = f"RTC {rtc['dev']}" + (f" ({rtc['name']})" if rtc.get("name") else "")
+        epoch = rtc.get("epoch")
+        if epoch is None:
+            out.append(("info", f"{label}: found, but its time could not be read."))
+            continue
+        if epoch < RTC_RESET_BEFORE:
+            out.append(("warn", f"{label}: holds {utc_text(epoch)}, so it lost power and started again. Check "
+                                "the CR1220 backup battery is fitted, the right way up and not flat, then set the "
+                                "clock once: sudo aiov2_ctl --sync-rtc (or --rtc-from-gps with a GPS fix)."))
+            continue
+        drift = epoch - now
+        if abs(drift) <= RTC_AGREES_S:
+            out.append(("ok", f"{label}: holds {utc_text(epoch)} and agrees with system time."))
+            continue
+        words = f"{label}: holds {utc_text(epoch)}, {span_text(drift)} {'ahead of' if drift > 0 else 'behind'} system time."
+        if abs(drift) <= RTC_NEAR_S:
+            out.append(("info", words))
+        elif synced:
+            out.append(("warn", words + " System time is synchronised, so it is the clock that is wrong. Set it: "
+                                        "sudo aiov2_ctl --sync-rtc"))
+        else:
+            out.append(("warn", words + " System time is not synchronised either, so it is not known which is "
+                                        "right. With a GPS fix, set the clock from GPS: sudo aiov2_ctl --rtc-from-gps"))
+    return out
+
+
+def system_time_synced() -> bool | None:
+    out = _doctor_cmd(["timedatectl", "show", "-p", "NTPSynchronized", "--value"])
+    return None if out is None else out.strip() == "yes"
+
+
+def parse_gpsd_time(line: str) -> float | None:
+    """UTC seconds from one gpsd report, only when it is a position report with a real fix (2D or 3D) and a date
+    the receiver has worked out. None for anything else."""
+    import calendar
+    try:
+        report = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(report, dict) or report.get("class") != "TPV":
+        return None
+    mode = report.get("mode")
+    if isinstance(mode, bool) or not isinstance(mode, int) or mode < 2:
+        return None
+    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?Z", str(report.get("time") or ""))
+    if not m:
+        return None
+    try:
+        epoch = calendar.timegm(tuple(int(m.group(i)) for i in range(1, 7)) + (0, 0, 0)) + float(m.group(7) or 0)
+    except (ValueError, OverflowError):
+        return None
+    return epoch if RTC_RESET_BEFORE <= epoch < 4102444800 else None        # 2100-01-01
+
+
+def gps_fix_time(seconds: float = 6.0, host: str = "127.0.0.1", port: int = 2947) -> tuple[float | None, str]:
+    """(UTC seconds, '') from gpsd once it reports a fix, else (None, why). Read only."""
+    import socket
+    try:
+        conn = socket.create_connection((host, port), timeout=2)
+    except OSError:
+        return None, "gpsd is not answering. Switch the GPS rail on and check gpsd is running."
+    try:
+        with conn:
+            conn.settimeout(0.5)
+            conn.sendall(b'?WATCH={"enable":true,"json":true};\n')
+            deadline, pending = time.monotonic() + seconds, b""
+            while time.monotonic() < deadline:
+                try:
+                    chunk = conn.recv(4096)
+                except TimeoutError:
+                    continue
+                if not chunk:
+                    break
+                pending += chunk
+                *lines, pending = pending.split(b"\n")
+                for raw in lines:
+                    epoch = parse_gpsd_time(raw.decode("utf-8", "replace"))
+                    if epoch is not None:
+                        return epoch, ""
+    except OSError:
+        return None, "gpsd stopped answering."
+    return None, "The GPS has no fix yet. It needs a view of the sky; try again once it has a position."
+
+
+def rtc_status_command() -> int:
+    """--rtc: what the hardware clock holds against system time. Read only; 1 when something is wrong."""
+    now = time.time()
+    synced = system_time_synced()
+    print("aiov2_ctl hardware clock (read only)")
+    print("------------------------------------")
+    print(f"System time: {utc_text(now)} "
+          f"({'synchronised' if synced else 'not synchronised' if synced is False else 'sync state unknown'})")
+    results = rtc_findings(read_rtcs(), now, synced)
+    tags = {"ok": "OK  ", "info": "INFO", "warn": "WARN"}
+    for level, msg in results:
+        print(f"{tags[level]}  {msg}")
+    print("------------------------------------")
+    print("Set it from system time: sudo aiov2_ctl --sync-rtc    From GPS: sudo aiov2_ctl --rtc-from-gps")
+    return 1 if any(level == "warn" for level, _ in results) else 0
+
+
+def rtc_from_gps_command(yes: bool = False, ask: Callable[[str], str] = input) -> int:
+    """--rtc-from-gps: write GPS time to the hardware clock, once, after asking. Only with a real GPS fix.
+    The system clock is not touched."""
+    import shutil
+    if os.geteuid() != 0:
+        print("Setting the hardware clock needs sudo.")
+        print("Run: sudo aiov2_ctl --rtc-from-gps")
+        return 1
+    if not shutil.which("hwclock"):
+        print("hwclock was not found, so the hardware clock cannot be set. Nothing was changed.")
+        return 1
+    rtcs = read_rtcs()
+    if not rtcs:
+        print("No hardware clock was found. Nothing was changed. See: aiov2_ctl --doctor")
+        return 1
+    gps, why = gps_fix_time()
+    if gps is None:
+        print(f"{why} Nothing was changed.")
+        return 1
+    now = time.time()
+    print(f"GPS time:    {utc_text(gps)}")
+    print(f"System time: {utc_text(now)} ({span_text(now - gps)} {'ahead of' if now > gps else 'behind'} GPS)")
+    for rtc in rtcs:
+        held = "could not be read" if rtc["epoch"] is None else utc_text(rtc["epoch"])
+        print(f"RTC {rtc['dev']}:    {held}")
+    print("GPS time read this way is good to about a second, which is all a hardware clock keeps.")
+    if not yes:
+        if not sys.stdin.isatty():
+            print("Not asked, so nothing was changed. Run it in a terminal, or add --yes.")
+            return 1
+        if ask("Write GPS time to the hardware clock? The system clock is left alone. [y/N] ").strip().lower() \
+                not in ("y", "yes"):
+            print("Nothing was changed.")
+            return 1
+        gps, why = gps_fix_time()                # the question took time: read the time again, not add it up
+        if gps is None:
+            print(f"{why} Nothing was changed.")
+            return 1
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(round(gps)))
+    try:
+        # TZ=UTC so the plain date is read as UTC whatever the system's zone is.
+        rc = subprocess.run(["hwclock", "--set", "--utc", "--date", stamp], env=dict(os.environ, TZ="UTC"),
+                            check=False, timeout=20).returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"hwclock could not be run ({exc}). The hardware clock was not set.")
+        return 1
+    if rc != 0:
+        print(f"hwclock failed (exit code {rc}). The hardware clock was not set.")
+        return 1
+    after = read_rtcs()
+    held = next((r["epoch"] for r in after if r["epoch"] is not None), None)
+    if held is None or abs(held - gps) > 5:
+        print("hwclock reported success, but the clock does not read back as GPS time. Check it: aiov2_ctl --rtc")
+        return 1
+    print(f"The hardware clock now holds {utc_text(held)}. The system clock was not changed.")
+    return 0
+
+
 INTERNAL_CARD_USB_ID = ("0e8d", "7961")
 
 
@@ -8013,6 +8226,9 @@ def doctor_command() -> int:
 
     results = []
     results += check_rtc(config, rtc_names, dmesg)
+    rtcs = read_rtcs()
+    if rtcs:                            # with no clock at all, check_rtc above has already said why
+        results += rtc_findings(rtcs, time.time(), system_time_synced())
     results += check_kernel(set(pkgs.split()), sim)
     results += check_eeprom(_doctor_cmd(["vcgencmd", "bootloader_version"]))
     results += check_config(config)
@@ -20604,6 +20820,8 @@ COMMANDS:
   --sdr-biastee  Power the SDR antenna input (bias tee) while readsb runs
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
   --sync-rtc   Write current system time to hardware RTC
+  --rtc        Show what the hardware clock holds against system time (read only)
+  --rtc-from-gps [--yes]  Write GPS time to the hardware clock, once, with a GPS fix (asks first)
   --remove-apps   Remove HackerGadgets AIO apps
   --companions    Detect optional USB companion devices (detection only)
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
@@ -20675,7 +20893,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--check-update": check_update_interactive, "--autostart": enable_autostart,
         "--no-autostart": disable_autostart, "--apply-boot-rails": apply_rails_on_boot,
         "--add-apps": add_apps, "--doctor": doctor_command,
-        "--rail-check": rail_check_command,
+        "--rail-check": rail_check_command, "--rtc": rtc_status_command,
         "--usb-rail-clear": usb_rail_clear_command, "--usb-rail-mark": usb_rail_mark_command,
         "--remove-apps": remove_apps, "--fix-sdr": fix_sdr, "--sync-rtc": sync_rtc,
     }
@@ -20702,6 +20920,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--mode", "--version", "--help", "-h", "--repair", "--update-install",
         "--power", "--watch", "--gui", "--mesh-off-boot", "--boot-rails-status",
         "--boot-rail", "--measure", "--status", "--update", "--companions", "--setup-sudoers",
+        "--rtc-from-gps",
         *state_commands, *delegated, *no_args, *agent_commands,
     )
     # Treat the selector as a literal positional choice. This prevents option
@@ -20766,6 +20985,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.add_argument("--json", action="store_true")
     elif arg == "--setup-sudoers":
         parser.add_argument("--remove", action="store_true")
+    elif arg == "--rtc-from-gps":
+        parser.add_argument("--yes", action="store_true")
     elif arg and not arg.startswith("-"):
         parser = command_parser("")
         parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
@@ -20847,6 +21068,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(show_companions(as_json=parsed.json))
     elif arg == "--setup-sudoers":
         sys.exit(setup_sudoers(remove=parsed.remove))
+    elif arg == "--rtc-from-gps":
+        sys.exit(rtc_from_gps_command(yes=parsed.yes))
     elif arg == "--boot-device":
         sys.exit(boot_device_command(parsed.state))
     elif arg == "--measure":

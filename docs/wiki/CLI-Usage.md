@@ -523,10 +523,12 @@ aiov2_ctl --mesh-on-boot status    # is meshtasticd started at boot?
 aiov2_ctl --mesh-on-boot           # start it at boot
 aiov2_ctl --mesh-off-boot          # the default: runtime LoRa switching controls it
 sudo aiov2_ctl --sync-rtc          # write the system time to the hardware clock
+aiov2_ctl --rtc                    # what the hardware clock holds against system time (read only)
+sudo aiov2_ctl --rtc-from-gps      # write GPS time to the hardware clock, once, after asking
 aiov2_ctl --check-update           # look for an update and offer to install it
 ```
 
-Only run `--sync-rtc` once the system time is right, for example after it has been set from the network. See [Applications](Applications), [LoRa Mesh](LoRa-Mesh) and [GPS](GPS).
+Only run `--sync-rtc` once the system time is right, for example after it has been set from the network. Away from any network, `--rtc-from-gps` sets the hardware clock straight from the GPS instead: it needs a real fix, shows you GPS, system and clock time side by side, asks before writing, and leaves the system clock alone. `--rtc` shows what the clock holds and warns when it has clearly lost power, which usually means the CR1220 backup battery is missing or flat. To keep the system clock itself on GPS time, see `--gps-time`. See [Applications](Applications), [LoRa Mesh](LoRa-Mesh) and [GPS](GPS).
 
 ## Common fixes
 

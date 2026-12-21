@@ -35,7 +35,7 @@ from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
 from .service import apply_mesh_on_boot, lora_owner_command, print_mesh_on_boot_status
 from .status import (
-    _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, home_command,
+    _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, rtc_from_gps_command, rtc_status_command, home_command,
     radio_silence_command, report_command, show_power_live, show_status, show_watch
 )
 from .telemetry import (
@@ -270,6 +270,8 @@ COMMANDS:
   --sdr-biastee  Power the SDR antenna input (bias tee) while readsb runs
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
   --sync-rtc   Write current system time to hardware RTC
+  --rtc        Show what the hardware clock holds against system time (read only)
+  --rtc-from-gps [--yes]  Write GPS time to the hardware clock, once, with a GPS fix (asks first)
   --remove-apps   Remove HackerGadgets AIO apps
   --companions    Detect optional USB companion devices (detection only)
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
@@ -341,7 +343,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--check-update": check_update_interactive, "--autostart": enable_autostart,
         "--no-autostart": disable_autostart, "--apply-boot-rails": apply_rails_on_boot,
         "--add-apps": add_apps, "--doctor": doctor_command,
-        "--rail-check": rail_check_command,
+        "--rail-check": rail_check_command, "--rtc": rtc_status_command,
         "--usb-rail-clear": usb_rail_clear_command, "--usb-rail-mark": usb_rail_mark_command,
         "--remove-apps": remove_apps, "--fix-sdr": fix_sdr, "--sync-rtc": sync_rtc,
     }
@@ -368,6 +370,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--mode", "--version", "--help", "-h", "--repair", "--update-install",
         "--power", "--watch", "--gui", "--mesh-off-boot", "--boot-rails-status",
         "--boot-rail", "--measure", "--status", "--update", "--companions", "--setup-sudoers",
+        "--rtc-from-gps",
         *state_commands, *delegated, *no_args, *agent_commands,
     )
     # Treat the selector as a literal positional choice. This prevents option
@@ -432,6 +435,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.add_argument("--json", action="store_true")
     elif arg == "--setup-sudoers":
         parser.add_argument("--remove", action="store_true")
+    elif arg == "--rtc-from-gps":
+        parser.add_argument("--yes", action="store_true")
     elif arg and not arg.startswith("-"):
         parser = command_parser("")
         parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
@@ -513,6 +518,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(show_companions(as_json=parsed.json))
     elif arg == "--setup-sudoers":
         sys.exit(setup_sudoers(remove=parsed.remove))
+    elif arg == "--rtc-from-gps":
+        sys.exit(rtc_from_gps_command(yes=parsed.yes))
     elif arg == "--boot-device":
         sys.exit(boot_device_command(parsed.state))
     elif arg == "--measure":
