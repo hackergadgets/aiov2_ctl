@@ -1,0 +1,116 @@
+"""
+The saved look, for windows that are not the Ops app itself: the tray's panels and the installer window.
+
+Those run in their own processes, so none of the app's styling reaches them and they used to come up in the
+desktop's stock grey whatever theme, colour and skin the person had chosen. This reads the same saved settings
+the app reads and builds the same stylesheet, palette and font from them.
+
+Nothing here is saved or changed: it only reads the settings. The pixel skin's corner images are written to a
+folder of their own, so a panel opening never rewrites the images the running app is drawing with.
+"""
+import os
+
+DARK_ROLES = (("Window", "#1e1e1e"), ("WindowText", "#e0e0e0"), ("Base", "#252525"), ("AlternateBase", "#2c2c2c"),
+              ("Text", "#e0e0e0"), ("Button", "#333333"), ("ButtonText", "#e0e0e0"), ("Highlight", "#3d7ab8"),
+              ("HighlightedText", "#ffffff"), ("ToolTipBase", "#333333"), ("ToolTipText", "#e0e0e0"))
+
+
+def panel_skin_dir():
+    """Where panels outside the app keep their corner images: beside the app's, never the same folder."""
+    return os.path.join(os.path.expanduser("~"), ".cache", "ops_gui", "skin-panels")
+
+
+def prepare(settings, system_dark=False):
+    """Put the saved accent, contrast, font, skin and depth in force for this process, the way the app does when
+    it opens, and return the theme: 'dark' or 'light'."""
+    from . import data, pixel, style
+    settings = settings if isinstance(settings, dict) else {}
+    accent = style.set_feature(settings.get("accent"))
+    pixel.set_accent(accent, style.TOKENS["dark"]["accent2"])
+    style.set_contrast(settings.get("high_contrast"))
+    pixel.set_contrast(settings.get("high_contrast"))
+    style.set_font(settings.get("font"))
+    look = settings.get(style.SPECTRAL_KEY)
+    style.set_spectral(None if look == "ace_controls" else look)       # a retired look falls back to the pixel skin
+    pixel.set_spectral(style.SPECTRAL)
+    style.set_depth_controls(settings.get(style.DEPTH_KEY, False))
+    return data.resolve_theme(settings.get("theme"), system_dark)
+
+
+def sheet_for(mode):
+    """The stylesheet for the look now in force, with the pixel corners when they can be drawn."""
+    from . import skin, style
+    try:
+        solid = style.HIGH_CONTRAST
+        built = skin.build(mode, style.TOKENS[mode], panel_skin_dir(), alpha=255 if solid else None,
+                           variant="-hc" if solid else "")
+    except Exception:
+        built = None                                                   # plain rounded boxes, still themed
+    return style.stylesheet(mode, built)
+
+
+def palette_for(mode, base):
+    """The app's palette for this theme, starting from `base` (the style's standard palette)."""
+    from PyQt6.QtGui import QColor, QPalette
+    from . import style
+    pal = QPalette(base)
+    spectral = style.spectral_palette()
+    if spectral:
+        for role, colour in spectral.items():
+            pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
+    elif mode == "dark":
+        for role, colour in DARK_ROLES:
+            pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(style.TOKENS[mode]["muted"]))
+    return pal
+
+
+def font_for():
+    from PyQt6.QtGui import QFont
+    from . import style
+    font = QFont()
+    font.setFamilies(style.families())
+    font.setPointSize(style.BASE_POINT_SIZE)
+    return font
+
+
+def _system_dark(app):
+    try:
+        return app.palette().base().color().lightness() < 128
+    except Exception:
+        return False
+
+
+def apply_saved(app, settings=None):
+    """Give a whole process the saved look: for a program whose only job is its window (the installer).
+    Returns the theme, 'dark' or 'light'."""
+    from . import data
+    mode = prepare(data.load_settings() if settings is None else settings, _system_dark(app))
+    app.setStyle("Fusion")
+    app.setFont(font_for())
+    app.setStyleSheet(sheet_for(mode))
+    app.setPalette(palette_for(mode, app.style().standardPalette()))
+    return mode
+
+
+def style_panel(panel, app, settings=None):
+    """Give one top-level panel the saved look and leave the rest of the process alone: for the tray, whose
+    menu and icon stay the desktop's own. Returns the theme, 'dark' or 'light'."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QStyleFactory, QWidget
+    from . import data, style
+    mode = prepare(data.load_settings() if settings is None else settings, _system_dark(app))
+    fusion = QStyleFactory.create("Fusion")
+    if fusion is not None:
+        fusion.setParent(panel)                                        # lives and dies with the panel
+        panel.setStyle(fusion)
+        for child in panel.findChildren(QWidget):
+            child.setStyle(fusion)
+    colours = style.TOKENS[mode]
+    panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    panel.setObjectName("opsPanel")
+    panel.setFont(font_for())
+    panel.setPalette(palette_for(mode, (fusion or app.style()).standardPalette()))
+    panel.setStyleSheet(sheet_for(mode) + f"\n#opsPanel {{ background-color: {colours['card']}; "
+                                          f"color: {colours['text']}; border: 2px solid {colours['accent']}; }}")
+    return mode

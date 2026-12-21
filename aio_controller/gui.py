@@ -19,7 +19,8 @@ from .devices import companions_summary_line
 from .gpio import GpioController
 from .install import (
     FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, SD_FIRST_BOOT_ORDER,
-    check_update_available, file_stamp, finish_prompt_due, get_boot_order, update_is_unfinished
+    check_update_available, file_stamp, finish_prompt_due, get_boot_order, installer_window_open,
+    update_is_unfinished
 )
 from .power import SourceWatch, power_auto_apply, read_power_auto, read_power_source
 from .service import service_check_due
@@ -163,6 +164,29 @@ def _tray_watch(app: FallbackApplication, instance_lock: object,
 
 
 TRAY_RAIL_LOOK_MS = 5000
+FINISH_WATCH_MS = 4000
+
+
+def finish_prompt_stale(unfinished: bool) -> bool:
+    """True when the offer to finish an update should close by itself: there is nothing left to finish."""
+    return not unfinished
+
+
+def themed_panel(panel: object, module: Callable[[str], object] | None = None, app: object = None) -> bool:
+    """Give one of the tray's panels the theme, colour and skin chosen in the Ops app, so it looks like the
+    app's own panels. False, with the panel left as the desktop draws it, when the app is not installed beside
+    the controller or its look cannot be built: a panel that shows plainly beats one that does not show."""
+    look = (module or _ops_gui_module)("look")
+    if look is None:
+        return False
+    try:
+        if app is None:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+        look.style_panel(panel, app)
+    except Exception:
+        return False
+    return True
 
 
 def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object],
@@ -717,6 +741,8 @@ def run_gui() -> None:
             asked = ""
         if not finish_prompt_due(update_is_unfinished(), stamp, asked):
             return
+        if installer_window_open():
+            return                      # the installer is already on the screen: a second way in only confuses
         try:
             marker = Path(FINISH_ASKED_PATH)
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -730,8 +756,14 @@ def run_gui() -> None:
         box.setText(FINISH_PROMPT)
         now = box.addButton("Finish now", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        themed_panel(box)
+        # Finished some other way while this is up (a terminal, a script): take the question away.
+        watch = QTimer(box)
+        watch.timeout.connect(lambda: finish_prompt_stale(update_is_unfinished()) and box.reject())
+        watch.start(FINISH_WATCH_MS)
         box.exec()
-        if box.clickedButton() is now:
+        watch.stop()
+        if box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
             subprocess.Popen([INSTALLED_PATH, "--installer"], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -799,6 +831,7 @@ def run_gui() -> None:
                 box.setWindowTitle("AIO v2: battery")
                 box.setText(f"{ev['title']}. {ev['body']}")
                 box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole).clicked.connect(guard_cancel)
+                themed_panel(box)
                 box.setModal(False)
                 box.show()
                 guard_box[0] = box

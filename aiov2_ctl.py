@@ -16931,6 +16931,186 @@ def finish_prompt_due(unfinished: bool, stamp: str | None, asked: str | None) ->
     return bool(unfinished and stamp and (asked or "").strip() != stamp)
 
 
+# ---- an update, for a script or an agent ---------------------------------------------------------------------
+# --update-status says where an update stands in fixed keys, without the network and without changing anything.
+# --finish-update finishes one that is part done without asking on a terminal. Both are for a run with nobody
+# at the keyboard: a script over SSH, or an agent looking after the device.
+
+UPDATE_STATUS_VERSION = 1
+UPDATE_NEXT = {"program": "aiov2_ctl --update --yes", "installer": "aiov2_ctl --finish-update --yes"}
+UPDATE_STATE_TEXT = {
+    "current": "nothing is waiting; the installed version is fully set up.",
+    "program": "a newer aiov2_ctl is in the checkout and has not been put in place.",
+    "installer": "the installed version's installer has not finished, so some of it is not set up.",
+}
+STALE_TITLES = {"tray": "the tray", "app": "the Ops app"}
+
+
+def update_report(state: str, branch: str | None, channel: str | None, root: str | None, busy: bool,
+                  installer_open: bool, last: object, stale: Iterable[str] = ()) -> dict[str, Any]:
+    """Where an update stands, as data. state is 'current', 'program' or 'installer' (see update_state); next is
+    the one command that moves it on, or '' when there is nothing to do or it has to wait for another install."""
+    keep = ("phase", "outcome", "failed", "left", "restart", "finished")
+    name = state if state in UPDATE_NEXT else "current"
+    return {"version": UPDATE_STATUS_VERSION, "state": name, "branch": branch, "channel": channel,
+            "root": root, "busy": bool(busy), "installer_open": bool(installer_open),
+            "stale": [s for s in stale if s in STALE_TITLES],
+            "last": {k: last.get(k) for k in keep} if isinstance(last, dict) else None,
+            "next": "" if busy else UPDATE_NEXT.get(name, "")}
+
+
+def privileged_lock_busy(path: str | Path | None = None) -> bool:
+    """True while another aiov2_ctl holds the privileged lock. Looks only: the lock is let go at once."""
+    try:
+        fd = os.open(path or privileged_lock_path(), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def installer_window_open(run: Callable[..., tuple[int, str, str]] = _run_text) -> bool:
+    """True while an installer window is open on this computer."""
+    try:
+        return run(["pgrep", "-f", f"{re.escape(INSTALLED_PATH)} --installer"], timeout=5)[0] == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def stale_programs(newest: float | None, pids: Mapping[str, Iterable[int]],
+                   started: Callable[[int], float | None]) -> list[str]:
+    """Which of the tray and the Ops app were started before the code they run was last changed, so they are
+    still the old version."""
+    if not newest:
+        return []
+    out = []
+    for name in STALE_TITLES:
+        times = [t for t in (started(pid) for pid in pids.get(name, ())) if t]
+        if times and min(times) < newest:
+            out.append(name)
+    return out
+
+
+def _running_pids(pattern: str, run: Callable[..., tuple[int, str, str]] = _run_text) -> list[int]:
+    try:
+        rc, out, _ = run(["pgrep", "-f", pattern], timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [int(p) for p in out.split() if p.isdigit()] if rc == 0 else []
+
+
+def _mtime(path: str | Path) -> float | None:
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
+def gather_update_report() -> dict[str, Any]:
+    meta = load_install_meta()
+    repo = _checkout_directory(meta["repo_path"]) if isinstance(meta, dict) and "repo_path" in meta else None
+    branch = update_branch(meta, get_git_branch(repo)) if repo else None
+    try:
+        sudo_free = _run_text(["sudo", "-n", "true"], timeout=10)[0] == 0
+    except (OSError, subprocess.SubprocessError):
+        sudo_free = False
+    program = _mtime(INSTALLED_PATH)
+    checkout = _mtime(Path(repo) / ".git" / "logs" / "HEAD") if repo else None
+    pids = {"tray": _running_pids(f"{re.escape(INSTALLED_PATH)} --gui"),
+            "app": _running_pids("python3 -m ops_gui( |$)")}
+    stale = [name for name, newest in (("tray", program), ("app", max(program or 0, checkout or 0) or None))
+             if stale_programs(newest, {name: pids[name]}, lambda pid: _mtime(f"/proc/{pid}"))]
+    return update_report(pending_update(), branch, channel_of(branch) if branch else None,
+                         elevation(sudo_free, shutil.which("pkexec")), privileged_lock_busy(),
+                         installer_window_open(), load_install_result(), stale)
+
+
+def update_status_lines(report: Mapping[str, Any]) -> list[str]:
+    lines = ["Update: " + UPDATE_STATE_TEXT[report["state"]]]
+    if report.get("branch"):
+        channel = report.get("channel")
+        lines.append(f"Follows: {channel + ' channel, ' if channel else ''}branch {report['branch']}")
+    root = report.get("root")
+    lines.append("Root: " + {"sudo": "sudo works here without a password.",
+                             "pkexec": "the desktop's password box will ask."}.get(
+                                 root, "there is no way to get root from here without a terminal."))
+    if report.get("busy"):
+        lines.append("Another install is running now. Wait for it, then look again.")
+    if report.get("installer_open"):
+        lines.append("An installer window is open on the screen.")
+    last = report.get("last")
+    if last:
+        lines.append(f"Last run: {last.get('phase')}, {last.get('outcome')}.")
+    if report.get("stale"):
+        names = " and ".join(STALE_TITLES[s] for s in report["stale"])
+        lines.append(f"Still running the old version: {names}. Close and open again to use the new one.")
+    if report.get("next"):
+        lines.append("Next: " + report["next"])
+    return lines
+
+
+def update_status_command(args: Sequence[str] = ()) -> int:
+    """aiov2_ctl --update-status [--json]. Reads only. Exit code 0 whatever the state: the state is the answer."""
+    extra = [a for a in args if a != "--json"]
+    if extra:
+        print("Usage: aiov2_ctl --update-status [--json]")
+        return 2
+    report = gather_update_report()
+    if "--json" in args:
+        print(json.dumps(report, indent=1))
+    else:
+        print("\n".join(update_status_lines(report)))
+    return 0
+
+
+def finish_update_command(args: Sequence[str] = (), ask: Callable[[str], str] = input) -> int:
+    """aiov2_ctl --finish-update [--yes]. Finishes an update that is part done, and does nothing when there is
+    none. With --yes it never asks, so it can run with nobody at the keyboard."""
+    extra = [a for a in args if a != "--yes"]
+    if extra:
+        print("Usage: aiov2_ctl --finish-update [--yes]")
+        return 2
+    yes = "--yes" in args
+    if os.geteuid() == 0:
+        print("Run this as yourself, not with sudo: it asks for root itself.")
+        return 1
+    state = pending_update()
+    if not state:
+        print("Nothing to finish: the installed version is fully set up.")
+        return 0
+    if privileged_lock_busy():
+        print("Another install is running now. Wait for it, then look with: aiov2_ctl --update-status")
+        return 1
+    if state == "program":
+        # The checkout holds new code. That goes in by the checked path only, which needs the network.
+        return update_self(confirmed=yes)
+    if not yes:
+        if not sys.stdin.isatty():
+            print("Finish the update with: aiov2_ctl --finish-update --yes")
+            return 1
+        if ask("Run the installer now, as root, to finish the update? [y/N]: ").strip().lower() not in ("y", "yes"):
+            print("Left as it is.")
+            return 0
+    code = finish_update(two_steps=False)
+    if code:
+        return code
+    if pending_update():
+        print("\nThe installer ran, but the update still reads as unfinished. See: aiov2_ctl --update-status")
+        return 1
+    print("\nUpdate finished.")
+    report = gather_update_report()
+    if report["stale"]:
+        print(update_status_lines({"state": "current", "stale": report["stale"]})[-1])
+    return 0
+
+
 def repair_selection(state: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> list[str]:
     """The features to repair: every one that was installed, with what they need."""
     found = recorded_features(meta, state)
@@ -17918,6 +18098,27 @@ QPushButton { padding: 8px 16px; }
 QPlainTextEdit { font-family: monospace; font-size: 10pt; }
 """
 
+# With the Ops app's look on the window, its own sheet does the colours, the font and the buttons: only the
+# sizes that are the installer's own are kept.
+INSTALLER_THEMED_STYLE = """
+QLabel#heading { font-size: 24px; font-weight: bold; }
+QCheckBox { spacing: 10px; }
+QCheckBox::indicator { width: 22px; height: 22px; }
+"""
+
+
+def apply_saved_look(app: object) -> bool:
+    """Give this process the theme, colour and skin chosen in the Ops app. False when the app is not installed
+    beside the controller, or its look cannot be built: the window then stays as the desktop draws it."""
+    look = _ops_gui_module("look")
+    if look is None:
+        return False
+    try:
+        look.apply_saved(app)
+    except Exception:
+        return False
+    return True
+
 
 if TYPE_CHECKING:
     from PyQt6.QtGui import QCloseEvent
@@ -18217,7 +18418,10 @@ def run_installer() -> int:
     if not ensure_utf8_locale():
         print(UTF8_LOCALE_WARNING)
     app = QApplication(sys.argv[:1])
+    themed = apply_saved_look(app)
     window = build_installer_window()
+    if themed:
+        window.setStyleSheet(INSTALLER_THEMED_STYLE)
     window.resize(900, 620)
     window.show()
     return app.exec()
@@ -18406,7 +18610,7 @@ def setup_wifi_active_sudoers(remove: bool = False) -> int:
     return 0
 
 
-def _wifi_active_sudoers_present(run: InstallerTextRunner = _run_text) -> bool:
+def _wifi_active_sudoers_present(run: Callable[..., tuple[int, str, str]] = _run_text) -> bool:
     """Whether the scoped --wifi-active rule is in place. Read directly as root, else asked of sudo -l."""
     if os.geteuid() == 0:
         try:
@@ -18793,6 +18997,29 @@ def _tray_watch(app: FallbackApplication, instance_lock: object,
 
 
 TRAY_RAIL_LOOK_MS = 5000
+FINISH_WATCH_MS = 4000
+
+
+def finish_prompt_stale(unfinished: bool) -> bool:
+    """True when the offer to finish an update should close by itself: there is nothing left to finish."""
+    return not unfinished
+
+
+def themed_panel(panel: object, module: Callable[[str], object] | None = None, app: object = None) -> bool:
+    """Give one of the tray's panels the theme, colour and skin chosen in the Ops app, so it looks like the
+    app's own panels. False, with the panel left as the desktop draws it, when the app is not installed beside
+    the controller or its look cannot be built: a panel that shows plainly beats one that does not show."""
+    look = (module or _ops_gui_module)("look")
+    if look is None:
+        return False
+    try:
+        if app is None:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+        look.style_panel(panel, app)
+    except Exception:
+        return False
+    return True
 
 
 def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object],
@@ -19347,6 +19574,8 @@ def run_gui() -> None:
             asked = ""
         if not finish_prompt_due(update_is_unfinished(), stamp, asked):
             return
+        if installer_window_open():
+            return                      # the installer is already on the screen: a second way in only confuses
         try:
             marker = Path(FINISH_ASKED_PATH)
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -19360,8 +19589,14 @@ def run_gui() -> None:
         box.setText(FINISH_PROMPT)
         now = box.addButton("Finish now", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        themed_panel(box)
+        # Finished some other way while this is up (a terminal, a script): take the question away.
+        watch = QTimer(box)
+        watch.timeout.connect(lambda: finish_prompt_stale(update_is_unfinished()) and box.reject())
+        watch.start(FINISH_WATCH_MS)
         box.exec()
-        if box.clickedButton() is now:
+        watch.stop()
+        if box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
             subprocess.Popen([INSTALLED_PATH, "--installer"], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -19429,6 +19664,7 @@ def run_gui() -> None:
                 box.setWindowTitle("AIO v2: battery")
                 box.setText(f"{ev['title']}. {ev['body']}")
                 box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole).clicked.connect(guard_cancel)
+                themed_panel(box)
                 box.setModal(False)
                 box.show()
                 guard_box[0] = box
@@ -20819,6 +21055,8 @@ COMMANDS:
   --fix-sdr    Free the RTL-SDR from the kernel DVB driver
   --sdr-biastee  Power the SDR antenna input (bias tee) while readsb runs
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
+  --update-status [--json]  Where an update stands and the one command that moves it on (read only)
+  --finish-update [--yes]   Finish an update that is part done; --yes never asks, for a script or an agent
   --sync-rtc   Write current system time to hardware RTC
   --rtc        Show what the hardware clock holds against system time (read only)
   --rtc-from-gps [--yes]  Write GPS time to the hardware clock, once, with a GPS fix (asks first)
@@ -20886,6 +21124,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--marauder": marauder_command, "--flipper": flipper_command,
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
         "--fixes": fixes_command,
+        "--update-status": update_status_command, "--finish-update": finish_update_command,
         "--sync-firmware-gpio": sync_firmware_gpio_command, "--firmware-gpio": firmware_gpio_command,
     }
     no_args = {

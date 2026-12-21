@@ -606,3 +606,25 @@ For ongoing control, install the Ops app with the controller installer and selec
 Pair the phone first and create a NetworkManager Bluetooth PAN profile named **iPhone Bluetooth** for an iPhone, or **Android Bluetooth** for an Android phone (the iPhone profile is used if both exist). The service needs NetworkManager, BlueZ, iproute2 and ping. The Ops app installer installs the service disabled. Switch on **Keep the phone tether alive** in Power to opt in. When the service is not running, Power asks once whether to enable and start `aiov2-phone-link.service`; No only saves the setting, and the PHONE card then says the service is not running. You can also run `sudo systemctl enable --now aiov2-phone-link.service` yourself. When installing from the Debian package instead, first set `OPS_SETTINGS=/home/your-user/.config/ops_gui/settings.json` in `/etc/default/aiov2-phone-link`, using your own login name.
 
 Net shows the link state. The keeper pings the phone gateway every 30 seconds (every 60 seconds for an Android phone, which also backs off more gently), pauses for Bluetooth scans or radio silence, and backs off after failed joins. Explicit errors and response times help distinguish an absent phone from one that refuses the connection. Switch the keeper off in Power to stop retries without disconnecting an existing link.
+
+## Updating from a script or an agent
+
+Two commands are for a run with nobody at the keyboard, such as a script over SSH or an agent looking after the device.
+
+`aiov2_ctl --update-status` says where an update stands. It reads only, and it does not use the network. With `--json` it prints fixed keys:
+
+| Key | What it holds |
+| --- | --- |
+| `state` | `current`, `program` (new code is in the checkout and not put in place) or `installer` (the installed version's installer has not finished) |
+| `next` | The one command that moves it on, or empty when there is nothing to do or another install is running |
+| `busy` | Another install is running now |
+| `installer_open` | An installer window is open on the screen |
+| `stale` | Which of `tray` and `app` are still running the old version |
+| `root` | `sudo` when sudo needs no password, `pkexec` when the desktop will ask, or nothing |
+| `last` | How the last install run ended |
+
+`aiov2_ctl --finish-update --yes` finishes an update that is part done and never asks a question. It does nothing when there is nothing to finish, and it waits its turn when another install is running. Without `--yes` it asks on a terminal and refuses anywhere else.
+
+To take a new release with no questions, run `aiov2_ctl --update --yes`, then `aiov2_ctl --update-status --json` to see that `state` is `current` and what is in `stale`.
+
+Putting a new `aiov2_ctl` in place by hand, without its installer, leaves the update part done: the tray then offers to finish it at every start. Use the commands above instead.

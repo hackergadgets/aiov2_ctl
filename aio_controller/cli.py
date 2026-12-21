@@ -269,6 +269,8 @@ COMMANDS:
   --fix-sdr    Free the RTL-SDR from the kernel DVB driver
   --sdr-biastee  Power the SDR antenna input (bias tee) while readsb runs
   --wifi-monitor Keep NetworkManager off the USB WiFi for monitor mode
+  --update-status [--json]  Where an update stands and the one command that moves it on (read only)
+  --finish-update [--yes]   Finish an update that is part done; --yes never asks, for a script or an agent
   --sync-rtc   Write current system time to hardware RTC
   --rtc        Show what the hardware clock holds against system time (read only)
   --rtc-from-gps [--yes]  Write GPS time to the hardware clock, once, with a GPS fix (asks first)
@@ -336,6 +338,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--marauder": marauder_command, "--flipper": flipper_command,
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
         "--fixes": fixes_command,
+        "--update-status": update_status_command, "--finish-update": finish_update_command,
         "--sync-firmware-gpio": sync_firmware_gpio_command, "--firmware-gpio": firmware_gpio_command,
     }
     no_args = {
