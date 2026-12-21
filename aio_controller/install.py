@@ -1864,6 +1864,10 @@ FEATURES = (
     {"key": "listening", "title": "Passive Wi-Fi and Bluetooth listening",
      "summary": "Listening only, on the internal card: --wifi-listen, --wifi-survey and --bt-scan without a password.",
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
+    {"key": "nettools", "title": "Network tools",
+     "summary": "nmap, iperf3 and tcpdump for the Network tab: its scan, a speed test against your own server "
+                "and the passive traffic picture.",
+     "required": False, "default": False, "apt": ("nmap", "iperf3", "tcpdump"), "hardware": None, "needs": ("core",)},
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
      "required": False, "default": False, "apt": (), "hardware": "flipper", "needs": ("core",)},
@@ -2360,6 +2364,8 @@ DECODER_TOOLS = {
     "sensors433": ("rtl_433",),
     "aprs": ("direwolf",),
     "pagers": ("multimon-ng",),
+    # Not decoders, but checked the same way: by the programs the Network tab runs, once the packages are in.
+    "nettools": ("nmap", "iperf3", "tcpdump"),
 }
 
 

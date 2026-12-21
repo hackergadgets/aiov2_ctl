@@ -8,6 +8,7 @@ network, and say what they will do. Nothing here attacks, spoofs or guesses pass
 The helpers at the top are pure so they can be tested without a cable.
 """
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -288,6 +289,40 @@ def traffic_ready(flag, info):
     return True, ""
 
 
+# ---- the outside programs this tab runs, and the installer feature that brings all three. The tab never
+# installs anything: it says what is missing and opens that feature's row in Settings > Features, where the
+# packages are reviewed before anything changes.
+NET_TOOLS_FEATURE = "nettools"
+NET_TOOLS = (("nmap", "Scan"), ("iperf3", "Speed test against your own server"), ("tcpdump", "Traffic listening"))
+SETUP_TOOLS_LABEL = "Set up network tools"
+
+
+def missing_tools(which=None):
+    """The names of the tab's programs that are not on PATH, in the order of NET_TOOLS."""
+    which = which or shutil.which
+    return tuple(name for name, _ in NET_TOOLS if not which(name))
+
+
+def tool_missing_text(tool, offer=True):
+    """What a control says in place of starting when its program is missing."""
+    use = dict(NET_TOOLS)[tool]
+    return (f"{use} needs {tool}, which is not installed."
+            + (f" Choose {SETUP_TOOLS_LABEL} to review and add it." if offer else
+               " Add the Network tools feature with the installer."))
+
+
+def tools_notice(missing, offer=True):
+    """The standing line under the scan controls while a program is missing, '' when all are there."""
+    if not missing:
+        return ""
+    uses = dict(NET_TOOLS)
+    names = ", ".join(f"{name} ({uses[name][0].lower()}{uses[name][1:]})" for name in missing)
+    return (f"Not installed: {names}. "
+            + (f"{SETUP_TOOLS_LABEL} opens the Network tools feature in Settings > Features. "
+               "Nothing is installed until you review and approve the packages there." if offer else
+               "Add the Network tools feature with the installer."))
+
+
 def mqtt_text(flag, settings, bridge=None):
     """One line on the MQTT bridge: off, configured but idle, connected or failing."""
     if not flag:
@@ -409,6 +444,19 @@ def build_panel(win, Switch=None):
                 scan_row.addWidget(w)
             scan_row.addStretch(1)
             hl.addLayout(scan_row)
+            # Shown only while one of the tab's programs is missing (check_tools, each time the tab is shown).
+            self.missing = ()
+            self.tools_note = QLabel("")
+            self.tools_note.setWordWrap(True)
+            self.tools_note.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
+            self.tools_b = button(SETUP_TOOLS_LABEL, self.setup_tools)
+            tools_row = QHBoxLayout()
+            tools_row.addWidget(self.tools_b)
+            tools_row.addStretch(1)
+            self.tools_note.hide()
+            self.tools_b.hide()
+            hl.addWidget(keep_height(self.tools_note))
+            hl.addLayout(tools_row)
             self.progress = QLabel("")
             self.progress.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
             self.bar = QProgressBar()
@@ -519,6 +567,7 @@ def build_panel(win, Switch=None):
         def showEvent(self, event):
             super().showEvent(event)
             self.fill()                                       # Survey may have heard more since last time
+            self.check_tools()                                # and a program may have been added since
             self.refresh()
             self.timer.start(5000)
 
@@ -528,6 +577,38 @@ def build_panel(win, Switch=None):
             self.stop_traffic()
             if self.speeding:
                 self.speed()
+
+        # ---- the programs the tab runs: say which are missing and offer the installer's review, nothing more
+        def can_set_up(self):
+            return callable(getattr(win, "show_decoder_feature", None))
+
+        def tool_text(self, tool):
+            return tool_missing_text(tool, self.can_set_up())
+
+        def check_tools(self):
+            """Look for nmap, iperf3 and tcpdump. Only reads PATH: it starts and installs nothing."""
+            was, self.missing = self.missing, missing_tools()
+            offer = self.can_set_up()
+            self.tools_note.setText(tools_notice(self.missing, offer))
+            self.tools_note.setVisible(bool(self.missing))
+            self.tools_b.setVisible(bool(self.missing) and offer)
+            self.scan_b.setToolTip("nmap is not installed" if "nmap" in self.missing else "")
+            self.traffic_b.setToolTip("tcpdump is not installed" if "tcpdump" in self.missing else "")
+            if "tcpdump" in was and "tcpdump" not in self.missing:
+                self.traffic_note.clear()                     # the line that said it was missing
+            if was != self.missing:
+                self.sync_extra()
+
+        def setup_tools(self):
+            """Open the Network tools row in Settings > Features. Only its own Add there starts the package
+            review; nothing is installed, scanned or captured from here."""
+            if not self.can_set_up():
+                return
+            if self.runner is not None or self.speeding or (self.capture is not None and self.capture.running()):
+                # Leaving this page stops listening and a speed test. Keep running work in place.
+                self.note.setText("Stop the scan, speed test or traffic listening before opening setup.")
+                return
+            win.show_decoder_feature(NET_TOOLS_FEATURE)
 
         # ---- passive traffic and the MQTT readout
         def toggle_traffic(self):
@@ -542,6 +623,9 @@ def build_panel(win, Switch=None):
             ok, why = traffic_ready(win_flag(win, TRAFFIC_FLAG), self.info)
             if not ok:
                 self.traffic_note.setText(why)
+                return
+            if "tcpdump" in self.missing:
+                self.traffic_note.setText(self.tool_text("tcpdump"))
                 return
             link, _own = scan_link(self.info)
             authorised = (getattr(win, "settings", None) or {}).get(TRAFFIC_AUTH_KEY) or ()
@@ -579,6 +663,8 @@ def build_panel(win, Switch=None):
                                                "\n".join(conversations or ["No conversations yet."]))
             elif not flag:
                 self.traffic_note.setText(traffic_ready(False, self.info)[1])
+            elif "tcpdump" in self.missing:
+                self.traffic_note.setText(self.tool_text("tcpdump"))
             if not running:
                 self.conversation_note.clear()
             self.conversation_note.setVisible(running)
@@ -614,6 +700,9 @@ def build_panel(win, Switch=None):
             if self.runner is not None:
                 self.runner.stop()
                 self.note.setText("Stopping the scan...")
+                return
+            if "nmap" in self.missing:
+                self.note.setText(self.tool_text("nmap"))
                 return
             from ops_agent import netscan
             link, own = scan_link(self.info)
@@ -733,6 +822,9 @@ def build_panel(win, Switch=None):
             st = getattr(win, "settings", {}) or {}
             server = (st.get("speedtest_server") or "").strip() or None
             url = (st.get("speedtest_url") or "").strip() or netscan.DEFAULT_SPEED_URL
+            if server and "iperf3" in self.missing:           # the download test needs no outside program
+                self.note.setText(self.tool_text("iperf3"))
+                return
             try:
                 question = speed_consent(server, url)
             except ValueError as exc:
