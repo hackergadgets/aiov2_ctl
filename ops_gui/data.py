@@ -1346,10 +1346,17 @@ def set_rail(name, on, runner=run_privileged):
         return False, f"Unknown rail {name}."
     ok, out = runner([name, "on" if on else "off"], 40)
     word = "on" if on else "off"
-    if ok and name == "USB" and on and (out or "").strip():
-        # The CLI's USB-on guard left a note: it saw the brown-out symptom and switched
-        # the rail back off. Surface that to the window instead of the bland default.
-        return True, out.strip()
+    lines = (out or "").splitlines()
+    if ok and on and any(line.startswith(f"WARNING: {name}: ") for line in lines):
+        # The CLI looked for the device behind the rail and it never turned up. Say so; do not report a clean on.
+        return True, (f"{RAIL_LABEL[name]} rail is on, but its device has not appeared. "
+                      "Check the board is seated, then run: aiov2_ctl --rail-check")
+    # What is left once the CLI's own device lines are set aside is a note from the USB-on guard.
+    notes = "\n".join(line for line in lines if not line.startswith((f"{name}: ", "WARNING: "))).strip()
+    if ok and name == "USB" and on and notes:
+        # The guard saw the brown-out symptom and switched the rail back off. Surface that to the window
+        # instead of the bland default.
+        return True, notes
     return ok, (f"{RAIL_LABEL[name]} rail turned {word}." if ok else
                 f"Could not turn {RAIL_LABEL[name]} {word}: {out or 'no answer from aiov2_ctl'}")
 

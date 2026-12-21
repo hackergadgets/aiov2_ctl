@@ -83,7 +83,7 @@ class GatherTests(unittest.TestCase):
 
     def test_the_whole_check_only_reads(self):
         for fn in (a.gather_rail_devices, a.check_rail_devices, a.rail_check_command, a.rail_on_followup,
-                   a.gps_data_seen):
+                   a.gps_data_seen, a.rail_missing_note, a.rail_reads_off):
             src = inspect.getsource(fn)
             for word in ("set_feature", "set_gpio", "_run_service", "O_RDWR", "O_WRONLY", "tcsetattr",
                          "sudo"):
@@ -152,6 +152,7 @@ class FollowupTests(unittest.TestCase):
         answers = [[("warn", "SDR: missing.")], [("warn", "SDR: missing.")], [("ok", "SDR: there.")]]
         out, err, naps = io.StringIO(), io.StringIO(), []
         with mock.patch.object(a, "gather_rail_devices", side_effect=answers) as gather, \
+                mock.patch.object(a, "rail_reads_off", return_value=False), \
                 redirect_stdout(out), redirect_stderr(err):
             self.assertTrue(a.rail_on_followup("SDR", wait=30, sleep=naps.append))
         self.assertEqual(gather.call_count, 3)
@@ -163,9 +164,25 @@ class FollowupTests(unittest.TestCase):
     def test_warns_on_stderr_when_the_device_never_appears(self):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(a, "gather_rail_devices", return_value=[("warn", "SDR: missing.")]), \
+                mock.patch.object(a, "rail_reads_off", return_value=False), \
                 redirect_stdout(out), redirect_stderr(err):
             self.assertFalse(a.rail_on_followup("SDR", wait=0, sleep=lambda _s: None))
-        self.assertIn("WARNING: SDR: missing.", err.getvalue())
+        self.assertIn("WARNING: SDR: missing.", out.getvalue())      # one stream, so the Ops app sees it
+
+    def test_a_rail_something_switched_back_off_is_not_looked_for(self):
+        with mock.patch.object(a, "rail_reads_off", return_value=True), \
+                mock.patch.object(a, "gather_rail_devices") as gather:
+            self.assertTrue(a.rail_on_followup("USB"))
+            self.assertIsNone(a.rail_missing_note("USB"))
+        gather.assert_not_called()
+
+    def test_rail_reads_off_only_when_it_can_be_read_as_off(self):
+        for state, expected in (("off", True), ("on", False), ("unknown", False)):
+            with mock.patch.object(a.GpioController, "rail_state", return_value=state):
+                self.assertIs(a.rail_reads_off("SDR"), expected)
+        with mock.patch.object(a.GpioController, "rail_state", side_effect=RuntimeError):
+            self.assertFalse(a.rail_reads_off("SDR"))
+        self.assertFalse(a.rail_reads_off("NOPE"))
 
     def test_switching_a_rail_on_from_the_command_line_looks_for_its_device(self):
         with mock.patch.object(a.GpioController, "set_feature", return_value=0) as set_feature, \
@@ -180,6 +197,45 @@ class FollowupTests(unittest.TestCase):
                 mock.patch.object(a, "rail_on_followup") as followup, self.assertRaises(SystemExit):
             a.main(["SDR", "on"])
         followup.assert_not_called()
+
+
+class TrayTests(unittest.TestCase):
+    def switch(self, checked, status=0, note="SDR: missing."):
+        notes, timers, switched = [], [], []
+        result = a.tray_switch_rail("SDR", checked, notes.append, lambda ms, fn: timers.append((ms, fn)),
+                                    switch=lambda f, on: switched.append((f, on)) or status,
+                                    missing=lambda f: note)
+        return result, notes, timers, switched
+
+    def test_switching_on_looks_once_later_and_tells_the_user(self):
+        result, notes, timers, switched = self.switch(True)
+        self.assertEqual((result, switched, notes), (0, [("SDR", True)], []))
+        (ms, look), = timers
+        self.assertEqual(ms, a.TRAY_RAIL_LOOK_MS)
+        look()
+        self.assertEqual(notes, ["SDR: missing."])
+
+    def test_a_device_that_turned_up_says_nothing(self):
+        _, notes, timers, _ = self.switch(True, note=None)
+        timers[0][1]()
+        self.assertEqual(notes, [])
+
+    def test_switching_off_or_failing_to_switch_looks_for_nothing(self):
+        self.assertEqual(self.switch(False)[2], [])
+        self.assertEqual(self.switch(True, status=1)[2], [])
+
+    def test_both_tray_switches_go_through_it(self):
+        src = inspect.getsource(a.run_gui)
+        self.assertEqual(src.count("tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)"), 2)
+        self.assertNotIn("GpioController.set_feature(f, checked)", src)
+
+    def test_the_tray_note_is_one_look_at_a_rail_that_is_on(self):
+        with mock.patch.object(a, "rail_reads_off", return_value=False), \
+                mock.patch.object(a, "gather_rail_devices", return_value=[("info", "x"), ("warn", "GPS: silent.")]):
+            self.assertEqual(a.rail_missing_note("GPS"), "GPS: silent.")
+        with mock.patch.object(a, "rail_reads_off", return_value=False), \
+                mock.patch.object(a, "gather_rail_devices", return_value=[("ok", "fine")]):
+            self.assertIsNone(a.rail_missing_note("GPS"))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterable
 from typing import Protocol, TypeAlias
-from .status import RADIO_SILENCE_PATH, _ops_gui_module, tray_radio_silence
+from .status import RADIO_SILENCE_PATH, _ops_gui_module, rail_missing_note, tray_radio_silence
 import os
 import subprocess
 import sys
@@ -162,6 +162,25 @@ def _tray_watch(app: FallbackApplication, instance_lock: object,
     return tick
 
 
+TRAY_RAIL_LOOK_MS = 5000
+
+
+def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object],
+                     later: Callable[[int, Callable[[], None]], object],
+                     switch: Callable[[str, bool], int] | None = None,
+                     missing: Callable[[str], str | None] | None = None) -> int:
+    """Switch a rail from the tray. After switching one on, look once for its device a few seconds later and
+    tell the user if it has not turned up: the pin being on is not the device being there."""
+    status = (switch or GpioController.set_feature)(feature, checked)
+    if checked and status == 0:
+        def look() -> None:
+            note = (missing or rail_missing_note)(feature)
+            if note:
+                notify(note)
+        later(TRAY_RAIL_LOOK_MS, look)
+    return status
+
+
 def run_gui() -> None:
     if os.geteuid() == 0:
         print("Do not run GUI as root.")
@@ -285,11 +304,14 @@ def run_gui() -> None:
     update_action.setEnabled(False)
 
 
+    def rail_notice(note: str) -> None:
+        tray.showMessage("AIOv2 rail", note, QSystemTrayIcon.MessageIcon.Warning, 15000)
+
     for f in GPIO_MAP:
         a = QAction(f)
         a.setCheckable(True)
         a.triggered.connect(
-            lambda checked, f=f: GpioController.set_feature(f, checked)
+            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
         )
         menu.addAction(a)
         actions[f] = a
@@ -494,7 +516,7 @@ def run_gui() -> None:
     for f in GPIO_MAP:
         cb = QCheckBox(f)
         cb.toggled.connect(
-            lambda checked, f=f: GpioController.set_feature(f, checked)
+            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
         )
         layout.addWidget(cb)
         checkboxes[f] = cb

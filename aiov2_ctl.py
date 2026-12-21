@@ -7759,7 +7759,10 @@ def rail_check_command() -> int:
 
 def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], None] = time.sleep) -> bool:
     """After a rail is switched on, give its device a few seconds to appear and say plainly if it has not.
-    Read only. True unless the device is known to be missing."""
+    Read only. True unless the device is known to be missing. The warning goes to standard output with a
+    'WARNING: ' prefix, so the Ops app, which reads one stream, sees it."""
+    if rail_reads_off(feature):
+        return True                 # something (the USB guard, say) switched it back off: nothing to look for
     deadline = time.monotonic() + wait
     while True:
         left = max(0.5, deadline - time.monotonic())
@@ -7768,11 +7771,27 @@ def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], N
             break
         sleep(0.5)
     for level, msg in results:
-        if level == "warn":
-            print(f"WARNING: {msg}", file=sys.stderr)
-        else:
-            print(msg)
+        print(f"WARNING: {msg}" if level == "warn" else msg)
     return not any(level == "warn" for level, _ in results)
+
+
+def rail_reads_off(feature: str) -> bool:
+    """True only when the rail can be read and reads off."""
+    pin = GPIO_MAP.get(feature)
+    try:
+        return pin is not None and GpioController.rail_state(pin) == "off"
+    except Exception:
+        return False
+
+
+def rail_missing_note(feature: str, gps_seconds: float = 1.5) -> str | None:
+    """Words for a rail that is on with no device behind it, or None. One look, read only, for the tray."""
+    if rail_reads_off(feature):
+        return None
+    for level, msg in gather_rail_devices({feature: "on"}, gps_seconds=gps_seconds):
+        if level == "warn":
+            return msg
+    return None
 
 
 def doctor_command() -> int:
@@ -18357,6 +18376,25 @@ def _tray_watch(app: FallbackApplication, instance_lock: object,
     return tick
 
 
+TRAY_RAIL_LOOK_MS = 5000
+
+
+def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object],
+                     later: Callable[[int, Callable[[], None]], object],
+                     switch: Callable[[str, bool], int] | None = None,
+                     missing: Callable[[str], str | None] | None = None) -> int:
+    """Switch a rail from the tray. After switching one on, look once for its device a few seconds later and
+    tell the user if it has not turned up: the pin being on is not the device being there."""
+    status = (switch or GpioController.set_feature)(feature, checked)
+    if checked and status == 0:
+        def look() -> None:
+            note = (missing or rail_missing_note)(feature)
+            if note:
+                notify(note)
+        later(TRAY_RAIL_LOOK_MS, look)
+    return status
+
+
 def run_gui() -> None:
     if os.geteuid() == 0:
         print("Do not run GUI as root.")
@@ -18480,11 +18518,14 @@ def run_gui() -> None:
     update_action.setEnabled(False)
 
 
+    def rail_notice(note: str) -> None:
+        tray.showMessage("AIOv2 rail", note, QSystemTrayIcon.MessageIcon.Warning, 15000)
+
     for f in GPIO_MAP:
         a = QAction(f)
         a.setCheckable(True)
         a.triggered.connect(
-            lambda checked, f=f: GpioController.set_feature(f, checked)
+            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
         )
         menu.addAction(a)
         actions[f] = a
@@ -18689,7 +18730,7 @@ def run_gui() -> None:
     for f in GPIO_MAP:
         cb = QCheckBox(f)
         cb.toggled.connect(
-            lambda checked, f=f: GpioController.set_feature(f, checked)
+            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
         )
         layout.addWidget(cb)
         checkboxes[f] = cb

@@ -939,7 +939,10 @@ def rail_check_command() -> int:
 
 def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], None] = time.sleep) -> bool:
     """After a rail is switched on, give its device a few seconds to appear and say plainly if it has not.
-    Read only. True unless the device is known to be missing."""
+    Read only. True unless the device is known to be missing. The warning goes to standard output with a
+    'WARNING: ' prefix, so the Ops app, which reads one stream, sees it."""
+    if rail_reads_off(feature):
+        return True                 # something (the USB guard, say) switched it back off: nothing to look for
     deadline = time.monotonic() + wait
     while True:
         left = max(0.5, deadline - time.monotonic())
@@ -948,11 +951,27 @@ def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], N
             break
         sleep(0.5)
     for level, msg in results:
-        if level == "warn":
-            print(f"WARNING: {msg}", file=sys.stderr)
-        else:
-            print(msg)
+        print(f"WARNING: {msg}" if level == "warn" else msg)
     return not any(level == "warn" for level, _ in results)
+
+
+def rail_reads_off(feature: str) -> bool:
+    """True only when the rail can be read and reads off."""
+    pin = GPIO_MAP.get(feature)
+    try:
+        return pin is not None and GpioController.rail_state(pin) == "off"
+    except Exception:
+        return False
+
+
+def rail_missing_note(feature: str, gps_seconds: float = 1.5) -> str | None:
+    """Words for a rail that is on with no device behind it, or None. One look, read only, for the tray."""
+    if rail_reads_off(feature):
+        return None
+    for level, msg in gather_rail_devices({feature: "on"}, gps_seconds=gps_seconds):
+        if level == "warn":
+            return msg
+    return None
 
 
 def doctor_command() -> int:

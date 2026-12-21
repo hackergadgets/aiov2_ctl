@@ -319,6 +319,25 @@ class RailControlTests(unittest.TestCase):
         self.assertEqual(calls, [["LORA", "on"]])
         self.assertIn("LoRa rail turned on", msg)
 
+    def test_set_rail_says_when_the_device_behind_the_rail_never_appeared(self):
+        out = "WARNING: SDR: the rail is on but no RTL-SDR has appeared on USB."
+        ok, msg = data.set_rail("SDR", True, lambda a, t: (True, out))
+        self.assertTrue(ok)
+        self.assertIn("SDR rail is on, but its device has not appeared", msg)
+        self.assertIn("aiov2_ctl --rail-check", msg)
+        self.assertNotIn("turned on", msg)
+
+    def test_set_rail_keeps_the_plain_words_when_the_device_is_there(self):
+        ok, msg = data.set_rail("SDR", True, lambda a, t: (True, "SDR: rail on and the receiver is on USB."))
+        self.assertEqual((ok, msg), (True, f"{data.RAIL_LABEL['SDR']} rail turned on."))
+        ok, msg = data.set_rail("USB", True, lambda a, t: (True, "USB: rail on and the internal card is on USB."))
+        self.assertEqual((ok, msg), (True, f"{data.RAIL_LABEL['USB']} rail turned on."))
+
+    def test_set_rail_still_surfaces_the_usb_guard_note_alone(self):
+        out = "Note: this unit browned out, rail switched back off.\nUSB: something from the device check."
+        ok, msg = data.set_rail("USB", True, lambda a, t: (True, out))
+        self.assertEqual((ok, msg), (True, "Note: this unit browned out, rail switched back off."))
+
     def test_set_rail_refuses_unknown_names(self):
         ok, _ = data.set_rail("WIFI", True, lambda a, t: (True, ""))
         self.assertFalse(ok)
