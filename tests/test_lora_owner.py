@@ -34,6 +34,43 @@ class OwnerSettingTests(unittest.TestCase):
             self.assertNotRegex(title, "[\u2013\u2014]")
 
 
+class SudoUserTests(unittest.TestCase):
+    def read(self, text, euid=0, user="shane"):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".config", "aiov2_ctl"))
+            if text is not None:
+                with open(os.path.join(home, ".config", "aiov2_ctl", "config.json"), "w") as f:
+                    f.write(text)
+            return a._sudo_user_config(environ={"SUDO_USER": user} if user else {}, euid=euid,
+                                       home_of=lambda name: home)
+
+    def test_root_under_sudo_reads_the_users_choice(self):
+        self.assertEqual(self.read('{"lora_owner": "meshcore"}'), {"lora_owner": "meshcore"})
+
+    def test_it_is_only_looked_at_by_root_under_sudo(self):
+        self.assertEqual(self.read('{"lora_owner": "meshcore"}', euid=1000), {})
+        self.assertEqual(self.read('{"lora_owner": "meshcore"}', user=None), {})
+        self.assertEqual(self.read('{"lora_owner": "meshcore"}', user="root"), {})
+
+    def test_a_missing_or_broken_file_is_no_choice(self):
+        for text in (None, "{not json", '["meshcore"]'):
+            self.assertEqual(self.read(text), {})
+
+    def test_the_system_setting_wins_and_a_bad_user_value_is_ignored(self):
+        with mock.patch.object(a, "load_config", return_value={"lora_owner": "none"}), \
+                mock.patch.object(a, "_sudo_user_config", return_value={"lora_owner": "meshcore"}) as user:
+            self.assertEqual(a.lora_owner(), "none")
+            user.assert_not_called()
+        with mock.patch.object(a, "load_config", return_value={}), \
+                mock.patch.object(a, "_sudo_user_config", return_value={"lora_owner": "meshcore"}):
+            self.assertEqual(a.lora_owner(), "meshcore")
+        with mock.patch.object(a, "load_config", return_value={}), \
+                mock.patch.object(a, "_sudo_user_config", return_value={"lora_owner": "; rm -rf"}):
+            self.assertEqual(a.lora_owner(), "meshtastic")
+
+
 class FindingTests(unittest.TestCase):
     def test_owner_running_alone_is_fine(self):
         (level, msg), = a.lora_owner_findings("meshtastic", stacks(running=["meshtastic"]))
@@ -192,6 +229,100 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(a.check_mesh(True, False, "on", True, "meshcore"), [])
         self.assertTrue(a.check_mesh(True, False, "on", True))
         self.assertTrue(a.check_mesh(True, False, "on", True, "meshtastic"))
+
+
+class AppTests(unittest.TestCase):
+    def owner_from(self, stdout, fail=False):
+        import types
+        from ops_gui import meshcore_link
+
+        def run(argv, **kw):
+            self.assertEqual(argv, ["aiov2_ctl", "--lora-owner", "status"])
+            if fail:
+                raise OSError("no controller")
+            return types.SimpleNamespace(returncode=0, stdout=stdout)
+        return meshcore_link.radio_owner(run)
+
+    def test_the_app_reads_the_owner_from_the_controllers_first_line(self):
+        for owner in a.LORA_OWNERS:
+            out = io.StringIO()
+            with mock.patch.object(a, "lora_owner", return_value=owner), \
+                    mock.patch.object(a, "lora_stacks", return_value=stacks()), redirect_stdout(out):
+                a.print_lora_owner_status()
+            self.assertEqual(self.owner_from(out.getvalue()), owner)
+
+    def test_an_older_controller_or_no_answer_reads_as_meshtastic(self):
+        self.assertEqual(self.owner_from("Usage: aiov2_ctl [command | FEATURE on|off]"), "meshtastic")
+        self.assertEqual(self.owner_from(""), "meshtastic")
+        self.assertEqual(self.owner_from("", fail=True), "meshtastic")
+
+    def test_the_lora_tab_says_whose_radio_it_is_and_how_to_take_it_back(self):
+        from ops_gui import meshcore_link
+        self.assertEqual(meshcore_link.outside_owner_hint("meshtastic"), "")
+        for owner in ("meshcore", "reticulum", "none"):
+            hint = meshcore_link.outside_owner_hint(owner)
+            self.assertIn("Meshtastic is left off", hint)
+            self.assertIn("aiov2_ctl --lora-owner meshtastic", hint)
+            self.assertNotRegex(hint, "[\u2013\u2014]")
+
+    def test_the_mesh_hub_does_not_offer_meshtasticd_on_someone_elses_radio(self):
+        from ops_gui import mesh_hub
+        with mock.patch.object(mesh_hub.meshcore_link, "radio_owner", return_value="reticulum"), \
+                mock.patch.object(mesh_hub.subprocess, "run", side_effect=AssertionError("asked systemd")):
+            result = mesh_hub.start_engine("on")
+        self.assertIn("Reticulum", result["hint"])
+        self.assertIsNone(result["lora"])
+        self.assertIsNone(result.get("_engine"))
+
+    def test_the_engine_switch_tells_the_controller_before_it_touches_the_rail(self):
+        import types
+        from ops_agent import meshcore_engine as mc
+        calls = []
+
+        class Lock:
+            def take(self):
+                return True
+
+            def drop(self):
+                pass
+
+        class Engine:
+            connection_status = "ok"
+
+            def connect(self):
+                return True
+
+            def close(self):
+                return True
+
+        def run(argv, **kw):
+            calls.append(list(argv))
+            active = argv[:2] == ["systemctl", "is-active"]
+            return types.SimpleNamespace(returncode=3 if active else 0, stdout="")
+        sw = mc.MeshSwitch(Engine, run=run, lock=Lock(), sleep=lambda s: None)
+        self.assertTrue(sw.switch("meshcore")[0])
+        self.assertLess(calls.index(["aiov2_ctl", "--lora-owner", "meshcore"]), calls.index(["aiov2_ctl", "LORA", "on"]))
+        calls.clear()
+        sw.switch("meshtastic")
+        self.assertLess(calls.index(["aiov2_ctl", "--lora-owner", "meshtastic"]), calls.index(["aiov2_ctl", "LORA", "on"]))
+        calls.clear()
+        sw.switch("off")
+        self.assertFalse([c for c in calls if "--lora-owner" in c])
+
+    def test_settings_asks_before_handing_the_radio_over(self):
+        from ops_gui import settings_sections as ss
+        self.assertEqual([k for k, _ in ss.LORA_OWNER_CHOICES], list(a.LORA_OWNERS))
+        for owner, _ in ss.LORA_OWNER_CHOICES:
+            question = ss.lora_owner_question(owner)
+            self.assertTrue(question.endswith("."))
+            self.assertIn("started", question)
+            self.assertNotRegex(question, "[\u2013\u2014]")
+        self.assertIn("Hand the LoRa radio to nothing?", ss.lora_owner_question("none"))
+        self.assertIn("stopped now", ss.lora_owner_question("meshcore"))
+        self.assertNotIn("stopped now", ss.lora_owner_question("meshtastic"))
+        self.assertEqual(ss.lora_owner_shown("a\nChange it with: x\nb"), "a\nb")
+        src = inspect.getsource(ss.build_lora)
+        self.assertLess(src.index("win.ask(lora_owner_question(owner))"), src.index('"--lora-owner", owner'))
 
 
 if __name__ == "__main__":

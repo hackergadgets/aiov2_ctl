@@ -228,8 +228,42 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button):
     return scroll, refresh_measured
 
 
-def build_lora(win, texts, page, card, onoff, setting, label, ack_hint):
+LORA_OWNER_CHOICES = (("meshtastic", "Meshtastic"), ("meshcore", "MeshCore"), ("reticulum", "Reticulum"),
+                      ("none", "None"))
+
+
+def lora_owner_question(owner):
+    """What is asked before the radio is handed over. Nothing is ever started by the change."""
+    if owner == "meshtastic":
+        return ("Give the LoRa radio back to Meshtastic? meshtasticd starts the next time the LoRa rail is "
+                "switched on. Nothing is started now.")
+    title = dict(LORA_OWNER_CHOICES)[owner]
+    who = "nothing" if owner == "none" else title
+    return (f"Hand the LoRa radio to {who}? meshtasticd is stopped now and stays stopped when the LoRa rail "
+            "comes on. Nothing else is started.")
+
+
+def lora_owner_shown(text):
+    """The controller's status for the Settings card, without its closing line about the command."""
+    return "\n".join(line for line in (text or "").splitlines() if not line.startswith("Change it with"))
+
+
+def build_lora(win, texts, page, card, onoff, setting, label, ack_hint, choices=None, run_text=None):
     scroll, lay = page()
+    v = card("Radio owner", lay)
+    texts["lora_owner"] = label("Checking...")
+    v.addWidget(texts["lora_owner"])
+    if choices is not None and run_text is not None:
+        def choose(owner):
+            if win.ask(lora_owner_question(owner)):
+                run_text("lora_owner", ["aiov2_ctl", "--lora-owner", owner], timeout=45)
+
+        row, made = choices(LORA_OWNER_CHOICES, choose)
+        for b in made.values():
+            b.setCheckable(False)        # the words above say who has the radio; a held button could lie
+        v.addWidget(row)
+    v.addWidget(label("The board has one LoRa radio and one program can drive it. Hand it to MeshCore or "
+                      "Reticulum to run your own, and the LoRa rail stops starting meshtasticd.", True))
     v = card("Meshtastic", lay)
     texts["mesh"] = label("Checking...")
     v.addWidget(texts["mesh"])

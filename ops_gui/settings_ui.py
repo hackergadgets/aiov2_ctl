@@ -718,7 +718,8 @@ def build_settings(win, Bridge_signals):
         win, texts, page, columns, card, onoff, setting, label, button)
     sub.addTab(power, "Power")
 
-    lora, ack_box = settings_sections.build_lora(win, texts, page, card, onoff, setting, label, MESH_ACK_HINT)
+    lora, ack_box = settings_sections.build_lora(win, texts, page, card, onoff, setting, label, MESH_ACK_HINT,
+                                                 choices, lambda *a, **k: run_text(*a, **k))
     sub.addTab(lora, "LoRa")
 
     wifi = settings_sections.build_wifi(win, texts, page, card, onoff, setting, label)
@@ -1785,6 +1786,7 @@ def build_settings(win, Bridge_signals):
         """The background reads: their answers arrive later through Bridge_signals and fill labels in."""
         run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
         run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
+        run_text("lora_owner", ["aiov2_ctl", "--lora-owner", "status"], settings_sections.lora_owner_shown)
         refresh_features()
         look_at_system()
 

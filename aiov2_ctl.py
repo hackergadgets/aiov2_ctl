@@ -1178,8 +1178,32 @@ MESHCORE_DESKTOP_PATH = "/usr/share/applications/meshcore-console.desktop"
 
 def lora_owner(config: dict[str, object] | None = None) -> str:
     """The mesh program the LoRa radio is set to belong to. Meshtastic unless a valid other choice was saved."""
-    value = (load_config() if config is None else config).get(LORA_OWNER_KEY)
+    if config is None:
+        config = load_config()
+        if LORA_OWNER_KEY not in config:
+            config = _sudo_user_config()
+    value = config.get(LORA_OWNER_KEY)
     return value if isinstance(value, str) and value in LORA_OWNERS else "meshtastic"
+
+
+def _sudo_user_config(environ=None, euid=None, home_of=None) -> dict[str, object]:
+    """Under sudo, the settings of the user who ran it. A choice saved without root lands in that user's own
+    settings, and the app switches rails through sudo, so root has to look there or it would start meshtasticd
+    on a radio that was handed to something else. Only the owner name is ever taken from it, from a fixed list."""
+    import json
+    import os
+    import pwd
+    environ = os.environ if environ is None else environ
+    user = environ.get("SUDO_USER")
+    if (os.geteuid() if euid is None else euid) != 0 or not user or user == "root":
+        return {}
+    try:
+        home = (home_of or (lambda name: pwd.getpwnam(name).pw_dir))(user)
+        with open(os.path.join(home, ".config", "aiov2_ctl", "config.json")) as f:
+            data = json.load(f)
+    except (KeyError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _quiet_ok(argv: list[str]) -> bool:

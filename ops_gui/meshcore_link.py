@@ -43,6 +43,33 @@ def use_meshcore(win):
     return meshcore_offered(win) and _flag_on(win, MESHCORE_FLAG)
 
 
+OUTSIDE_OWNERS = {"meshcore": "MeshCore", "reticulum": "Reticulum", "none": "nothing managed by this app"}
+
+
+def radio_owner(run=None):
+    """Who the controller says the LoRa radio belongs to: 'meshtastic', 'meshcore', 'reticulum' or 'none'.
+    Read only. 'meshtastic' whenever it cannot be told (an older controller, or no answer), which is how the
+    app behaved before the setting existed."""
+    import re
+    import subprocess
+    try:
+        r = (run or subprocess.run)(["aiov2_ctl", "--lora-owner", "status"], text=True, capture_output=True,
+                                    timeout=10)
+        m = re.match(r"LoRa radio belongs to: .*\((meshtastic|meshcore|reticulum|none)\)\s*$",
+                     (r.stdout or "").splitlines()[0] if r.stdout else "")
+    except Exception:
+        return "meshtastic"
+    return m.group(1) if m else "meshtastic"
+
+
+def outside_owner_hint(owner):
+    """What the LoRa tab says in place of a Meshtastic view when the radio belongs to something else, or ""."""
+    if owner not in OUTSIDE_OWNERS:
+        return ""
+    return (f"The LoRa radio is set to belong to {OUTSIDE_OWNERS[owner]}, so Meshtastic is left off. "
+            "Change it in Settings, LoRa, Radio owner, or run: aiov2_ctl --lora-owner meshtastic")
+
+
 def owner_text(mesh):
     """The radio owner line for the LoRa tab."""
     return "Radio owned by: " + {"meshcore": "MeshCore", "meshtastic": "Meshtastic"}.get(mesh, "nobody")

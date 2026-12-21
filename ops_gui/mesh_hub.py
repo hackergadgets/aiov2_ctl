@@ -154,6 +154,9 @@ def start_engine(rail, engine=None, switch=None, meshcore=False):
             engine = meshcore_link.MeshCoreLink(switch)
         elif engine is None:
             meshcore_link.prepare_meshtastic(switch)
+            result["hint"] = meshcore_link.outside_owner_hint(meshcore_link.radio_owner())
+            if result["hint"]:
+                return result                 # the radio is someone else's: do not offer to start meshtasticd
             from ops_agent import bootstrap
             ok = bootstrap._ensure_meshtastic_import()
             bootstrap._apply_default_meshtastic_tcp({"LORA": True})

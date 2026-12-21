@@ -505,6 +505,11 @@ class MeshSwitch:
             if not self._stop_meshcore(release=False):
                 return False, "MeshCore workers did not stop; not switching"
             try:
+                if target in ("meshcore", "meshtastic"):
+                    # Tell the controller who has the radio first. Without this, switching the LORA rail on
+                    # below starts meshtasticd again on a radio that was just handed to MeshCore. An older
+                    # controller does not know the command; that is not a reason to refuse the switch.
+                    self._cmd([self.aio, "--lora-owner", target])
                 if target == "meshcore":
                     if not self._stop_meshtastic():
                         return False, "Meshtastic did not let go of the radio"
