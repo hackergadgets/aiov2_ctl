@@ -18102,9 +18102,19 @@ QPlainTextEdit { font-family: monospace; font-size: 10pt; }
 # sizes that are the installer's own are kept.
 INSTALLER_THEMED_STYLE = """
 QLabel#heading { font-size: 24px; font-weight: bold; }
-QCheckBox { spacing: 10px; }
-QCheckBox::indicator { width: 22px; height: 22px; }
+QCheckBox { spacing: 12px; }
 """
+
+
+def installer_themed_style(module: Callable[[str], object] | None = None) -> str:
+    """The installer's own rules once the app's look is on it. The app's sheet draws the tick boxes (the Ace
+    switches when depth controls are on), so no rule here may size them: one that did squeezed the switch
+    into a small square."""
+    look = (module or _ops_gui_module)("look")
+    try:
+        return look.installer_sheet() if look is not None else INSTALLER_THEMED_STYLE
+    except Exception:
+        return INSTALLER_THEMED_STYLE
 
 
 def apply_saved_look(app: object) -> bool:
@@ -18421,7 +18431,7 @@ def run_installer() -> int:
     themed = apply_saved_look(app)
     window = build_installer_window()
     if themed:
-        window.setStyleSheet(INSTALLER_THEMED_STYLE)
+        window.setStyleSheet(installer_themed_style())
     window.resize(900, 620)
     window.show()
     return app.exec()

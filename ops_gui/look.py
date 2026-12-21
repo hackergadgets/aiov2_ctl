@@ -74,6 +74,19 @@ def font_for():
     return font
 
 
+def installer_sheet():
+    """The few rules that are the installer window's own, on top of the app's sheet: its text in the app's
+    font and a larger heading. Nothing here sizes the tick boxes, so with depth controls on they are the Ace
+    switches at their full size, as in the app."""
+    from . import style
+    if style.SPECTRAL or style.FONT_OVERRIDE:
+        font, heading = f'font-family: "{style.families()[0]}";', "font-size: 24px;"
+    else:
+        font, heading = 'font-family: "Spleen 8x16"; font-size: 16px;', 'font-family: "Spleen 8x16"; font-size: 32px;'
+    return (f"QLabel {{ {font} }}\nQLabel#heading {{ {heading} font-weight: bold; }}\n"
+            "QCheckBox { spacing: 12px; }\nQPushButton { min-width: 104px; }\n")
+
+
 def _system_dark(app):
     try:
         return app.palette().base().color().lightness() < 128

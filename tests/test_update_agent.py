@@ -200,3 +200,18 @@ def test_saved_look_is_read_and_never_written(tmp_path, monkeypatch):
         style.set_spectral(before[2])
         style.set_contrast(before[3])
         style.set_font(before[4])
+
+
+def test_installer_rules_never_size_the_tick_boxes():
+    from ops_gui import look
+    assert "indicator" not in a.INSTALLER_THEMED_STYLE
+    assert "indicator" not in look.installer_sheet()
+    assert "QLabel#heading" in look.installer_sheet()
+    assert a.installer_themed_style(lambda name: None) == a.INSTALLER_THEMED_STYLE
+
+    class Broken:
+        @staticmethod
+        def installer_sheet():
+            raise RuntimeError("no look")
+    assert a.installer_themed_style(lambda name: Broken) == a.INSTALLER_THEMED_STYLE
+    assert a.installer_themed_style(lambda name: look) == look.installer_sheet()
