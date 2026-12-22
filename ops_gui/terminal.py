@@ -147,6 +147,22 @@ def ctrl_byte(ch):
     return None
 
 
+# ---- text put at the prompt for the person (pure) ----------------------------------------------------------------
+
+READY_MS = 250                       # a new shell this quiet after its first output has drawn its prompt
+READY_LIMIT_MS = 3000                # and one that has said nothing at all gets the text anyway
+ENTER_GUARD_MS = 600                 # Enter does nothing for this long after text appears, so there is time to look
+
+
+def typable(text):
+    """The bytes for text another page wants at the prompt, or None when it must not be typed. Only one line of
+    plain printable characters is accepted. A newline, or any other control character, could run the line or
+    press a key in the shell, and running it is for the person to do."""
+    if not isinstance(text, str) or not text or not text.isprintable():
+        return None
+    return text.encode("utf-8")
+
+
 # ---- reaping a child shell cleanly (pure) ------------------------------------------------------------------------
 
 def reap_child(pid, kill, waitpid, sleep, sig_hup, sig_kill, tries=20, pause=0.01, wnohang=0):
@@ -347,7 +363,7 @@ def build(win):
     import fcntl
     import signal
     import termios
-    from PyQt6.QtCore import QSize, QSocketNotifier, Qt
+    from PyQt6.QtCore import QSize, QSocketNotifier, Qt, QTimer
     from PyQt6.QtGui import QColor, QFont, QPainter
     from PyQt6.QtWidgets import QWidget
     from . import style
@@ -380,9 +396,36 @@ def build(win):
             self.fd = None
             self.pid = None
             self.notifier = None
+            self.waiting = b""                                 # typed for the person once the prompt is drawn
+            self.enter_held = False                            # an Enter still down from the button that sent us here
+            self.enter_after = 0.0
+            self.ready = QTimer(self)
+            self.ready.setSingleShot(True)
+            self.ready.timeout.connect(self.type_waiting)
+
+        # ---- text put at the prompt, never run
+        def type_later(self, data):
+            self.waiting = data
+            self.ready.start(READY_LIMIT_MS)
+
+        def type_waiting(self):
+            data, self.waiting = self.waiting, b""
+            if data:
+                self.enter_held = True
+                self.enter_after = time.monotonic() + ENTER_GUARD_MS / 1000
+                self.write_pty(data)
+
+        def enter_blocked(self, event):
+            """True for an Enter the person did not mean for this line: the tail of the press that opened it."""
+            if event.isAutoRepeat() and self.enter_held:
+                return True
+            if time.monotonic() < self.enter_after:
+                return True
+            self.enter_held = False
+            return False
 
         # ---- the child shell in its pty
-        def start(self):
+        def start(self, command=None):
             import pty
             self.pid, self.fd = pty.fork()
             if self.pid == 0:                                  # the child: become the shell, as the user
@@ -392,9 +435,9 @@ def build(win):
                     os.chdir(os.path.expanduser("~"))
                 except OSError:
                     pass
-                argv = shell_command()
+                program, *argv = command or shell_command()
                 try:
-                    os.execvp(argv[0], argv)
+                    os.execvp(program, argv)
                 except OSError:
                     os._exit(127)
             flags = fcntl.fcntl(self.fd, fcntl.F_GETFL)
@@ -413,6 +456,8 @@ def build(win):
             if not data:                                       # the shell has gone: stop listening
                 self.stop()
                 return
+            if self.waiting:
+                self.ready.start(READY_MS)
             act = on_output(self.isVisible())
             if act["feed"]:                                    # always: a hidden sub-tab keeps buffering, never
                 self.stream.feed(data)                         # loses its scrollback, and is never torn down
@@ -503,6 +548,8 @@ def build(win):
             key = event.key()
             text = event.text()
             mods = event.modifiers()
+            if self.waiting or (key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.enter_blocked(event)):
+                return
             ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
             name = _KEY_NAMES.get(key)
             if ctrl and text and len(text) == 1:
@@ -524,6 +571,8 @@ def build(win):
 
         def stop(self):
             """Close the pty and end the child shell cleanly. Safe to call more than once."""
+            self.ready.stop()
+            self.waiting = b""
             if self.notifier is not None:
                 self.notifier.setEnabled(False)
                 self.notifier.deleteLater()
@@ -554,6 +603,8 @@ def build(win):
     from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget as _QWidget
     from .foldertabs import FolderTabWidget
 
+    launch = {"command": None}                             # what the next session runs in place of the login shell
+
     def make_session():
         """One independent terminal: a shell in its own pty, drawn by its own Screen, wrapped in a chamfered
         'card' frame so it sits in the app's pixel look. The session's .stop() reaps the child and frees the
@@ -566,7 +617,8 @@ def build(win):
         pl.addWidget(screen)
         page.screen = screen
         page.stop = screen.stop
-        screen.start()
+        command, launch["command"] = launch["command"], None
+        screen.start(command)
         return page
 
     book = TerminalBook(make_session)
@@ -617,6 +669,25 @@ def build(win):
         book.open()
         refresh_tabs()
 
+    def open_with(command):
+        """Open a new terminal running `command` (program, argv[0], then the rest) in place of the login shell."""
+        launch["command"] = list(command)
+        open_terminal()
+
+    def type_text(text):
+        """Put one line at the prompt of a new terminal and leave it there. Nothing here ever sends Enter. A new
+        terminal, because the open one may be busy with a program that acts on single keys. False when the text
+        is not something that may be typed (see typable) or the shell did not start."""
+        data = typable(text)
+        if data is None:
+            return False
+        open_terminal()
+        screen = book.session_of(book.current).screen
+        if screen.fd is None:
+            return False
+        screen.type_later(data)
+        return True
+
     def close_current():
         if book.current is not None:
             book.close(book.current)
@@ -650,6 +721,7 @@ def build(win):
         for page in book.sessions():
             page.screen.recolour()
 
+    tabs.open_with, tabs.type_text = open_with, type_text
     tabs.main_action = focus_current
     tabs.stop = book.close_all
     tabs.recolour = recolour_all

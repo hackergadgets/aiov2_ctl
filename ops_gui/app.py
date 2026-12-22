@@ -573,6 +573,8 @@ def build_window(plugin_registry=None):
             settings_page, self.settings_refresh = settings_ui.build_settings(self, self.bridge)
             self.pages["Settings"] = settings_page
             self.pages["Tools"] = self.tools_page         # built with Settings, from the same widget factories
+            from . import sectools_panel
+            sectools_panel.sync(self, self.tools_page)
             for page in self.pages.values():      # pages are not attached to the window yet, so go page by page
                 panel_widgets.dress_cards(page)
                 pixelise_titles(page)
@@ -3145,6 +3147,9 @@ def build_window(plugin_registry=None):
             if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
                        "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
+            if key == "security_tools":
+                from . import sectools_panel
+                sectools_panel.sync(self, self.tools_page)
             if key == "edge_glow_v2" and getattr(self, "edge_overlay", None) is not None:
                 self.refresh_edge_ports()
             if key in ("edge_glow", "edge_glow_theme"):

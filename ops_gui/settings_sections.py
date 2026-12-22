@@ -884,6 +884,9 @@ PLATFORM_TOGGLES = (
      "Play a soft click when you press a button or flip a toggle. Off is silent."),
     ("tool_index_on", "Tool index",
      "A searchable index of every tool in the app, reachable from Help. Off keeps Help as it is."),
+    ("security_tools", "Security tools",
+     "A Security page in the Tools tab: the security tools on this kit, their help, and commands typed for you to "
+     "read first. For systems you own or may test. Off hides the page."),
     ("traffic_monitor", "Passive traffic monitor",
      "Listen to traffic on your own private wired subnet from the Network tab. Off means nothing listens."),
     ("steamlink_gamepad", "uConsole gamepad for Steam",
@@ -1115,7 +1118,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     v = card("Location, time and tools", right)
     for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on", "occupancy_on",
                 "favourites_on", "files_notes_on", "alert_tones", "quiet_mode", "ui_sounds", "tool_index_on",
-                "traffic_monitor", "steamlink_hint", "steamlink_gamepad", "steamlink_prefer_uconsole"):
+                "security_tools", "traffic_monitor", "steamlink_hint", "steamlink_gamepad", "steamlink_prefer_uconsole"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
         box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
         setting(v, title, hint, box)

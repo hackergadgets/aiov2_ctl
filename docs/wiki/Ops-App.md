@@ -551,6 +551,18 @@ Saves map tiles for an area to disk so the Map tab can draw it with no signal. T
 
 An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to change motion, edge glow, glow colours, contrast and depth controls during the current HTTPS session. See [Web Access](Web-Access).
 
+### Security tools
+
+Enable **Security tools** in Settings > Platform for a Security page in the Tools tab. It lists the network, web,
+password and wireless tools in four groups, says which are installed, and points to the installer group for the
+rest. It works the same on Debian and Kali.
+
+Opening a tool shows its help in a new terminal and leaves a shell there. A preset, such as "Who is on my network",
+asks for what it needs, suggests this kit's own networks, gateway and interfaces, then types the command at a new
+prompt. Nothing runs until you press Enter. Tools that can knock devices off the air have their help only. What you
+type is kept in `~/.config/ops_gui/sectools.json` as suggestions for next time; "Forget what I typed before" removes
+it. The page needs the Terminal feature. Use it only on systems you own or have written permission to test.
+
 ### Tool index
 
 Enable **Tool index** in Settings > Platform. Search by name, alias or decoder program.
