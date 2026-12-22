@@ -543,6 +543,7 @@ QComboBox QAbstractItemView {{ background: {t['card']}; color: {t['text']};
                                selection-background-color: {t['accent']}; border: 1px solid {t['border']}; }}
 QPlainTextEdit, QTextBrowser, QTableWidget, QListWidget {{ {field} color: {t['text']};
                                 placeholder-text-color: {t['muted']}; padding: 0px; }}
+QListWidget::item:selected {{ background: {t['accent']}; color: {readable_text(t['accent'])}; }}
 QHeaderView::section {{ background: {t['card']}; color: {t['muted']}; border: none; padding: 3px 6px; }}
 
 QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px; }}

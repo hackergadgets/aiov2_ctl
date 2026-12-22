@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import data as appdata, flipper_session, home_awareness, pixel, runtime, sitrep_strip, slideswitch, statusbar
+from . import data as appdata, flipper_session, home_awareness, home_tiles, pixel, runtime, sitrep_strip, slideswitch, statusbar
 
 SLOW_SECONDS = 10
 
@@ -407,8 +407,9 @@ def build_panel(win):
             self.available = set(QFontDatabase.families())
             self.host = socket.gethostname()
             self.content = {}
-            self.tiles_view = False
+            self.tiles_view = (getattr(win, "settings", None) or {}).get(home_tiles.VIEW_KEY) is True
             self.tiles = ()
+            self.extra_tiles = home_tiles.Extra()
             self.awareness = ()
             self.vit, self.cpu_hist, self.cpu_sample = [], [], None
             self.history = {k: [] for k in pixel.SPARK_RANGES}
@@ -677,6 +678,7 @@ def build_panel(win):
                         wifi_count=wifi[0] if wifi else None, mesh_count=mesh_count,
                         seeker=getattr(pages.get("SDR"), "seeker", None),
                         passes=getattr(pages.get("Satellites"), "_passes", ()), now=now)
+                    tiles += self.extra_tiles.tiles(win, radio, names, now)
                     if tuple(tile[0] for tile in tiles) != tuple(tile[0] for tile in self.tiles):
                         self.static = None
                         self.update()
@@ -801,10 +803,11 @@ def build_panel(win):
             x, y, w, h = self.draw_lay["rack_panel"]
             right = self.draw_lay["links"][0][0] + self.draw_lay["links"][0][2]
             gap = 8
-            width = (right - x - 2 * gap) // 3
-            height = (h - 36 - gap) // 2
+            cols, rows = home_tiles.columns(len(self.tiles))
+            width = (right - x - (cols - 1) * gap) // cols
+            height = (h - 36 - (rows - 1) * gap) // rows
             rects = [(x + col * (width + gap), y + 36 + row * (height + gap), width, height)
-                     for row in range(2) for col in range(3)]
+                     for row in range(rows) for col in range(cols)]
             return rects if drawing else [self.dashboard_rect(rect) for rect in rects]
 
         # ---- drawing helpers
@@ -1178,11 +1181,12 @@ def build_panel(win):
             elif isinstance(key, tuple) and key[0] == "tile":
                 tokens = style.TOKENS[self.mode]
                 name, state, summary = st
-                active = state in ("Running", "Scanning", "Seeking", "Pass now")
-                p.fillRect(x + 12, y + 12, 8, 8, QColor(tokens["toast_good"] if active else tokens["muted"]))
+                active = state in ("Running", "Scanning", "Seeking", "Pass now", *home_tiles.ACTIVE)
+                light = tokens["toast_hot"] if state in home_tiles.URGENT else (
+                    tokens["toast_good"] if active else tokens["muted"])
+                p.fillRect(x + 12, y + 12, 8, 8, QColor(light))
                 self.text(p, x + 28, y + 6, name.upper(), 24, tokens["text"])
-                self.text(p, x + 12, y + 33, state.upper(), 16,
-                          tokens["toast_good"] if active else tokens["muted"])
+                self.text(p, x + 12, y + 33, state.upper(), 16, light)
                 p.setFont(self.font(16))
                 summary = p.fontMetrics().elidedText(summary, Qt.TextElideMode.ElideRight, w - 24)
                 self.text(p, x + 12, y + 53, summary, 16, tokens["text"])
@@ -1400,12 +1404,14 @@ def build_panel(win):
             """Show the rack for the Rails key and Steam Link hint without switching power."""
             win.goto(win.names.index("Home"))
             if self.tiles_view:
-                self.activate(("view", 0))
+                self.activate(("view", 0), remember=False)
 
-        def activate(self, target):
+        def activate(self, target, remember=True):
             kind, n = target
             if kind == "view":
                 self.tiles_view = not self.tiles_view
+                if remember:
+                    home_tiles.remember_view(win, self.tiles_view)
                 self.hover_level.clear()
                 self.hover_target = None
                 self.anim.stop()
@@ -1416,7 +1422,7 @@ def build_panel(win):
                 return
             if kind == "tile":
                 if self.tiles_view and n < len(self.tiles):
-                    tab = self.tiles[n][0]
+                    tab = home_tiles.tab_for(self.tiles[n][0])
                     if tab in getattr(win, "names", ()):
                         win.goto(win.names.index(tab))
                 return
@@ -1466,7 +1472,7 @@ def build_panel(win):
             if kind != "row":
                 names = getattr(win, "names", ())
                 if kind == "tile" and self.tiles_view and row < len(self.tiles):
-                    self._menu_tab = self.tiles[row][0]
+                    self._menu_tab = home_tiles.tab_for(self.tiles[row][0])
                 elif kind == "interface" and not self.tiles_view:
                     self._menu_tab = interface_action(dict(self.content.get(("link", row), ())), names)
                 return ("home_app", {}) if self._menu_tab in names else None

@@ -392,7 +392,7 @@ def build_settings(win, Bridge_signals):
                                "satellites, pagers, HFDL, NAVTEX, DAB and more - showing which are ready "
                                "and which need a tool installed first.", decoders_box)
 
-    from . import home_panel
+    from . import home_panel, home_tiles
 
     def save_value(key, value):
         """Only apply confirmed changes. Refreshing these controls does not trigger a save."""
@@ -440,11 +440,34 @@ def build_settings(win, Bridge_signals):
         setting(v, tile_name, "", b)
         tile_buttons[tile_name] = b
 
+    def toggle_extra_tile(name, on):
+        if name not in home_tiles.CHOSEN:
+            toggle_tile(name, on)
+            return
+        chosen = win.flag(home_tiles.SHOWN_KEY)
+        chosen = [n for n in (chosen if isinstance(chosen, list) else []) if n != name]
+        save_value(home_tiles.SHOWN_KEY, chosen + [name] if on else chosen)
+
+    extra_buttons = {}
+    for tile_name, about in (("Messages", "Unread mesh messages. Opens LoRa."),
+                             ("Check-in", "The next check-in time from your comms plan. Never who with."),
+                             ("Alerts", "Whether the alert watch is listening, and any alert in force."),
+                             ("Sun", "The next sunrise or sunset where you are. Needs a GPS fix."),
+                             ("Battery", "Charge and time left. Opens Power."),
+                             ("Library", "The book you last had open.")):
+        b = onoff(lambda on, n=tile_name: toggle_extra_tile(n, on))
+        setting(v, f"{tile_name} tile", about, b)
+        extra_buttons[tile_name] = b
+
     def refresh_home_tiles():
         hidden = win.flag(home_panel.HIDDEN_TILES_KEY)
         hidden = hidden if isinstance(hidden, list) else []
         for name, b in tile_buttons.items():
             b.setChecked(name not in hidden)
+        chosen = win.flag(home_tiles.SHOWN_KEY)
+        chosen = chosen if isinstance(chosen, list) else []
+        for name, b in extra_buttons.items():
+            b.setChecked(name in chosen if name in home_tiles.CHOSEN else name not in hidden)
 
     v = card("Start-up", right)
     from .tour_keys import size_tour_keys

@@ -396,6 +396,12 @@ def _window_probe():
         win.update_stats()
         assert win.alert_watch.strip.isVisible() and "Tornado Warning" in win.alert_watch.strip.full
         assert aw.alert_in_force().headline == "Tornado Warning"
+        for height in (720, 480):                       # readable on the uConsole's short screen, not squashed
+            win.resize(1280, height)
+            for _ in range(20):
+                qt.processEvents()
+            assert win.alert_watch.strip.height() == 30, (height, win.alert_watch.strip.height())
+        win.resize(1280, 720)
         told = [e for e in win.notifier.history if e["source"] in ("alerts", "same")]
         assert [e["source"] for e in told] == ["alerts"]  # announced once, not by both paths
         win.alert_watch.decoder_event("epirb", BEACON)

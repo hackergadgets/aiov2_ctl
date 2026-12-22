@@ -238,6 +238,16 @@ def left_at(kind, place):
     return f"left at {'page' if kind == 'pdf' else 'part'} {place['section'] + 1}"
 
 
+def last_open(positions):
+    """(state, summary) for the book opened most recently, from the saved places."""
+    path, place = max(positions.items(), key=lambda kv: kv[1]["time"], default=("", None))
+    if not place or not place["time"]:
+        return "Idle", "No book opened yet"
+    where = left_at(kind_of(path), place)
+    return "Last read", title_of(os.path.basename(path)) + (f", {where.removeprefix('left at ')}"
+                                                            if where.startswith("left at ") else "")
+
+
 # ---- safe HTML ---------------------------------------------------------------------------------------------------
 
 _KEEP = frozenset("p div h1 h2 h3 h4 h5 h6 ul ol li dl dt dd blockquote pre code tt kbd samp em i cite dfn var b "

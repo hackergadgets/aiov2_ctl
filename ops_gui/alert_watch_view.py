@@ -231,7 +231,8 @@ class AlertWatch:
             t = style.TOKENS["light" if getattr(self.win, "theme", "dark") == "light" else "dark"]
             colour = t["toast_" + alerts[0].level]
             sheet = (f'QPushButton#alertStrip {{ background: {t["panel"]}; color: {colour}; border: 2px solid {colour};'
-                     f' font-family: "Spleen 8x16"; font-size: 16px; text-align: left; padding: 0 10px; }}'
+                     f' font-family: "Spleen 8x16"; font-size: 16px; text-align: left; padding: 0 10px;'
+                     f' min-height: 26px; max-height: 26px; }}'      # with its border, 30; without this a short window squashes it
                      f'QPushButton#alertStrip:focus {{ background: {colour}; color: {t["panel"]}; }}')
             if sheet != self.strip.styleSheet():
                 self.strip.setStyleSheet(sheet)

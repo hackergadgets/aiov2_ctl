@@ -130,6 +130,21 @@ def build_form(parent, title, fields, values, accept):
     return box
 
 
+def checkin_times(path=None):
+    """The check-in times and nothing else, for the Home tile. Who they are with stays on this page."""
+    return [row["time"] for row in comms_plan.load(path or comms_plan.PLAN_PATH).plan["checkins"]]
+
+
+def checkin_tile(times, minutes_now):
+    """(state, summary) for Home from those times."""
+    found = comms_plan.next_checkin({"checkins": [{"time": t} for t in times]}, minutes_now)
+    if found is None:
+        return "Idle", "No check-in times yet"
+    row, wait = found
+    away = f"{wait // 60} h {wait % 60:02d} min" if wait >= 60 else f"{wait} min"
+    return ("Next", f"{row['time']}, in {away}") if wait else ("Now", row["time"])
+
+
 def build(win, path=None):
     """The page. `win` is the main window; `path` is for tests."""
     from PyQt6.QtCore import Qt, QTimer
