@@ -81,6 +81,15 @@ class GatherTests(unittest.TestCase):
             self.assertEqual(levels(a.gather_rail_devices({"GPS": "on"})), ["ok"])
         self.assertEqual(gps.call_args.args[0], a.FEATURE_META["GPS"]["device"])
 
+    def test_the_gps_gets_one_long_unbroken_listen(self):
+        """gpsd needs about ten seconds to find the speed again, and reconnecting starts it over."""
+        with mock.patch.object(a, "gps_data_seen", return_value=True) as gps, \
+                mock.patch.object(a, "usb_ids_present", return_value=set()), \
+                mock.patch.object(a, "read_rails", return_value={"GPS": "on"}), mock.patch("builtins.print"):
+            self.assertEqual(a.rail_check_command(), 0)
+        gps.assert_called_once()
+        self.assertGreaterEqual(gps.call_args.args[1], 20)
+
     def test_the_whole_check_only_reads(self):
         for fn in (a.gather_rail_devices, a.check_rail_devices, a.rail_check_command, a.rail_on_followup,
                    a.gps_data_seen, a.rail_missing_note, a.rail_reads_off):

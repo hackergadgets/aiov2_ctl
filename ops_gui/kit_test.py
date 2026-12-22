@@ -82,7 +82,7 @@ def rail_work(rail, wait=12.0, sleep=time.sleep, clock=time.monotonic):
     def work():
         end = clock() + wait
         while True:
-            found = rail_line(reports._run(["aiov2_ctl", "--rail-check"], 30), rail)
+            found = rail_line(reports._run(["aiov2_ctl", "--rail-check"], 45), rail)
             if found[0] == "pass" or clock() >= end:
                 return found
             sleep(1.0)
@@ -204,7 +204,7 @@ DECODERS = Check("decoders", "Decoders", "Feeding stored signals to the decoders
                  "radio is used.", decoder_work)
 WIFI = Check("wifi", "Wi-Fi", "The Wi-Fi page finds networks and shows which channels are busy.", look=look_wifi, tab="Wi-Fi")
 GPS = Check("gps", "GPS", "The GPS rail powers the receiver. It talks straight away. A position takes longer and needs a view "
-            "of the sky.", rail_work("GPS"), tab="GPS", rail="GPS", seconds=8, limit=70)
+            "of the sky.", rail_work("GPS", wait=5.0), tab="GPS", rail="GPS", seconds=8, limit=70)
 SDR = Check("sdr", "Software radio", "The SDR rail powers the receiver. The page starts listening and draws the signals it "
             "finds. It only receives.", rail_work("SDR"), look_sdr, tab="SDR", rail="SDR", seconds=10, limit=80)
 LORA = Check("lora", "LoRa", "The LoRa radio carries the mesh. This powers it with the mesh kept off, asks the radio "

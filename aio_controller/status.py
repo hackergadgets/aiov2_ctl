@@ -1106,7 +1106,8 @@ def check_rail_devices(rails: Mapping[str, str | None], usb_ids: Collection[tupl
                                 "is sending."))
         else:
             out.append(("warn", f"GPS: the rail is on but nothing is arriving from the receiver on {gps_device}. "
-                                "It sends within a second or two of power, fix or no fix, so check the board is "
+                                "It sends straight away, fix or no fix, though gpsd can need ten seconds to tune "
+                                "in. If aiov2_ctl --rail-check, which listens longer, says the same, check the board is "
                                 "seated and that the serial port is enabled. If it stays silent the board may be "
                                 "faulty."))
     return out
@@ -1127,6 +1128,11 @@ def gather_rail_devices(rails: Mapping[str, str | None], only: str | None = None
                               gps_alive, gps_device)
 
 
+# While the GPS rail is off gpsd tries other speeds on the silent port. Coming back to the right one was measured at
+# ten seconds, and hanging up and asking again starts it over, so this is one long listen. It ends as soon as it hears.
+GPS_LISTEN_S = 25.0
+
+
 def rail_check_command() -> int:
     """--rail-check: for each rail that is on, whether its device has turned up. Read only; 1 if one has not."""
     from .power import read_rails
@@ -1136,7 +1142,7 @@ def rail_check_command() -> int:
     if rails is None:
         print("FAIL  The rails could not be read.")
         return 1
-    results = gather_rail_devices(rails)
+    results = gather_rail_devices(rails, gps_seconds=GPS_LISTEN_S)
     tags = {"ok": "PASS", "info": "INFO", "warn": "FAIL"}
     for level, msg in results:
         print(f"{tags[level]}  {msg}")
@@ -1162,7 +1168,7 @@ def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], N
     deadline = time.monotonic() + wait
     while True:
         left = max(0.5, deadline - time.monotonic())
-        results = gather_rail_devices({feature: "on"}, gps_seconds=min(left, 4.0))
+        results = gather_rail_devices({feature: "on"}, gps_seconds=left)
         if not any(level == "warn" for level, _ in results) or time.monotonic() >= deadline:
             break
         sleep(0.5)
