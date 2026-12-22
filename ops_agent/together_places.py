@@ -42,7 +42,7 @@ SAME_PLACE_M = 1.0
 SEARCH_LEAST = 2                     # letters
 # In the lists but not among the countries they name.
 MORE_COUNTRIES = {"EH": "Western Sahara", "IL": "Israel", "IO": "British Indian Ocean Territory",
-                  "PS": "Palestinian Territory", "TK": "Tokelau"}         # GeoNames' own names
+                  "PS": "Occupied Palestinian Territory", "TK": "Tokelau"}         # as Together names them
 LETTERS = str.maketrans({"\u00f8": "o", "\u0142": "l", "\u0111": "d", "\u00e6": "ae", "\u0153": "oe", "\u00f0": "d",
                          "\u00fe": "th", "\u0131": "i", "\u0127": "h", "'": "", "\u2019": "", "\u2018": "",
                          "\u02bb": "", "\u02bc": "", "`": ""})
