@@ -1,0 +1,667 @@
+"""What Squelch may do for you, and nothing else: read status, open a tab, play a station, tune the receiver, and ask
+to switch a rail. An assistant in the app calls run() or run_async(); one outside it uses the app's private socket.
+
+It only receives. Nothing here can send, open a shell, change a setting or read a file, and the tabs that can are not
+in TABS. A rail is switched only after a yes on the screen. The LoRa rail is never switched on here, because its
+service starts sending by itself. Importing this needs no Qt, NumPy or app: tools/aio-mcp.py reads ACTIONS too."""
+import json
+import sys
+import time
+
+REQUEST = "squelch"
+MAX_REQUEST = 4096
+ANSWER_S = 150                              # how long a caller outside waits: a question may be on the screen
+
+MODES = ("WFM", "FM", "NFM", "AM", "USB", "LSB", "CW")      # sdr_panel.MODES, which needs NumPy
+RAILS = ("GPS", "LORA", "SDR", "USB")
+TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder", "GPS", "LoRa", "SDR", "Radio",
+        "Decoders", "Satellites", "Occupancy", "Favourites", "Files", "Tool index", "Flipper", "Map", "Offline maps",
+        "Apps", "Windows", "Tools", "Comms plan", "Everything", "Credits", "Help", "Wiki", "Library", "Ghost hunt",
+        "IGA", "Media", "Together", "Local chat")
+TAB_RAIL = {"GPS": "GPS", "LoRa": "LORA", "SDR": "SDR", "Radio": "SDR"}
+TAB_PORT = {"GPS": "gps", "LoRa": "lora", "SDR": "sdr", "Radio": "sdr", "Wi-Fi": "wifi", "Bluetooth": "bt",
+            "Media": "audio"}
+RAIL_PORT = {"GPS": "gps", "LORA": "lora", "SDR": "sdr", "USB": "usb-c"}
+CB = {"uk": ("uk", "UK"), "eu": ("cept", "EU")}             # band -> its plan in ops_agent.sdr, its name here
+
+
+def _schema(required=(), **fields):
+    return {"type": "object", "properties": fields, "required": list(required), "additionalProperties": False}
+
+
+QUERY = {"type": "string", "minLength": 2, "maxLength": 60, "description": "A station name, a town or both."}
+ACTIONS = {
+    "status": {"about": "Say which tab is open, which rails are on, and what the SDR and the radio player are doing.",
+               "schema": _schema()},
+    "list_tabs": {"about": "List the tabs that can be opened now.", "schema": _schema()},
+    "open_tab": {"about": "Open a tab in the app.",
+                 "schema": _schema(["tab"], tab={"type": "string", "minLength": 1, "maxLength": 40,
+                                                 "description": "A name from list_tabs."})},
+    "find_stations": {"about": "Look up internet radio stations by name or town.",
+                      "schema": _schema(["query"], query=QUERY)},
+    "play_station": {"about": "Play the best match for an internet radio station.",
+                     "schema": _schema(["query"], query=QUERY)},
+    "stop_audio": {"about": "Stop the radio player and the SDR's sound.", "schema": _schema()},
+    "tune": {"about": "Tune the SDR to a frequency and listen. It only receives.",
+             "schema": _schema(["mhz"], mhz={"type": "number", "minimum": 0.01, "maximum": 2000,
+                                             "description": "Frequency in MHz."},
+                               mode={"type": "string", "enum": list(MODES),
+                                     "description": "Left out, the usual mode for that frequency."})},
+    "cb": {"about": "Listen to a CB channel on the SDR. It only receives.",
+           "schema": _schema(["channel"], channel={"type": "integer", "minimum": 1, "maximum": 40},
+                             band={"type": "string", "enum": list(CB),
+                                   "description": "uk is 27/81 FM, eu is the CEPT FM band. Left out, uk."})},
+    "stop_sdr": {"about": "Stop listening and scanning on the SDR, and free it when its tab is not open.",
+                 "schema": _schema()},
+    "rail": {"about": "Ask the person at the uConsole to allow a rail to be switched. LoRa can only be turned off.",
+             "schema": _schema(["name", "on"], name={"type": "string", "enum": list(RAILS)},
+                               on={"type": "boolean"})},
+}
+READS = ("status", "list_tabs", "find_stations")            # these change nothing
+NETWORK = ("find_stations", "play_station")
+
+
+# ---- answers and checks: no Qt
+
+def result(ok, text, kind="", title="", detail="", port=None):
+    card = {"kind": kind, "title": title, "detail": detail, "port": port} if kind else None
+    return {"ok": bool(ok), "text": text, "card": card}
+
+
+def refused(text):
+    return result(False, text)
+
+
+def wrong(key, value, rule):
+    """What is wrong with one argument, or ''."""
+    kind = rule["type"]
+    if kind == "boolean":
+        return "" if type(value) is bool else f"{key} must be true or false."
+    if kind == "string":
+        if not isinstance(value, str) or not value.isprintable():
+            return f"{key} must be plain words."
+        if "enum" in rule:
+            return "" if value in rule["enum"] else f"{key} must be one of {', '.join(rule['enum'])}."
+        if not rule["minLength"] <= len(value.strip()) <= len(value) <= rule["maxLength"]:
+            return f"{key} must be {rule['minLength']} to {rule['maxLength']} letters long."
+        return ""
+    whole = kind == "integer"
+    if type(value) not in ((int,) if whole else (int, float)) or not rule["minimum"] <= value <= rule["maximum"]:
+        return f"{key} must be a {'whole ' if whole else ''}number from {rule['minimum']:g} to {rule['maximum']:g}."
+    return ""
+
+
+def problem(name, args):
+    """Why a request cannot be right, or ''."""
+    if not isinstance(name, str) or name not in ACTIONS:
+        return "Squelch has no such action."
+    schema = ACTIONS[name]["schema"]
+    if not isinstance(args, dict) or any(key not in schema["properties"] for key in args):
+        return f"{name} was given something it does not take."
+    missing = [key for key in schema["required"] if key not in args]
+    if missing:
+        return f"{name} needs {' and '.join(missing)}."
+    return next(filter(None, (wrong(key, value, schema["properties"][key]) for key, value in args.items())), "")
+
+
+def shown(mhz):
+    return f"{mhz:.5f}".rstrip("0").rstrip(".") + " MHz"
+
+
+def label(rail):
+    return "LoRa" if rail == "LORA" else rail
+
+
+# ---- what the app is doing
+
+def rails(win):
+    return (getattr(win, "snap", None) or {}).get("rails") or {}
+
+
+def held_up(win, name):
+    """Why the app cannot take an action just now, or ''."""
+    from . import kit_test
+    if win is None or getattr(win, "_closing", False):
+        return "The app is still opening or closing."
+    if name in ("status", "list_tabs"):
+        return ""
+    if getattr(win, "_squelch_busy", False):
+        return "Squelch is still doing the last thing you asked."
+    if name == "find_stations":
+        return ""
+    if getattr(win, "_handoff_pending", False):
+        return "The app is handing the radios to the console."
+    if getattr(win, "tour_overlay", None) is not None and kit_test.in_the_way(win):
+        return "A guide or a test is running. Try again when it ends."
+    from PyQt6.QtWidgets import QApplication
+    if QApplication.instance() is not None and QApplication.activeModalWidget() is not None:
+        return "A question is open on the screen. Answer it first."
+    return ""
+
+
+def open_tabs(win):
+    return [name for name in win.names if name in TABS]
+
+
+def sdr_engine(win):
+    return getattr(win.pages.get("SDR"), "sdr", None)
+
+
+def sdr_words(engine):
+    mhz = engine.pending_freq if engine.pending_freq is not None else engine.freq_mhz
+    return f"{shown(mhz)} {engine.modulation}"
+
+
+def station_playing(win):
+    """The player's state and what may be said about it: a station's name, never a file's."""
+    page = win.pages.get("Media")
+    state = getattr(page, "now_playing_state", lambda: None)()
+    if not state:
+        return None, ""
+    if str(state["path"]).startswith(("http://", "https://")):
+        return state, (state["tags"] or {}).get("title") or "a station"
+    return state, "a file"
+
+
+def do_status(win):
+    on = [label(name) for name, state in rails(win).items() if state == "on"]
+    parts = [f"The {win.current_name()} tab is open.",
+             (f"Rails on: {', '.join(on)}." if on else "All the rails are off.") if rails(win) else
+             "The rails have not been read yet."]
+    engine = sdr_engine(win)
+    parts.append(f"The SDR is on {sdr_words(engine)} with its sound {'on' if engine.audio_enabled else 'off'}."
+                 if engine else "The SDR is not running.")
+    state, what = station_playing(win)
+    parts.append(f"The player is playing {what}." if state and state["playing"] else "The player is not playing.")
+    return result(True, " ".join(parts))
+
+
+def do_list_tabs(win):
+    return result(True, "Tabs: " + ", ".join(open_tabs(win)) + ".")
+
+
+def do_open_tab(win, tab):
+    name = next((known for known in TABS if known.casefold() == tab.strip().casefold()), None)
+    if name is None:
+        return refused("Squelch cannot open that tab.")
+    if name not in win.names:
+        rail = TAB_RAIL.get(name)
+        if rails(win).get(rail) == "off":
+            return refused(f"The {label(rail)} rail is off, so there is no {name} tab. Switch it on first.")
+        return refused(f"The {name} tab is not here. It may be switched off in Settings.")
+    if not win.open_tab(name) or win.current_name() != name:
+        return refused(f"The {name} tab did not open.")
+    return result(True, f"The {name} tab is open.", "tab", name, "", TAB_PORT.get(name))
+
+
+# ---- sound
+
+def recording(engine):
+    return getattr(engine, "iq_recorder", None) is not None or getattr(engine, "audio_recorder", None) is not None
+
+
+RECORDING = "The SDR is recording. Stop that on the SDR tab first."
+
+
+def hush_sdr(win):
+    """Turn the SDR's sound off, through the Radio tab when that is what is listening."""
+    engine, radio = sdr_engine(win), win.pages.get("Radio")
+    if engine is None or not engine.audio_enabled:
+        return False
+    if getattr(radio, "now_playing_state", lambda: None)() is not None:
+        radio.stop_playback()
+    if engine.audio_enabled:
+        engine.stop_audio()
+    engine.dirty = True
+    return True
+
+
+def hush_player(win):
+    state, _ = station_playing(win)
+    if not state or not state["playing"]:
+        return False
+    win.pages["Media"].stop_playback()
+    return True
+
+
+def do_stop_audio(win):
+    player = hush_player(win)
+    engine = sdr_engine(win)
+    if engine is not None and engine.audio_enabled and recording(engine):
+        return refused(("The player has stopped. " if player else "") + RECORDING)
+    sdr = hush_sdr(win)
+    return result(True, "The sound has stopped." if player or sdr else "Nothing was playing.")
+
+
+# ---- stations: the lookup and the checks are Together's
+
+def matches(found, wanted):
+    """The rows that hold every word, the closest name first."""
+    want = " ".join(wanted).casefold()
+    out = [row for row in found if all(w.casefold() in f"{row['name']} {row['about']}".casefold() for w in wanted)]
+    return sorted(out, key=lambda row: (row["name"].casefold() != want, not row["name"].casefold().startswith(want)))
+
+
+def look_up(client, query):
+    """(rows, credit, note). By name in the whole list, then near the town the words name. Worker thread."""
+    from ops_agent import together
+    words = query.split()
+
+    def ask(wanted, lat=None, lon=None):
+        answer = client.listing("radio", lat, lon)
+        found = matches(together.listed("radio", answer.data, lat, lon, limit=5000), wanted)
+        return found, "; ".join(together.list_credits(answer.data)[:1]), answer.note
+
+    found, credit, note = ask(words)
+    for town, name in ((query, ()), (words[-1], words[:-1])):
+        if found or note == together.UNREACHABLE:
+            break
+        if len(town) < 2 or (town != query and not name):
+            continue
+        answer = client.search(town)
+        place = next((p for p in together.places_of(answer.data) if p["lat"] is not None), None)
+        if place is None:
+            note = answer.note or note
+            continue
+        found, credit, note = ask(name, place["lat"], place["lon"])
+    return found, credit, note
+
+
+def no_stations(win):
+    from . import together_check
+    return "" if together_check.is_on(win) else f"{together_check.OFF} to look up stations."
+
+
+def later_find_stations(win, finish, query):
+    from . import media, together_panel
+    client = together_panel.shared(win).client
+
+    def show(got):
+        if isinstance(got, Exception) or got is None:
+            return finish(refused("The stations could not be looked up."))
+        found, credit, note = got
+        if not found:
+            return finish(refused(note or "No station matches that."))
+        names = "; ".join(row["name"] + (f" ({row['about']})" if row["about"] else "") for row in found[:8])
+        finish(result(True, f"Found {len(found)}: {names}." + (f" List: {credit}." if credit else "")))
+    off = no_stations(win)
+    if off:
+        return finish(refused(off))
+    media.in_background(lambda: look_up(client, query), guarded(win, show))
+
+
+def later_play_station(win, finish, query):
+    from ops_agent import together
+    from . import media, together_panel
+    if not getattr(win, "media_on", False):
+        return finish(refused("Playing a station needs the Media tab. Add it in Settings > Features."))
+    off = no_stations(win)
+    if off:
+        return finish(refused(off))
+    engine = sdr_engine(win)
+    if engine is not None and engine.audio_enabled and recording(engine):
+        return finish(refused(RECORDING))
+    client = together_panel.shared(win).client
+
+    def work():
+        found, _, note = look_up(client, query)
+        if not found:
+            return None, note or "No station matches that."
+        return found[0], together.reaches_public(found[0]["url"])
+
+    def play(got):
+        if isinstance(got, Exception) or got is None:
+            return finish(refused("The station could not be looked up."))
+        row, why = got
+        if why:
+            return finish(refused(why))
+        if getattr(win, "_closing", False):
+            return finish(refused("The app is closing."))
+        if "Media" in win.names:
+            win.goto(win.names.index("Media"))
+        page = win.pages.get("Media")
+        if not hasattr(page, "play_stream"):
+            return finish(refused("The Media tab cannot play here."))
+        hush_sdr(win)
+        page.play_stream(row["url"], row["name"])
+        player = page.player
+
+        def told():
+            if player.error() != player.Error.NoError:
+                return finish(refused(f"{row['name']} could not be played."))
+            sounding = player.position() > 0
+            finish(result(True, f"Playing {row['name']}." if sounding else
+                          f"{row['name']} was asked to play, but no sound has arrived yet.",
+                          "radio", row["name"], row["about"], "audio"))
+        wait(win, lambda: player.error() != player.Error.NoError or player.position() > 0, told, 10)
+    media.in_background(work, guarded(win, play))
+
+
+# ---- the receiver
+
+def in_use(win, panel):
+    """Who else is using the receiver, in a sentence, or ''. Listening and scanning give way, as they do by hand."""
+    if panel.bias_busy:
+        return "The SDR's antenna power is changing. Try again in a moment."
+    if panel.capture_runner.meteor:
+        return "The SDR is recording a satellite pass."
+    if panel.sdr is not None and recording(panel.sdr):
+        return RECORDING
+    if panel.band_test.active or panel.hunt.active:
+        return "The SDR is in the middle of a test or a hunt."
+    if getattr(win.pages.get("Satellites"), "_follow", None) is not None:
+        return "The SDR is following a satellite."
+    ghost = win.pages.get("Ghost hunt")
+    if ghost is not None and (ghost.ghost_sweeping() or (win.current_name() == "Ghost hunt" and panel.sdr)):
+        return "The Ghost hunt is using the SDR."
+    return ""
+
+
+def start_sdr(win):
+    """(panel, why not). The panel may still be starting: the caller looks at panel.sdr."""
+    if "SDR" not in win.names:
+        return None, ("The SDR rail is off. Switch it on first." if win.radio_rails().get("SDR") != "on" else
+                      "The SDR tab is not here.")
+    panel = win.pages["SDR"]
+    why = in_use(win, panel)
+    if why or panel.sdr is not None:
+        return panel, why
+    if win.current_name() == "SDR":
+        panel.activate()                    # it is showing but not running: the same as Retry
+    else:
+        win.open_tab("SDR")
+    if panel.sdr is None and not panel.starting:
+        return panel, no_receiver(panel)
+    return panel, ""
+
+
+def no_receiver(panel):
+    said = (panel.view.message or "").split("\n")[0].strip()
+    return "The SDR did not start. " + (said if said.endswith(".") else said + "." if said else "It may be in use.")
+
+
+def set_frequency(win, panel, mhz, mode):
+    engine = panel.sdr
+    low, high = engine.tune_limits()
+    if not low <= mhz <= high:
+        return refused(f"The SDR can only tune from {low:g} to {high:g} MHz.")
+    if mode is None:
+        from ops_agent.favourites import guess_mode
+        mode = guess_mode(mhz).upper()
+    panel.halt()
+    engine.stop_seek()
+    panel.set_mode(mode)
+    engine.preset_name = None
+    engine.request_tune(mhz, recenter=True)
+    return listen(win, engine, mhz, "")
+
+
+def set_channel(win, panel, channel, band):
+    from ops_agent.sdr import CB_PLAN_PROFILE
+    plan, name = CB[band]
+    panel.halt()
+    panel.sdr.stop_seek()
+    got = panel.sdr.tune_cb_plan(CB_PLAN_PROFILE[plan], channel)
+    if not got:
+        return refused("The SDR could not tune to that channel.")
+    return listen(win, panel.sdr, got["freq_mhz"], f"{name} CB channel {channel}")
+
+
+def listen(win, engine, mhz, name):
+    hush_player(win)
+    if not engine.audio_enabled:
+        engine.start_audio(mhz)
+    engine.dirty = True
+    where = f"{shown(mhz)} {engine.modulation}"
+    text = f"Tuned to {name + ', ' if name else ''}{where}."
+    if not engine.audio_enabled:
+        text += " The sound did not start."
+    return result(True, text, "sdr", name or shown(mhz), where if name else engine.modulation, "sdr")
+
+
+def tuned_with(name, args):
+    if name == "cb":
+        return lambda win, panel: set_channel(win, panel, args["channel"], args.get("band", "uk"))
+    return lambda win, panel: set_frequency(win, panel, args["mhz"], args.get("mode"))
+
+
+def do_receive(win, act):
+    panel, why = start_sdr(win)
+    if why:
+        return refused(why)
+    if panel.sdr is None:
+        return refused("The SDR is starting. Try again in a few seconds.")
+    return act(win, panel)
+
+
+def later_receive(win, finish, act):
+    panel, why = start_sdr(win)
+    if why:
+        return finish(refused(why))
+
+    def ready():
+        if panel.sdr is None:
+            return finish(refused("The SDR is taking too long to start." if panel.starting else no_receiver(panel)))
+        why = in_use(win, panel)
+        if why:
+            return finish(refused(why))
+        got, engine = act(win, panel), panel.sdr
+        if not got["ok"]:
+            return finish(got)
+
+        def landed():
+            if panel.sdr is not engine:
+                return finish(refused("The SDR stopped before it was tuned."))
+            if engine.pending_freq is not None:
+                got["text"] += " The receiver has not confirmed it yet."
+            finish(got)
+        wait(win, lambda: engine.pending_freq is None or panel.sdr is not engine, landed, 8)
+    wait(win, lambda: panel.sdr is not None or not panel.starting, ready, 25)
+
+
+def do_stop_sdr(win):
+    panel = win.pages.get("SDR")
+    if panel is None or (panel.sdr is None and not panel.starting):
+        return result(True, "The SDR was not running.")
+    why = in_use(win, panel)
+    if why:
+        return refused(why)
+    if panel.sdr is not None:
+        panel.halt()
+        panel.sdr.stop_seek()
+        hush_sdr(win)
+    if win.current_name() in ("SDR", "Radio", "Satellites"):
+        return result(True, "The SDR has stopped listening. Its tab is open, so it is still on.", "sdr", "SDR",
+                      "Sound off", "sdr")
+    if getattr(win, "_radio_active", False):
+        win._radio_active = False
+        win.radio_off()
+    win.res_held.pop("sdr", None)
+    win.sdr_off()
+    return result(True, "The SDR has stopped.", "sdr", "SDR", "Stopped", "sdr")
+
+
+# ---- rails
+
+def do_rail(win, name, on):
+    from . import data, kit_test, rail_links
+    word = "on" if on else "off"
+    state = rails(win).get(name)
+    if state not in ("on", "off"):
+        return refused(f"This uConsole has no {label(name)} rail, or it has not been read yet.")
+    if state == word:
+        return result(True, f"The {label(name)} rail is already {word}.", "rail", label(name), word.title(),
+                      RAIL_PORT[name])
+    if win.rail_busy:
+        return refused("Another rail is changing. Try again in a moment.")
+    if on and name == "LORA":
+        return refused("Turning the LoRa rail on starts the mesh, which sends by itself. Do that yourself on Home.")
+    if on:
+        why = kit_test.cannot_run(kit_test.Check("rail", "", "", rail=name), rails(win), win.snap.get("power"),
+                                  data.usb_guard.is_affected())
+        if why:
+            return refused(why + ".")
+    panel = win.pages.get("SDR")
+    if name == "SDR" and not on and panel is not None and panel.sdr is not None and recording(panel.sdr):
+        return refused(RECORDING)
+    notes = filter(None, [data.rail_warning(name, on, win.snap, getattr(win, "radio_result", None),
+                                            getattr(win, "flip_shown", False)),
+                          rail_links.USB_DROPS if name == "USB" else ""])
+    if not win.ask(" ".join([f"Squelch wants to turn the {label(name)} rail {word}.", *notes, "Allow it?"])):
+        return refused(f"You said no, so the {label(name)} rail is still {state}.")
+    if win.rail_busy or rails(win).get(name) != state:          # the question runs a nested event loop
+        return refused(f"The {label(name)} rail changed while the question was open. Try again.")
+    win.toggle_rail(name, agreed=True)
+    return result(True, f"Turning the {label(name)} rail {word}.", "rail", label(name), word.title(), RAIL_PORT[name])
+
+
+def later_rail(win, finish, name, on):
+    word = "on" if on else "off"
+    already = rails(win).get(name) == word
+    got = do_rail(win, name, on)
+    if not got["ok"] or already:
+        return finish(got)
+    idle = [None]
+
+    def settled():
+        if win.rail_busy:
+            idle[0] = None
+            return False
+        idle[0] = idle[0] or time.monotonic()               # the board is read again just after the switch
+        return rails(win).get(name) == word or time.monotonic() - idle[0] > 12
+
+    def told():
+        if rails(win).get(name) != word:
+            return finish(refused(f"The {label(name)} rail did not turn {word}."))
+        got["text"] = f"The {label(name)} rail is {word}."
+        finish(got)
+    wait(win, settled, told, 70)
+
+
+# ---- running them
+
+def wait(win, ready, then, seconds, step=200):
+    """Call then() once ready() holds or the time is up. Nothing blocks."""
+    from PyQt6.QtCore import QTimer
+    end = time.monotonic() + seconds
+
+    def look():
+        if ready() or time.monotonic() >= end or getattr(win, "_closing", False):
+            then()
+        else:
+            QTimer.singleShot(step, guarded(win, look))
+    look()
+
+
+def guarded(win, call):
+    """A step that fails later still ends the action, so nobody waits for an answer that never comes."""
+    finish = getattr(win, "_squelch_finish", None)
+
+    def go(*args):
+        try:
+            return call(*args)
+        except Exception as exc:
+            if finish is None:
+                raise
+            finish(failed(exc))
+    return go
+
+
+def failed(exc):
+    print(f"squelch: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return refused("That did not work.")
+
+
+def run(win, name, args):
+    """Do one action now. One that must wait for the receiver says so; the network ones need run_async()."""
+    try:
+        why = problem(name, args) or held_up(win, name)
+        if why:
+            return refused(why)
+        if name in NETWORK:
+            return refused("Looking up a station takes a moment, so it cannot be answered at once.")
+        if name in ("tune", "cb"):
+            return do_receive(win, tuned_with(name, args))
+        if name in READS:
+            return (do_status if name == "status" else do_list_tabs)(win)
+        win._squelch_busy = True                            # a question on the screen lets other requests in
+        try:
+            return {"open_tab": do_open_tab, "rail": do_rail, "stop_audio": do_stop_audio,
+                    "stop_sdr": do_stop_sdr}[name](win, **args)
+        finally:
+            win._squelch_busy = False
+    except Exception as exc:
+        return failed(exc)
+
+
+def run_async(win, name, args, done):
+    """Do one action and give done(result) once, on the Qt thread, when it has really happened."""
+    slow = {"find_stations": later_find_stations, "play_station": later_play_station, "rail": later_rail}
+    if problem(name, args) or name not in ("tune", "cb", *slow):
+        return done(run(win, name, args))
+    try:
+        why = held_up(win, name)
+    except Exception as exc:
+        return done(failed(exc))
+    if why:
+        return done(refused(why))
+    over = []
+
+    def finish(got):
+        if not over:
+            over.append(True)
+            win._squelch_busy, win._squelch_finish = False, None
+            done(got)
+    win._squelch_busy, win._squelch_finish = True, finish
+    try:
+        if name in slow:
+            slow[name](win, finish, **args)
+        else:
+            later_receive(win, finish, tuned_with(name, args))
+    except Exception as exc:
+        finish(failed(exc))
+
+
+# ---- the app's private socket
+
+def request(win, message):
+    """A message on the app's private socket: `squelch {"action": ..., "args": {...}}`. None when it is not for us,
+    otherwise a reply that comes when the action is over. The window is left where it is."""
+    word, _, body = message.partition(" ")
+    if word != REQUEST:
+        return None
+    from . import single_instance
+    later = single_instance.Later()
+    try:
+        asked = json.loads(body) if len(body) <= MAX_REQUEST else None
+    except (ValueError, RecursionError):
+        asked = None
+    if not isinstance(asked, dict) or set(asked) != {"action", "args"}:
+        later.send(json.dumps(refused("That request could not be read.")))
+        return later
+
+    def tell(got):
+        if got["ok"] and asked["action"] not in READS:
+            win.say(f"Squelch: {got['text']}")
+        later.send(json.dumps(got))
+    from PyQt6.QtCore import QTimer
+    QTimer.singleShot(0, lambda: run_async(win, asked["action"], asked["args"], tell))
+    return later
+
+
+def send(name, args, server=None, wait_s=ANSWER_S):
+    """Ask the running app from another program, with no Qt. Always a result."""
+    from . import kit_test
+    why = problem(name, args)
+    if why:
+        return refused(why)
+    reply = kit_test.send(f"{REQUEST} {json.dumps({'action': name, 'args': args})}", server, wait_s, most=65536)
+    if reply is None:
+        return refused("The Ops app is not running. Open it on the uConsole first.")
+    try:
+        got = json.loads(reply)
+    except ValueError:
+        got = None
+    if not isinstance(got, dict) or not isinstance(got.get("text"), str) or type(got.get("ok")) is not bool:
+        return refused("The Ops app gave no answer. A question may be open on its screen, or it may need updating.")
+    return got

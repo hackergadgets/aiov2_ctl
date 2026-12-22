@@ -36,6 +36,8 @@ There is no HTTP/SSE/Streamable HTTP or socket listener for MCP. Authentication 
 
 ### Complete current MCP catalogue
 
+The table and the read-only description here cover the three discovery tools. The adapter now also has tools that use the running Ops app. They receive only, and the app asks on its screen before switching a rail. The [agent guide](agent-guide.md) lists them.
+
 | Name / URI | Downstream implementation | Returned data |
 |---|---|---|
 | `board_status` | `aiov2_ctl --status --json` | rails, power, gauge_ignored, gauge_warning |

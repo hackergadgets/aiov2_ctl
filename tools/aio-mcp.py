@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only AIO discovery over MCP stdio. Run as the ordinary device user."""
+"""AIO over MCP stdio: read-only discovery, and what Squelch may do in the running Ops app. Run as the ordinary
+device user. Nothing here transmits, and the app asks on its screen before it switches a rail."""
 import json
 from pathlib import Path
 import subprocess
@@ -8,6 +9,8 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aio_capabilities as catalogue
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+from ops_gui import squelch_control as squelch
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +22,27 @@ TOOLS = {
     "feature_inventory": ("--features", "List installed features and their availability."),
     "update_channel": ("--channel", "Read the active branch and update status. Queries the configured Git remote."),
 }
+APP_TOOLS = squelch.ACTIONS                 # done by the running app, over its private socket
 MAX_LINE = 1024 * 1024
+
+
+def app_hints(name):
+    """Only a rail can take something away that is in use, and it is asked for on the screen."""
+    reads = name in squelch.READS
+    return {"readOnlyHint": reads, "destructiveHint": name == "rail", "idempotentHint": True,
+            "openWorldHint": name in squelch.NETWORK}
+
+
+def tool_list():
+    return [{"name": name, "description": description, "inputSchema": INPUT_SCHEMA,
+             "annotations": {"readOnlyHint": True}} for name, (_, description) in TOOLS.items()] + [
+            {"name": name, "description": action["about"], "inputSchema": action["schema"],
+             "annotations": app_hints(name)} for name, action in APP_TOOLS.items()]
+
+
+def call_app(name, args):
+    got = squelch.send(name, args)
+    return {"isError": not got["ok"], "content": [{"type": "text", "text": got["text"]}]}
 
 
 def select(data, fields):
@@ -64,15 +87,18 @@ def capability_report():
         "operator_only": [
             {"id": action, "surfaces": surfaces, "automation": "unsupported"}
             for action, surfaces in (("system_settings", ["gui"]), ("installation", ["cli", "gui"]),
-                                     ("rail_changes", ["cli", "gui", "console"]),
                                      ("transmission", ["gui", "console"]))
-        ],
+        ] + [{"id": "rail_changes", "surfaces": ["cli", "gui", "console"], "automation": "asks_on_screen"}],
         "tools": [
             {"name": name, "inputSchema": INPUT_SCHEMA, "outputSchema": {
                 "type": "object", "properties": shapes, "additionalProperties": False},
              "network": name == "update_channel", "freshness": "Read on each call",
              "errors": ["Controller read failed"] + (["error field on remote lookup failure"] if name == "update_channel" else [])}
             for name, shapes in TOOL_FIELDS.items()
+        ] + [
+            {"name": name, "inputSchema": action["schema"], "surface": "gui", "network": name in squelch.NETWORK,
+             "freshness": "Done by the running Ops app", "errors": ["A sentence saying why it was refused"]}
+            for name, action in APP_TOOLS.items()
         ],
     }
 
@@ -121,10 +147,9 @@ class Server:
         elif not self.initialised:
             return error(-32002, "Initialise the session first")
         elif method == "tools/list":
-            result = {"tools": [{"name": name, "description": description,
-                                 "inputSchema": INPUT_SCHEMA,
-                                 "annotations": {"readOnlyHint": True}}
-                                for name, (_, description) in TOOLS.items()]}
+            result = {"tools": tool_list()}
+        elif method == "tools/call" and isinstance(params.get("name"), str) and params["name"] in APP_TOOLS:
+            result = call_app(params["name"], params.get("arguments", {}))
         elif method == "tools/call":
             name = params.get("name")
             if not isinstance(name, str) or name not in TOOLS or params.get("arguments", {}) != {}:

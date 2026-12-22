@@ -118,11 +118,30 @@ def raise_window(win):
         print(f"single-instance: could not raise the window ({exc})", file=sys.stderr)
 
 
+class Later:
+    """A reply on_message can return before it has the words. The connection stays open until send(), and the window
+    is left where it is."""
+
+    def __init__(self):
+        self.text = self.out = None
+
+    def send(self, text):
+        if self.text is None:
+            self.text = text
+            if self.out is not None:
+                self.out(text)
+
+    def attach(self, out):
+        self.out = out
+        if self.text is not None:
+            out(self.text)
+
+
 def serve_raise_requests(server, win_getter, on_message=None):
     """Wire the primary's server so that each incoming connection (a second launch's raise message) brings the
     window `win_getter()` returns to the front. `win_getter` is a callable so the window can be attached after
     the server starts. `on_message(text)` may answer a request (the kit test); without one, or when it returns
-    None, the message is read and discarded."""
+    None, the message is read and discarded. It may also return a Later, to answer when it is ready."""
     if server is None:
         return
 
@@ -132,28 +151,49 @@ def serve_raise_requests(server, win_getter, on_message=None):
             if conn is None:
                 break
 
-            def handle(c=conn):
+            waiting = []                                # the Later this connection is held open for
+
+            def answer(text, c=conn):
+                try:
+                    c.write(text.encode() + b"\n")
+                    c.flush()
+                    c.disconnectFromServer()
+                except RuntimeError:                    # the other end left first and Qt has deleted it
+                    pass
+
+            def handle(c=conn, waiting=waiting, answer=answer):
+                if waiting:
+                    return
                 try:
                     text = bytes(c.readAll()).decode("utf-8", "replace").strip()
                     reply = on_message(text) if on_message is not None and text else None
+                    if isinstance(reply, Later):
+                        waiting.append(reply)
+                        reply.attach(answer)
+                        return
                     if reply is not None:
                         c.write(reply.encode() + b"\n")
                         c.flush()
                 except Exception as exc:
                     print(f"single-instance: a request failed ({exc})", file=sys.stderr)
                 finally:
-                    raise_window(win_getter())
-                    try:
-                        c.disconnectFromServer()
-                    except Exception:
-                        pass
-                    c.deleteLater()
+                    if not waiting:
+                        finish(c)
+
+            def finish(c):
+                raise_window(win_getter())
+                try:
+                    c.disconnectFromServer()
+                except Exception:
+                    pass
+                c.deleteLater()
 
             conn.readyRead.connect(handle)
             # A tiny message may already be here, or the peer may close before readyRead fires: handle both.
             if conn.bytesAvailable() > 0:
                 handle()
-            conn.disconnected.connect(lambda c=conn: raise_window(win_getter()))
+            conn.disconnected.connect(lambda c=conn, waiting=waiting: c.deleteLater() if waiting else
+                                      raise_window(win_getter()))
 
     server.newConnection.connect(on_new_connection)
 
