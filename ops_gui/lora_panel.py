@@ -847,7 +847,7 @@ def build_panel(win, Switch):
                                  QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import ace_controls, dialogs, mesh_hub, meshcore_link, pixel, style
+    from . import ace_controls, dialogs, mesh_hub, meshcore_link, pixel, quick_replies, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -965,6 +965,7 @@ def build_panel(win, Switch):
         def __init__(self):
             super().__init__()
             self.on_snap = None
+            self.on_send_state = None            # the Panel sets this to keep the quick replies in step
             self.lora = None
             self.rows_sig = None
             self.feed_text = None
@@ -1708,6 +1709,31 @@ def build_panel(win, Switch):
             self.checkin_b.setEnabled(ready and self.allow_on and bool(self.lora) and not on_meshcore)
             self.allow.setEnabled(not self.send_pending and not self.channel_pending and not send_locked)
             self.entry.setEnabled(ready and self.allow_on and bool(self.lora))
+            if self.on_send_state:
+                self.on_send_state()
+
+        def quick_state(self, viewed):
+            """(can press, line of text) for the quick replies, from the same gates as the message box."""
+            snap = self.last_snap or {}
+            channel = snap.get("selected_channel")
+            blocked = send_block_reason(self.allow_on, bool(self.lora and self.worker), "reply", self.send_pending)
+            if self.channel_pending:
+                blocked = "Updating mesh channels…"
+            elif not self.allow_on and not self.send_pending:
+                blocked = "Sending is off. Switch on Allow sending in the Mesh tab to use quick replies."
+                if getattr(self.lora, "mesh", "") == "meshcore" and not meshcore_link.meshcore_send_allowed(win):
+                    blocked = "MeshCore is listen only. Allow sending on MeshCore in Settings, Platform first."
+            note = self.note.text() if not self.send_pending and time.time() < getattr(self, "note_until", 0) else ""
+            where = (f"To everyone on MeshCore {channel}" if getattr(self.lora, "mesh", "") == "meshcore"
+                     else composer_line(snap))
+            return quick_replies.bar_state(blocked, note, viewed, channel, "Press to send. " + where)
+
+        def send_quick_reply(self, text, viewed):
+            """Send the quick reply a person just pressed, the way a typed message goes. The channel is the one
+            the bar named, so following a busy channel cannot redirect it; the message draft is left alone."""
+            if not self.quick_state(viewed)[0]:
+                return False
+            return self.send_text(text, channel_index=self.last_snap["selected_channel"])
 
         def send_notice(self):
             if self.send_pending or self.channel_pending or not self.allow_on or not self.worker:
@@ -1779,18 +1805,22 @@ def build_panel(win, Switch):
                 self.show_note("The mesh cannot queue the check-in. Try again.")
 
         def send(self):
+            self.send_text(self.entry.text())
+
+        def send_text(self, text, **constraints):
+            """The checks and the send for a message a person wrote or chose. Returns whether it was queued."""
             if self.send_pending or self.channel_pending or self.worker is None:
-                return
-            text = self.entry.text().strip()
+                return False
+            text = text.strip()
             if not can_send(self.allow_on, bool(self.lora), text):
-                return
+                return False
             if getattr(self.lora, "mesh", "") == "meshcore" and meshcore_link.length_reason(text):
-                return
+                return False
             want_ack = delivery.want_ack_setting(win.flag("mesh_want_ack") if hasattr(win, "flag") else None)
-            self.queue_send(text, want_ack)
+            return self.queue_send(text, want_ack, **constraints)
 
         def queue_send(self, text, want_ack, **constraints):
-            """The shared, gated send path. Check-ins never clear the message draft."""
+            """The shared, gated send path. Check-ins and quick replies never clear the message draft."""
             worker = self.worker
             if not can_send(self.allow_on, bool(worker and self.lora), text) or self.send_pending or self.channel_pending:
                 return False
@@ -1888,6 +1918,10 @@ def build_panel(win, Switch):
             history.addWidget(box, 3)
             root.addLayout(history, 1)
             self.on_reply = None
+            self.on_quick = self.quick_state = None      # the Panel sets these to the Mesh page's own functions
+            self.quick = quick_replies.build_bar(self.quick_chosen)
+            self.quick.hide()
+            root.addWidget(self.quick)
 
         def messages_menu_target(self):
             """The right-click menu for the messages view: reply on the Mesh tab (navigates only; sending stays
@@ -1903,6 +1937,24 @@ def build_panel(win, Switch):
         def reply(self):
             if self.on_reply:
                 self.on_reply()
+
+        # ---- quick replies (#533)
+        def load_quick(self):
+            """Read the switch and the list again: both may have changed in Settings."""
+            on = hasattr(win, "flag") and win.flag(quick_replies.SHOW_FLAG) is True
+            self.quick.setVisible(on)
+            if on:
+                self.quick.set_replies(quick_replies.load())
+                self.sync_quick()
+
+        def sync_quick(self):
+            if self.quick_state:
+                self.quick.show_state(*self.quick_state(self.channel.currentData()))
+
+        def quick_chosen(self, text):
+            if self.on_quick:
+                self.on_quick(text, self.channel.currentData())
+                self.sync_quick()
 
         def toggle_sidebar(self, expanded):
             bar = self.view.verticalScrollBar()
@@ -1923,9 +1975,11 @@ def build_panel(win, Switch):
         def filter_changed(self, _=0):
             self.last_sig, self.first_fill = None, True
             self.update_from(self.snapshot)
+            self.sync_quick()
 
         def shown(self):
             """The reader has opened this view: if it has not yet been seen filled, show the newest message."""
+            self.load_quick()
             if self.first_fill and self.rows:
                 bar = self.view.verticalScrollBar()
                 QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
@@ -2057,6 +2111,10 @@ def build_panel(win, Switch):
             self.radar_page = RadarPage()
             self.messages = MessagesPage()
             self.messages.on_reply = self.go_reply
+            self.messages.on_quick = self.mesh.send_quick_reply
+            self.messages.quick_state = self.mesh.quick_state
+            self.mesh.on_send_state = self.messages.sync_quick
+            self.messages.load_quick()
             self.mesh.on_snap = self.fan_out
             self.mesh.signals.invalidated.connect(self.clear_readings)
             self.mesh.show_radar = lambda: self.setCurrentWidget(self.radar_page)
@@ -2173,6 +2231,7 @@ def build_panel(win, Switch):
             self.mesh.entry.setFocus()
 
         def activate(self):
+            self.messages.load_quick()
             self.mesh.activate()
 
         def deactivate(self):

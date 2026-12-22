@@ -248,7 +248,8 @@ def lora_owner_shown(text):
     return "\n".join(line for line in (text or "").splitlines() if not line.startswith("Change it with"))
 
 
-def build_lora(win, texts, page, card, onoff, setting, label, ack_hint, choices=None, run_text=None):
+def build_lora(win, texts, page, card, onoff, setting, label, ack_hint, choices=None, run_text=None,
+               button=None):
     scroll, lay = page()
     v = card("Radio owner", lay)
     texts["lora_owner"] = label("Checking...")
@@ -272,6 +273,9 @@ def build_lora(win, texts, page, card, onoff, setting, label, ack_hint, choices=
     v = card("Sending", lay)
     ack_box = onoff(lambda on: win.set_flag("mesh_want_ack", bool(on)))
     setting(v, "Ask for acknowledgement", ack_hint, ack_box)
+    if button is not None:
+        from . import quick_replies
+        quick_replies.build_settings(win, card("Quick replies", lay), onoff, setting, label, button)
     lay.addStretch(1)
     return scroll, ack_box
 

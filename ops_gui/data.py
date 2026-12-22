@@ -801,6 +801,8 @@ SETTINGS_SCHEMA = {
     "theme": {"kind": "str"},
     "saver_kind": {"kind": "str"},
     "tab_order": {"kind": "list"},
+    "mesh_quick_replies": {"kind": "list"},
+    "mesh_quick_replies_on": {"kind": "bool"},
     "notifications": {"kind": "dict"},
     "dashboard": {"kind": "dict"},
 }

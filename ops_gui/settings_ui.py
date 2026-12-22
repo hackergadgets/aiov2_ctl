@@ -719,7 +719,7 @@ def build_settings(win, Bridge_signals):
     sub.addTab(power, "Power")
 
     lora, ack_box = settings_sections.build_lora(win, texts, page, card, onoff, setting, label, MESH_ACK_HINT,
-                                                 choices, lambda *a, **k: run_text(*a, **k))
+                                                 choices, lambda *a, **k: run_text(*a, **k), button)
     sub.addTab(lora, "LoRa")
 
     wifi = settings_sections.build_wifi(win, texts, page, card, onoff, setting, label)
