@@ -208,12 +208,15 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
         return item.data(role) if item is not None else None
 
     class Together(QWidget):
+        VIEWS, QUIET = views, "Nothing has happened in the last two hours."
+
         def __init__(self):
             super().__init__()
             self.jobs = Jobs(self)
             self.card = self.other = None                   # the open place, and the one it is compared with
             self.section, self.listing, self.listed = "place", "radio", []
             self.kept = keep.read()
+            self.aside = None                               # what was open, while the kit test uses the page
             root = QVBoxLayout(self)
             root.setContentsMargins(12, 8, 12, 8)
             root.setSpacing(6)
@@ -401,24 +404,50 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
                 return
             self.show_section("place")
             self.say(f"Opening {together.words(place.get('label'), 80)}...")
+            visiting = self.aside is not None
 
             def show(card):
+                if visiting and self.aside is None:         # the kit test has ended since
+                    return
                 if not isinstance(card, together.Card):
                     self.say(card.note if card else together.UNREADABLE)
                     return
                 self.say()
-                self.card = card
-                self.words.setPlainText(together.card_text(card))
-                self.list.clear()                           # they were sorted from the last place
-                self.play_b.setEnabled(False)
-                self.list_place.setText(f"Nearest to {card.label}")
-                self.show_both()
-                for view in self.views:
-                    if callable(getattr(view, "set_place", None)):
-                        view.set_place(together.place_of(card.place["place"]))
-                self.kept["place"] = {"key": card.key, "label": card.label}
-                keep.write(place=self.kept["place"])
+                self.show_card(card)
+                if not visiting:
+                    self.kept["place"] = {"key": card.key, "label": card.label}
+                    keep.write(place=self.kept["place"])
             self.jobs.start("place", lambda: client.card(place["key"]), show)
+
+        def show_card(self, card):
+            self.card = card
+            self.words.setPlainText(together.card_text(card))
+            self.list.clear()                               # they were sorted from the last place
+            self.play_b.setEnabled(False)
+            self.list_place.setText(f"Nearest to {card.label}")
+            self.show_both()
+            for view in self.views:
+                if callable(getattr(view, "set_place", None)):
+                    view.set_place(together.place_of(card.place["place"]))
+
+        # ---- the kit test borrows the page
+        def visit(self):
+            if self.aside is None:
+                self.aside = (self.card, self.other, self.section)
+
+        def leave(self):
+            """Give the page back. The test's places are never saved, and an open place comes back as it was."""
+            if self.aside is None:
+                return
+            (card, self.other, section), self.aside = self.aside, None
+            for name in ("place", "other", "list"):         # an answer still on its way is not wanted
+                self.jobs.turns[name] = self.jobs.turns.get(name, 0) + 1
+            if card is not None:
+                self.show_card(card)
+            self.show_section(section)
+
+        def is_sending(self):
+            return signals.on
 
         def compare_with(self, place):
             if self.card is None:
@@ -470,7 +499,7 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
                 service.latest = together.latest_moment(answer.data) or service.latest
                 self.world_credit.setText("  ".join(together.credit_lines(answer.data)))
                 if self.section == "world":
-                    self.say(answer.note or ("" if rows else "Nothing has happened in the last two hours."))
+                    self.say(answer.note or ("" if rows else self.QUIET))
             self.jobs.start("world", client.moments, show)
 
         # ---- stations and receivers

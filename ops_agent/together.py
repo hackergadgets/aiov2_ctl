@@ -48,6 +48,7 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 UNREACHABLE = "Together could not be reached. Check the network and try again."
 UNREADABLE = "Together sent an answer this app cannot read."
 TOO_LARGE = "The answer from Together was too large, so it was not used."
+PAUSE = "Together asked for a pause."
 NOT_TAKING = "Together is not taking signals yet."
 
 Answer = namedtuple("Answer", "data note")                 # data is a dict or None, note is '' when all is well
@@ -219,7 +220,7 @@ class Client:
         old = held[2] if held else None
         until = max(self.wait.get("", 0), self.wait.get(address, 0))
         if now < until:
-            return Answer(old, f"Together asked for a pause. Try again in {math.ceil(until - now)} seconds."), 429
+            return Answer(old, f"{PAUSE} Try again in {math.ceil(until - now)} seconds."), 429
         status, headers, raw = self.request("GET", address, {"If-None-Match": held[1]} if held and held[1] else {})
         keep, quiet = lifetime(headers), QUIET.get(path, 0)
         if status == 304 and held:
@@ -241,7 +242,7 @@ class Client:
         if status in (429, 503):
             seconds = retry_after(headers)
             self.wait["" if status == 429 else address] = now + max(seconds, quiet)
-            return Answer(old, f"Together asked for a pause. Try again in {seconds} seconds." if status == 429 else
+            return Answer(old, f"{PAUSE} Try again in {seconds} seconds." if status == 429 else
                           "Together cannot give this just now. Try again later."), status
         if quiet:
             self.wait[address] = now + quiet

@@ -9267,7 +9267,7 @@ def report_command(args: Sequence[str]) -> int:
 
 
 def kit_test_command(args: Sequence[str]) -> int:
-    """--kit-test [quick|gps|sdr|lora|usb|all] [--yes]: run the Debug page's kit test in the open Ops app."""
+    """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes]: run the Debug page's kit test in the open Ops app."""
     module = _ops_gui_module("kit_test")
     if module is None:
         print("The kit test needs the Ops app, which is not installed here.")
@@ -22941,7 +22941,7 @@ USAGE:
   aiov2_ctl --crash [list|show N|latest|clear --yes] [--json]
   aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
   aiov2_ctl --app [status|restart|log [-n 200]]
-  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|all] [--yes]   (the Debug page's kit test, in the open Ops app)
+  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|all] [--yes]   (the Debug page's kit test, in the open Ops app)
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>

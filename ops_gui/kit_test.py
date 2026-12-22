@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from . import data, reports
+from . import data, reports, together_check
 
 LOW_BATTERY = 15
 FILE = "kit-test.json"
@@ -230,15 +230,27 @@ LORA = Check("lora", "LoRa", "The LoRa radio carries the mesh. This powers it wi
 USB = Check("usb", "Internal USB", "This rail powers the internal Wi-Fi and Bluetooth card and the USB sockets.",
             rail_work("USB"), rail="USB", seconds=14, limit=70)     # its driver needs about 8 s: do not cut it off
 
+TOGETHER = together_check.checks(Check)
+
 GROUPS = {
     "quick": ("Quick check", "Battery, D-pad, speed, decoders and Wi-Fi. Switches nothing.", (POWER, KEYS, SPEED, DECODERS, WIFI)),
     "GPS": ("GPS", "Powers the receiver and listens for it.", (GPS,)),
     "SDR": ("Software radio", "Powers the receiver and checks that signals arrive.", (SDR,)),
     "LORA": ("LoRa", "Powers the radio with the mesh off and asks if it is there.", (LORA,)),
     "USB": ("Internal USB", "Powers the internal card and looks for it.", (USB,)),
-    "all": ("Everything", "All of the above, one after another.",
-            (POWER, KEYS, SPEED, DECODERS, WIFI, GPS, SDR, LORA, USB)),
+    "TOGETHER": ("Together", "Opens each part of the Together tab. Looks up London and Sheffield, and sends nothing "
+                 "of yours.", TOGETHER),
+    "all": ("Everything", "All of the above, one after another. Together only when its tab is on.",
+            (POWER, KEYS, SPEED, DECODERS, WIFI, *TOGETHER, GPS, SDR, LORA, USB)),
 }
+
+
+def checks_for(win, group):
+    """A group's checks. Without the Together tab, Everything leaves its steps out and its own button says why once."""
+    checks = GROUPS[group][2]
+    if together_check.is_on(win):
+        return checks
+    return checks[:1] if group == "TOGETHER" else tuple(c for c in checks if c.tab != together_check.TAB)
 
 
 def cannot_run(check, rails, power, affected=False, sdr_ready=False):
@@ -300,7 +312,7 @@ def make_overlay():
         def __init__(self, win, group, clock=time.monotonic):
             super().__init__(win, "kit test")
             self.group, self.clock = GROUPS[group][0], clock
-            self.checks = GROUPS[group][2]
+            self.checks = checks_for(win, group)
             self.steps = [Step(c.title, c.text, "page") for c in self.checks]
             self.back_tab = self.original_tab
             self.results, self.switched = [], []
@@ -344,6 +356,8 @@ def make_overlay():
             held = (getattr(self.win, "res_held", None) or {}).get("sdr")
             if check.rail == "SDR" and held not in (None, "SDR"):
                 why = f"{held} is using the receiver"
+            if check.tab == together_check.TAB and not together_check.is_on(self.win):
+                why = together_check.OFF
             if why:
                 self.verdict = ("skip", why)
             elif check.rail and rails.get(check.rail) == "off" and not (check.rail == "SDR" and ready):
@@ -429,6 +443,7 @@ def make_overlay():
             if early:
                 self.results += [{"key": c.key, "title": c.title, "state": "skip", "detail": "The test was ended"}
                                  for c in self.checks[len(self.results):]]
+            together_check.put_back(self.win)
             self.early, self.phase = early, "leaving"         # not "restore" until there is a job to wait for
             if self.back_tab in self.win.names and self.win.current_name() != self.back_tab:
                 self.win.goto(self.win.names.index(self.back_tab))

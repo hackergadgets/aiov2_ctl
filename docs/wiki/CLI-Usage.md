@@ -80,7 +80,7 @@ aiov2_ctl --battery [--json]
 aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]
 aiov2_ctl --report [--save FILE] [--issue-url]
 aiov2_ctl --app [status | restart | log [-n 200]]
-aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | all] [--yes]
+aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | together | all] [--yes]
 ```
 
 - `--home` is the one to reach for first: it prints the Home tiles as text - rails, battery percent, watts and

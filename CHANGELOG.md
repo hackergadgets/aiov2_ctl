@@ -2,7 +2,7 @@
 
 ## Unreleased on fork beta
 
-- I've added an optional **Together** tab for my site to.gether.earth: look up a place, compare two, see world moments, and find radio stations and KiwiSDR receivers near a place. The Map tab can show who is on Together now and Home can show the latest moment. It is off by default. Your position is sent only when you press Find me, rounded to about a kilometre. You can also choose to send counts of what your uConsole hears, behind a separate switch that shows exactly what goes. My site is not taking those yet, and the tab says so. The nearest town, the night sky and a globe with day and night work with no network, and the globe is a screensaver too. The nearest place also shows on the GPS page, for a saved waypoint and on recorded walks (#557).
+- I've added an optional **Together** tab for my site to.gether.earth: look up a place, compare two, see world moments, and find radio stations and KiwiSDR receivers near a place. The Map tab can show who is on Together now and Home can show the latest moment. It is off by default. Your position is sent only when you press Find me, rounded to about a kilometre. You can also choose to send counts of what your uConsole hears, behind a separate switch that shows exactly what goes. My site is not taking those yet, and the tab says so. The nearest town, the night sky and a globe with day and night work with no network, and the globe is a screensaver too. The nearest place also shows on the GPS page, for a saved waypoint and on recorded walks. The kit test checks every part of the tab (#557).
 
 - I've added **Steady GPS** to the installer, off by default. It fixes `gpsd` at the receiver's speed, so the GPS is heard straight after its rail comes on (#541).
 
