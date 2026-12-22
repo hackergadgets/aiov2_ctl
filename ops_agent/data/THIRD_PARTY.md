@@ -1,6 +1,6 @@
 # Third-party data in ops_agent/data
 
-Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence. The two data files and build_macmakers.py come from Spectral; the notices below are carried over from Spectral's THIRD_PARTY.md.
+Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence. `radar-names.json`, `macmakers.tsv.gz` and `build_macmakers.py` come from Spectral; the notices below are carried over from Spectral's THIRD_PARTY.md.
 
 **`radar-names.json`**: Bluetooth company and service names, taken from the Python package
 [bluetooth-numbers](https://pypi.org/project/bluetooth-numbers/) 1.1.2, under the MIT licence:
@@ -39,3 +39,24 @@ Registration Authority's public registers at https://standards-oui.ieee.org/. On
 name are kept. `build_macmakers.py` rebuilds it from fresh downloads.
 
 The bundled macmakers.tsv.gz was built from the IEEE registers dated 2026-11-18.
+
+## From to.gether.earth
+
+The four files below were built for to.gether.earth by Shane Rounce from the sources named, and are copied here
+unchanged. They are data under their own licences, not under this program's MIT licence.
+
+**`places-v1.json`**: cities of 100,000 people and more. Place data from [GeoNames](https://www.geonames.org/), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: cut to seven fields and rounded to 0.01 degrees.
+The optional list of towns (`settlements-v1.json`, not shipped) is from the same source under the same licence.
+
+**`sky-stars-v1.json`**: [HYG v4.4](https://codeberg.org/astronexus/hyg) (Hipparcos, Yale Bright Star and Gliese
+catalogues), by David Nash (astronexus), under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Changed: cut to magnitude 6.5 and packed. Share-alike: this file is CC BY-SA 4.0, and so is any changed copy of it.
+
+**`sky-constellations-v1.json`**: constellation lines and names from the modern sky culture of
+[Stellarium](https://stellarium.org/), CC BY-SA 4.0, with positions from HYG v4.4, CC BY-SA 4.0. Changed: the lines
+are given as positions. Share-alike: this file is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),
+and so is any changed copy of it.
+
+**`world-110m-v1.json`**: coastlines and lakes made with [Natural Earth](https://www.naturalearthdata.com/), 1:110m,
+in the public domain. Changed: rounded to 0.1 degrees and packed.

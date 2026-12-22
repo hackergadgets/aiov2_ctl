@@ -95,6 +95,19 @@ Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.m
   the Bluetooth SIG assigned numbers.
 - **MAC vendor names** (`ops_agent/data/macmakers.tsv.gz`): from the IEEE
   Registration Authority public registers (standards-oui.ieee.org).
+- **Place names** (`ops_agent/data/places-v1.json`, and the optional list of towns): from
+  [GeoNames](https://www.geonames.org/), under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Cut down and rearranged for to.gether.earth.
+- **Stars** (`ops_agent/data/sky-stars-v1.json`): from
+  [HYG v4.4](https://codeberg.org/astronexus/hyg) by David Nash (astronexus), which draws on the Hipparcos, Yale
+  Bright Star and Gliese catalogues, under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Cut to magnitude 6.5. The file stays under
+  CC BY-SA 4.0.
+- **Constellation lines and names** (`ops_agent/data/sky-constellations-v1.json`): from the modern sky culture of
+  [Stellarium](https://stellarium.org/), with positions from HYG v4.4, both under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The file stays under CC BY-SA 4.0.
+- **World outline** (`ops_agent/data/world-110m-v1.json`): made with
+  [Natural Earth](https://www.naturalearthdata.com/), which is in the public domain.
 - **Map tiles**: map data (c) OpenStreetMap contributors, under the ODbL. The
   attribution is drawn wherever tiles are shown, and bulk downloads from
   tile.openstreetmap.org are refused per the OSMF tile policy.
