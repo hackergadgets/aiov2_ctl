@@ -139,6 +139,7 @@ SECTION_STEPS = {
     "Apps": (Step("Installed apps", "Choose an app and use Open to launch it.", "buttons", ("Open", "Look again")),),
     "Credits": (Step("Credits roll", "Play or stop the credits roll.", "buttons", ("Play", "Stop")),),
     "Wiki": (Step("Find a guide", "Use Find to search the guide or move between pages.", "buttons", ("Find", "◀ Previous", "Next ▶")),),
+    "Library": (Step("Books", "Choose a book and open it, or look for new ones.", "buttons", ("Open", "Look again")),),
     "Ghost hunt": (Step("Sensor tools", "Choose a layout or open the sensor tools.", "buttons", ("LAYOUT", "TOOLS")),),
     "IGA": (Step("Address", "Enter a web address or search term.", "search"),),
     "Media": (Step("Playback", "Play or pause the selected media and move between tracks.", "buttons", ("Play", "Pause", "|<", ">|")),),

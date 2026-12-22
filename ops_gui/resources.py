@@ -38,6 +38,7 @@ CONSUMERS = {
     "Credits": Need(),
     "Help": Need(),
     "Wiki": Need(),
+    "Library": Need(),
     "Apps": Need(),
     "Network": Need(),
     "Bluetooth": Need(),

@@ -485,7 +485,8 @@ def build_window(plugin_registry=None):
             self.home = home_panel.build_panel(self)
             self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
-            from . import ai_console, apps, ghost, iga, local_chat, media, power_tools, terminal, wiki, wifi_active
+            from . import (ai_console, apps, ghost, iga, library_panel, local_chat, media, power_tools, terminal, wiki,
+                           wifi_active)
             self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
             self.optional_tabs = (
                 ("wiki_on", wiki.enabled, "Wiki", wiki.build),
@@ -498,6 +499,7 @@ def build_window(plugin_registry=None):
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
                  lambda w: w.make_tiles_page()),
+                ("library_tab", lambda: library_panel.wanted(self.settings), library_panel.TAB, library_panel.build),
             )
             from . import comms_plan_page, mapview, shortcuts_panel
             self.page_factories = {"Shortcuts": shortcuts_panel.build_panel,
@@ -914,7 +916,8 @@ def build_window(plugin_registry=None):
                                   self.settings.get("home_tab") is not False, data.has_ethernet(),
                                   self.bt_available(), everything=True, tools=True,
                                   shortcuts=self.settings.get("shortcuts_tab") is not False,
-                                  wiki=getattr(self, "wiki_on", False), ghost=getattr(self, "ghost_on", False),
+                                  wiki=getattr(self, "wiki_on", False), library=getattr(self, "library_tab", False),
+                                  ghost=getattr(self, "ghost_on", False),
                                   iga=getattr(self, "iga_on", False),
                                   media=getattr(self, "media_on", False),
                                   terminal=getattr(self, "terminal_on", False),
@@ -3166,8 +3169,8 @@ def build_window(plugin_registry=None):
                 sync = getattr(self, "sync_edge_glow", None)
                 if sync is not None:
                     sync()
-            if key == "offline_tiles":
-                self.sync_optional_tabs()                       # the lazy Offline maps tab, re-read then reconcile
+            if key in ("offline_tiles", "library_on"):
+                self.sync_optional_tabs()                       # the lazy tabs, re-read then reconcile
 
             # Do not undo live changes such as revoking web access on a failed save.
             if saved is False:

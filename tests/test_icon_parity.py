@@ -18,7 +18,7 @@ def every_tab():
                           iga=True, power=True, media=True, terminal=True, radio=True,
                           decoders=True, transmit=True, satellites=True, favourites=True,
                           files=True, offline_maps=True, webaccess=True, tool_index=True, occupancy=True,
-                          comms_plan=True)
+                          comms_plan=True, library=True)
 
 
 def png_size(path):

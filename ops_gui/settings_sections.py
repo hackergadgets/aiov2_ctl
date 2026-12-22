@@ -886,6 +886,8 @@ PLATFORM_TOGGLES = (
     ("comms_plan_on", "Comms plan",
      "Keep your PACE plan, check-in times, contacts and repeaters in a private file here, with a list of channels "
      "to listen to. Off hides the tab and keeps the plan."),
+    ("library_on", "Offline library",
+     "Read PDF, EPUB, text, Markdown and Kiwix books with no network. Off hides the tab and leaves your files alone."),
     ("alert_tones", "Alert tones",
      "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
     ("quiet_mode", "Quiet mode",
@@ -1127,7 +1129,8 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
 
     v = card("Location, time and tools", right)
     for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on", "occupancy_on",
-                "favourites_on", "files_notes_on", "comms_plan_on", "alert_tones", "quiet_mode", "ui_sounds",
+                "favourites_on", "files_notes_on", "comms_plan_on", "library_on",
+                "alert_tones", "quiet_mode", "ui_sounds",
                 "tool_index_on", "security_tools", "traffic_monitor", "steamlink_hint", "steamlink_gamepad",
                 "steamlink_prefer_uconsole"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
@@ -1135,6 +1138,9 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
         setting(v, title, hint, box)
         boxes[key] = box
 
+        if key == "library_on":
+            from . import library_panel
+            library_panel.build_folder_rows(v, setting, label, button)
         if key == "alert_tones":
             volume = QSpinBox()
             volume.setRange(0, 100)

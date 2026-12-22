@@ -203,6 +203,7 @@ TAB_PURPOSE = {
     "Credits": "Meet the contributors and play the credits roll.",
     "Help": "Find shortcuts, tab descriptions and companion status.",
     "Wiki": "Read the offline AIO guides.",
+    "Library": "Read your own books, PDFs and Kiwix files with no network.",
     "Ghost hunt": "Review and record changes across sensors.",
     "IGA": "Browse the web.",
     "Media": "Play local music and videos.",
@@ -344,6 +345,26 @@ TAB_ICONS["Wiki"] = [                                  # a page of text
     "..#oooooooooo#..",
     "..############..",
     "................",
+    "................",
+]
+
+
+TAB_ICONS["Library"] = [                               # books on a shelf
+    "................",
+    ".###..###.......",
+    ".#o#..#o#.###...",
+    ".#o####o#.#o##..",
+    ".#o##o#o#.#oo#..",
+    ".#o##o#o#..#o#..",
+    ".#o##o#o#..#o##.",
+    ".#o##o#o#..#oo#.",
+    ".#o##o#o#...#o#.",
+    ".#o##o#o#...#o#.",
+    ".#o##o#o#...#oo#",
+    ".########....###",
+    "################",
+    "oooooooooooooooo",
+    "################",
     "................",
 ]
 

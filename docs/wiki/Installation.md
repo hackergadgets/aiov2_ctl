@@ -121,6 +121,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Web and DNS tools | `nikto`, `whatweb`, `dirb`, `gobuster`, `ffuf`, `wfuzz`, `sqlmap`, `dnsrecon`, `dnsenum`, `whois` |
 | Password and hash tools | `john`, `hashcat`, `hydra`, `medusa`, `ncrack`, `cewl`, `crunch` |
 | Wireless and capture tools | `aircrack-ng`, `hcxtools`, `hcxdumptool`, `reaver`, `bully`, `wifite`, `macchanger`, `bettercap`, `wireshark`, `tshark` |
+| Offline library | `poppler-utils`, `python3-libzim`, `kiwix-tools` |
 
 The security tools come from the system's own package sources, the same way on Debian and Kali. One that a system does not have is named in the plan and skipped, and the rest still goes in. On Debian `nikto` is in the `non-free` section, so it is skipped unless that section is enabled. Only use these tools on networks and systems you own or have permission to test. Installing the wireless group does not switch on authorised Wi-Fi testing in the app, which keeps its own switch and permission check.
 

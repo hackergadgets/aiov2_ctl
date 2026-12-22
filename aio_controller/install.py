@@ -1896,6 +1896,11 @@ FEATURES = (
      "apt": ("aircrack-ng", "hcxtools", "hcxdumptool", "reaver", "bully", "wifite", "macchanger", "bettercap",
              "wireshark", "tshark"),
      "hardware": None, "needs": ("core",)},
+    {"key": "library", "title": "Offline library",
+     "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in Settings, "
+                "Platform.",
+     "required": False, "default": False, "apt": ("poppler-utils", "python3-libzim", "kiwix-tools"), "hardware": None,
+     "needs": ("app",)},
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
      "required": False, "default": False, "apt": (), "hardware": "flipper", "needs": ("core",)},
@@ -1914,7 +1919,7 @@ FEATURES = (
 
 # Packages a feature can do without: where one is not in the package sources the feature still installs.
 OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-scipy"), "wifi-active": ("kismet",),
-                     "terminal": ("python3-pyte",)}
+                     "terminal": ("python3-pyte",), "library": ("python3-libzim", "kiwix-tools")}
 # The security tool groups. Debian and Kali do not carry quite the same packages, so one that is not in this
 # system's sources is reported and skipped. Unlike an optional package, one that is there to be had still counts:
 # without it the feature is incomplete and a repair puts it back. The three programs the Network tab itself runs
@@ -1929,6 +1934,8 @@ PACKAGE_HINTS = {
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
     "kismet": "Kismet ships from its own source at kismetwireless.net, not Debian's; the feature installs and "
               "works without it, the other capture tools cover the same ground.",
+    "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",
+    "kiwix-tools": "The Library tab works without it.",
 }
 # Units a package enables as it installs. This install switches them back off, and only when it is what added
 # the package: nothing starts at boot unless the owner says so.
