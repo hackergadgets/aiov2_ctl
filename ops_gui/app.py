@@ -3383,13 +3383,14 @@ def build_window(plugin_registry=None):
             self.run_rail_job(f"Turning {data.RAIL_LABEL[name]} {'on' if on else 'off'}...",
                               lambda: data.set_rail(name, bool(on))[1])
 
-        def toggle_rail(self, name):
+        def toggle_rail(self, name, *, agreed=False):
+            """`agreed` when the caller has already asked, with the same warning in its question."""
             if self.rail_busy or name not in ((self.snap or {}).get("rails") or {}):
                 return
             turning_on = self.snap["rails"][name] != "on"
             self.auto_rails.discard(name)          # a hand toggle means the user owns this rail now
             warn = data.rail_warning(name, turning_on, self.snap, self.radio_result, self.flip_shown)
-            if warn and not self.ask(warn + " Continue?"):
+            if warn and not agreed and not self.ask(warn + " Continue?"):
                 return
             if self.rail_busy or (self.snap.get("rails") or {}).get(name) != ("off" if turning_on else "on"):
                 return
@@ -3640,9 +3641,10 @@ def main(plugin_registry=None):
         return 1
     holder = {"win": None}
     app._single_instance_server = single_instance.start_server(lock_name)
-    from . import kit_test
+    from . import kit_test, squelch_control
     single_instance.serve_raise_requests(app._single_instance_server, lambda: holder["win"],
-                                         lambda text: kit_test.request(holder["win"], text))
+                                         lambda text: (squelch_control.request(holder["win"], text)
+                                                       or kit_test.request(holder["win"], text)))
     startup_result = startup.repair()                    # an older version wrote a file the desktop refuses
     full = startup.wants_fullscreen(sys.argv)            # opened at login in full screen (Settings > General)
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.

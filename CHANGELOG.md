@@ -3,6 +3,7 @@
 ## Unreleased on fork beta
 
 - I've fixed the installer pushing its buttons off the bottom of the screen when a lot is ticked. The buttons stay put and long text scrolls in its own panel.
+- I've added tools that let an assistant use the open app: open tabs, find and play internet radio stations, tune the SDR or a CB channel, and stop them again. It has to ask on the screen before it switches a power rail, and it can never transmit. The [agent guide](docs/agent-guide.md) lists them.
 
 - I've added dictation. Press **F7** in the app, speak and press it again: the words go where the cursor is, including the terminal and the AI Console, and it never presses Enter. `aiov2_ctl --dictate` does the same in any other window. Speech is turned into text on the uConsole and the recording is deleted straight away.
 
