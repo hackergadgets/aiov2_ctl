@@ -2,6 +2,14 @@
 
 ## Unreleased on fork beta
 
+- I've added **Steady GPS** to the installer, off by default. It fixes `gpsd` at the receiver's speed, so the GPS is heard straight after its rail comes on (#541).
+
+- I've added a choice of which program gets the SDR dongle: the app, ADS-B, AIS or SDR++. It says what it would stop and asks first (#549).
+
+- I've added a Keyboard page to Settings. It shows which firmware the keyboard has, a guide to its keys, and how to recover one stuck in update mode (#550).
+
+- I've added an optional installer group of amateur radio programs, and a button to copy my grid square from GPS (#551).
+
 - I've added **Covered ground** to the Map tab. It shades where my saved wardrive logs and GPS tracks have been and says how much of the area in view that is. It is off by default and nothing leaves the uConsole. The idea came from Baph0Mau5's Rune (#552).
 
 - I've added a light sleep, off by default: the screen goes off and the processor drops to its lowest speed until a short press of the power key puts everything back. Radios, rails and programs keep running. Use `aiov2_ctl --light-sleep` or Settings > Power. The idea comes from uConsole-sleep by paragonnov (#547).
