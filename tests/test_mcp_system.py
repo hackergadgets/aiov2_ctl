@@ -25,12 +25,43 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.call("initialize", protocolVersion="2025-06-18")["result"]["protocolVersion"],
                          "2025-06-18")
         self.assertIsNone(self.server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
-        self.assertEqual({t["name"] for t in self.call("tools/list")["result"]["tools"]}, set(mcp.TOOLS))
+        self.assertEqual({t["name"] for t in self.call("tools/list")["result"]["tools"]}, set(mcp.TOOLS) | set(mcp.APP_TOOLS))
         self.assertIn("SSH", self.call("resources/read", uri=mcp.GUIDE)["result"]["contents"][0]["text"])
         with patch.object(mcp, "read_tool", return_value={"rails": {}}):
             self.assertIn("rails", self.call("tools/call", name="board_status")["result"]["content"][0]["text"])
         with patch.object(mcp, "read_tool", side_effect=OSError):
             self.assertTrue(self.call("tools/call", name="board_status")["result"]["isError"])
+
+    def test_app_tools_go_to_the_running_app_with_honest_hints(self):
+        self.call("initialize", protocolVersion="2025-11-25")
+        tools = {t["name"]: t for t in self.call("tools/list")["result"]["tools"]}
+        self.assertFalse(set(mcp.TOOLS) & set(mcp.APP_TOOLS))
+        self.assertEqual({n for n, t in tools.items() if t["annotations"]["readOnlyHint"]},
+                         set(mcp.TOOLS) | {"status", "list_tabs", "find_stations"})
+        self.assertEqual({n for n, t in tools.items() if t["annotations"].get("destructiveHint")}, {"rail"})
+        self.assertEqual(tools["cb"]["inputSchema"]["properties"]["channel"]["maximum"], 40)
+        with patch.object(mcp.squelch, "send", return_value={"ok": True, "text": "Tuned.", "card": None}) as send:
+            result = self.call("tools/call", name="tune", arguments={"mhz": 98.8})["result"]
+        send.assert_called_once_with("tune", {"mhz": 98.8})
+        self.assertEqual((result["isError"], result["content"][0]["text"]), (False, "Tuned."))
+        with patch("ops_gui.kit_test.send", return_value=None) as send:
+            result = self.call("tools/call", name="status")["result"]
+            self.assertTrue(result["isError"])
+            self.assertIn("not running", result["content"][0]["text"])
+            send.reset_mock()
+            self.assertTrue(self.call("tools/call", name="tune", arguments={"mhz": 98.8, "cmd": "id"})["result"]["isError"])
+            send.assert_not_called()
+
+    def test_every_app_tool_is_in_the_guide_and_the_catalogue(self):
+        guide = (mcp.ROOT / "docs" / "agent-guide.md").read_text()
+        with patch.object(mcp, "read_tool", side_effect=OSError):
+            report = mcp.capability_report()
+        self.assertEqual({t["name"] for t in report["tools"]}, set(mcp.TOOLS) | set(mcp.APP_TOOLS))
+        for name in mcp.APP_TOOLS:
+            self.assertIn(f"`{name}`", guide)
+        self.assertLessEqual({n for names in mcp.catalogue.APP_TOOLS.values() for n in names}, set(mcp.APP_TOOLS))
+        actions = {row["id"]: row["automation"] for row in report["operator_only"]}
+        self.assertEqual((actions["transmission"], actions["rail_changes"]), ("unsupported", "asks_on_screen"))
 
     def test_catalogue_distinguishes_rail_off_absence_and_failed_reads(self):
         self.call("initialize", protocolVersion="2025-11-25")

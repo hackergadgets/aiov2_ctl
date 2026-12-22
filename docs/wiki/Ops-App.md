@@ -72,7 +72,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
 | Local chat | when the local models folder exists |
-| AI Console | when Claude Code or Codex is found on PATH |
+| AI Console | always; it can install Claude Code and Codex for you |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
 
@@ -523,7 +523,26 @@ question already sent. There are no automatic retries or redirects.
 
 ### AI Console
 
-When Claude Code or Codex is installed and on PATH at startup, AI Console appears beside Terminal (or its nearest available tab). Choose an available assistant and explicitly start its interactive session. It uses the same pseudo-terminal and screen model as Terminal, running the installed CLI as your own user. Use Stop to end the session. The CLI handles its own account, permissions and network access. AIO has no in-app MCP server. See [Ops Console](Ops-Console) for SSH and headless use.
+AI Console appears beside Terminal (or its nearest available tab), with a card each for Claude Code and Codex. The card's button is always the next step:
+
+1. **Install** shows what it will download and run, and asks first. It uses the maker's own installer, needs no root and no Node, and puts the tool in `~/.local/bin`. Expect about 350 MB for Claude Code and 200 MB for Codex.
+2. **Sign in** runs the tool's own sign-in in the console. AIO never sees or stores your account details.
+3. **Start** opens a session, running as your own user. **Stop** ends it.
+
+After you sign in, AIO offers once to connect the uConsole's controls to that assistant. **Connect controls** does the same later. It adds one entry, named `aio`, to the tool's own settings; `claude mcp remove aio` or `codex mcp remove aio` takes it out.
+
+The CLI handles its own account, permissions and network access. See [Ops Console](Ops-Console) for SSH and headless use.
+
+#### Links and sign-in pages
+
+Web links are underlined in Terminal and AI Console, including long ones that run over several lines. Tap one, press **Links**, or press **Ctrl+Shift+O**. You see the site's name first, then choose your own browser, a small IGA window over the app, or copying the link. IGA is offered when the Browser feature is installed.
+
+Google and some other sign-in pages refuse a browser that is built into an app. Choose **Open in my browser** for those.
+
+If the browser does not bring you back signed in:
+
+- **Claude Code:** the page shows a code. Copy it, return to AI Console, press **Paste** (or **Ctrl+Shift+V**), then Enter.
+- **Codex:** it waits for the browser on this same uConsole, at `localhost:1455`. If that does not work, press **Stop**, then **Use a code**. Allow device codes in your ChatGPT security settings first.
 
 ### Radio
 

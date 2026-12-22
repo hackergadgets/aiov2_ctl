@@ -27,6 +27,8 @@ FEATURES = {
     "flipper": ("cli gui console", "Ops-App.md"),
     "autostart": ("cli gui", "Ops-App.md"),
 }
+APP_TOOLS = {"app": ["status", "list_tabs", "open_tab"], "sdr": ["tune", "cb", "stop_sdr"],
+             "media": ["play_station", "stop_audio"], "together": ["find_stations"]}
 RAILS = {"gps": "GPS", "mesh": "LORA", "sdr": "SDR", "adsb": "SDR", "listening": "USB"}
 
 
@@ -118,5 +120,5 @@ def feature_rows(inventory, board):
                      "guide": "docs/wiki/" + page, "installed": status.get("installed"),
                      "availability": availability, "required_hardware": status.get("hardware"),
                      "hardware_detected": status.get("hardware_found"), "onboard_rail": rail, "rail_state": power,
-                     "automation": "unsupported"})
+                     "automation": APP_TOOLS.get(key, "unsupported")})
     return rows

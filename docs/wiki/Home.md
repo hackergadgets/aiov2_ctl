@@ -14,7 +14,7 @@ It provides:
 - A read-only health check for the uConsole (`--doctor`)
 - Turnkey setup for common radio and GNSS applications, and an apt and Flathub Store for optional desktop apps
 - Pixel and Spectral skins with optional depth controls and I/O edge glow, guided section tours and cross-tab media playback
-- An interactive AI Console when an installed Claude Code or Codex CLI is available
+- An interactive AI Console that can install, sign in to and run Claude Code or Codex
 
 This tool is designed to feel like a **first-class system utility**, not a script.
 

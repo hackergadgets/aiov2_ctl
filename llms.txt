@@ -13,4 +13,4 @@
 
 ## Read-only discovery
 
-Run aiov2_ctl --status --json for a board snapshot, aiov2_ctl --features --json for the installed feature inventory and aiov2_ctl --channel --json for the active branch and incoming updates. Channel discovery contacts the configured Git remote. The bundled stdio MCP entry point is tools/aio-mcp.py. See the agent guide for the SSH client configuration, tools and resources. Read aio://capabilities/v1 for versioned feature availability, interface guidance and controller identity.
+Run aiov2_ctl --status --json for a board snapshot, aiov2_ctl --features --json for the installed feature inventory and aiov2_ctl --channel --json for the active branch and incoming updates. Channel discovery contacts the configured Git remote. The bundled stdio MCP entry point is tools/aio-mcp.py. It also has tools that use the running Ops app: open tabs, play stations, tune the SDR and ask to switch a rail. None of them transmits. See the agent guide for the SSH client configuration, tools and resources. Read aio://capabilities/v1 for versioned feature availability, interface guidance and controller identity.

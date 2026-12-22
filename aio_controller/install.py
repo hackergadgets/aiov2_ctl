@@ -8430,7 +8430,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                            how: str | None = None, program: str | None = None) -> "QWidget":
     """The installer window, built but not shown. Needs a QApplication. Kept apart from run_installer so it can
     be driven by hand on a real screen."""
-    from PyQt6.QtCore import QProcess, Qt
+    from PyQt6.QtCore import QEvent, QProcess, QSize, Qt, QTimer
     from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
                                  QProgressBar, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -8441,6 +8441,41 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
     program = program or CONTROLLER_PATH
 
     from PyQt6.QtCore import pyqtSignal
+
+    class TextPanel(QScrollArea):
+        """A label in a panel of its own. Long text scrolls in here and never pushes the buttons off the screen."""
+
+        def __init__(self, label: QLabel, limit: int | None = None) -> None:
+            super().__init__()
+            self.limit = limit                          # its tallest, or None to take the room there is
+            self.setWidgetResizable(True)
+            self.setFrameShape(QFrame.Shape.NoFrame)
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            self.setWidget(label)
+            label.installEventFilter(self)
+            self.fit()
+
+        def fit(self) -> None:
+            label = self.widget()
+            tall = label.heightForWidth(max(1, self.viewport().width())) if label.text() else 0
+            # The D-pad and arrow keys stop here only when there is something to scroll.
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if tall > self.viewport().height() + 2
+                                else Qt.FocusPolicy.NoFocus)
+            if self.limit is not None and self.maximumHeight() != min(tall, self.limit):
+                self.setFixedHeight(min(tall, self.limit))
+
+        def eventFilter(self, watched: Any, event: Any) -> bool:
+            if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Resize, QEvent.Type.FontChange):
+                QTimer.singleShot(0, self.fit)
+            return super().eventFilter(watched, event)
+
+        def resizeEvent(self, event: Any) -> None:
+            super().resizeEvent(event)
+            self.fit()
+
+        def minimumSizeHint(self) -> QSize:
+            return QSize(0, 0)
 
     class InstallerWindow(QWidget):
         preview_finished = pyqtSignal(int, dict)
@@ -8572,7 +8607,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.message = QLabel()
             self.message.setObjectName("message")
             self.message.setWordWrap(True)
-            col.addWidget(self.message)
+            self.message_panel = TextPanel(self.message, 84)
+            col.addWidget(self.message_panel)
             groups = QHBoxLayout()
             groups.addWidget(QLabel("Add a group:"))
             for name, title, _members in FEATURE_GROUPS:
@@ -8637,7 +8673,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.plan_summary = QLabel()
             self.plan_summary.setObjectName("message")
             self.plan_summary.setWordWrap(True)
-            col.addWidget(self.plan_summary)
+            self.summary_panel = TextPanel(self.plan_summary)
+            col.addWidget(self.summary_panel, 1)
             row = QHBoxLayout()
             self.plan_toggle = QPushButton()
             self.plan_toggle.setProperty("aceCompact", True)
@@ -8649,9 +8686,9 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addLayout(row)
             self.plan_text = QPlainTextEdit()
             self.plan_text.setReadOnly(True)
-            col.addWidget(self.plan_text, 1)
+            col.addWidget(self.plan_text, 2)
             self.plan_fill = QWidget()
-            col.addWidget(self.plan_fill, 1)
+            col.addWidget(self.plan_fill)
             self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, False, "the full plan")
             self.purge_browser_profile = QCheckBox("Also delete IGA history, bookmarks and saved logins")
             self.purge_browser_profile.setToolTip("Close IGA and the Ops app first. This cannot be undone.")
@@ -8767,7 +8804,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.done_label = QLabel()
             self.done_label.setObjectName("message")
             self.done_label.setWordWrap(True)
-            col.addWidget(self.done_label)
+            self.done_panel = TextPanel(self.done_label, 130)
+            col.addWidget(self.done_panel)
             keys = QHBoxLayout()
             self.again_button = QPushButton("Back to the list")
             self.tone(self.again_button, "back")
@@ -8889,7 +8927,8 @@ def run_installer() -> int:
             window.pad_all()
         if offered:
             window.offer_font_switch(system_font, switch_font)
-    window.resize(900, 620)
+    room = app.primaryScreen().availableGeometry()
+    window.resize(min(900, room.width()), min(620, room.height() - 40))        # 40 for the title bar
     window.show()
     return app.exec()
 

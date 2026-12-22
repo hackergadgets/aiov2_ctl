@@ -659,7 +659,7 @@ def request(win, message):
     return "ok"
 
 
-def send(message, name=None, wait_s=4):
+def send(message, name=None, wait_s=4, most=400):
     """Ask the running app. Its reply, '' when it gave none, or None when it is not running. A plain socket and not
     Qt's: the python3 first on a person's PATH may be another environment's, with no Qt in it."""
     import socket
@@ -674,7 +674,13 @@ def send(message, name=None, wait_s=4):
             return None
         try:
             sock.sendall(message.encode() + b"\n")
-            return sock.recv(400).decode("utf-8", "replace").strip()
+            got = b""
+            while len(got) < most and b"\n" not in got:
+                part = sock.recv(most - len(got))
+                if not part:
+                    break
+                got += part
+            return got.decode("utf-8", "replace").strip()
         except OSError:
             return ""
 

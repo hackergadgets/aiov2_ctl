@@ -26,11 +26,11 @@ Reading the guides and JSON reports does not require starting a second GUI or ta
 
 ## AI Console and SSH
 
-The Ops app offers an AI Console tab when Claude Code or Codex is installed on PATH. It runs the chosen CLI interactively in a pseudo-terminal using the desktop user account. The CLI manages its own session, permissions and authentication. External agents can use the existing SSH commands above for discovery and the controller's command-specific help for authorised headless operations. Settings > System exposes the OS SSH listener control.
+The Ops app has an AI Console tab, which can install Claude Code or Codex from the maker's own installer and start its sign-in. It runs the chosen CLI interactively in a pseudo-terminal using the desktop user account. The CLI manages its own session, permissions and authentication. External agents can use the existing SSH commands above for discovery and the controller's command-specific help for authorised headless operations. Settings > System exposes the OS SSH listener control.
 
 ## Standalone MCP adapter
 
-There is no in-app MCP server. The separately launched adapter below offers read-only discovery over stdio; a typed in-app or shared headless MCP service is a future option.
+The separately launched adapter below works over stdio. It offers read-only discovery, and lets an assistant ask the running Ops app to open tabs, play stations, tune the SDR and switch rails. It reaches the app through a private socket that only the same user can open.
 
 On the device, run `python3 tools/aio-mcp.py` from this checkout. The server uses Python’s standard library and the installed `aiov2_ctl`. A client can also start the server over an existing SSH connection. For clients that use a JSON server configuration, replace the host alias and checkout path with your own:
 
@@ -53,14 +53,30 @@ Verify your SSH host key and key-based login first. SSH must carry clean standar
 | `feature_inventory` | Feature names, tiers, installation state, usability and hardware availability. |
 | `update_channel` | Active branch and incoming updates. This read queries the configured Git remote. |
 | `aio://docs/agent-guide` | This guide as a Markdown resource. |
-
 | `aio://capabilities/v1` | Versioned JSON catalogue with local availability, documentation, identity, desktop and radio ownership. |
 
-All three tools take zero arguments. The catalogue samples each source on request and reports individual read failures. Reading it includes the update-channel lookup, which can contact the configured remote. The checkout commit identifies the tree running the server. The SHA-256 identifies the installed controller independently. The catalogue includes no checkout paths, host names, network addresses, positions, peer names or media filenames.
+These three tools take no arguments. The catalogue samples each source on request and reports individual read failures. Reading it includes the update-channel lookup, which can contact the configured remote. The checkout commit identifies the tree running the server. The SHA-256 identifies the installed controller independently. The catalogue includes no checkout paths, host names, network addresses, positions, peer names or media filenames.
 
 Feature rows distinguish a missing installation, an unavailable feature, a powered-off rail and unknown state. LoRa lists the onboard rail separately because a USB mesh radio can work while that rail is off. The desktop and GPS/LoRa lease observations describe this user’s processes at the time of the read. A held lease identifies the interface holding it and does not imply a receiver has a fix or a working connection. `not_observed` means no matching process or lease was seen.
 
-`surfaces` identifies where each feature is used. GUI-only features and operator actions are labelled as unsupported for MCP automation. For interactive work, follow the linked guide and leave the relevant controls with the operator.
+`surfaces` identifies where each feature is used. `automation` names the tools below that work with a feature, or says `unsupported`. For interactive work, follow the linked guide and leave the relevant controls with the operator.
+
+### Tools that use the running app
+
+These need the Ops app open on the uConsole. Without it they say so and do nothing.
+
+| Tool | Result |
+|---|---|
+| `status` | The open tab, the rails that are on, and what the SDR and the radio player are doing. No position, network names, addresses or file names. |
+| `list_tabs`, `open_tab` | The tabs that can be opened, and opening one. Settings, Transmit, Terminal, AI Console, Web access and Wi-Fi+ cannot be opened. |
+| `find_stations`, `play_station` | Internet radio by station name, town or both. These need the Together tab, and playing needs Media. The station's server sees your internet address. |
+| `stop_audio` | Stops the radio player and the SDR's sound. |
+| `tune` | Tunes the SDR and listens. `mode` is WFM, FM, NFM, AM, USB, LSB or CW, or the usual one for that frequency when left out. |
+| `cb` | Listens to CB channel 1 to 40. `band` is `uk` (27/81 FM) or `eu` (CEPT FM), and `uk` when left out. |
+| `stop_sdr` | Stops listening, and frees the SDR when its tab is not open. |
+| `rail` | Asks on the uConsole's screen to switch the GPS, LoRa, SDR or USB rail. Someone there must say yes. |
+
+None of them can transmit, run a command, change a setting, delete anything or read a file. The LoRa rail can only be turned off here, because turning it on starts the mesh, which sends by itself. A low battery, a USB rail marked for the brown-out, and an SDR that is recording or in use elsewhere are all refused with a reason. A tool that asks on the screen waits up to 150 seconds for the answer.
 
 ## Current beta tools
 
