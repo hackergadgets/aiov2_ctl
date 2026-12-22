@@ -127,7 +127,9 @@ CREDITS = [
                           "Weather data from MET Norway (CC BY 4.0)",
                           "Facts from Wikidata, Unicode CLDR, GBIF, NASA POWER, FAOSTAT and the World Bank",
                           "Radio stations from Radio Browser",
-                          "Receivers listed by KiwiSDR and run by their owners")),
+                          "Receivers listed by KiwiSDR and run by their owners",
+                          "Stars from HYG by David Nash (CC BY-SA 4.0)",
+                          "Constellations from Stellarium (CC BY-SA 4.0)")),
      ]},
     {"role": "Amateur radio list", "names": ["ko6ejv"],
      "detail": "hConsole (github.com/ko6ejv/hConsole, MIT licence), where the list of what works on a uConsole "

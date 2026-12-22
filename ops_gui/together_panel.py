@@ -13,12 +13,15 @@ import threading
 
 from ops_agent import together
 
+from . import together_views
+
 TAB = "Together"
 SECTIONS = (("place", "Place"), ("compare", "Compare"), ("world", "World"), ("listen", "Listen"),
             ("signals", "Signals"))
 # Where a night sky and a globe belong: (key, button, make), added after the sections above. make(win) returns the
 # widget. If it has set_place(place), that is called with the open place ({"key", "label", "lat", "lon", "tz", ...}).
-VIEWS = ()
+VIEWS = (("nearby", "Nearby", together_views.nearby_page), ("sky", "Night sky", together_views.sky_page),
+         ("globe", "Globe", together_views.globe_page))
 WORLD_MS = 60 * 1000
 KIWI_CREDIT = "Receivers from the public KiwiSDR list, each run by its owner."     # when the list names no source
 CLOSE_SECONDS = 3                       # how long closing the app waits for the last signal to be removed
@@ -220,7 +223,7 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
             made = keys(bar, *(name for _, name in sections))
             for (key, _), button in zip(sections, made):
                 button.setCheckable(True)
-                button.setMinimumWidth(110)
+                button.setMinimumWidth(100)
                 button.clicked.connect(lambda _=False, k=key: self.show_section(k))
                 self.picker.addButton(button)
                 self.section_buttons[key] = button
@@ -319,8 +322,8 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
                 box.toggled.connect(self.share_changed)
                 ticks.addWidget(box)
                 self.ticks[key] = box
-            ticks.addStretch(1)                             # the buttons share the row, so Right always finds them
             self.use_b, self.send_b = keys(ticks, "Use the open place", "Start sending")
+            ticks.addStretch(1)                             # last, so Right goes along the row and not up a gap
             self.use_b.clicked.connect(self.use_place)
             self.send_b.clicked.connect(self.toggle_sending)
             self.signal_place = label()

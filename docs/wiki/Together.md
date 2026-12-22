@@ -46,6 +46,14 @@ Each signal carries a random token made on your device, so that only you can rem
 
 My site is not taking signals yet. Until it is, the tab says so and does not try again until you press the button.
 
+## Nearby, Night sky and Globe
+
+These three work with no network, and nothing they use is sent anywhere.
+
+- **Nearby** finds the nearest town to my GPS position, or a place by name. Cities come with the app. **Get all towns** downloads every town and village from my site, about 12 MB, after asking.
+- **Night sky** shows the stars, constellations and Moon above the open place, or above my position. North is marked.
+- **Globe** turns slowly with the real day and night edge. It is also one of the [screensavers](Media-Player).
+
 ## On the Map and Home
 
 - **Live now** on the Map tab shows how many people are on Together, by place. It appears once Together is installed, and is off until you tick it.

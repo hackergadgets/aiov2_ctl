@@ -30,6 +30,7 @@ PUBLIC = "/api/v1/public"
 AGENT = "aiov2_ctl"
 TIMEOUT = 8                             # seconds, for each wait and for the whole answer
 MAX_BYTES = 1024 * 1024
+FILE_SECONDS = 600                      # for a data file, which may come over a slow link
 LISTED = 80                             # stations or receivers shown
 KEPT = 48                               # answers held in memory
 QUIET = {PUBLIC + "/moments": 60, PUBLIC + "/live/summary": 60}      # never asked for again sooner than this
@@ -141,6 +142,21 @@ def fetch(method, url, headers, body=None):
             if time.monotonic() > end:
                 raise TimeoutError("too slow")
         return answer.status, {k.lower(): v for k, v in answer.headers.items()}, bytes(got)
+
+
+def fetch_file(path, out, size):
+    """Write one of Together's own data files to `out`. Raises OSError unless exactly `size` bytes arrive. What is in
+    it is for the caller to check."""
+    request = urllib.request.Request(SITE + path, headers={"User-Agent": AGENT})
+    with urllib.request.build_opener(_Stay).open(request, timeout=TIMEOUT) as answer:
+        got, end = 0, time.monotonic() + FILE_SECONDS
+        while piece := answer.read1(65536):
+            got += len(piece)
+            if got > size or time.monotonic() > end:
+                raise OSError("not the file expected, or too slow")
+            out.write(piece)
+    if got != size:
+        raise OSError("not the file expected")
 
 
 def lifetime(headers):
