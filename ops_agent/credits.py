@@ -116,6 +116,9 @@ CREDITS = [
                      "Presets that are typed and never run")),
          (("library",), ("Offline library and reader",)),
      ]},
+    {"role": "Covered ground idea", "names": ["Baph0Mau5"],
+     "detail": "Rune, where showing the streets already covered was first seen",
+     "features": ("app",)},
     {"role": "Amateur radio list", "names": ["ko6ejv"],
      "detail": "hConsole (github.com/ko6ejv/hConsole, MIT licence), where the list of what works on a uConsole "
                "comes from",
