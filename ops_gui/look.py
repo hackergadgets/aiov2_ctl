@@ -142,9 +142,13 @@ def apply_installer(app, settings=None, system_font=None):
     mode = prepare(settings, _system_dark(app))
     if family:
         style.set_font(family)
-    app.setStyle("Fusion")
+    # Once per process: replacing the style, or clearing the sheet, under a window that is already showing can
+    # crash Qt on Debian 12 and 13 (see style.apply_app_sheet), and flipping the font switch comes back here.
+    if not app.property("aioInstallerStyle"):
+        app.setStyle("Fusion")
+        app.setProperty("aioInstallerStyle", True)
     app.setFont(font_for())
-    app.setStyleSheet(sheet_for(mode))
+    style.apply_app_sheet(app, sheet_for(mode))
     app.setPalette(palette_for(mode, app.style().standardPalette()))
     return mode, offered, bool(family)
 

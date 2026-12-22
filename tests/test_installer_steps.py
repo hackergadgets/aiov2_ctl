@@ -1,5 +1,9 @@
 """The installer window's steps, progress bar and folded-away detail."""
 import inspect
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import aiov2_ctl as a
 
@@ -152,29 +156,43 @@ def test_system_font_switch_is_only_offered_on_the_apps_own_font():
     assert look.font_choice_offered({"spectral_look": "ace_controls"}) is True   # a retired look is the pixel skin
 
 
-def test_installer_font_choice_goes_on_top_of_the_saved_look(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PyQt6.QtWidgets import QApplication
-    from ops_gui import look, style
-    app = QApplication.instance() or QApplication([])
-    before = (app.styleSheet(), app.font(), app.palette(), style.FONT_OVERRIDE)
-    try:
-        mode, offered, used = look.apply_installer(app, {}, system_font=False)
-        assert offered and not used and style.FONT_OVERRIDE is None
-        assert 'Spleen' in look.installer_sheet()
-        mode, offered, used = look.apply_installer(app, {}, system_font=True)
-        assert offered and used and style.FONT_OVERRIDE == look.system_font_family()
-        assert 'Spleen' not in look.installer_sheet()
-        # remembered from last time when not told
-        assert look.apply_installer(app, {look.INSTALLER_FONT_KEY: True})[2] is True
-        # a font chosen in Settings wins and there is nothing to offer
-        mode, offered, used = look.apply_installer(app, {"font": "DejaVu Sans", look.INSTALLER_FONT_KEY: True})
-        assert not offered and not used and style.FONT_OVERRIDE == "DejaVu Sans"
-    finally:
-        style.set_font(before[3])
-        app.setStyleSheet(before[0])
-        app.setFont(before[1])
-        app.setPalette(before[2])
+def test_installer_font_choice_goes_on_top_of_the_saved_look(tmp_path):
+    """In a process of its own: it restyles a whole application, which must not be shared with other tests."""
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path / "config")}
+    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", FONT_PROBE], env=env, timeout=120,
+                          cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-3000:]
+
+
+FONT_PROBE = """
+from PyQt6.QtWidgets import QApplication
+import aiov2_ctl as a
+from ops_gui import data, look, style
+app = QApplication([])
+_, offered, used = look.apply_installer(app, {}, system_font=False)
+assert offered and not used and style.FONT_OVERRIDE is None
+assert 'Spleen' in look.installer_sheet()
+# flipping it under a window that is showing, many times over
+window = a.build_installer_window(how=None)
+window.setStyleSheet(a.installer_themed_style())
+window.show()
+for n in range(12):
+    on = n % 2 == 0
+    assert a.apply_installer_look(app, on, remember=True) == (True, True, on)
+    window.setStyleSheet(a.installer_themed_style())
+    window.pad_all()
+    app.processEvents()
+    assert ('Spleen' in look.installer_sheet()) != on
+    assert data.load_settings()[look.INSTALLER_FONT_KEY] is on
+# remembered from last time when not told
+assert look.apply_installer(app, {look.INSTALLER_FONT_KEY: True})[2] is True
+assert style.FONT_OVERRIDE == look.system_font_family()
+# a font chosen in Settings wins and there is nothing to offer
+_, offered, used = look.apply_installer(app, {"font": "DejaVu Sans", look.INSTALLER_FONT_KEY: True})
+assert not offered and not used and style.FONT_OVERRIDE == "DejaVu Sans"
+window.close()
+"""
 
 
 def test_font_switch_is_hidden_until_offered_and_reports_a_flip(monkeypatch):
