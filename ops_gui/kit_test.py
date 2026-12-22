@@ -76,8 +76,16 @@ def rail_line(text, rail):
     return "skip", "The rail check gave no answer for it"
 
 
-def rail_work(rail):
-    return lambda: rail_line(reports._run(["aiov2_ctl", "--rail-check"], 30), rail)
+def rail_work(rail, wait=12.0, sleep=time.sleep, clock=time.monotonic):
+    """Look until the device turns up: a USB one takes a second or more to appear after its rail comes on."""
+    def work():
+        end = clock() + wait
+        while True:
+            found = rail_line(reports._run(["aiov2_ctl", "--rail-check"], 30), rail)
+            if found[0] == "pass" or clock() >= end:
+                return found
+            sleep(1.0)
+    return work
 
 
 def look_power(overlay):
@@ -120,7 +128,7 @@ SDR = Check("sdr", "Software radio", "The SDR rail powers the receiver. The page
 LORA = Check("lora", "LoRa", "The LoRa radio carries the mesh. This looks for the radio and its service, and sends nothing.",
              rail_work("LORA"), tab="LoRa", rail="LORA", limit=40)
 USB = Check("usb", "Internal USB", "This rail powers the internal Wi-Fi and Bluetooth card and the USB sockets.",
-            rail_work("USB"), rail="USB", seconds=8, limit=70)
+            rail_work("USB"), rail="USB", seconds=14, limit=70)     # its driver needs about 8 s: do not cut it off
 
 GROUPS = {
     "quick": ("Quick check", "Battery, keys, speed, decoders and Wi-Fi. Switches nothing.", (POWER, KEYS, SPEED, DECODERS, WIFI)),
@@ -293,7 +301,7 @@ def make_overlay():
             whole = check.seconds if self.verdict else max(check.seconds, check.limit)
             self.bar.setValue(int(1000 * min(1.0, spent / whole)))
             self.describe()
-            if self.verdict is not None and spent >= min(check.seconds, 4 if self.verdict[0] == "skip" else check.seconds):
+            if self.verdict is not None and spent >= (4 if self.verdict[0] == "skip" and check.rail not in self.switched else check.seconds):
                 self.settle(*self.verdict)
 
         def settle(self, state, detail):

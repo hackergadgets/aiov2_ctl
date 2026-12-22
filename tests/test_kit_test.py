@@ -36,6 +36,30 @@ def test_rail_check_output():
     assert kt.rail_line("", "GPS")[0] == "skip"
 
 
+def test_a_device_that_appears_late_is_found(monkeypatch):
+    answers = ["SKIP  USB: not on USB", "SKIP  USB: not on USB", "PASS  USB: found"]
+    now = [0.0]
+    monkeypatch.setattr(reports, "_run", lambda args, timeout=20: answers.pop(0) if len(answers) > 1 else answers[0])
+    nap = lambda s: now.__setitem__(0, now[0] + s)      # noqa: E731
+    assert kt.rail_work("USB", 12, nap, lambda: now[0])() == ("pass", "found") and now[0] == 2
+    answers[:] = ["SKIP  USB: not on USB"]
+    assert kt.rail_work("USB", 12, nap, lambda: now[0])()[0] == "skip" and now[0] == 14      # it does give up
+
+
+def test_a_rail_just_switched_on_is_left_on_long_enough(window, monkeypatch):
+    monkeypatch.setattr(kt, "GROUPS", {**kt.GROUPS, "USB": ("USB", "", (kt.Check("usb", "USB", "u", lambda: ("skip", "none"),
+                                                                               rail="USB", seconds=14, limit=70),))})
+    overlay = window.begin("USB")
+    overlay.job.result(5)
+    window.clock.now = 6.0
+    overlay.tick()
+    overlay.tick()
+    assert overlay.phase == "test"                      # its driver may still be loading
+    window.clock.now = 14.5
+    overlay.tick()
+    assert overlay.phase == "restore"
+
+
 def test_results_reach_the_report_and_clear_removes_them(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     assert kt.report_text() == "(not run)"

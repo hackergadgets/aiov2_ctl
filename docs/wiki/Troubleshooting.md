@@ -413,7 +413,7 @@ Try PCIe Gen 2 in place of Gen 3. The [uconsole-cloud](https://github.com/mikevi
 
 ### The keyboard or trackball drops out when a USB device is plugged in
 
-On a CM5 this can be the main board's USB power dipping as the device starts. QuantumKraken on the ClockworkPi forum stopped it on their own board by replacing capacitor C513 with a 220uF one, tested with a few devices. That is a soldering repair on the main board, and I have not tried it. Read [the thread](https://forum.clockworkpi.com/t/19119) before doing anything. Plugging the device into a powered hub is worth trying first.
+On a CM5 this can be the main board's USB power dipping as the device starts. QuantumKraken on the ClockworkPi forum stopped it on their own board by replacing capacitor C513 with a 220uF one, tested with a few devices. SilentByte reported the dropouts first. That is a soldering repair on the main board, and I have not tried it. Read [the thread](https://forum.clockworkpi.com/t/19119) before doing anything. Plugging the device into a powered hub is worth trying first.
 
 ### Something else
 
