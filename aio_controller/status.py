@@ -1617,6 +1617,15 @@ def report_command(args: Sequence[str]) -> int:
     return 0
 
 
+def dictate_command(args: Sequence[str]) -> int:
+    """--dictate [setup]: listen until it is run again, then type the words where the cursor is."""
+    module = _ops_module("ops_agent", "dictate")
+    if module is None:
+        print("Dictation needs the Ops app, which is not installed here.")
+        return 2
+    return int(module.command(list(args)))
+
+
 def kit_test_command(args: Sequence[str]) -> int:
     """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes] [--speak|--quiet]: run the Debug page's kit test in the open Ops app."""
     module = _ops_gui_module("kit_test")

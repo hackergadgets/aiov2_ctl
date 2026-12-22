@@ -464,6 +464,9 @@ def build(win):
             if act["repaint"]:                                 # only when showing: no repaint it cannot show
                 self.update()
 
+        def take_dictation(self, text):
+            self.write_pty(text.encode("utf-8"))
+
         def write_pty(self, data):
             if self.fd is None or not data:
                 return

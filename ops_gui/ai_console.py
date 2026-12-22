@@ -57,6 +57,9 @@ def build(win):
                 pass
 
     class Screen(QWidget):
+        def take_dictation(self, text):
+            write_pty(text.encode("utf-8"))
+
         def __init__(self):
             super().__init__()
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)

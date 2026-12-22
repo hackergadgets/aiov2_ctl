@@ -902,6 +902,10 @@ def build_window(plugin_registry=None):
             self.pad_label.hide()
             return page
 
+        def dictate(self):
+            from . import dictate_panel
+            dictate_panel.toggle(self)
+
         def show_tab_guidance(self):
             from .tour_keys import guidance_choice
             name = self.current_name()

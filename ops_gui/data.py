@@ -1301,6 +1301,7 @@ def _build_actions():
                guarded=False, available=lambda ctx: "Home" in ctx.names),
         Action("console", "switch to console", (), (), "open_terminal",
                available=lambda ctx: ctx.console),
+        Action("dictate", "press to talk, press again to type it", ("F7",), ("F7",), "dictate", guarded=False),
         Action("tab-guide", "show current tab guidance", (), (), "show_tab_guidance"),
         Action("palette", "open the command palette", ("Ctrl", "+", "K"), ("Ctrl+K",),
                "open_palette", palette=False),

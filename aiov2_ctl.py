@@ -9271,6 +9271,15 @@ def report_command(args: Sequence[str]) -> int:
     return 0
 
 
+def dictate_command(args: Sequence[str]) -> int:
+    """--dictate [setup]: listen until it is run again, then type the words where the cursor is."""
+    module = _ops_module("ops_agent", "dictate")
+    if module is None:
+        print("Dictation needs the Ops app, which is not installed here.")
+        return 2
+    return int(module.command(list(args)))
+
+
 def kit_test_command(args: Sequence[str]) -> int:
     """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes] [--speak|--quiet]: run the Debug page's kit test in the open Ops app."""
     module = _ops_gui_module("kit_test")
@@ -23056,6 +23065,8 @@ COMMANDS:
   --battery    Battery percent, volts, amps, watts, direction, time left and per-rail draw  [--json]
   --crash      Saved crash reports, redacted: list | show N | latest | clear --yes  [--json]
   --report     The redacted report the Debug page prepares  [--save FILE] [--issue-url]
+  --dictate    Press to talk: run it once to listen and again to stop, and the words are typed where the cursor is.
+               Bind it to a key on your desktop. `--dictate setup` sets up offline speech
   --kit-test   Run the kit test in the open Ops app and print the results. --yes agrees to switching rails
   --app        Is the app running and where; restart it; tail its log: status | restart | log [-n 200]
   --power-report   Read only report of CPU, temperature, throttling, battery, radios and services, with suggestions
@@ -23166,7 +23177,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--restore-previous": restore_command, "--channel": channel_command,
         "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
         "--crash": crash_command, "--report": report_command, "--home": home_command,
-        "--kit-test": kit_test_command, "--fan": fan_command,
+        "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,

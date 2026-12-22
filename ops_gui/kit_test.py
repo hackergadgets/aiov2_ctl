@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from ops_agent import narrate
 
-from . import data, reports, together_check
+from . import data, kit_face, reports, together_check
 
 LOW_BATTERY = 15
 FILE = "kit-test.json"
@@ -337,6 +337,9 @@ def make_overlay():
             self.bar.setFixedHeight(8)
             self.bar.setRange(0, 1000)
             self.card.layout().insertWidget(2, self.bar)
+            if self.voice is not None:
+                self.face = kit_face.build(self.card, lambda: kit_face.TALKING if self.voice.busy() else kit_face.IDLE)
+                self.card.layout().insertWidget(0, self.face)
             self.timer = QTimer(self)
             self.timer.setInterval(self.TICK_MS)
             self.timer.timeout.connect(self.tick)

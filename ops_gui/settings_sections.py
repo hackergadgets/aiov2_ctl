@@ -538,9 +538,15 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     v.addWidget(voice_note)
     voices = []
 
+    def show_voice_note():
+        note = "" if narrate.tool() else narrate.MISSING
+        if voice_note.text() != note:
+            voice_note.setText(note)
+        if voice_note.isHidden() != (not note):
+            voice_note.setVisible(bool(note))
+
     def try_voice():
-        voice_note.setText("" if narrate.tool() else narrate.MISSING)
-        voice_note.setVisible(not narrate.tool())
+        show_voice_note()
         if narrate.tool():
             voices[:] = voices or [narrate.Narrator()]
             voices[0].say("Narration is on.")
@@ -642,8 +648,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
     def refresh_accessibility():
         voice_box.setChecked(bool(win.flag("narration")))
-        voice_note.setText("" if narrate.tool() else narrate.MISSING)
-        voice_note.setVisible(not narrate.tool())
+        show_voice_note()
         motion_box.setChecked(bool(win.flag("reduce_motion")))
         reading_box.setChecked(bool(win.flag("reading_preset")))
         refresh_duration()
