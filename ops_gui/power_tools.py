@@ -165,6 +165,7 @@ def reading_rows(report):
         ("CPU now", _mhz(cpu.get("cur_khz"))),
         ("CPU range", f"{_mhz(cpu.get('min_khz'))} to {_mhz(cpu.get('max_khz'))}"),
         ("Temperature", _na(r.get("temperature_c"), "{:.1f} C")),
+        *([("RP1 chip temperature", f"{r['rp1_temperature_c']:.1f} C")] if r.get("rp1_temperature_c") is not None else []),
         ("Throttling", throttle),
         ("Battery", battery),
         ("Battery wear", wear),

@@ -407,6 +407,14 @@ The boot service sets every rail to off until you choose otherwise with `sudo ai
 
 Each radio has its own page with the usual causes: [GPS](GPS), [LoRa Mesh](LoRa-Mesh), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth). If radio programs cannot open the SDR dongle, try `sudo aiov2_ctl --fix-sdr`.
 
+### An NVMe drive on a CM5 is unreliable
+
+Try PCIe Gen 2 in place of Gen 3. The [uconsole-cloud](https://github.com/mikevitelli/uconsole-cloud) project uses `dtparam=pciex1_gen=2` in `/boot/firmware/config.txt` for an SN770M drive, because Gen 3 was unstable on its uConsole. I have not tested this myself. Back up `config.txt` first, and restart after the change.
+
+### The keyboard or trackball drops out when a USB device is plugged in
+
+On a CM5 this can be the main board's USB power dipping as the device starts. QuantumKraken on the ClockworkPi forum stopped it on their own board by replacing capacitor C513 with a 220uF one, tested with a few devices. That is a soldering repair on the main board, and I have not tried it. Read [the thread](https://forum.clockworkpi.com/t/19119) before doing anything. Plugging the device into a powered hub is worth trying first.
+
 ### Something else
 
 Run `aiov2_ctl --doctor` ([Health Check](Health-Check)), then see [Reporting Problems](Reporting-Problems).

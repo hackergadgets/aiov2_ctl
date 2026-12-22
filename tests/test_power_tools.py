@@ -102,6 +102,16 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(r["cpu"]["governor"], "ondemand")
         self.assertEqual(r["cpu"]["hw_max_khz"], 2400000)
         self.assertEqual(r["temperature_c"], 51.2)
+        self.assertIsNone(r["rp1_temperature_c"])                  # a CM4, or an older kernel
+        self.assertNotIn("RP1", "\n".join(a.power_report_text(r)))
+        self.assertIn("RP1 chip temperature:  56.6 C", a.power_report_text({**r, "rp1_temperature_c": 56.6}))
+        put(self.root, "sys/class/hwmon/hwmon0/name", "cpu_thermal")
+        put(self.root, "sys/class/hwmon/hwmon0/temp1_input", 46850)
+        put(self.root, "sys/class/hwmon/hwmon1/name", "rp1_adc")
+        put(self.root, "sys/class/hwmon/hwmon1/temp1_input", 56634)
+        self.assertEqual(a.read_rp1_temperature(self.root), 56.6)
+        put(self.root, "sys/class/hwmon/hwmon1/temp1_input", "bad")
+        self.assertIsNone(a.read_rp1_temperature(self.root))
         bat = r["battery"]
         self.assertEqual((bat["percent"], bat["volts"], bat["amps"], bat["watts"]), (76, 3.9, 0.5, 1.95))
         self.assertEqual(bat["wear_percent"], 25)

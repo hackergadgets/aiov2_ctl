@@ -142,6 +142,19 @@ class OverviewCardTests(unittest.TestCase):
                                                    "flipper-marauder  flipper marauder  down"])
         self.assertEqual(data.radios_overview({}), [])
 
+    def test_the_rp1_temperature_is_found_by_name(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(data.rp1_temperature(root))
+            for n, (name, raw) in enumerate((("cpu_thermal", "46850"), ("rp1_adc", "56634"))):
+                os.makedirs(os.path.join(root, f"hwmon{n}"))
+                for leaf, text in (("name", name), ("temp1_input", raw)):
+                    with open(os.path.join(root, f"hwmon{n}", leaf), "w") as f:
+                        f.write(text + "\n")
+            self.assertAlmostEqual(data.rp1_temperature(root), 56.634)
+        self.assertIsNone(data.rp1_temperature("/no/such/place"))
+
     def test_system_lines_never_raise(self):
         with mock.patch.object(data, "_read", return_value=""), \
                 mock.patch.object(data.os, "statvfs", side_effect=OSError):

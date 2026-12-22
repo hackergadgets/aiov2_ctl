@@ -292,6 +292,19 @@ def _read(path):
         return ""
 
 
+def rp1_temperature(root="/sys/class/hwmon"):
+    """The CM5's RP1 chip in degrees C, or None where there is none."""
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return None
+    for name in names:
+        if _read(os.path.join(root, name, "name")).strip() == "rp1_adc":
+            raw = _read(os.path.join(root, name, "temp1_input")).strip()
+            return int(raw) / 1000 if raw.isdigit() else None
+    return None
+
+
 def system_lines():
     """CPU temperature, load, memory, disk and uptime, read straight from /proc and /sys."""
     out = []
@@ -300,6 +313,9 @@ def system_lines():
     head = []
     if raw.isdigit():
         head.append(f"CPU {int(raw) / 1000:.0f} C")
+    rp1 = rp1_temperature()
+    if rp1 is not None:
+        head.append(f"RP1 {rp1:.0f} C")
     if load:
         head.append("load " + " ".join(load[:3]))
     if head:

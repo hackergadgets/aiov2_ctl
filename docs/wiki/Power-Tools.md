@@ -21,6 +21,7 @@ Read only, no sudo needed. It shows:
 
 - **CPU**: the governor, the governors this unit has, the frequency now, the range it may use and the hardware range, and which profile that matches.
 - **Temperature** of the processor.
+- **RP1 chip temperature** on a CM5. This chip handles USB, Ethernet and the GPIO pins, and it can run hotter than the processor. Pointed out by Wander_Menezes and Lanthar on the ClockworkPi forum. A CM4 has no RP1, so the line is left out.
 - **Firmware throttle flags** from `vcgencmd get_throttled`, bit by bit: under-voltage, frequency capped, throttled and the soft temperature limit, each "right now" and "has happened since boot".
 - **Battery and charger**: percent, volts, amps, watts, charging or not, health, the charge current limit, the capacity against its design capacity as a wear percentage, whether a charger is connected and its input current limit.
 - **Display brightness**, **Wi-Fi power save** and **Bluetooth**.

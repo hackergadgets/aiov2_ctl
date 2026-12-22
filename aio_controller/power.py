@@ -168,6 +168,17 @@ def read_temperature(root: str | Path = "", runner: PowerRunner = pt_run) -> flo
     return float(m.group(1)) if m else None
 
 
+def read_rp1_temperature(root: str | Path = "") -> float | None:
+    """The CM5's RP1 chip in degrees C, or None (a CM4 has no RP1). It handles USB, Ethernet and GPIO, and it can run
+    a good deal hotter than the processor."""
+    base = "/sys/class/hwmon"
+    for name in _pt_listdir(root, base):
+        if _pt_text(root, f"{base}/{name}/name") == "rp1_adc":
+            milli = _pt_int(root, f"{base}/{name}/temp1_input")
+            return None if milli is None else round(milli / 1000.0, 1)
+    return None
+
+
 def read_throttled(runner: PowerRunner = pt_run) -> int | None:
     """The firmware's throttle flags as an int, or None when vcgencmd is not there."""
     rc, out = runner(["vcgencmd", "get_throttled"])
@@ -417,6 +428,7 @@ RailStates = dict[str, Literal["on", "off", "unknown"]]
 
 class PowerReport(ProfileReadings):
     temperature_c: float | None
+    rp1_temperature_c: float | None
     throttled: str | None
     throttle_flags: list[ThrottleFlag]
     battery: BatteryReading
@@ -535,6 +547,7 @@ def power_report(root: str | Path = "", runner: PowerRunner = pt_run,
     report: PowerReport = {
         "cpu": cpu,
         "temperature_c": read_temperature(root, runner),
+        "rp1_temperature_c": read_rp1_temperature(root),
         "throttled": None if throttled is None else hex(throttled),
         "throttle_flags": decode_throttled(throttled),
         "battery": read_battery(root),
@@ -748,6 +761,8 @@ def power_report_text(report: PowerReport) -> list[str]:
     L.append(f"  Profile:             {prof.get('name') or PT_NA}"
              + (f" ({'; '.join(prof['differs'])})" if prof.get("name") == "custom" and prof.get("differs") else ""))
     L.append(f"Temperature:           {_na(report.get('temperature_c'), '{:.1f} C')}")
+    if report.get("rp1_temperature_c") is not None:
+        L.append(f"RP1 chip temperature:  {report['rp1_temperature_c']:.1f} C")
     L.append(f"Firmware throttle:     {_na(report.get('throttled'))}")
     for f in report.get("throttle_flags") or []:
         L.append(f"  {'YES' if f['set'] else 'no ':<4}{f['text']}")
