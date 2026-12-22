@@ -8353,6 +8353,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.step_labels.append(label)
             strip.addStretch(1)
             # Only shown when the app's own pixel font is in use: see offer_font_switch.
+            self.focus_placed = False
             self.font_switch = QCheckBox("System font")
             self.font_switch.setToolTip("Use the desktop's own font in this window")
             self.font_switch.hide()
@@ -8412,6 +8413,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
         def showEvent(self, event: Any) -> None:
             self.pad_all()                 # the fonts are only settled once the window's own style is on
             super().showEvent(event)
+            if not self.focus_placed:      # once: a window that comes back keeps the focus where it was
+                self.focus_placed = True
+                self.place_focus()
+
+        def place_focus(self) -> None:
+            """Next on the list. Back on the plan, so a stray press of A never starts an install."""
+            page = self.stack.currentIndex()
+            if page < 2:
+                (self.back_button if page else self.next_button).setFocus()
 
         # -- page 1: choose
         def choose_page(self) -> QWidget:
@@ -8538,7 +8548,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             back = QPushButton("Back")
             self.tone(back, "back")
             back.setProperty("installerTall", True)
-            back.clicked.connect(lambda: (self.stack.setCurrentIndex(0), self.show_step(0)))
+            back.clicked.connect(lambda: (self.stack.setCurrentIndex(0), self.show_step(0), self.place_focus()))
+            self.back_button = back
             keys.addWidget(back)
             keys.addStretch(1)
             self.go_button = QPushButton("Install")
@@ -8582,6 +8593,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                       + installer_command_text(mode, self.chosen),
             }[self.how])
             self.stack.setCurrentIndex(1)
+            self.place_focus()
 
             self.preview_generation += 1
             generation, state = self.preview_generation, self.state
@@ -8718,6 +8730,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.show_ticks()
             self.stack.setCurrentIndex(0)
             self.show_step(0)
+            self.place_focus()
 
         def closeEvent(self, event: "QCloseEvent") -> None:
             # An install that is under way is never cut off half done by closing the window.

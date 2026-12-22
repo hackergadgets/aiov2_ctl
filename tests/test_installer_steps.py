@@ -137,6 +137,30 @@ def test_keys_say_what_they_do_in_colour_and_have_room_for_their_words(monkeypat
         app.processEvents()
 
 
+def test_focus_starts_on_next_and_never_on_install(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    window = a.build_installer_window(how=None)
+    try:
+        window.offer_font_switch(False, lambda on: None)
+        window.show()
+        app.processEvents()
+        assert window.focusWidget() is window.next_button
+        window.stack.setCurrentIndex(1)
+        window.place_focus()
+        assert window.focusWidget() is window.back_button       # a stray press goes back, it does not install
+        window.back_button.click()
+        assert window.stack.currentIndex() == 0 and window.focusWidget() is window.next_button
+        window.repair_button.setFocus()
+        window.hide()
+        window.show()
+        assert window.focusWidget() is window.repair_button     # only placed when the window first opens
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_tones_give_a_quiet_back_key_and_a_green_finish():
     from ops_gui import ace_controls
     assert ace_controls.tone_colour("go") is None and ace_controls.tone_colour(None) is None
