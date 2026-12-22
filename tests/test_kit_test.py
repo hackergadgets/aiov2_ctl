@@ -356,3 +356,24 @@ def test_lora_work_lifts_reset_and_gives_it_back(monkeypatch):
     monkeypatch.setattr(reports, "_run", lambda args, timeout=20: OWNER.format("running") if "--lora-owner" in args
                         else "PASS  LORA: meshtasticd is running")
     assert kt.lora_work(lambda: pytest.fail("the radio was touched"))[0] == "pass"
+
+
+def test_the_dpad_step_behind_another_window_is_skipped_not_failed(window, monkeypatch):
+    monkeypatch.setitem(kt.GROUPS, "quick", ("Quick check", "", (kt.KEYS,)))
+    monkeypatch.setattr(kt, "in_front", lambda win: False)
+    overlay = window.begin("quick")
+    window.until(lambda: overlay.phase == "done")
+    assert overlay.results[0]["state"] == "skip" and "another window" in overlay.results[0]["detail"]
+
+
+def test_it_only_comes_forward_when_something_is_in_the_way(window, monkeypatch):
+    calls = []
+    for name in ("hide", "show", "showFullScreen"):
+        monkeypatch.setattr(window.win, name, lambda name=name: calls.append(name))
+    kt.come_forward(window.win)
+    monkeypatch.setattr(kt, "in_front", lambda win: False)
+    kt.come_forward(window.win)                             # no test running: it stays where it is
+    assert calls == []
+    window.begin("quick")
+    kt.come_forward(window.win)
+    assert calls == ["hide", "show"]

@@ -109,12 +109,30 @@ def own_keys(path="/proc/bus/input/devices"):
         return False
 
 
+def in_front(win):
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.activeWindow() is win
+
+
+def come_forward(win):
+    """The test is there to be watched, so the app shows itself when something else is on top. The desktop refuses
+    a plain request while another window has the keyboard, but always puts a window that has just opened in front."""
+    if in_front(win) or getattr(win, "_closing", False) or win.tour_overlay is None:
+        return
+    full = win.isFullScreen()
+    win.hide()
+    win.showFullScreen() if full else win.show()
+
+
 def look_keys(overlay):
     """Move the highlight round Home by itself, one step at a time, as the D-pad would."""
     win, demo = overlay.win, overlay.demo
     if win.current_name() != "Home":
         return None
     now = overlay.clock()
+    if not in_front(win):                       # the highlight only shows in the window that has the keyboard
+        return None if now - overlay.since < 5 else ("skip", "another window is in front of the Ops app. Close it "
+                                                     "and run this again")
     if not demo:
         target = win.nav_into_page(win.nav_widgets())
         if target is None:
@@ -643,4 +661,6 @@ def start(win, group, agreed=False):
     win.nav_drop()
     win.tour_overlay = make_overlay()(win, group)
     win.tour_overlay.start()
+    from PyQt6.QtCore import QTimer
+    QTimer.singleShot(600, lambda: come_forward(win))       # after the ordinary request has had its chance
     return True
