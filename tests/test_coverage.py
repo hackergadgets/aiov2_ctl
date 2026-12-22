@@ -293,7 +293,8 @@ def test_the_track_is_shaded_where_it_went(make_page):
     assert all(after.pixel(x, h // 2 + 60) == before.pixel(x, h // 2 + 60) for x in range(w))
     assert "of the area in view covered" in page.canvas.ground_note()
     page.button.click()
-    assert page.canvas.grab().toImage() == before
+    # The credit strip along the bottom is left out: it gains a word when the map finds it is offline.
+    assert page.canvas.grab().toImage().copy(0, 0, w, h - 40) == before.copy(0, 0, w, h - 40)
 
 
 def test_drawing_reuses_tiles_and_drops_them_when_the_tracks_change(make_page):
