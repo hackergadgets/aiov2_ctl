@@ -22,6 +22,9 @@ A read-only check of the uConsole. It changes nothing. Each line is `OK`, `INFO`
 | Audio | A note about the harmless `alsa_restore_std` warning from alsa-utils 1.2.14-1. |
 | Tray | Whether the login entry is current and the tray is running. |
 | Mesh | Whether the LoRa rail and `meshtasticd` are on. |
+| Ethernet | On a CM5, whether its own Ethernet port has appeared. Some images switch it off, and the check says so and names the fix. It changes nothing. Cause and fix found by LOCOSP and Rex on the ClockworkPi forum. |
+| USB 3 | Whether anything that can run at USB 3 speed is running slower. The cause is not always the same, so it suggests what to check. Reported by zaidifm, with notes from vileer and snipeytje. |
+| Wi-Fi antennas | The signal on each antenna while connected. Up to 6 dB apart is normal, and more than 12 dB suggests a loose connector. Many cards report only one figure, and then it says it cannot tell. The idea and the thresholds come from [uconsole-cloud](https://github.com/mikevitelli/uconsole-cloud) (MIT) by Michael Vitelli. |
 | Wi-Fi listening | For the internal Wi-Fi card (USB `0e8d:7961`): its interface, driver and the kernel, and whether `iw` lists monitor mode among its supported modes. A listed mode does not prove it works on this kernel; only a real listen shows that. If the card is connected to a network, it says listening then follows that network's channel. If the card is off (it is on the USB rail) or `iw` is missing, it says so. It never puts the card into monitor mode. |
 
 Never run `rpi-update` on a uConsole.

@@ -1190,6 +1190,135 @@ def rail_missing_note(feature: str, gps_seconds: float = 1.5) -> str | None:
     return None
 
 
+# ---- the board's sockets and antenna leads (#542, #543, #544). All read only.
+
+ANTENNA_OK_DB = 6                   # the thresholds uconsole-cloud (MIT, Michael Vitelli) settled on
+ANTENNA_BAD_DB = 12
+
+
+def check_ethernet(model: str | None, status: str | None, wired: Collection[str]) -> list[DoctorFinding]:
+    """The CM5's own Ethernet. `status` is the device tree's word for the port (None: no such port described),
+    `wired` the names of the interfaces that port's driver has made."""
+    if "Compute Module 5" not in (model or ""):
+        return []
+    if wired:
+        return [("ok", f"Ethernet: the CM5's own port is there ({', '.join(sorted(wired))}).")]
+    if status is None:
+        return [("info", "Ethernet: the device tree does not describe the CM5's port, so it could not be checked.")]
+    if status in ("okay", "ok"):
+        return [("warn", "Ethernet: the CM5's port is switched on but no interface has appeared. "
+                         "Look for macb in: sudo dmesg")]
+    return [("warn", "Ethernet: this image switches the CM5's Ethernet port off, so a socket on the AIO board cannot "
+                     "work. People have fixed it by reinstalling the clockworkpi-kernel package and restarting: "
+                     "sudo apt install --reinstall clockworkpi-kernel. Nothing was changed.")]
+
+
+def usb3_capable(bos: bytes) -> bool:
+    """Whether a USB BOS descriptor lists the SuperSpeed capability: what the device could do, whatever it got."""
+    at = bos[0] if len(bos) >= 5 and bos[1] == 0x0F else len(bos)
+    while at + 2 < len(bos) and bos[at] >= 3:
+        if bos[at + 1] == 0x10 and bos[at + 2] == 0x03:
+            return True
+        at += bos[at]
+    return False
+
+
+def check_usb_speeds(devices: Iterable[tuple[str, float, bool]]) -> list[DoctorFinding]:
+    """[(name, speed in Mbit/s, USB 3 capable)] for what is plugged in, without the hubs."""
+    out: list[DoctorFinding] = []
+    for name, speed, capable in devices:
+        if capable and speed < 5000:
+            out.append(("warn", f"USB: {name} can run at USB 3 speed but is running at {speed:g} Mbit/s. Check it is in "
+                                "a USB 3 socket, then check the cable and the board's ribbon cable. Switch off and "
+                                "unplug the charger before touching the ribbon."))
+        elif capable:
+            out.append(("ok", f"USB: {name} is running at USB 3 speed ({speed:g} Mbit/s)."))
+    return out
+
+
+def antenna_chains(station_dump: str | None) -> list[int]:
+    """The per-antenna signal in dBm from `iw dev X station dump`, [] when the driver gives only one figure."""
+    m = re.search(r"^\s*signal:\s*-?\d+\s*\[([-\d,\s]+)\]", station_dump or "", re.M)
+    return [int(n) for n in re.findall(r"-?\d+", m.group(1))] if m else []
+
+
+def check_antennas(iface: str, station_dump: str | None) -> list[DoctorFinding]:
+    if not re.search(r"^Station ", station_dump or "", re.M):
+        return [("info", f"Wi-Fi antennas: {iface} is not connected, so its antennas could not be compared.")]
+    chains = antenna_chains(station_dump)
+    if len(chains) < 2:
+        return [("info", f"Wi-Fi antennas: {iface} reports one signal for the whole card, so its antennas could not be "
+                         "compared.")]
+    gap = max(chains) - min(chains)
+    levels = ", ".join(f"{n + 1}: {dbm} dBm" for n, dbm in enumerate(chains))
+    if gap <= ANTENNA_OK_DB:
+        return [("ok", f"Wi-Fi antennas: {iface} is balanced ({levels}).")]
+    if gap <= ANTENNA_BAD_DB:
+        return [("info", f"Wi-Fi antennas: {iface} differs by {gap} dB ({levels}). That can be normal. Move the uConsole "
+                         "and look again.")]
+    weak = chains.index(min(chains)) + 1
+    return [("warn", f"Wi-Fi antennas: antenna {weak} on {iface} is {gap} dB weaker ({levels}). If it stays like that when "
+                     "you move, check that antenna's connector is pushed home.")]
+
+
+def _tree_text(path: str) -> str | None:
+    try:
+        return Path(path).read_bytes().replace(b"\0", b"").decode("utf-8", "replace").strip()
+    except OSError:
+        return None
+
+
+def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
+    base = os.path.join(root, "proc/device-tree")
+    alias = _tree_text(os.path.join(base, "aliases/ethernet0"))
+    node = os.path.join(base, alias.lstrip("/")) if alias else None
+    # a node with no status at all is on: that is the device tree's own rule
+    status = None if not node or not os.path.isdir(node) else (_tree_text(os.path.join(node, "status")) or "okay")
+    net = os.path.join(root, "sys/class/net")
+    try:
+        names = os.listdir(net)
+    except OSError:
+        names = []
+    wired = [n for n in names if os.path.basename(os.path.realpath(os.path.join(net, n, "device/driver"))) == "macb"]
+    return check_ethernet(_tree_text(os.path.join(base, "model")), status, wired)
+
+
+def _doctor_usb_speeds(root: str = "/sys/bus/usb/devices") -> list[DoctorFinding]:
+    found = []
+    try:
+        ports = sorted(os.listdir(root))
+    except OSError:
+        return []
+    for port in ports:
+        folder = os.path.join(root, port)
+        try:
+            bos = Path(folder, "bos_descriptors").read_bytes()
+            speed = float(_tree_text(os.path.join(folder, "speed")) or 0)
+        except (OSError, ValueError):
+            continue                    # interfaces, older kernels, and devices with nothing to declare
+        # the USB 2 half of a USB 3 hub is meant to be slow, so hubs say nothing useful here
+        if speed and _tree_text(os.path.join(folder, "bDeviceClass")) != "09":
+            found.append((_tree_text(os.path.join(folder, "product")) or f"the device on {port}", speed,
+                          usb3_capable(bos)))
+    return check_usb_speeds(found)
+
+
+def _doctor_antennas(root: str = "/sys/class/net") -> list[DoctorFinding]:
+    out: list[DoctorFinding] = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    for name in names:
+        if os.path.isdir(os.path.join(root, name, "wireless")):
+            dump = _doctor_cmd(["iw", "dev", name, "station", "dump"])
+            if dump is None:
+                dump = _doctor_cmd(["/usr/sbin/iw", "dev", name, "station", "dump"])
+            if dump is not None:
+                out += check_antennas(name, dump)
+    return out
+
+
 def doctor_command() -> int:
     from .install import autostart_path, check_tray_autostart, meshtastic_repo_notice, read_sysfs
     config = None
@@ -1261,6 +1390,9 @@ def doctor_command() -> int:
     from .power import read_rails
     rails = read_rails() or {}
     results += gather_rail_devices({k: v for k, v in rails.items() if k != "LORA"})
+    results += _doctor_ethernet()
+    results += _doctor_usb_speeds()
+    results += _doctor_antennas()
     results += _doctor_wifi_monitor()
     results += _doctor_groups()
     results += check_makers(_macmakers())
