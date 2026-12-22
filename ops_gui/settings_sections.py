@@ -157,7 +157,60 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
     return scroll, refresh_notifications
 
 
-def build_power(win, texts, page, columns, card, onoff, setting, label, button):
+LIGHT_SLEEP_QUESTION = ("Turn the screen off and slow the processor down? Press the power key briefly to wake up. "
+                        "A long press still switches the uConsole off. Radios, rails and programs keep running.")
+
+
+def light_sleep_args(what):
+    return ([] if what == "status" else ["sudo", "-n"]) + ["aiov2_ctl", "--light-sleep", what]
+
+
+def light_sleep_shown(text):
+    """The controller's answer for the card. sudo's own refusal is swapped for what to do about it."""
+    if "password is required" in text or "not allowed" in text:
+        return ("This needs your password, so it cannot run from here. In a terminal, run: "
+                "sudo aiov2_ctl --light-sleep on")
+    if text.startswith("Usage: aiov2_ctl [command"):
+        return "The installed controller is too old for this. Update it first."
+    return text
+
+
+def build_light_sleep(win, texts, v, onoff, setting, label, button, run_text):
+    """Off by default. Nothing here starts a sleep except a press on Sleep now. Returns the refresh."""
+    from PyQt6.QtCore import Qt
+
+    def changed(on):
+        win.set_flag("light_sleep", bool(on))
+        refresh()
+
+    switch = onoff(changed)
+    setting(v, "Light sleep", "Off by default. Adds Sleep now, which turns the screen off and holds the processor at "
+            "its lowest speed. It never starts by itself.", switch)
+    sleep_b, wake_b = button("Sleep now"), button("Put back")
+
+    def sleep():
+        if win.ask(LIGHT_SLEEP_QUESTION):
+            run_text("light_sleep", light_sleep_args("on"), light_sleep_shown, timeout=30)
+
+    sleep_b.clicked.connect(sleep)
+    wake_b.clicked.connect(lambda: run_text("light_sleep", light_sleep_args("off"), light_sleep_shown, timeout=30))
+    for b in (sleep_b, wake_b):
+        b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    setting(v, "Sleep now", "A short press of the power key wakes it.", sleep_b)
+    setting(v, "Put everything back", "Only needed if a sleep was cut short. Safe to press at any time.", wake_b)
+    texts["light_sleep"] = label("", True)
+    v.addWidget(texts["light_sleep"])
+
+    def refresh():
+        on = win.flag("light_sleep") is True
+        switch.setChecked(on)
+        sleep_b.setEnabled(on)
+
+    refresh()
+    return refresh
+
+
+def build_power(win, texts, page, columns, card, onoff, setting, label, button, run_text=None):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Rails at boot", left)
@@ -200,6 +253,8 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button):
     setting(v, "Free power before shutting down",
             "Part of the safe shutdown. As the countdown starts, turn the SDR off, dim the screen and ease the "
             "processor, to buy a little time. It touches only what the app already controls.", shed_switch)
+    refresh_sleep = (build_light_sleep(win, texts, card("Light sleep", right), onoff, setting, label, button, run_text)
+                     if run_text is not None else lambda: None)
     left.addStretch(1)
     v = card("Measured rail power", right)
     texts["measured"] = label("")
@@ -227,6 +282,7 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button):
         lines = [f"{data.RAIL_LABEL.get(n, n)}: {data.rail_power_text(n, cache)}" for n in data.RAILS if n in cache]
         _set_text(texts["measured"], "\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
         clear_row.setVisible(bool(lines))
+        refresh_sleep()
 
     return scroll, refresh_measured
 

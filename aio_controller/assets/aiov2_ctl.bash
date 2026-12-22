@@ -22,6 +22,7 @@ _aiov2_ctl()
         --power-report
         --power-profile
         --power-auto
+        --light-sleep
         --benchmark
         --gui
         --measure
@@ -81,7 +82,7 @@ _aiov2_ctl()
         return 0
     fi
 
-    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then
+    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--light-sleep" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then
         COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )
         return 0
     fi

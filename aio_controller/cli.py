@@ -31,6 +31,7 @@ from .install import (
     system_updates_command, unfinished_notice_for, uninstall_command, update_install_command,
     update_self, wifi_monitor, wiki_pictures_command
 )
+from .light_sleep import light_sleep_command
 from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
 from .service import apply_mesh_on_boot, gps_help_gpsd, gps_systems_after_power_on, gps_systems_command, lora_owner_command, print_mesh_on_boot_status
@@ -147,6 +148,7 @@ USAGE:
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
+  aiov2_ctl --light-sleep [status|on|off]   (on and off need sudo)
   aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]
   aiov2_ctl --gui
   aiov2_ctl --mode [list|aircraft|mesh-only|walk-survey|low-power|off] [--apply]
@@ -233,6 +235,7 @@ COMMANDS:
   --power-report   Read only report of CPU, temperature, throttling, battery, radios and services, with suggestions
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
   --power-auto     Pick the profile by itself on battery and on charge, while the tray or app runs
+  --light-sleep    Screen off and lowest speed until the power key is pressed. off puts everything back
   --benchmark      Short CPU, memory and disk benchmark, kept in a history to compare runs
   --mode       Set the Ops layout. Add --apply to review and confirm the bundled setup.
   --gui        System tray controller
@@ -340,6 +343,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,
+        "--light-sleep": light_sleep_command,
         "--wifi": wifi_command, "--net": net_command, "--assess": assess_command,
         "--wifi-survey": survey_command, "--wifi-listen": monitor_command,
         "--wifi-active": wifi_active_command, "--bt-scan": bt_command,

@@ -818,6 +818,7 @@ SETTINGS_SCHEMA = {
     "apps_tab": {"kind": "bool"},
     "games_tab": {"kind": "bool"},
     "saver_on": {"kind": "bool"},
+    "light_sleep": {"kind": "bool"},
     "online_album_art": {"kind": "bool"},
     "trackball_left_click": {"kind": "bool"},
     "trackball_longpress": {"kind": "bool"},

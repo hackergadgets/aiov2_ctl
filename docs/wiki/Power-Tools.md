@@ -92,6 +92,34 @@ the rule takes over again. `--power-auto status` shows the rule, the two choices
 now and whether it was last set by hand or by the rule. `apply` runs the rule once and says what it did, or why
 it did nothing (the rule is off, a choice made by hand is holding, or it already matches).
 
+## Light sleep
+
+```bash
+aiov2_ctl --light-sleep status
+sudo aiov2_ctl --light-sleep on
+sudo aiov2_ctl --light-sleep off
+```
+
+The uConsole's kernel has no real suspend, so this does as little as possible instead. `on` turns the backlight
+off and holds the processor at its lowest speed. **A short press of the power key** wakes it and puts everything
+back. That press is kept from the desktop, so it does not open the shutdown menu. A long press still switches the
+uConsole off.
+
+- Radios, rails and running programs are never touched.
+- The stock uConsole keyboard is also allowed to save power, but only if the power key is there to wake up with.
+  Any other keyboard is left alone.
+- If the power key cannot be found, any key on a keyboard wakes the screen. If there is no key at all, it refuses.
+- Only the backlight goes off, never the panel itself, so the picture cannot come back rotated.
+- The settings are saved first. If the sleep is cut short they are put back by a second process, and `off` puts
+  them back at any time. It is safe to run twice. A restart also clears everything.
+
+In the app it is under **Settings > Power > Light sleep**, off by default. It never starts by itself. The app cannot
+type your password, so if your account needs one for sudo, use the command in a terminal. I have not measured what
+it saves yet.
+
+The idea comes from uConsole-sleep by paragonnov, with testing notes from teo, korenl137 and opt385. mikevitelli
+found that suspend is compiled out of the kernel.
+
 ## Benchmark
 
 ```bash

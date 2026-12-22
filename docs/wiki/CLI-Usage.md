@@ -107,6 +107,7 @@ See [Troubleshooting](Troubleshooting) for how to use these after a flat-battery
 aiov2_ctl --power-report [--json]
 aiov2_ctl --power-profile [status|performance|balanced|battery]
 aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
+aiov2_ctl --light-sleep [status|on|off]
 aiov2_ctl --benchmark [cpu|memory|disk|all|history] [--json] [--dir FOLDER]
 ```
 
