@@ -480,19 +480,24 @@ def request(win, message):
     return "ok"
 
 
-def send(message, name=None, wait_ms=4000):
-    """Ask the running app. Its reply, '' when it gave none, or None when it is not running."""
-    from PyQt6.QtNetwork import QLocalSocket
+def send(message, name=None, wait_s=4):
+    """Ask the running app. Its reply, '' when it gave none, or None when it is not running. A plain socket and not
+    Qt's: the python3 first on a person's PATH may be another environment's, with no Qt in it."""
+    import socket
     from . import single_instance
-    sock = QLocalSocket()
-    sock.connectToServer(name or single_instance.server_name())
-    if not sock.waitForConnected(1000):
-        return None
-    sock.write(message.encode() + b"\n")
-    sock.waitForBytesWritten(1000)
-    if not sock.bytesAvailable():
-        sock.waitForReadyRead(wait_ms)
-    return bytes(sock.readAll()).decode("utf-8", "replace").strip()
+    # where QLocalServer puts a socket that was given a name and not a path
+    where = os.path.join(os.environ.get("TMPDIR") or "/tmp", name or single_instance.server_name())
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(wait_s)
+        try:
+            sock.connect(where)
+        except OSError:
+            return None
+        try:
+            sock.sendall(message.encode() + b"\n")
+            return sock.recv(400).decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
 
 
 def _stamp():

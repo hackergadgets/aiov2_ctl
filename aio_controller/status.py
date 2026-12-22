@@ -1604,11 +1604,7 @@ def kit_test_command(args: Sequence[str]) -> int:
     if module is None:
         print("The kit test needs the Ops app, which is not installed here.")
         return 2
-    try:
-        return int(module.command(list(args)))
-    except ImportError:
-        print("The kit test needs the Ops app's Qt packages, which are not installed here.")
-        return 2
+    return int(module.command(list(args)))
 
 
 def gather_wifi() -> dict[str, bool | str | int | None]:

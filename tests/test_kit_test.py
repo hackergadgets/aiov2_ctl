@@ -268,3 +268,12 @@ def test_a_request_over_the_socket_starts_the_test_and_agrees_only_when_told(win
     win.rail_busy = True
     assert "already running" in kt.request(win, "kit-test all")
     win.rail_busy = False
+
+
+def test_the_command_needs_no_qt():
+    import subprocess
+    import sys
+    code = ("import sys; sys.modules['PyQt6'] = None; from ops_gui import kit_test as k; "
+            "print(k.command(['all'], ask=lambda m: k.send(m, 'aio_nobody_here')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert "not running" in done.stdout and done.stdout.strip().endswith("2"), done.stderr[-500:]
