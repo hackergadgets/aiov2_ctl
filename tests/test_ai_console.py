@@ -50,7 +50,7 @@ def fake_backend():
         def resize(self, rows, cols):
             self.columns, self.lines = cols, rows
 
-    return SimpleNamespace(HistoryScreen=HistoryScreen, ByteStream=lambda screen: None)
+    return SimpleNamespace(HistoryScreen=HistoryScreen, ByteStream=lambda screen: SimpleNamespace(feed=lambda data: None))
 
 
 def wait_for(predicate):
