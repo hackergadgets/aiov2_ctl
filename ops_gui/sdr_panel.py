@@ -15,7 +15,7 @@ import os
 
 import numpy as np
 
-from . import antenna_ab
+from . import antenna_ab, sdr_owner
 
 
 class _FmStations:
@@ -628,7 +628,7 @@ def no_radio_message(reason):
     if "not installed" in low or "apt install" in low:
         step = "Install the tools: apt install rtl-sdr, then Retry."
     elif "busy" in low:
-        step = "Another tool has the radio. Close it, then Retry."
+        step = "Another tool has the radio. Close it, then Retry, or choose who gets it."
     elif "unavailable" in low or "numpy" in low:
         step = "An engine dependency failed to load. Retry, or check the logs."
     else:
@@ -1583,13 +1583,16 @@ def fixed_time_plan(filled, height, row_px=WATERFALL_ROW_PX):
     return min(filled, waterfall_rows(height), fits), row_px
 
 
-def empty_state_layout(width, height, retry=False):
-    """Use the chart area for the reason and next step, with room beside it for Retry."""
+def empty_state_layout(width, height, retry=False, owner=False):
+    """Use the chart area for the reason and next step, with room beside it for Retry, and for the button left of
+    it that hands the dongle over when it is busy."""
     pad = 8
     button_w = min(140, width // 3)
     button_h = min(48, max(1, height - 2 * pad))
     button = (width - pad - button_w, (height - button_h) // 2, button_w, button_h)
     right = button[0] - pad if retry else width - pad
+    if owner:
+        right -= button_w + pad
     return (pad, pad, max(1, right - pad), max(1, height - 2 * pad)), button
 
 
@@ -3260,7 +3263,8 @@ def build_panel(win, Switch):
             if self.message and not self.spectrum:
                 # An empty receiver has no frequency axis or signal meter to draw. Give the
                 # message the whole chart height, including on the short depth-control layout.
-                rect, _ = empty_state_layout(w, h, self.parentWidget().retry_btn.isVisible())
+                rect, _ = empty_state_layout(w, h, self.parentWidget().retry_btn.isVisible(),
+                                             self.parentWidget().owner_btn.isVisible())
                 p.fillRect(self.rect(), QColor(col["strip"]))
                 p.setPen(QColor(col["text"]))
                 p.setFont(style.pixel_font(16))
@@ -4487,6 +4491,12 @@ def build_panel(win, Switch):
             # The Retry on the no-radio card: hidden until a start fails, then it tries again.
             self.retry_btn = self.button("RETRY", lambda _=False: self.retry())
             self.retry_btn.hide()
+            # Beside it when another program has the dongle: choose who gets it (#549).
+            self.owner_btn = self.button("CHOOSE", lambda _=False: sdr_owner.pick(win))
+            self.owner_btn.setToolTip("Choose which program gets the dongle")
+            self.owner_btn.setAccessibleName("Choose which program gets the dongle")
+            self.owner_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.owner_btn.hide()
 
             # #451 recording, #453 decoder line, #463 band plan strip, #457 rigctl server
             from . import bandplan, sdr_extras
@@ -4574,6 +4584,7 @@ def build_panel(win, Switch):
             vx, vy, vw, vh = lay["view"]
             _, (bx, by, bw, bh) = empty_state_layout(vw, vh, retry=True)
             self.retry_btn.setGeometry(vx + bx, vy + by, bw, bh)
+            self.owner_btn.setGeometry(vx + bx - bw - 8, vy + by, bw, bh)
             meter_h = min(44, max(1, vh - 10))
             self.fox_meter.setGeometry(10, max(0, vh - meter_h - 10), max(1, vw - 20), meter_h)
             for name in ("entry", "band", "cb", "preset", "upconv", "vol_down", "vol_value", "vol_up",
@@ -4645,6 +4656,7 @@ def build_panel(win, Switch):
         def retry(self):
             """The Retry on the no-radio card: try the start again."""
             self.retry_btn.hide()
+            self.owner_btn.hide()
             self.activate()
 
         def powered(self):
@@ -4678,6 +4690,7 @@ def build_panel(win, Switch):
             self._activation += 1
             token = self._activation
             self.retry_btn.hide()
+            self.owner_btn.hide()
             self.view.message = STARTING
             self.view.update()
 
@@ -4719,6 +4732,7 @@ def build_panel(win, Switch):
             self._noise_rise_db = None
             self.view.message = ""
             self.retry_btn.hide()
+            self.owner_btn.hide()
             self.fill_bands(engine)
             self.sync_upconverter(engine)
             self.fill_cb(engine)
@@ -4743,6 +4757,8 @@ def build_panel(win, Switch):
             self.view.update()
             self.retry_btn.show()
             self.retry_btn.raise_()
+            self.owner_btn.setVisible(sdr_owner.is_busy(reason))
+            self.owner_btn.raise_()
 
         def deactivate(self):
             """Give the dongle back. Safe to call at any time."""
@@ -4760,6 +4776,7 @@ def build_panel(win, Switch):
             self._activation += 1               # cancel any start still in flight: its result will be ignored
             self.starting = False               # so a later activate is not blocked by the cancelled start
             self.retry_btn.hide()
+            self.owner_btn.hide()
             engine, self.sdr = self.sdr, None
             win.sdr = None              # the shared receiver is being given back: the Radio tab sees it gone
             self.stop_rigctl()

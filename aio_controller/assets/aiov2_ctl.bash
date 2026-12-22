@@ -56,6 +56,7 @@ _aiov2_ctl()
         --assess
         --fix-sdr
         --sdr-biastee
+        --sdr-owner
         --wifi-monitor
         --sync-rtc
     "
@@ -84,6 +85,11 @@ _aiov2_ctl()
 
     if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--light-sleep" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then
         COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--sdr-owner" ]]; then
+        COMPREPLY=( $(compgen -W "status app adsb ais sdrpp --yes" -- "${cur}") )
         return 0
     fi
 

@@ -56,7 +56,7 @@ The AIO app setup handles this by:
 - Starting `readsb` automatically when tar1090 is launched
 - Stopping it again on exit so SDR++ can be used afterwards
 
-If SDR++ reports the device as *busy* or *unavailable*, ensure tar1090 / readsb is not running.
+If SDR++ reports the device as *busy* or *unavailable*, ensure tar1090 / readsb is not running. `aiov2_ctl --sdr-owner` shows what has it and can [hand it over](SDR#one-program-at-a-time).
 
 ---
 

@@ -732,7 +732,7 @@ def build_receivers(win, v, setting, label):
     return refresh
 
 
-def build_sdr(win, page, card, onoff, setting, label):
+def build_sdr(win, page, card, onoff, setting, label, texts=None, choices=None, show_owner=None):
     """The SDR settings: Decode RDS (#453) and the rigctl server with its port (#457)."""
     from PyQt6.QtWidgets import QSpinBox
     from . import data, sdr_extras
@@ -748,6 +748,19 @@ def build_sdr(win, page, card, onoff, setting, label):
     edit = QPushButton("Edit band plan")
     edit.clicked.connect(edit_plan)
     setting(card("Waterfall", lay), "Band plan", "Edit the allocations shown under the waterfall in Hz.", edit)
+    if show_owner is not None:
+        from PyQt6.QtCore import Qt
+        from . import sdr_owner
+        v = card("Who has the dongle", lay)
+        texts["sdr_owner"] = label("Checking...")
+        v.addWidget(texts["sdr_owner"])
+        row, made = choices(sdr_owner.CHOICES, lambda owner: sdr_owner.choose(win, owner, show_owner))
+        for b in made.values():
+            b.setCheckable(False)        # the words above say who has it; a held button could lie
+            b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        v.addWidget(row)
+        v.addWidget(label("One program can use the dongle at a time. Choosing one asks first, stops what has it, "
+                          "switches the SDR rail on if needed and starts the one you chose.", True))
     refresh_receivers = build_receivers(win, card("Receivers", lay), setting, label)
     v = card("Decoding", lay)
 
