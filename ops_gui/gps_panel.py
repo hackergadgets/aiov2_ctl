@@ -73,7 +73,7 @@ def systems_question(choice):
     if choice == "default":
         return ("Leave the receiver alone from now on?\n\nIt goes back to its own setting when the GPS rail is next "
                 "switched off and on.")
-    return (f"Use {dict(SYSTEMS)[choice]}?\n\nThe receiver restarts, so the fix is lost for a few minutes. The choice "
+    return (f"Use {dict(SYSTEMS)[choice]}?\n\nThe fix can drop out for a moment. The choice "
             "is kept and set again each time the GPS comes on.")
 
 

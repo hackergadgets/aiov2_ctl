@@ -296,13 +296,14 @@ def lora_owner_command(state: str) -> int:
 
 # ---- which satellites the GPS listens to (#541) -------------------------------------------------------------------
 # The board's receiver starts on GPS with GLONASS and forgets anything else as soon as its rail goes off. OXOOOOX
-# shared the two commands that move it to GPS with BeiDou, and vileer worked out why it starts where it does:
+# shared the command that moves it to GPS with BeiDou, and vileer worked out why it starts where it does:
 # https://forum.clockworkpi.com/t/uconsole-aio-v2-rtl-sdr-lora-gps-rtc-usb-hub-usb-3-0-rj45-ethernet/20800?page=5
 # The choice is saved here and sent again after each power on.
 GPS_SYSTEMS_KEY = "gps_systems"
 GPS_SYSTEMS_DEVICE = "/dev/ttyAMA0"
 GPS_SYSTEMS = {"glonass": ("GPS with GLONASS", 5, "GL"), "beidou": ("GPS with BeiDou", 3, "BD")}
-GPS_RESTART = "PCAS10,2"            # a cold start: the receiver forgets the sky and has to find it all again
+# OXOOOOX also restarted the receiver afterwards. On mine it changes over within seconds without that, so the restart,
+# which throws the fix away, is left out.
 
 
 def nmea_sentence(body: str) -> bytes:
@@ -359,21 +360,21 @@ def gps_systems_talk(choice: str | None, wait: float = 25.0, settle: float = 12.
     try:
         with conn:
             conn.settimeout(0.5)
-            conn.sendall(b'?WATCH={"enable":true,"json":false,"nmea":true};\n')
+            # json has to be on: without it gpsd acknowledged the command and the receiver never acted on it
+            conn.sendall(b'?WATCH={"enable":true,"json":true,"nmea":true};\n')
             now = gps_systems_heard(listen(clock() + wait, gps_systems_heard))
             if now is None:
                 return None, "the receiver was not heard"
             if choice is None or now == choice:
                 return now, None
-            number = GPS_SYSTEMS[choice][1]
-            for body in (f"PCAS04,{number}", GPS_RESTART):
-                data = nmea_sentence(body).hex()
-                conn.sendall(f'?DEVICE={{"path":"{GPS_SYSTEMS_DEVICE}","hexdata":"{data}"}};\n'.encode("ascii"))
+            data = nmea_sentence(f"PCAS04,{GPS_SYSTEMS[choice][1]}").hex()
             until = clock() + settle
             while clock() < until:
-                lines = listen(clock() + 2, lambda got: gps_systems_heard(got) == choice)
-                now = gps_systems_heard(lines) or now
-                if now == choice:
+                conn.sendall(f'?DEVICE={{"path":"{GPS_SYSTEMS_DEVICE}","hexdata":"{data}"}};\n'.encode("ascii"))
+                heard = [gps_systems_heard([line]) for line in listen(
+                    clock() + 4, lambda got: any(gps_systems_heard([line]) == choice for line in got))]
+                if choice in heard:
+                    now = choice
                     return now, None
             return now, "the receiver did not change over"
     except OSError as exc:
@@ -421,7 +422,7 @@ def gps_systems_command(state: str) -> int:
     if not rail_on:
         print(f"Saved. The receiver is set to {title} each time the GPS rail comes on.")
         return 0
-    print(f"Changing to {title}. The receiver restarts, so the fix is lost for a few minutes.")
+    print(f"Changing to {title}. The fix can drop out for a moment.")
     _, wrong = gps_systems_talk(state)
     if wrong:
         print(f"Saved, but not changed yet: {wrong}.", file=sys.stderr)

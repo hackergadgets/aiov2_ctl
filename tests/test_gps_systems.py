@@ -11,9 +11,9 @@ BEIDOU = b"$GPGSV,1,1,00*79\r\n$BDGSV,1,1,00*68\r\n"
 
 
 class Gpsd:
-    """Sends GLONASS lines until it is given both commands, then BeiDou ones."""
-    def __init__(self, obeys=True, silent=False):
-        self.sent, self.obeys, self.silent, self.now = [], obeys, silent, 0.0
+    """Sends GLONASS lines until it acts on a command, then BeiDou ones."""
+    def __init__(self, obeys=1, silent=False):
+        self.sent, self.obeys, self.silent, self.now = [], obeys, silent, 0.0        # obeys: the nth command, or 0
 
     def __call__(self, where, timeout):
         assert where == ("127.0.0.1", 2947)
@@ -38,7 +38,7 @@ class Gpsd:
         self.now += 0.5
         if self.silent:
             raise TimeoutError
-        return BEIDOU if self.obeys and len(self.commands()) == 2 else GLONASS
+        return b'{"class":"ACK"}\r\n' + (BEIDOU if 0 < self.obeys <= len(self.commands()) else GLONASS)
 
     def talk(self, choice, **kw):
         return a.gps_systems_talk(choice, connect=self, clock=lambda: self.now, **kw)
@@ -61,9 +61,8 @@ def heard(raw):
     return a.gps_systems_heard(raw.decode().split("\r\n"))
 
 
-def test_the_sentences_are_the_ones_that_were_shared():
+def test_the_sentence_is_the_one_that_was_shared():
     assert a.nmea_sentence("PCAS04,3") == b"$PCAS04,3*1A\r\n"
-    assert a.nmea_sentence(a.GPS_RESTART) == b"$PCAS10,2*1E\r\n"
 
 
 def test_what_the_receiver_is_on_is_heard_from_its_reports():
@@ -74,8 +73,14 @@ def test_what_the_receiver_is_on_is_heard_from_its_reports():
 def test_it_changes_over_and_checks_that_it_did():
     gpsd = Gpsd()
     assert gpsd.talk("beidou") == ("beidou", None)
-    assert gpsd.commands() == [b"$PCAS04,3*1A\r\n", b"$PCAS10,2*1E\r\n"]
+    assert gpsd.commands() == [b"$PCAS04,3*1A\r\n"]       # and no restart, which would throw the fix away
+    assert b'"json":true' in gpsd.sent[0]                  # found on the real one: without it nothing gets through
     assert all(json.loads(d.split(b"=", 1)[1].rstrip(b";\n"))["path"] == "/dev/ttyAMA0" for d in gpsd.sent[1:])
+
+
+def test_it_asks_again_when_the_first_one_is_missed():
+    gpsd = Gpsd(obeys=2)
+    assert gpsd.talk("beidou") == ("beidou", None) and len(gpsd.commands()) == 2
 
 
 def test_nothing_is_sent_without_a_choice_or_a_need():
@@ -87,7 +92,7 @@ def test_nothing_is_sent_without_a_choice_or_a_need():
 def test_a_receiver_that_is_silent_or_ignores_it():
     silent = Gpsd(silent=True)
     assert silent.talk("beidou")[0] is None and silent.commands() == []     # never sent into the dark
-    assert Gpsd(obeys=False).talk("beidou") == ("glonass", "the receiver did not change over")
+    assert Gpsd(obeys=0).talk("beidou") == ("glonass", "the receiver did not change over")
 
 
 def test_no_gpsd():
@@ -117,11 +122,11 @@ def test_the_command_saves_even_with_the_rail_off(config, monkeypatch, capsys):
     assert a.gps_systems_command("default") == 0 and config == {}
 
 
-def test_the_command_warns_that_the_fix_is_lost(config, monkeypatch, capsys):
+def test_the_command_warns_about_the_fix(config, monkeypatch, capsys):
     rail(monkeypatch, "on")
     monkeypatch.setattr(a, "gps_systems_talk", lambda choice, **kw: (choice, None))
     assert a.gps_systems_command("beidou") == 0
-    assert "fix is lost" in capsys.readouterr().out
+    assert "fix can drop out" in capsys.readouterr().out
     monkeypatch.setattr(a, "gps_systems_talk", lambda choice, **kw: (None, "the receiver was not heard"))
     assert a.gps_systems_command("glonass") == 1 and config == {"gps_systems": "glonass"}
 
@@ -130,6 +135,6 @@ def test_the_words_on_the_card():
     from ops_gui import gps_panel as g
     assert [key for key, _ in g.SYSTEMS] == [*a.GPS_SYSTEMS, "default"]
     assert "BeiDou" in g.systems_saved("beidou") and "own setting" in g.systems_saved(None)
-    assert "fix is lost" in g.systems_question("beidou") and "fix is lost" not in g.systems_question("default")
+    assert "fix can drop out" in g.systems_question("beidou") and "drop out" not in g.systems_question("default")
     assert g.systems_result(1, "Changing.\nSaved, but not changed yet: x.\n") == "Satellites: Saved, but not changed yet: x."
     assert "did not run" in g.systems_result(1, "")

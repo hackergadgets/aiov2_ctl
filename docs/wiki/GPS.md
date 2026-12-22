@@ -19,7 +19,7 @@ A first fix can take several minutes, and may not come at all indoors.
 
 ## Choosing the satellites
 
-The receiver on the AIO v2 is a GP-02. It starts on GPS with GLONASS. It can use GPS with BeiDou instead, which may see more satellites where you are.
+The receiver on the AIO v2 is a GP-02, built on a CASIC AT6558R chip. It starts on GPS with GLONASS. It can use GPS with BeiDou instead, which may see more satellites where you are.
 
 ```bash
 aiov2_ctl --gps-systems
@@ -27,9 +27,9 @@ aiov2_ctl --gps-systems beidou
 aiov2_ctl --gps-systems default
 ```
 
-The first command shows what is chosen and what the receiver is on now. The receiver forgets the setting when its rail goes off, so the choice is kept and sent again each time the GPS rail comes on. Changing over restarts the receiver, so the fix is lost for a few minutes. `default` goes back to leaving the receiver alone, which is how it starts. The same three choices are on the GPS tab, under Live.
+The first command shows what is chosen and what the receiver is on now. The receiver forgets the setting when its rail goes off, so the choice is kept and sent again each time the GPS rail comes on. The fix can drop out for a moment while it changes over. `default` goes back to leaving the receiver alone, which is how it starts. The same three choices are on the GPS tab, under Live.
 
-This goes through `gpsd`, so `gpsd` has to be running. Thanks to OXOOOOX for sharing the commands and to vileer for finding why it starts on GLONASS, both [on the ClockworkPi forum](https://forum.clockworkpi.com/t/uconsole-aio-v2-rtl-sdr-lora-gps-rtc-usb-hub-usb-3-0-rj45-ethernet/20800?page=5).
+This goes through `gpsd`, so `gpsd` has to be running. Thanks to OXOOOOX for sharing the command and to vileer for finding why it starts on GLONASS, both [on the ClockworkPi forum](https://forum.clockworkpi.com/t/uconsole-aio-v2-rtl-sdr-lora-gps-rtc-usb-hub-usb-3-0-rj45-ethernet/20800?page=5).
 
 ## In the Ops app
 

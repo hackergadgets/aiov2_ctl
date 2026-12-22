@@ -217,6 +217,25 @@ value for `board_profile`). Revised hardware requires a confirmed pinout.
 
 ---
 
+## Fan curve on a CM5
+
+```bash
+aiov2_ctl --fan
+aiov2_ctl --fan cool
+sudo aiov2_ctl --fan cool --yes
+```
+
+Shows the CM5 fan curve, shows a change without making it, and makes it. See [Power tools](Power-Tools.md#fan-curve-on-a-cm5).
+
+## GPS satellites
+
+```bash
+aiov2_ctl --gps-systems
+aiov2_ctl --gps-systems beidou
+```
+
+Shows or chooses which satellites the receiver uses alongside GPS. See [GPS](GPS.md#choosing-the-satellites).
+
 ## Measure Power Delta
 
 ```bash
