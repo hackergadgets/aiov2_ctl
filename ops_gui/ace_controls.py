@@ -232,6 +232,25 @@ def cap_colour():
     return mix(QColor(tokens["accent"]), shade, 0.78)
 
 
+# What a key does, said in colour: forward keys keep the accent, keys that go back or only choose are quiet,
+# a finished key is green and a key that removes things is the second accent.
+TONES = ("go", "back", "plain", "done", "caution")
+TONE_PROPERTY = "aceTone"
+DONE_GREEN = "#2fa866"
+
+
+def tone_colour(tone):
+    """The cap colour for a tone, or None for the ordinary accent cap."""
+    if tone not in TONES or tone == "go":
+        return None
+    tokens = style.TOKENS[style.theme()]
+    shade = min((QColor(tokens[name]) for name in ("bg", "text", "tab_off")),
+                key=lambda colour: colour.lightness())
+    base = {"back": tokens["muted"], "plain": tokens["muted"], "done": DONE_GREEN,
+            "caution": tokens["accent2"]}[tone]
+    return mix(QColor(base), shade, 0.62 if tone in ("back", "plain") else 0.78)
+
+
 def _colour_key(colour):
     c = colour.rgba64()
     return colour.spec(), c.red(), c.green(), c.blue(), c.alpha()
@@ -423,7 +442,7 @@ def _face_key(painter, rect, dpr, variant, args):
             args["shoulder"], args["focused"],
             None if icon is None else (icon.isNull(), icon.cacheKey()),
             None if icon_size is None else (icon_size.width(), icon_size.height()),
-            bool(args["menu"]), args["circle"])
+            bool(args["menu"]), args["circle"], args["tone"])
 
 
 def _face_image(painter, rect, dpr, key, args):
@@ -454,7 +473,7 @@ def _face_image(painter, rect, dpr, key, args):
 
 def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
                      font=None, enabled=True, shift=None, shoulder=None,
-                     focused=False, icon=None, icon_size=None, menu=False, circle=None):
+                     focused=False, icon=None, icon_size=None, menu=False, circle=None, tone=None):
     """Draw a depth key in an existing painter, with optional animated travel in pixels.
 
     With FACE_CACHE on, the whole face is painted once into a premultiplied image per everything that
@@ -462,7 +481,7 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
     device pixel ratio) and blitted, as long as the painter allows a plain blit at a whole pixel."""
     args = dict(variant=variant or active_variant(), pressed=pressed, text=text, font=font,
                 enabled=enabled, shift=shift, shoulder=shoulder, focused=focused, icon=icon,
-                icon_size=icon_size, menu=menu, circle=circle)
+                icon_size=icon_size, menu=menu, circle=circle, tone=tone if tone in TONES else None)
     rect = QRectF(rect)
     # Only the crisp pixel keys: the smooth looks stack several antialiased, translucent layers per
     # edge pixel, and compositing those once rather than one by one moves a channel by up to 4.
@@ -475,8 +494,9 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
 
 
 def _paint_depth_face(painter, rect, *, variant, pressed, text, font, enabled, shift, shoulder,
-                      focused, icon, icon_size, menu, circle):
+                      focused, icon, icon_size, menu, circle, tone=None):
     accent, _, _, _, socket = pixel_colours()
+    accent = tone_colour(tone) or accent
     frame = QRectF(rect)
     if circle is None:
         circle = round_key(frame, text, icon, shoulder=shoulder)
@@ -946,7 +966,7 @@ class DepthButton(QPushButton):
                          text=button.text(), font=button.font(), enabled=button.isEnabled(),
                          shift=shift, shoulder=shoulder, focused=button.hasFocus(),
                          icon=button.icon(), icon_size=button.iconSize(), menu=bool(button.menu()),
-                         circle=circle)
+                         circle=circle, tone=button.property(TONE_PROPERTY))
         painter.end()
 
 

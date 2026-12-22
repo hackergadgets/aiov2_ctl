@@ -422,3 +422,21 @@ def _window_probe():
         win.close()
     assert not card.running()                           # closing the app frees the receiver
     app.finish(0)
+
+
+def test_home_weather_line_follows_the_watch_and_never_claims_quiet_when_deaf(tmp_path):
+    win = Win(on=False)
+    watch = watch_for(win, tmp_path)
+    watch.tick()
+    assert win.weather_watch is None                                    # off
+    watch.set_enabled(True)
+    for card in win.dec_widget.cards:
+        card.on = False
+    watch.tick()
+    assert win.weather_watch is None                                    # on, but hearing nothing
+    win.same.on = True
+    watch.tick()
+    assert win.weather_watch["alert"] is None and win.weather_watch["checked_at"] == watch.clock()
+    watch.decoder_event("same", same_event(TOR))
+    watch.tick()
+    assert win.weather_watch["alert"] == "Tornado Warning" and win.weather_watch["severity"] == "severe"

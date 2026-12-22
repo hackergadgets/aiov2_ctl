@@ -169,7 +169,20 @@ class AlertWatch:
             self.reason = self.reason or f"{lost[0]} stopped at {core.when(self.clock(), self.clock())}."
             if self.tab() != DECODERS_TAB:          # there, the card itself has just said so
                 self.win.notify_user(SOURCE, "Alert watch not listening", self.state()[1], "warn")
+        self.win.weather_watch = self.weather()
         self.refresh()
+
+    def weather(self):
+        """What the Home SITREP's Weather line reads. None when nothing is listening and nothing is in force: a
+        watch that cannot hear must never read as 'no alert'. Distress beacons and test messages are not weather."""
+        if not self.enabled():
+            return None
+        alerts = [a for a in self.store.in_force() if a.kind != "beacon" and a.severity != "test"]
+        if not alerts and not self.state()[0]:
+            return None
+        top = alerts[0] if alerts else None
+        return {"alert": top.headline if top else None, "checked_at": self.clock(),
+                "severity": "severe" if top and top.level == "hot" else "moderate"}
 
     # ---- drawing
 

@@ -104,3 +104,106 @@ def test_window_walks_the_steps_offscreen(monkeypatch, tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_keys_say_what_they_do_in_colour_and_have_room_for_their_words(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication, QPushButton
+    app = QApplication.instance() or QApplication([])
+    window = a.build_installer_window(how=None)
+    try:
+        window.show()
+        app.processEvents()
+        tone = {b.text(): b.property("aceTone") for b in window.findChildren(QPushButton)}
+        assert tone["Back"] == "back" and tone["Back to the list"] == "back"
+        assert tone["Next: see the plan"] == "go" and tone["Install"] == "go" and tone["Done"] == "go"
+        assert tone["Everything"] == "plain" and tone["Show details"] == "plain"
+        assert window.log_toggle.property("aceCompact") is True and window.plan_toggle.property("aceCompact") is True
+        for button in window.findChildren(QPushButton):
+            words = button.fontMetrics().horizontalAdvance(button.text().replace("&&", "&"))
+            assert button.minimumWidth() >= words + a.INSTALLER_SMALL_KEY_PADDING, button.text()
+        window.mode = "install"
+        window.finished(0)
+        assert window.close_button.property("aceTone") == "done"
+        window.finished(1)
+        assert window.close_button.property("aceTone") == "go"
+        window.removing = False
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_tones_give_a_quiet_back_key_and_a_green_finish():
+    from ops_gui import ace_controls
+    assert ace_controls.tone_colour("go") is None and ace_controls.tone_colour(None) is None
+    assert ace_controls.tone_colour("nonsense") is None
+    back, done, caution = (ace_controls.tone_colour(t) for t in ("back", "done", "caution"))
+    assert back.saturation() < 60                      # quiet, not an accent
+    assert done.green() > done.red() and done.green() > done.blue()
+    assert caution != done and caution != back
+    assert ace_controls.tone_colour("plain") == back
+
+
+def test_system_font_switch_is_only_offered_on_the_apps_own_font():
+    from ops_gui import look
+    assert look.font_choice_offered({}) is True
+    assert look.font_choice_offered({"font": ""}) is True
+    assert look.font_choice_offered({"font": "DejaVu Sans"}) is False       # already chosen in Settings
+    assert look.font_choice_offered({"spectral_look": "ace_controls"}) is True   # a retired look is the pixel skin
+
+
+def test_installer_font_choice_goes_on_top_of_the_saved_look(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import look, style
+    app = QApplication.instance() or QApplication([])
+    before = (app.styleSheet(), app.font(), app.palette(), style.FONT_OVERRIDE)
+    try:
+        mode, offered, used = look.apply_installer(app, {}, system_font=False)
+        assert offered and not used and style.FONT_OVERRIDE is None
+        assert 'Spleen' in look.installer_sheet()
+        mode, offered, used = look.apply_installer(app, {}, system_font=True)
+        assert offered and used and style.FONT_OVERRIDE == look.system_font_family()
+        assert 'Spleen' not in look.installer_sheet()
+        # remembered from last time when not told
+        assert look.apply_installer(app, {look.INSTALLER_FONT_KEY: True})[2] is True
+        # a font chosen in Settings wins and there is nothing to offer
+        mode, offered, used = look.apply_installer(app, {"font": "DejaVu Sans", look.INSTALLER_FONT_KEY: True})
+        assert not offered and not used and style.FONT_OVERRIDE == "DejaVu Sans"
+    finally:
+        style.set_font(before[3])
+        app.setStyleSheet(before[0])
+        app.setFont(before[1])
+        app.setPalette(before[2])
+
+
+def test_font_switch_is_hidden_until_offered_and_reports_a_flip(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    window = a.build_installer_window(how=None)
+    try:
+        assert window.font_switch.isHidden()
+        seen = []
+        window.offer_font_switch(True, seen.append)
+        assert not window.font_switch.isHidden() and window.font_switch.isChecked() and seen == []
+        window.font_switch.setChecked(False)
+        assert seen == [False]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_installer_look_without_the_app_is_plain_and_offers_nothing():
+    assert a.apply_installer_look(object(), module=lambda name: None) == (False, False, False)
+
+
+def test_keys_are_coloured_in_looks_without_the_ace_keys(monkeypatch):
+    from ops_gui import look, style
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", False)
+    flat = look.installer_sheet()
+    for tone in ("go", "done", "caution"):
+        assert f'[aceTone="{tone}"]:enabled' in flat
+    assert 'aceTone="back"' not in flat                # going back stays quiet
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", True)
+    assert "aceTone" not in look.installer_sheet()     # the painted keys colour themselves

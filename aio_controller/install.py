@@ -8166,6 +8166,13 @@ def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded:
 
 
 INSTALLER_STEPS = ("Choose", "Review", "Install", "Done")
+INSTALLER_KEY_PADDING = 56          # clear space either side of a key's words, in total, on a full key
+INSTALLER_SMALL_KEY_PADDING = 40    # and on a small one, such as "Show details"
+INSTALLER_TALL_KEY_SCALE = 2
+
+
+def installer_key_padding(button: Any) -> int:
+    return INSTALLER_SMALL_KEY_PADDING if button.property("aceCompact") else INSTALLER_KEY_PADDING
 
 
 def installer_step_states(current: int) -> list[str]:
@@ -8240,6 +8247,11 @@ QLabel#step[state="now"] { font-weight: bold; color: palette(window-text); borde
 QLabel#step[state="done"] { color: palette(window-text); }
 QProgressBar { min-height: 26px; text-align: center; }
 QPushButton#next { min-width: 220px; font-weight: bold; }
+QPushButton[aceCompact="true"] { padding: 3px 12px; font-size: 9pt; }
+QPushButton[aceTone="back"], QPushButton[aceTone="plain"] { color: palette(window-text); }
+QPushButton[aceTone="go"] { background: palette(highlight); color: palette(highlighted-text); }
+QPushButton[aceTone="done"] { background: #2fa866; color: white; }
+QPushButton[aceTone="caution"] { background: #e95420; color: white; }
 """
 
 # With the Ops app's look on the window, its own sheet does the colours, the font and the buttons: only the
@@ -8267,18 +8279,28 @@ def installer_themed_style(module: Callable[[str], object] | None = None) -> str
         return INSTALLER_THEMED_STYLE
 
 
-def apply_saved_look(app: object) -> bool:
-    """Give this process the theme, colour and skin chosen in the Ops app. False when the app is not installed
-    beside the controller, or its look cannot be built: the window then stays as the desktop draws it."""
+def apply_installer_look(app: object, system_font: bool | None = None, remember: bool = False,
+                         module: Callable[[str], Any] | None = None) -> tuple[bool, bool, bool]:
+    """The saved look with the installer's own font choice: (themed, switch offered, system font in use).
+    The switch is offered only while the app is on its own pixel font. `system_font` None keeps what was
+    chosen last time."""
     from .status import _ops_gui_module
-    look = _ops_gui_module("look")
+    look = (module or _ops_gui_module)("look")
     if look is None:
-        return False
+        return False, False, False
     try:
-        look.apply_saved(app)
+        if not hasattr(look, "apply_installer"):          # an older app beside a newer controller
+            look.apply_saved(app)
+            return True, False, False
+        _, offered, used = look.apply_installer(app, system_font=system_font)
+        if remember and offered:
+            try:
+                look.save_installer_font(bool(system_font))
+            except Exception:
+                pass                                       # the choice still holds for this window
+        return True, offered, used
     except Exception:
-        return False
-    return True
+        return False, False, False
 
 
 if TYPE_CHECKING:
@@ -8328,6 +8350,13 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 strip.addWidget(label)
                 self.step_labels.append(label)
             strip.addStretch(1)
+            # Only shown when the app's own pixel font is in use: see offer_font_switch.
+            self.font_switch = QCheckBox("System font")
+            self.font_switch.setToolTip("Use the desktop's own font in this window")
+            self.font_switch.hide()
+            self.font_changed: Callable[[bool], None] | None = None
+            self.font_switch.toggled.connect(lambda on: self.font_changed(on) if self.font_changed else None)
+            strip.addWidget(self.font_switch)
             outer.addLayout(strip)
             outer.addWidget(self.stack)
             self.stack.addWidget(self.choose_page())
@@ -8348,6 +8377,39 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             text.setVisible(shown)
             fill.setVisible(not shown)
             button.setText(("Hide " if shown else "Show ") + what)
+            self.pad(button)
+
+        def offer_font_switch(self, on: bool, changed: Callable[[bool], None]) -> None:
+            """Show the system font switch, set as it was left, and call `changed` when it is flipped."""
+            self.font_changed = None
+            self.font_switch.setChecked(on)
+            self.font_changed = changed
+            self.font_switch.show()
+
+        def tone(self, button: QPushButton, tone: str) -> None:
+            """Say what a key does in its colour: 'go' moves on, 'back' goes back, 'plain' only chooses, 'done'
+            is the finish and 'caution' removes things. A plain style sheet reads the same property."""
+            button.setProperty("aceTone", tone)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
+        def pad(self, button: QPushButton) -> None:
+            """Room either side of a key's words, whatever the words are."""
+            button.ensurePolished()
+            words = button.text().replace("&&", "&")
+            # A full-height key draws its words at about twice the size of the font it is given.
+            scale = INSTALLER_TALL_KEY_SCALE if button.property("installerTall") else 1
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(words) * scale
+                                   + installer_key_padding(button))
+
+        def pad_all(self) -> None:
+            for button in self.findChildren(QPushButton):
+                self.pad(button)
+
+        def showEvent(self, event: Any) -> None:
+            self.pad_all()                 # the fonts are only settled once the window's own style is on
+            super().showEvent(event)
 
         # -- page 1: choose
         def choose_page(self) -> QWidget:
@@ -8387,6 +8449,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             groups.addWidget(QLabel("Add a group:"))
             for name, title, _members in FEATURE_GROUPS:
                 b = QPushButton(title.replace("&", "&&"))
+                self.tone(b, "plain")
                 b.setToolTip(f"Tick {title} as well. Nothing already ticked is changed.")
                 b.clicked.connect(lambda _=False, name=name: self.add_group(name))
                 groups.addWidget(b)
@@ -8395,14 +8458,17 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             keys = QHBoxLayout()
             for text, name in (("The usual set", "u"), ("Everything", "a"), ("Only what is needed", "n")):
                 b = QPushButton(text)
+                self.tone(b, "plain")
                 b.clicked.connect(lambda _=False, name=name: self.preset(name))
                 keys.addWidget(b)
             keys.addStretch(1)
             self.repair_button = QPushButton("Repair what is installed")
+            self.tone(self.repair_button, "plain")
             self.repair_button.clicked.connect(lambda: self.show_plan("repair"))
             keys.addWidget(self.repair_button)
             self.next_button = QPushButton("Next: see the plan")
             self.next_button.setObjectName("next")
+            self.tone(self.next_button, "go")
             self.next_button.setDefault(True)
             self.next_button.clicked.connect(lambda: self.show_plan("install"))
             keys.addWidget(self.next_button)
@@ -8446,6 +8512,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.plan_summary)
             row = QHBoxLayout()
             self.plan_toggle = QPushButton()
+            self.plan_toggle.setProperty("aceCompact", True)
+            self.tone(self.plan_toggle, "plain")
             self.plan_toggle.clicked.connect(lambda: self.set_details(
                 self.plan_text, self.plan_fill, self.plan_toggle, not self.plan_text.isVisibleTo(page), "the full plan"))
             row.addWidget(self.plan_toggle)
@@ -8466,11 +8534,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.how_label)
             keys = QHBoxLayout()
             back = QPushButton("Back")
+            self.tone(back, "back")
+            back.setProperty("installerTall", True)
             back.clicked.connect(lambda: (self.stack.setCurrentIndex(0), self.show_step(0)))
             keys.addWidget(back)
             keys.addStretch(1)
             self.go_button = QPushButton("Install")
             self.go_button.setObjectName("next")
+            self.tone(self.go_button, "go")
+            self.go_button.setProperty("installerTall", True)
             self.go_button.clicked.connect(self.start)
             keys.addWidget(self.go_button)
             col.addLayout(keys)
@@ -8495,6 +8567,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.go_button.setEnabled(False)
             self.approval = None
             self.removing = bool(lead) and mode != "repair"
+            self.tone(self.go_button, "caution" if self.removing else "go")
+            self.pad(self.go_button)
             self.plan_summary.setText(installer_plan_summary(len(self.chosen), self.removing))
             self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, False, "the full plan")
             self.show_step(1)
@@ -8547,6 +8621,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.bar)
             row = QHBoxLayout()
             self.log_toggle = QPushButton()
+            self.log_toggle.setProperty("aceCompact", True)
+            self.tone(self.log_toggle, "plain")
             self.log_toggle.clicked.connect(lambda: self.set_details(
                 self.log, self.log_fill, self.log_toggle, not self.log.isVisibleTo(page), "details"))
             row.addWidget(self.log_toggle)
@@ -8564,11 +8640,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.done_label)
             keys = QHBoxLayout()
             self.again_button = QPushButton("Back to the list")
+            self.tone(self.again_button, "back")
+            self.again_button.setProperty("installerTall", True)
             self.again_button.clicked.connect(self.back_to_list)
             keys.addWidget(self.again_button)
             keys.addStretch(1)
             self.close_button = QPushButton("Done")
             self.close_button.setObjectName("next")
+            self.tone(self.close_button, "go")
+            self.close_button.setProperty("installerTall", True)
             self.close_button.clicked.connect(self.close)
             keys.addWidget(self.close_button)
             col.addLayout(keys)
@@ -8616,6 +8696,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
         def finished(self, code: int, _status: QProcess.ExitStatus | None = None) -> None:
             ok = code == 0
+            self.tone(self.close_button, "done" if ok else "go")
             self.run_head.setText("All done" if ok else "Finished, with problems")
             self.stage_label.setText("Finished." if ok else "It stopped before the end. The details say where.")
             if ok:
@@ -8666,10 +8747,17 @@ def run_installer() -> int:
     if not ensure_utf8_locale():
         print(UTF8_LOCALE_WARNING)
     app = QApplication(sys.argv[:1])
-    themed = apply_saved_look(app)
+    themed, offered, system_font = apply_installer_look(app)
     window = build_installer_window()
     if themed:
         window.setStyleSheet(installer_themed_style())
+
+        def switch_font(on: bool) -> None:
+            apply_installer_look(app, on, remember=True)
+            window.setStyleSheet(installer_themed_style())
+            window.pad_all()
+        if offered:
+            window.offer_font_switch(system_font, switch_font)
     window.resize(900, 620)
     window.show()
     return app.exec()

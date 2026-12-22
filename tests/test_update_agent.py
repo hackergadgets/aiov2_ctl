@@ -172,7 +172,7 @@ def test_tray_panels_and_the_installer_window_ask_for_the_look():
     import aio_controller.install as install
     import inspect
     assert inspect.getsource(gui).count("themed_panel(box)") == 2          # finish the update, and the battery one
-    assert "apply_saved_look(app)" in inspect.getsource(install.run_installer)
+    assert "apply_installer_look(app)" in inspect.getsource(install.run_installer)
 
 
 def test_saved_look_is_read_and_never_written(tmp_path, monkeypatch):

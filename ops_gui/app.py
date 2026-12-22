@@ -2836,9 +2836,11 @@ def build_window(plugin_registry=None):
                 self.update_radio_activity()
             if hasattr(self, "dec_widget"):
                 event = notify.same_event(self.dec_widget.same_alerts())
-                if event and not self.alert_watch.enabled():        # the watch has already announced these
+                watch = getattr(self, "alert_watch", None)
+                if event and not (watch is not None and watch.enabled()):   # the watch has already announced these
                     self.notify_user("same", *event)
-                self.alert_watch.tick()
+                if watch is not None:
+                    watch.tick()
             ethernet_watch = getattr(self, "ethernet_watch", None)
             if ethernet_watch is not None:
                 for event in ethernet_watch.update(notify.ethernet_carriers()):

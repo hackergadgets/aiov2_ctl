@@ -301,7 +301,8 @@ def test_shane_is_credited_for_the_app_and_its_long_list():
         assert line in lines
     # Nobody else's credit was taken away to make it longer.
     roles = [e["role"] for e in credits.CREDITS]
-    assert roles == ["Original hardware and software", "Software", "Contributed features", "Contributors", "Dependencies"]
+    assert roles == ["Original hardware and software", "Software", "Contributed features", "Contributors",
+                     "Ideas from Openseason", "Screensaver art", "Dependencies"]
     others = [line for e in credits.CREDITS if e["names"] != ["Shane Rounce"] for _, g in e.get("groups", ()) for line in g]
     assert not set(lines) & set(others)
 
@@ -392,3 +393,16 @@ def test_nothing_is_on_the_roll_until_the_pointer_moves(monkeypatch):
     finally:
         off()
         win.close()
+
+
+def test_openseason_ideas_and_the_reef_are_credited_to_their_people():
+    by_role = {e["role"]: e for e in credits.CREDITS}
+    ideas = by_role["Ideas from Openseason"]
+    assert ideas["names"] == ["Stephen Paul"]
+    lines = [line for _, group in ideas["groups"] for line in group]
+    assert lines == ["Comms plan", "Alert watch", "Open windows", "Presets that are typed and never run",
+                     "Offline library and reader"]
+    assert by_role["Screensaver art"]["names"] == ["a0s"] and "MIT" in by_role["Screensaver art"]["detail"]
+    # The library line only shows where the library is installed.
+    assert "Offline library and reader" not in credits.roll_lines(credits.credits_for({"core", "app"}))
+    assert "Offline library and reader" in credits.roll_lines(credits.credits_for({"core", "app", "library"}))

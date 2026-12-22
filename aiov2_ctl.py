@@ -19,6 +19,7 @@ from statistics import mean
 from statistics import mean, median
 from types import ModuleType
 from typing import Any
+from typing import Any, Callable
 from typing import Any, Callable, Collection, Iterable, Literal, Sequence, TYPE_CHECKING, TypedDict
 from typing import Any, Callable, Collection, Iterable, Mapping, TypedDict
 from typing import Any, Literal, TypeAlias
@@ -10086,6 +10087,261 @@ def power_auto_command(args: Sequence[str], rule_path: str | Path | None = None,
     return 1
 
 
+# aio_controller/release_check.py
+"""Check a release against the checksums published with it, and that it starts, before anything is switched.
+
+An update is a git commit, picked by its release tag. A release may also carry a SHA256SUMS file, attached on
+GitHub, which names the release, the commit it was published from and the SHA-256 of every tracked file. It is
+compared with the commit that was fetched, read straight from git's objects, before the checkout moves and
+before root is asked for. So a tag moved after publishing, a damaged copy or a cut-off checksum file is refused.
+
+What it does not prove: the file sits on the same GitHub account as the tag, so somebody who controls that
+account could replace both. Signed tags (require_signed_updates) are the protection against that.
+"""
+
+CHECKSUMS_NAME = "SHA256SUMS"
+CHECKSUMS_LIMIT = 4 * 1024 * 1024
+RELEASE_CHECK_PATH = str(Path(os.path.expanduser("~/.config")) / "aiov2_ctl" / "release_check.json")
+RELEASE_CHECK_OUTCOMES = ("verified", "not-provided", "refused")
+NEW_VERSION_TIMEOUT = 60.0
+_CHECKSUM_LINE = re.compile(r"([0-9a-f]{64})  (.+)")
+_CHECKSUM_HEADER = re.compile(r"# (release|commit) (\S+)")
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
+
+
+def _git_bytes(repo: str | Path, *args: str, stdin: Any = subprocess.DEVNULL, stdout: Any = subprocess.PIPE,
+               timeout: float = 30) -> bytes:
+    """Run git on a checkout's own objects. Raises OSError with a plain reason when it does not work."""
+    try:
+        done = subprocess.run(["git", "--no-replace-objects", *args], cwd=repo, stdin=stdin, stdout=stdout,
+                              stderr=subprocess.DEVNULL, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise OSError("git took too long to read the release") from None
+    if done.returncode:
+        raise OSError("git could not read the release")
+    return done.stdout or b""
+
+
+def commit_checksums(repo: str | Path, commit: str) -> dict[str, str]:
+    """The SHA-256 of every file tracked in `commit`, by path. Reads git's objects and never the working files,
+    so local edits and line ending settings make no difference. A symbolic link counts as the text it holds."""
+    entries = []
+    for entry in _git_bytes(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+        if entry:
+            info, name = entry.split(b"\t", 1)
+            _, kind, oid = info.decode("ascii").split()
+            if kind != "blob":
+                raise ValueError(f"{os.fsdecode(name)!r} is not a file")
+            entries.append((oid, name.decode("utf-8")))
+    sums = {}
+    with tempfile.TemporaryFile() as wanted, tempfile.TemporaryFile() as content:
+        wanted.write("".join(oid + "\n" for oid, _ in entries).encode("ascii"))
+        wanted.seek(0)
+        _git_bytes(repo, "cat-file", "--batch", stdin=wanted, stdout=content, timeout=300)
+        content.seek(0)
+        for oid, path in entries:
+            head = content.readline().split()
+            if len(head) != 3 or head[0] != oid.encode("ascii") or head[1] != b"blob":
+                raise OSError("git could not read the release")
+            left, digest = int(head[2]), hashlib.sha256()
+            while left:
+                chunk = content.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise OSError("git could not read the release")
+                digest.update(chunk)
+                left -= len(chunk)
+            content.read(1)                                     # the newline git adds after each file
+            sums[path] = digest.hexdigest()
+    return sums
+
+
+def format_checksums(tag: str, commit: str, sums: Mapping[str, str]) -> str:
+    """The SHA256SUMS file for a release. sha256sum -c reads it too: it skips the two lines that start with #."""
+    for path in sums:
+        if "\\" in path or not path.isprintable():
+            raise ValueError(f"{path!r} cannot be written in a checksum file")
+    return f"# release {tag}\n# commit {commit}\n" + "".join(f"{sums[p]}  {p}\n" for p in sorted(sums))
+
+
+def parse_checksums(data: bytes) -> tuple[str, str, dict[str, str]]:
+    """(release, commit, checksums by path) from a SHA256SUMS file. Anything out of place is a ValueError: a
+    checksum file that is only partly understood proves nothing."""
+    text = data.decode("utf-8")
+    if not text.endswith("\n"):
+        raise ValueError("it is cut off")
+    head: dict[str, str] = {}
+    sums: dict[str, str] = {}
+    for line in text[:-1].split("\n"):
+        if match := _CHECKSUM_HEADER.fullmatch(line):
+            key, value, into = match[1], match[2], head
+        elif match := _CHECKSUM_LINE.fullmatch(line):
+            key, value, into = match[2], match[1], sums
+        else:
+            raise ValueError("it has a line that is not a checksum")
+        if key in into:
+            raise ValueError("it lists something twice")
+        into[key] = value
+    if len(head) != 2 or not _OBJECT_ID.fullmatch(head["commit"]) or not sums:
+        raise ValueError("it does not say which release it is for")
+    return head["release"], head["commit"], sums
+
+
+def _some_files(paths: list[str]) -> str:
+    more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+    return ", ".join(paths[:3]) + more
+
+
+def checksum_problem(tag: str, commit: str, actual: Mapping[str, str],
+                     published: tuple[str, str, Mapping[str, str]]) -> str:
+    """Why what was fetched is not the published release, in plain words, or '' when it is exactly that."""
+    name, published_commit, sums = published
+    if name != tag:
+        return f"Its checksum file is for a different release ({name})."
+    if published_commit != commit:
+        return (f"It was published from commit {published_commit[:12]}, but what was fetched is {commit[:12]}. "
+                "The release tag may have been moved.")
+    changed = sorted(p for p in sums if p in actual and actual[p] != sums[p])
+    if changed:
+        return "These files are not the ones that were published: " + _some_files(changed) + "."
+    missing = sorted(set(sums) - set(actual))
+    if missing:
+        return "These published files are missing: " + _some_files(missing) + "."
+    extra = sorted(set(actual) - set(sums))
+    if extra:
+        return "These files are not in its checksum file: " + _some_files(extra) + "."
+    return ""
+
+
+def download_checksums(url: str) -> bytes | None:
+    """The bytes at `url`, or None when the release has no such file (404). Any other trouble is an OSError."""
+    import http.client
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=30) as reply:
+            if not reply.geturl().startswith("https://"):
+                raise OSError("it was sent over a connection that is not secure")
+            data = reply.read(CHECKSUMS_LIMIT + 1)
+            length = reply.headers.get("Content-Length")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    except http.client.HTTPException as exc:
+        raise OSError(f"the connection failed ({type(exc).__name__})") from exc
+    if len(data) > CHECKSUMS_LIMIT:
+        raise OSError("it is far too large")
+    if length and length.isdecimal() and int(length) != len(data):
+        raise OSError("the download was cut off")
+    return data
+
+
+def check_release(repo: str | Path, tag: str, commit: str, web: str | None,
+                  get: Callable[[str], bytes | None] = download_checksums) -> tuple[str, str]:
+    """(outcome, reason) for the commit an update has picked. A release with no checksum file is 'not-provided'
+    and goes on as it always has. Not being able to tell is a refusal, since blocking the download would
+    otherwise be a way round the check."""
+    if not tag:
+        return "not-provided", "This update is not a numbered release, so it has no checksums to check."
+    if not web:
+        return "not-provided", "This checkout does not come from GitHub, so there are no checksums to check."
+    url = f"{web}/releases/download/{tag}/{CHECKSUMS_NAME}"
+    for attempt in (1, 2):
+        try:
+            data = get(url)
+            break
+        except OSError as exc:
+            if attempt == 2:
+                return "refused", f"Its checksum file could not be downloaded ({exc}). Try again later."
+    if data is None:
+        return "not-provided", "This release was published without checksums, so its files were not checked."
+    try:
+        published = parse_checksums(data)
+    except ValueError as exc:
+        why = "it is not text" if isinstance(exc, UnicodeError) else exc
+        return "refused", f"Its checksum file cannot be used: {why}."
+    try:
+        reason = checksum_problem(tag, commit, commit_checksums(repo, commit), published)
+    except (OSError, ValueError) as exc:
+        return "refused", f"Its files could not be checked ({exc})."
+    return ("refused", reason) if reason else ("verified", "Every file matches the published checksums.")
+
+
+def new_version_problem(repo: str | Path, commit: str, python3: str = "/usr/bin/python3",
+                        timeout: float = NEW_VERSION_TIMEOUT) -> str:
+    """Why the aiov2_ctl in `commit` does not start here, or ''. Only that one file is laid out, on its own in a
+    private folder, as it is once installed. --version touches no hardware and changes nothing.
+
+    A version from before --version existed is only compiled: switching back to such a stable has to keep
+    working, and an old version must not be handed a flag it does not know."""
+    try:
+        source = _git_bytes(repo, "cat-file", "blob", f"{commit}:aiov2_ctl.py")
+        with tempfile.TemporaryDirectory(prefix="aiov2_ctl-check-") as folder:
+            program = Path(folder) / "aiov2_ctl.py"
+            program.write_bytes(source)
+            asks = b'"--version"' in source
+            command = [str(program), "--version"] if asks else [
+                "-c", "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')", str(program)]
+            done = subprocess.run([python3, "-I", "-B", *command], cwd=folder, stdin=subprocess.DEVNULL,
+                                  capture_output=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"The new version did not start within {timeout:g} seconds."
+    except OSError as exc:
+        return f"The new version could not be tried ({exc})."
+    if done.returncode == 0 and (done.stdout.strip() or not asks):
+        return ""
+    said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+    return "The new version does not start" + (f" ({said[-1][:200]})." if said else ".")
+
+
+def save_release_check(outcome: str, tag: str, commit: str, reason: str) -> None:
+    """Remember the check for --update-status. Not being able to save it never changes the answer."""
+    record = {"outcome": outcome, "release": tag, "commit": commit, "reason": reason, "checked": time.time()}
+    target = Path(RELEASE_CHECK_PATH)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=target.name + ".", dir=target.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(record, stream)
+            os.replace(name, target)
+        except OSError:
+            os.unlink(name)
+            raise
+    except OSError as exc:
+        print(f"Could not save the result of the release check: {exc}")
+
+
+def load_release_check() -> dict[str, Any] | None:
+    """The last check, or None when there is none or it cannot be read."""
+    try:
+        data = json.loads(Path(RELEASE_CHECK_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("outcome") not in RELEASE_CHECK_OUTCOMES:
+        return None
+    return {key: data.get(key) for key in ("outcome", "release", "commit", "reason", "checked")}
+
+
+def forget_old_refusal(commit: str) -> None:
+    """Drop a refusal once the channel offers something else and that is what is here, so it is not reported
+    for ever."""
+    last = load_release_check()
+    if last and last["outcome"] == "refused" and last["commit"] != commit:
+        try:
+            Path(RELEASE_CHECK_PATH).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def release_check_line(check: Mapping[str, Any]) -> str:
+    """One line of --update-status about the last check."""
+    name = check.get("release") or str(check.get("commit") or "")[:12]
+    if check.get("outcome") == "refused":
+        return f"Refused: {name} was not installed. {check.get('reason')}"
+    return f"Release check: {name}. {check.get('reason')}"
+
+
 # aio_controller/install.py
 # ==============================
 # Autostart (XDG)
@@ -11907,8 +12163,37 @@ FEATURES = (
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
     {"key": "nettools", "title": "Network tools",
      "summary": "nmap, iperf3 and tcpdump for the Network tab: its scan, a speed test against your own server "
-                "and the passive traffic picture.",
-     "required": False, "default": False, "apt": ("nmap", "iperf3", "tcpdump"), "hardware": None, "needs": ("core",)},
+                "and the passive traffic picture. Also brings network discovery programs for the terminal, "
+                "such as masscan, arp-scan and sslscan. For networks you own or may test.",
+     "required": False, "default": False,
+     "apt": ("nmap", "iperf3", "tcpdump", "masscan", "arp-scan", "netdiscover", "nbtscan", "smbclient", "snmp",
+             "onesixtyone", "sslscan", "testssl.sh"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "webtools", "title": "Web and DNS tools",
+     "summary": "Terminal programs for checking web sites and DNS, such as nikto, gobuster, sqlmap and dnsrecon. "
+                "For systems you own or may test.",
+     "required": False, "default": False,
+     "apt": ("nikto", "whatweb", "dirb", "gobuster", "ffuf", "wfuzz", "sqlmap", "dnsrecon", "dnsenum", "whois"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "passtools", "title": "Password and hash tools",
+     "summary": "Terminal programs for testing passwords and hashes, such as john, hashcat and hydra. "
+                "For accounts and systems you own or may test.",
+     "required": False, "default": False,
+     "apt": ("john", "hashcat", "hydra", "medusa", "ncrack", "cewl", "crunch"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "wirelesstools", "title": "Wireless and capture tools",
+     "summary": "Terminal programs for Wi-Fi testing and packet capture, such as aircrack-ng, hcxtools and "
+                "Wireshark. It only installs them: authorised Wi-Fi testing in the app keeps its own switch and "
+                "permission check. For networks you own or may test.",
+     "required": False, "default": False,
+     "apt": ("aircrack-ng", "hcxtools", "hcxdumptool", "reaver", "bully", "wifite", "macchanger", "bettercap",
+             "wireshark", "tshark"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "library", "title": "Offline library",
+     "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in Settings, "
+                "Platform.",
+     "required": False, "default": False, "apt": ("poppler-utils", "python3-libzim", "kiwix-tools"), "hardware": None,
+     "needs": ("app",)},
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
      "required": False, "default": False, "apt": (), "hardware": "flipper", "needs": ("core",)},
@@ -11927,13 +12212,23 @@ FEATURES = (
 
 # Packages a feature can do without: where one is not in the package sources the feature still installs.
 OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-scipy"), "wifi-active": ("kismet",),
-                     "terminal": ("python3-pyte",)}
+                     "terminal": ("python3-pyte",), "library": ("python3-libzim", "kiwix-tools")}
+# The security tool groups. Debian and Kali do not carry quite the same packages, so one that is not in this
+# system's sources is reported and skipped. Unlike an optional package, one that is there to be had still counts:
+# without it the feature is incomplete and a repair puts it back. The three programs the Network tab itself runs
+# are not in this list, because that feature does not do its job without them.
+SECURITY_FEATURES = ("nettools", "webtools", "passtools", "wirelesstools")
+NETWORK_TAB_TOOLS = ("nmap", "iperf3", "tcpdump")
+SKIPPABLE_PACKAGES = {f["key"]: tuple(p for p in f["apt"] if p not in NETWORK_TAB_TOOLS)
+                      for f in FEATURES if f["key"] in SECURITY_FEATURES}
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
     "kismet": "Kismet ships from its own source at kismetwireless.net, not Debian's; the feature installs and "
               "works without it, the other capture tools cover the same ground.",
+    "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",
+    "kiwix-tools": "The Library tab works without it.",
 }
 # Units a package enables as it installs. This install switches them back off, and only when it is what added
 # the package: nothing starts at boot unless the owner says so.
@@ -12135,7 +12430,8 @@ def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] 
         keys = list(opts["only"])
     elif opts.get("bootstrap"):
         # Keep IGA and companion USB permissions opt-in even with hardware attached.
-        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper")]
+        # The security tools are a choice as well, never part of a first install.
+        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper", *SECURITY_FEATURES)]
     elif opts["all"]:
         keys = installable_keys(state)
     else:
@@ -12406,7 +12702,7 @@ DECODER_TOOLS = {
     "aprs": ("direwolf",),
     "pagers": ("multimon-ng",),
     # Not decoders, but checked the same way: by the programs the Network tab runs, once the packages are in.
-    "nettools": ("nmap", "iperf3", "tcpdump"),
+    "nettools": NETWORK_TAB_TOOLS,
 }
 
 
@@ -12473,8 +12769,22 @@ def _radio_repairs(key: str, missing: Iterable[str], installing: Iterable[str] =
     if key == "wxsat":
         owners = {"satdump": "satdump", "satdump-data": "satdump-data", "ephem": "python3-ephem", "nice": "coreutils", "timeout": "coreutils"}
         return list(dict.fromkeys(pkg for tool, pkg in owners.items() if tool in missing and pkg not in installing))
+    if key == "nettools":
+        # Each of these programs has a package of its own name, so only the broken one is put back.
+        return [tool for tool in NETWORK_TAB_TOOLS if tool in missing and tool not in installing]
     packages = list(feature_row(key)["apt"]) if missing and not installing else []
     return packages
+
+
+def required_unavailable(key: str, unavailable: Iterable[str]) -> list[str]:
+    """The unavailable packages a feature cannot go without, leaving out those it reports and skips."""
+    return [pkg for pkg in unavailable if pkg not in SKIPPABLE_PACKAGES.get(key, ())]
+
+
+def packages_not_needed(key: str, state: Mapping[str, Any]) -> set[str]:
+    """Packages whose absence does not make a feature incomplete on this system."""
+    absent = state.get("unavailable", ())
+    return set(OPTIONAL_PACKAGES.get(key, ())) | {p for p in SKIPPABLE_PACKAGES.get(key, ()) if p in absent}
 
 
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
@@ -12545,7 +12855,7 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
             listening = "--wifi-listen" in out
     missing_radio_tools = {}
     for key, tools in RADIO_TOOLS.items():
-        if all(pkg in installed for pkg in feature_row(key)["apt"]):
+        if all(pkg in installed for pkg in required_unavailable(key, feature_row(key)["apt"])):
             missing_tools = _missing_decoder_tools(key)
             if key not in DECODER_TOOLS:
                 missing_radio_tools[key] = missing_tools
@@ -12592,7 +12902,7 @@ FEATURE_MARKERS = {
 def feature_installed(key: str, state: Mapping[str, Any]) -> Literal["yes", "partly", "no"]:
     """'yes', 'partly' or 'no': whether a feature looks installed, from the state alone."""
     f = feature_row(key)
-    optional = OPTIONAL_PACKAGES.get(key, ())
+    optional = packages_not_needed(key, state)
     packages = [pkg in state.get("installed", ()) for pkg in f["apt"] if pkg not in optional]
     markers = FEATURE_MARKERS.get(key, ())
     marks = [m in state.get("present", ()) for m in markers]
@@ -12610,7 +12920,7 @@ def feature_runtime_ready(key: str, state: Mapping[str, Any]) -> bool:
         return False
     feature = feature_row(key)
     packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
-                if pkg not in OPTIONAL_PACKAGES.get(key, ())]
+                if pkg not in packages_not_needed(key, state)]
     markers = FEATURE_MARKERS.get(key, ())
     if key == "core":
         markers = ("exe",)               # completion and the boot housekeeping unit do not run the app
@@ -12806,10 +13116,13 @@ def _apt_step(key: str, state: PlannerState) -> list[PlanStep]:
         detail = "Packages already here: " + ", ".join(have)
     steps = [_step(key, "apt", "apt", detail + ".", True,
                    "Remove with: sudo apt remove " + " ".join(f["apt"]),
-                   packages=tuple(f["apt"]), optional=tuple(OPTIONAL_PACKAGES.get(key, ())))]
+                   packages=tuple(f["apt"]),
+                   optional=(*OPTIONAL_PACKAGES.get(key, ()), *SKIPPABLE_PACKAGES.get(key, ())))]
     for pkg in need:
         if pkg in state.get("unavailable", ()):
-            if pkg in OPTIONAL_PACKAGES.get(key, ()):
+            if pkg in SKIPPABLE_PACKAGES.get(key, ()):
+                text = f"{pkg} is not in this system's package sources, so it is skipped. The rest still goes in."
+            elif pkg in OPTIONAL_PACKAGES.get(key, ()):
                 if pkg in PACKAGE_HINTS:
                     text = f"{pkg} is not in this system's package sources. {PACKAGE_HINTS[pkg]}"
                 else:
@@ -13646,8 +13959,9 @@ def features_command(args: Iterable[str] | None = ()) -> int:
                 print(NOT_AVAILABLE)
                 return 1
             report = update_package_preview(_update_with_dependencies(key, policy))
-            if key in RADIO_TOOLS and report["unavailable"]:
-                report["errors"].append("Required decoder packages unavailable: " + ", ".join(report["unavailable"]))
+            required = required_unavailable(key, report["unavailable"])
+            if key in RADIO_TOOLS and required:
+                report["errors"].append("Required decoder packages unavailable: " + ", ".join(required))
         print(json.dumps(report))
         return int(bool(report["errors"]))
     if args and args[0] in ("packages", "update", "refresh"):
@@ -13828,7 +14142,7 @@ def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
     plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
-    if key in RADIO_TOOLS and not plan["unavailable"]:
+    if key in RADIO_TOOLS and not required_unavailable(key, plan["unavailable"]):
         repairs = _radio_repairs(key, _missing_decoder_tools(key), installing=plan["install"] + plan["upgrade"])
         if repairs:
             plan["repair"] = repairs
@@ -14006,7 +14320,7 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
                 else:
                     lost = state.get("missing_radio_tools", {}).get(key, ())
                 repairs = _radio_repairs(key, lost, installing=missing)
-                if repairs and not set(absent).intersection(missing):
+                if repairs and not set(absent).intersection(required_unavailable(key, missing)):
                     commands.append(_decoder_repair_argv(repairs))
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
@@ -14219,8 +14533,9 @@ def packages_command(
             return 1
         plan = _update_with_dependencies(key, policy)
         title = feature_row(key)["title"]
-        if key in RADIO_TOOLS and plan["unavailable"]:
-            say("Required decoder packages unavailable: " + ", ".join(plan["unavailable"]))
+        required = required_unavailable(key, plan["unavailable"])
+        if key in RADIO_TOOLS and required:
+            say("Required decoder packages unavailable: " + ", ".join(required))
             return 1
         if plan.get("repair"):
             say("Restore missing decoder tools: " + ", ".join(plan["repair"]))
@@ -14444,6 +14759,7 @@ FEATURE_GROUPS: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("maps", "Maps & GPS", ("app", "gps")),
     ("media", "Media", ("app", "media")),
     ("receivers", "Receiver tools", ("sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers")),
+    ("security", "Security tools", SECURITY_FEATURES),
 )
 
 
@@ -15071,6 +15387,8 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     for pkg in soft:
         if pkg in PACKAGE_HINTS:
             words.append(f"{pkg} not in the package sources. {PACKAGE_HINTS[pkg]}")
+        elif pkg in SKIPPABLE_PACKAGES.get(key, ()):
+            words.append(f"{pkg} not in the package sources, skipped")
         else:
             words.append(f"{pkg} not in the package sources: the console installs it on first run, as you")
     if failed or any(p not in PACKAGE_HINTS for p in hard):
@@ -15956,7 +16274,7 @@ MARKER_WORDS = {
 def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     """What a feature should have and does not, in words. Empty when it looks complete."""
     f = feature_row(key)
-    optional = OPTIONAL_PACKAGES.get(key, ())
+    optional = packages_not_needed(key, state)
     gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
     if key in DECODER_TOOLS and gone:
         return gone  # executable checks are only made once the package is installed
@@ -15980,6 +16298,9 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
     if found:
         for key in feature_keys():
             f = feature_row(key)
+            # Kali comes with many security tools. Having them is not a wish for this tool to manage them.
+            if key in SECURITY_FEATURES:
+                continue
             if key not in FEATURE_MARKERS and f["apt"] and all(p in state.get("installed", ()) for p in f["apt"]):
                 found.append(key)
     return [k for k in feature_keys() if k in found]
@@ -16550,6 +16871,56 @@ def fetch_update_target(repo: str | Path, branch: str, timeout: float = 30, run:
     return commit
 
 
+def _release_tag(repo: str | Path, branch: str, commit: str) -> str:
+    """The release tag that made `commit` the update target, or '' when the target is only the branch tip."""
+    pattern = _RELEASE_PATTERNS.get(branch)
+    if not pattern:
+        return ""
+    rc, out, _ = _run_text(["git", "for-each-ref", f"--points-at={commit}", "--format=%(refname)",
+                            RELEASE_REFS + "/"], cwd=repo, timeout=5)
+    if rc:
+        raise OSError("git could not read the release tags")
+    names = (ref.removeprefix(RELEASE_REFS + "/") for ref in out.splitlines())
+    found = [(tuple(map(int, match.groups())), name) for name in names if (match := pattern.fullmatch(name))]
+    return max(found)[1] if found else ""
+
+
+def _refuse_release(tag: str, commit: str, reason: str) -> bool:
+    save_release_check("refused", tag, commit, reason)
+    print(f"\nRefused: {tag or commit[:12]} was not installed. {reason}\n"
+          "Nothing was changed: the installed version carries on.")
+    return False
+
+
+def release_matches(repo: str | Path, branch: str, commit: str) -> bool:
+    """Compare the reviewed commit with the release's own checksums, before the checkout moves. The result is
+    kept for --update-status. A release with no checksums goes on with a note."""
+    try:
+        tag = _release_tag(repo, branch, commit)
+    except OSError as exc:
+        return _refuse_release("", commit, f"It could not be checked ({exc}).")
+    outcome, reason = check_release(repo, tag, commit, web_url_from_origin(origin_url(repo)))
+    if outcome == "refused":
+        return _refuse_release(tag, commit, reason)
+    save_release_check(outcome, tag, commit, reason)
+    print(f"\nRelease check: {reason}")
+    return True
+
+
+def release_starts(repo: str | Path, branch: str, commit: str) -> bool:
+    """Try the new aiov2_ctl, as this user, before the checkout moves. Called only once the update is agreed to,
+    since it runs the new code."""
+    print("\nChecking that the new version starts…")
+    reason = new_version_problem(repo, commit)
+    if not reason:
+        return True
+    try:
+        tag = _release_tag(repo, branch, commit)
+    except OSError:
+        tag = ""
+    return _refuse_release(tag, commit, reason)
+
+
 def remote_heads(text: str | None) -> set[str]:
     """The branch names in the output of `git ls-remote --heads`."""
     heads = set()
@@ -16863,6 +17234,8 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
         print("\n" + (reason.replace("was not installed", "was not switched to")
                       if "was not installed" in reason else reason))
         return 1
+    if not release_matches(repo, target, commit):
+        return 1
 
     if not confirmed:
         if not sys.stdin.isatty():
@@ -16872,6 +17245,8 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
         if resp.strip().lower() not in ("y", "yes"):
             print("Left on the channel it was on.")
             return 0
+    if not release_starts(repo, target, commit):
+        return 1
 
     def back(why: str) -> int:
         run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
@@ -16947,7 +17322,8 @@ STALE_TITLES = {"tray": "the tray", "app": "the Ops app"}
 
 
 def update_report(state: str, branch: str | None, channel: str | None, root: str | None, busy: bool,
-                  installer_open: bool, last: object, stale: Iterable[str] = ()) -> dict[str, Any]:
+                  installer_open: bool, last: object, stale: Iterable[str] = (),
+                  release_check: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Where an update stands, as data. state is 'current', 'program' or 'installer' (see update_state); next is
     the one command that moves it on, or '' when there is nothing to do or it has to wait for another install."""
     keep = ("phase", "outcome", "failed", "left", "restart", "finished")
@@ -16956,6 +17332,7 @@ def update_report(state: str, branch: str | None, channel: str | None, root: str
             "root": root, "busy": bool(busy), "installer_open": bool(installer_open),
             "stale": [s for s in stale if s in STALE_TITLES],
             "last": {k: last.get(k) for k in keep} if isinstance(last, dict) else None,
+            "release_check": dict(release_check) if release_check else None,
             "next": "" if busy else UPDATE_NEXT.get(name, "")}
 
 
@@ -17029,7 +17406,7 @@ def gather_update_report() -> dict[str, Any]:
              if stale_programs(newest, {name: pids[name]}, lambda pid: _mtime(f"/proc/{pid}"))]
     return update_report(pending_update(), branch, channel_of(branch) if branch else None,
                          elevation(sudo_free, shutil.which("pkexec")), privileged_lock_busy(),
-                         installer_window_open(), load_install_result(), stale)
+                         installer_window_open(), load_install_result(), stale, load_release_check())
 
 
 def update_status_lines(report: Mapping[str, Any]) -> list[str]:
@@ -17048,6 +17425,8 @@ def update_status_lines(report: Mapping[str, Any]) -> list[str]:
     last = report.get("last")
     if last:
         lines.append(f"Last run: {last.get('phase')}, {last.get('outcome')}.")
+    if report.get("release_check"):
+        lines.append(release_check_line(report["release_check"]))
     if report.get("stale"):
         names = " and ".join(STALE_TITLES[s] for s in report["stale"])
         lines.append(f"Still running the old version: {names}. Close and open again to use the new one.")
@@ -18078,6 +18457,13 @@ def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded:
 
 
 INSTALLER_STEPS = ("Choose", "Review", "Install", "Done")
+INSTALLER_KEY_PADDING = 56          # clear space either side of a key's words, in total, on a full key
+INSTALLER_SMALL_KEY_PADDING = 40    # and on a small one, such as "Show details"
+INSTALLER_TALL_KEY_SCALE = 2
+
+
+def installer_key_padding(button: Any) -> int:
+    return INSTALLER_SMALL_KEY_PADDING if button.property("aceCompact") else INSTALLER_KEY_PADDING
 
 
 def installer_step_states(current: int) -> list[str]:
@@ -18152,6 +18538,11 @@ QLabel#step[state="now"] { font-weight: bold; color: palette(window-text); borde
 QLabel#step[state="done"] { color: palette(window-text); }
 QProgressBar { min-height: 26px; text-align: center; }
 QPushButton#next { min-width: 220px; font-weight: bold; }
+QPushButton[aceCompact="true"] { padding: 3px 12px; font-size: 9pt; }
+QPushButton[aceTone="back"], QPushButton[aceTone="plain"] { color: palette(window-text); }
+QPushButton[aceTone="go"] { background: palette(highlight); color: palette(highlighted-text); }
+QPushButton[aceTone="done"] { background: #2fa866; color: white; }
+QPushButton[aceTone="caution"] { background: #e95420; color: white; }
 """
 
 # With the Ops app's look on the window, its own sheet does the colours, the font and the buttons: only the
@@ -18178,17 +18569,27 @@ def installer_themed_style(module: Callable[[str], object] | None = None) -> str
         return INSTALLER_THEMED_STYLE
 
 
-def apply_saved_look(app: object) -> bool:
-    """Give this process the theme, colour and skin chosen in the Ops app. False when the app is not installed
-    beside the controller, or its look cannot be built: the window then stays as the desktop draws it."""
-    look = _ops_gui_module("look")
+def apply_installer_look(app: object, system_font: bool | None = None, remember: bool = False,
+                         module: Callable[[str], Any] | None = None) -> tuple[bool, bool, bool]:
+    """The saved look with the installer's own font choice: (themed, switch offered, system font in use).
+    The switch is offered only while the app is on its own pixel font. `system_font` None keeps what was
+    chosen last time."""
+    look = (module or _ops_gui_module)("look")
     if look is None:
-        return False
+        return False, False, False
     try:
-        look.apply_saved(app)
+        if not hasattr(look, "apply_installer"):          # an older app beside a newer controller
+            look.apply_saved(app)
+            return True, False, False
+        _, offered, used = look.apply_installer(app, system_font=system_font)
+        if remember and offered:
+            try:
+                look.save_installer_font(bool(system_font))
+            except Exception:
+                pass                                       # the choice still holds for this window
+        return True, offered, used
     except Exception:
-        return False
-    return True
+        return False, False, False
 
 
 if TYPE_CHECKING:
@@ -18238,6 +18639,13 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 strip.addWidget(label)
                 self.step_labels.append(label)
             strip.addStretch(1)
+            # Only shown when the app's own pixel font is in use: see offer_font_switch.
+            self.font_switch = QCheckBox("System font")
+            self.font_switch.setToolTip("Use the desktop's own font in this window")
+            self.font_switch.hide()
+            self.font_changed: Callable[[bool], None] | None = None
+            self.font_switch.toggled.connect(lambda on: self.font_changed(on) if self.font_changed else None)
+            strip.addWidget(self.font_switch)
             outer.addLayout(strip)
             outer.addWidget(self.stack)
             self.stack.addWidget(self.choose_page())
@@ -18258,6 +18666,39 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             text.setVisible(shown)
             fill.setVisible(not shown)
             button.setText(("Hide " if shown else "Show ") + what)
+            self.pad(button)
+
+        def offer_font_switch(self, on: bool, changed: Callable[[bool], None]) -> None:
+            """Show the system font switch, set as it was left, and call `changed` when it is flipped."""
+            self.font_changed = None
+            self.font_switch.setChecked(on)
+            self.font_changed = changed
+            self.font_switch.show()
+
+        def tone(self, button: QPushButton, tone: str) -> None:
+            """Say what a key does in its colour: 'go' moves on, 'back' goes back, 'plain' only chooses, 'done'
+            is the finish and 'caution' removes things. A plain style sheet reads the same property."""
+            button.setProperty("aceTone", tone)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
+        def pad(self, button: QPushButton) -> None:
+            """Room either side of a key's words, whatever the words are."""
+            button.ensurePolished()
+            words = button.text().replace("&&", "&")
+            # A full-height key draws its words at about twice the size of the font it is given.
+            scale = INSTALLER_TALL_KEY_SCALE if button.property("installerTall") else 1
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(words) * scale
+                                   + installer_key_padding(button))
+
+        def pad_all(self) -> None:
+            for button in self.findChildren(QPushButton):
+                self.pad(button)
+
+        def showEvent(self, event: Any) -> None:
+            self.pad_all()                 # the fonts are only settled once the window's own style is on
+            super().showEvent(event)
 
         # -- page 1: choose
         def choose_page(self) -> QWidget:
@@ -18297,6 +18738,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             groups.addWidget(QLabel("Add a group:"))
             for name, title, _members in FEATURE_GROUPS:
                 b = QPushButton(title.replace("&", "&&"))
+                self.tone(b, "plain")
                 b.setToolTip(f"Tick {title} as well. Nothing already ticked is changed.")
                 b.clicked.connect(lambda _=False, name=name: self.add_group(name))
                 groups.addWidget(b)
@@ -18305,14 +18747,17 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             keys = QHBoxLayout()
             for text, name in (("The usual set", "u"), ("Everything", "a"), ("Only what is needed", "n")):
                 b = QPushButton(text)
+                self.tone(b, "plain")
                 b.clicked.connect(lambda _=False, name=name: self.preset(name))
                 keys.addWidget(b)
             keys.addStretch(1)
             self.repair_button = QPushButton("Repair what is installed")
+            self.tone(self.repair_button, "plain")
             self.repair_button.clicked.connect(lambda: self.show_plan("repair"))
             keys.addWidget(self.repair_button)
             self.next_button = QPushButton("Next: see the plan")
             self.next_button.setObjectName("next")
+            self.tone(self.next_button, "go")
             self.next_button.setDefault(True)
             self.next_button.clicked.connect(lambda: self.show_plan("install"))
             keys.addWidget(self.next_button)
@@ -18356,6 +18801,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.plan_summary)
             row = QHBoxLayout()
             self.plan_toggle = QPushButton()
+            self.plan_toggle.setProperty("aceCompact", True)
+            self.tone(self.plan_toggle, "plain")
             self.plan_toggle.clicked.connect(lambda: self.set_details(
                 self.plan_text, self.plan_fill, self.plan_toggle, not self.plan_text.isVisibleTo(page), "the full plan"))
             row.addWidget(self.plan_toggle)
@@ -18376,11 +18823,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.how_label)
             keys = QHBoxLayout()
             back = QPushButton("Back")
+            self.tone(back, "back")
+            back.setProperty("installerTall", True)
             back.clicked.connect(lambda: (self.stack.setCurrentIndex(0), self.show_step(0)))
             keys.addWidget(back)
             keys.addStretch(1)
             self.go_button = QPushButton("Install")
             self.go_button.setObjectName("next")
+            self.tone(self.go_button, "go")
+            self.go_button.setProperty("installerTall", True)
             self.go_button.clicked.connect(self.start)
             keys.addWidget(self.go_button)
             col.addLayout(keys)
@@ -18405,6 +18856,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.go_button.setEnabled(False)
             self.approval = None
             self.removing = bool(lead) and mode != "repair"
+            self.tone(self.go_button, "caution" if self.removing else "go")
+            self.pad(self.go_button)
             self.plan_summary.setText(installer_plan_summary(len(self.chosen), self.removing))
             self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, False, "the full plan")
             self.show_step(1)
@@ -18457,6 +18910,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.bar)
             row = QHBoxLayout()
             self.log_toggle = QPushButton()
+            self.log_toggle.setProperty("aceCompact", True)
+            self.tone(self.log_toggle, "plain")
             self.log_toggle.clicked.connect(lambda: self.set_details(
                 self.log, self.log_fill, self.log_toggle, not self.log.isVisibleTo(page), "details"))
             row.addWidget(self.log_toggle)
@@ -18474,11 +18929,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.done_label)
             keys = QHBoxLayout()
             self.again_button = QPushButton("Back to the list")
+            self.tone(self.again_button, "back")
+            self.again_button.setProperty("installerTall", True)
             self.again_button.clicked.connect(self.back_to_list)
             keys.addWidget(self.again_button)
             keys.addStretch(1)
             self.close_button = QPushButton("Done")
             self.close_button.setObjectName("next")
+            self.tone(self.close_button, "go")
+            self.close_button.setProperty("installerTall", True)
             self.close_button.clicked.connect(self.close)
             keys.addWidget(self.close_button)
             col.addLayout(keys)
@@ -18526,6 +18985,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
         def finished(self, code: int, _status: QProcess.ExitStatus | None = None) -> None:
             ok = code == 0
+            self.tone(self.close_button, "done" if ok else "go")
             self.run_head.setText("All done" if ok else "Finished, with problems")
             self.stage_label.setText("Finished." if ok else "It stopped before the end. The details say where.")
             if ok:
@@ -18575,10 +19035,17 @@ def run_installer() -> int:
     if not ensure_utf8_locale():
         print(UTF8_LOCALE_WARNING)
     app = QApplication(sys.argv[:1])
-    themed = apply_saved_look(app)
+    themed, offered, system_font = apply_installer_look(app)
     window = build_installer_window()
     if themed:
         window.setStyleSheet(installer_themed_style())
+
+        def switch_font(on: bool) -> None:
+            apply_installer_look(app, on, remember=True)
+            window.setStyleSheet(installer_themed_style())
+            window.pad_all()
+        if offered:
+            window.offer_font_switch(system_font, switch_font)
     window.resize(900, 620)
     window.show()
     return app.exec()
@@ -18874,6 +19341,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
                 if reason:
                     print("\n" + reason)
                     return 1
+                if not release_matches(repo, branch, commit):
+                    return 1
             if not confirmed:
                 if not sys.stdin.isatty():
                     print(f"Finish the update with: {later}")
@@ -18882,8 +19351,11 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
                 if resp.strip().lower() not in ("y", "yes"):
                     print(f"Left as it is. Finish it later with: {later.replace(' --yes', '')}")
                     return 0
+            if commit and not release_starts(repo, branch, commit):
+                return 1
             report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
             return finish_update(two_steps=pulled, commit=commit)
+        forget_old_refusal(target)
         print("Already up to date.")
         if notice := meshtastic_repo_notice():
             print(notice)
@@ -18909,6 +19381,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
         return 1
     if require_signed:
         print("\nSignature on %s (%s) verified." % (branch, commit[:12]))
+    if not release_matches(repo, branch, commit):
+        return 1
 
     if not confirmed:
         if not sys.stdin.isatty():
@@ -18918,6 +19392,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
         if resp.strip().lower() not in ("y", "yes"):
             print("Update cancelled.")
             return 0
+    if not release_starts(repo, branch, commit):
+        return 1
 
     # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
     # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse
