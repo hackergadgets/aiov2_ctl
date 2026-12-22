@@ -26,11 +26,13 @@ SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes he
            ("gnss", "GPS: possible jamming or spoofing"),
            ("flock", "Flock camera watch: a probable or high match"),
            ("same", "SAME weather and emergency alerts"),
+           ("alerts", "Alert watch: an alert, or when it stops listening"),
            ("capture", "Scheduled captures: finished, failed or missed"),
            ("steamlink", "Steam Link streaming suggestions"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
-            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True, "steamlink": True, "capture": True}
+            "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True, "steamlink": True, "capture": True,
+            "alerts": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0
@@ -50,7 +52,10 @@ def offer_allowed(cfg, source):
 
 
 # Sources whose body is an instruction that must be read in full (a distress beacon's "call the Coastguard").
-FULL_BODY_SOURCES = ("epirb",)
+FULL_BODY_SOURCES = ("epirb", "alerts")
+# Sources shown on the desktop even with "Desktop notifications too" off: switching the alert watch on is asking
+# to be told over whatever app is open.
+DESKTOP_SOURCES = ("alerts",)
 
 
 def shorten(text, limit):
@@ -291,10 +296,10 @@ def mesh_events(activities, seen, known_nodes=None):
     return events, set(list(seen)[-400:])
 
 
-def system_args(title, body, level):
+def system_args(title, body, level, source=""):
     """Arguments for the desktop notification call: (summary, body, urgency 0 to 2, timeout ms)."""
     urgency = {"hot": 2, "warn": 1}.get(level, 0)
-    return shorten(title, 60), shorten(body, 200), urgency, 8000 if urgency < 2 else 0
+    return shorten(title, 60), shorten(body, 384 if source in FULL_BODY_SOURCES else 200), urgency, 8000 if urgency < 2 else 0
 
 
 class FlipperAlerts:
@@ -343,7 +348,7 @@ def build(win, settings):
             lay.setSpacing(2)
             title = QLabel(entry["title"] + (f"   (+{entry['folded']} more)" if entry.get("folded") else ""))
             title.setObjectName("toastTitle")
-            if entry.get("source") == "same":
+            if entry.get("source") in ("same", "alerts"):
                 title.setWordWrap(True)
             body = QLabel(entry["body"])
             body.setWordWrap(True)
@@ -366,6 +371,8 @@ def build(win, settings):
             style.crisp_fonts(self)
             self.setFixedWidth(440)
             self.adjustSize()
+            if lay.hasHeightForWidth():               # a title on two lines must not cut the body short
+                self.resize(440, max(self.height(), lay.totalHeightForWidth(440)))
             self.anim = None
             if not self.sticky:
                 QTimer.singleShot(win.settings.get("notice_seconds", 7) * 1000, self.dismiss)
@@ -480,7 +487,7 @@ def build(win, settings):
             stack.append(Toast(entry))
             trim()
             place()
-        if centre.cfg.get("system"):
+        if centre.cfg.get("system") or entry.get("source") in DESKTOP_SOURCES:
             send_system(entry)
 
     def send_system(entry):
@@ -491,7 +498,8 @@ def build(win, settings):
                                    "org.freedesktop.Notifications", bus)
             if not iface.isValid():
                 return False
-            summary, body, urgency, timeout = system_args(entry["title"], entry["body"], entry["level"])
+            summary, body, urgency, timeout = system_args(entry["title"], entry["body"], entry["level"],
+                                                          entry.get("source", ""))
             iface.call("Notify", "uConsole AIO", 0, "", summary, body, [], {"urgency": urgency}, timeout)
             return True
         except Exception:

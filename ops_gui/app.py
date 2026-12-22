@@ -470,7 +470,11 @@ def build_window(plugin_registry=None):
             self.tabs.setMovable(True)          # #158: drag the top tabs to reorder; the order is remembered
             self.tabs.tabBar().tabMoved.connect(lambda *_: self.tab_dragged())
             self.tabs.tabBar().enable_reorder(True)   # #158: also reorder the top tabs by right-dragging
+            from . import alert_watch_view                      # alerts from any decoder, off by default (#538)
+            self.alert_watch = alert_watch_view.AlertWatch(self)
+            root.addWidget(self.alert_watch.build_strip())
             root.addWidget(self.tabs, 1)
+            self.tabs.currentChanged.connect(self.alert_watch.tab_changed)   # first: it frees the receiver
 
             self.dash = dashboard.normalize(data.load_settings().get("dashboard"))
             self.flipper_found = False
@@ -854,6 +858,7 @@ def build_window(plugin_registry=None):
             self.res_held = {}
             self.pending_ghost_station = None
             self.sdr_off()
+            self.alert_watch.release("The receiver was freed for another app.")
             return lambda: self.busy or self.gps_busy
 
         def poll_handoff(self):
@@ -2823,8 +2828,9 @@ def build_window(plugin_registry=None):
                 self.update_radio_activity()
             if hasattr(self, "dec_widget"):
                 event = notify.same_event(self.dec_widget.same_alerts())
-                if event:
+                if event and not self.alert_watch.enabled():        # the watch has already announced these
                     self.notify_user("same", *event)
+                self.alert_watch.tick()
             ethernet_watch = getattr(self, "ethernet_watch", None)
             if ethernet_watch is not None:
                 for event in ethernet_watch.update(notify.ethernet_carriers()):
@@ -2864,6 +2870,8 @@ def build_window(plugin_registry=None):
             from . import radio_snapshot
             tokens = style.TOKENS["dark" if self.theme == "dark" else "light"]
             extra = list(extra)
+            if getattr(self, "alert_watch", None) is not None:
+                extra.extend(self.alert_watch.chips(tokens))
             try:
                 extra.extend(statusbar.kit_extra(radio_snapshot.kit_state(self), tokens))
             except Exception:
@@ -3538,7 +3546,8 @@ def build_window(plugin_registry=None):
                     pass                                        # one that fails to stop must not block the rest
             self.radio_off()
             for stop in (self.satpass_off, self.credits_off, self.favourites_off, self.files_off,
-                         self.webaccess_off, self.toolindex_off, getattr(self, "tiles_off", None)):
+                         self.webaccess_off, self.toolindex_off, getattr(self, "tiles_off", None),
+                         getattr(getattr(self, "alert_watch", None), "close", None)):
                 if stop is not None:
                     try:
                         stop()                                  # each deactivate is idempotent and frees its timer

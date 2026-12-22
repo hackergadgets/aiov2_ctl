@@ -502,7 +502,8 @@ class NavtexAdapter(_Adapter):
         class Log(navtex.NavtexLog):
             def add(self, msg):
                 stored = super().add(msg)
-                adapter.heard("message", {"station_name": msg.station_name,
+                adapter.heard("message", {"station_name": msg.station_name, "freq_khz": msg.freq_khz,
+                                          "complete": msg.complete,
                                           "subject": msg.subject_name, "ident": msg.ident}, msg.text)
                 return stored
 
@@ -1603,7 +1604,9 @@ def build_panel(win, Switch=None):
 
         def check_watchlist(self, event):
             note = event.get("notify")
-            if note and hasattr(win, "notify_user"):
+            watch = getattr(win, "alert_watch", None)
+            taken = watch is not None and watch.decoder_event(self.spec.key, event)
+            if note and not taken and hasattr(win, "notify_user"):
                 win.notify_user(**note)
             watchlist = getattr(win, "watchlist", None)
             if watchlist is not None:
@@ -2303,7 +2306,10 @@ def build_panel(win, Switch=None):
         for key in SOURCE_SETUPS:
             by_key[key].review_cancelled = True
         timer.stop()
+        watch = getattr(win, "alert_watch", None)
         for card in cards:
+            if watch is not None and watch.keeps(card.spec.key):
+                continue                         # the alert watch is on: SAME and NAVTEX carry on listening
             card.stop()                          # leaving the tab frees the dongle
 
     def positions():

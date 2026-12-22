@@ -121,6 +121,8 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
         setting(v, name, "", box)
         note_boxes[key] = box
     left.addStretch(1)
+    from . import alert_watch_view
+    refresh_watch = alert_watch_view.add_settings(win, card("Alert watch", right), onoff, setting, button)
     v = card("How", right)
     for key, name, hint in (("toasts", "Pop-up notices inside the app", "A notice over the corner of the window."),
                             ("system", "Desktop notifications too", "The desktop's own, which show when the app "
@@ -147,6 +149,7 @@ def build_notifications(win, page, columns, card, onoff, setting, label, button)
     def refresh_notifications():
         for key, box in note_boxes.items():
             box.setChecked(bool(win.notifier.cfg.get(key)))
+        refresh_watch()
         _set_text(daemon_note, "A desktop notification service is running." if win.notifier.daemon_available() else
                             "No desktop notification service found, so only in-app notices will show. "
                             "To get desktop ones install one: sudo apt install dunst")

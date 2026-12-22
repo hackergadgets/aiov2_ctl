@@ -785,6 +785,7 @@ SETTINGS_SCHEMA = {
     "notice_seconds": {"kind": "int", "min": 3, "max": 30},
     "high_contrast": {"kind": "bool"},
     "crash_reports": {"kind": "bool"},
+    "alert_watch": {"kind": "bool"},
     "home_tab": {"kind": "bool"},
     "home_sitrep": {"kind": "bool"},
     "shortcuts_tab": {"kind": "bool"},

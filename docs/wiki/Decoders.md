@@ -122,7 +122,18 @@ has no slide.
 406 MHz distress-beacon bursts, decoded to a beacon identity. Needs `rtl_fm`. Decode only: this kit never synthesises a beacon.
 
 ### SAME weather alerts
-NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm`. This is a United States service. The receiver decodes headers only. While it is running, I also show new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications.
+NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm`. This is a United States service. The receiver decodes headers only. While it is running, I also show new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications. I cannot test SAME on the air from the UK, so it stays marked untested on the air until someone in the United States confirms it.
+
+### Alert watch
+Turn on **Settings > Notifications > Alert watch** to have an alert reach you on any screen. It is off by default. It takes alerts from three decoders:
+
+- **SAME**, untested on the air as above.
+- **NAVTEX** navigational warnings, meteorological warnings, and search and rescue or piracy messages. Forecasts and other subjects stay on the card.
+- **EPIRB** recordings you pick. The app does not listen for beacons live.
+
+An alert shows along the top of every screen, as a pop-up and as a desktop notification, with what it is, where it came from and when it ends. Select the strip to read it, dismiss it or see the alerts heard before. NAVTEX and beacon messages carry no end time, so a NAVTEX alert stays for 12 hours after it was last heard and a beacon for one hour.
+
+The watch only listens. It never starts or tunes the receiver. With it on, a SAME or NAVTEX decoder you started keeps running when you leave the tab. It stops when you open a screen that needs the receiver, such as **SDR**, press **Y**, or close the app. Anything else that needs the receiver, such as a scheduled capture, finds it busy until then. The status bar reads **Alerts: listening** or **Alerts: not listening**, and the watch window says why. Listening means the decoder is running, not that a signal is being received.
 
 ### TETRA
 TETRA network and control metadata from a downlink carrier. The backend finds its own decoder, so the card reads **Not installed** until one is present. Band: typically 380 to 430 MHz. Voice is out of scope: this reads the network side only, receive only.
