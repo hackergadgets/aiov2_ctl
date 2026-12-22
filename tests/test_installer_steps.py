@@ -1,0 +1,106 @@
+"""The installer window's steps, progress bar and folded-away detail."""
+import inspect
+
+import aiov2_ctl as a
+
+
+def test_steps_are_done_now_and_still_to_come():
+    assert a.INSTALLER_STEPS == ("Choose", "Review", "Install", "Done")
+    assert a.installer_step_states(0) == ["now", "todo", "todo", "todo"]
+    assert a.installer_step_states(2) == ["done", "done", "now", "todo"]
+    assert a.installer_step_states(3) == ["done", "done", "done", "now"]
+
+
+def test_progress_follows_the_landmarks_in_the_output():
+    assert a.install_progress("") == (5, "Asking for root.")
+    assert a.install_progress("Hit:1 http://deb.debian.org/debian trixie InRelease\n")[0] == 12
+    text = "Hit:1 x\nReading package lists...\n"
+    assert a.install_progress(text) == (25, "Working out what to change.")
+    text += "This will install: core, tray\n"
+    assert a.install_progress(text) == (35, "Installing packages and files.")
+    text += "No package changes.\n"
+    assert a.install_progress(text) == (78, "Writing settings.")
+    text += "Installed /etc/sudoers.d/aiov2_ctl for user 'x'.\n"
+    assert a.install_progress(text)[0] == 88
+    text += "Result\nInstall complete.\n"
+    assert a.install_progress(text) == (95, "Checking what went in.")
+
+
+def test_progress_names_the_package_being_installed_and_stops_short_of_the_next_landmark():
+    text = "Reading package lists...\nThis will install: nettools\nUnpacking nmap (7.95) ...\nSetting up iperf3:arm64 (3.18) ...\n"
+    assert a.install_progress(text) == (39, "Installing packages: iperf3.")
+    many = text + "Setting up thing (1) ...\n" * 200
+    assert a.install_progress(many)[0] == 78
+
+
+def test_progress_never_reaches_the_end_from_output_alone():
+    everything = "Reading package lists...\nThis will install: x\nNo package changes.\nInstalled /etc/sudoers.d/a\nResult\n"
+    assert a.install_progress(everything)[0] < 100
+    assert a.install_progress(everything, finished=True) == (100, "Finished.")
+
+
+def test_progress_only_grows_as_more_is_printed():
+    text = ("Hit:1 x\nReading package lists...\nThis will install: core\nUnpacking a (1) ...\nSetting up a (1) ...\n"
+            "No package changes.\nInstalled /etc/sudoers.d/aiov2_ctl\nResult\nInstall complete.\n")
+    seen = [a.install_progress(text[:n])[0] for n in range(0, len(text) + 1, 7)]
+    assert seen == sorted(seen)
+
+
+def test_the_word_result_inside_a_line_is_not_the_result_landmark():
+    assert a.install_progress("Reading package lists...\nThe Result was fine\n")[0] == 25
+
+
+def test_plan_summary_is_short_and_says_nothing_has_changed():
+    assert a.installer_plan_summary(3, False) == "3 features ticked. Checking packages..."
+    assert a.installer_plan_summary(1, False).startswith("1 feature ticked.")
+    out = a.installer_plan_summary(26, False, ["Unavailable in local package lists: kismet", "No package changes.",
+                                               "Approval token: --approve-plan=abc", ""], [])
+    assert out.splitlines() == ["26 features ticked.", "Unavailable in local package lists: kismet",
+                                "No package changes.", "Nothing has been changed yet."]
+    assert "Some are being removed." in a.installer_plan_summary(2, True, [], [])
+
+
+def test_plan_summary_leads_with_what_stops_it():
+    out = a.installer_plan_summary(2, False, ["No package changes."], ["apt is locked by another program."])
+    assert out.splitlines() == ["2 features ticked.", "This cannot go ahead yet:", "apt is locked by another program."]
+    assert "Nothing has been changed yet." not in out
+
+
+def test_window_has_steps_a_bar_folded_detail_and_a_done_key():
+    source = inspect.getsource(a.build_installer_window)
+    for part in ("QProgressBar()", 'QPushButton("Done")', 'QPushButton("Next: see the plan")', "self.show_step(3)",
+                 '"the full plan"', '"details"', "self.bar.setValue(max(self.bar.value(), percent))"):
+        assert part in source, part
+    # A failure opens the details by itself, and only a clean finish fills the bar.
+    failed = source[source.index("def finished("):source.index("def back_to_list")]
+    assert "self.bar.setValue(100)" in failed and "self.set_details(self.log, self.log_fill, self.log_toggle, True" in failed
+    assert failed.index("if ok:") < failed.index("self.bar.setValue(100)")
+
+
+def test_window_walks_the_steps_offscreen(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    window = a.build_installer_window(how=None)
+    try:
+        assert [lab.property("state") for lab in window.step_labels] == ["now", "todo", "todo", "todo"]
+        assert window.plan_text.isHidden() and window.log.isHidden()
+        window.plan_toggle.click()
+        assert not window.plan_text.isHidden() and window.plan_toggle.text() == "Hide the full plan"
+        window.plan_toggle.click()
+        assert window.plan_text.isHidden() and window.plan_toggle.text() == "Show the full plan"
+        window.show_step(2)
+        window.show_progress("Reading package lists...\nThis will install: core\nNo package changes.\n")
+        assert window.bar.value() == 78
+        window.show_progress("")
+        assert window.bar.value() == 78                       # never backwards
+        window.mode = "install"
+        window.finished(1)
+        assert window.run_head.text() == "Finished, with problems" and not window.log.isHidden()
+        assert window.bar.value() == 78 and window.step == 3
+        window.finished(0)
+        assert window.run_head.text() == "All done" and window.bar.value() == 100
+        assert window.close_button.isEnabled() and window.close_button.text() == "Done"
+    finally:
+        window.close()
+        app.processEvents()

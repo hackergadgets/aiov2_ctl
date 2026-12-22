@@ -83,8 +83,16 @@ def installer_sheet():
         font, heading = f'font-family: "{style.families()[0]}";', "font-size: 24px;"
     else:
         font, heading = 'font-family: "Spleen 8x16"; font-size: 16px;', 'font-family: "Spleen 8x16"; font-size: 32px;'
+    t = style.TOKENS[style.theme()]
     return (f"QLabel {{ {font} }}\nQLabel#heading {{ {heading} font-weight: bold; }}\n"
-            "QCheckBox { spacing: 12px; }\nQPushButton { min-width: 104px; }\n")
+            "QCheckBox { spacing: 12px; }\nQPushButton { min-width: 104px; }\n"
+            "QPushButton#next { min-width: 240px; }\n"
+            f"QLabel#step {{ color: {t['muted']}; padding: 4px 18px 6px 0px; border-bottom: 3px solid transparent; }}\n"
+            f"QLabel#step[state=\"done\"] {{ color: {t['text']}; }}\n"
+            f"QLabel#step[state=\"now\"] {{ color: {t['accent']}; border-bottom: 3px solid {t['accent']}; }}\n"
+            f"QProgressBar {{ min-height: 26px; border: 2px solid {t['muted']}; border-radius: 0px; "
+            f"background: {t['bg']}; color: {t['text']}; text-align: center; {font} }}\n"
+            f"QProgressBar::chunk {{ background: {t['accent']}; }}\n")
 
 
 def _system_dark(app):

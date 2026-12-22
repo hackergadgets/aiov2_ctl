@@ -18077,6 +18077,57 @@ def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded:
     return text
 
 
+INSTALLER_STEPS = ("Choose", "Review", "Install", "Done")
+
+
+def installer_step_states(current: int) -> list[str]:
+    """'done', 'now' or 'todo' for each step along the top of the installer window."""
+    return ["done" if i < current else "now" if i == current else "todo" for i in range(len(INSTALLER_STEPS))]
+
+
+_APT_STEP = re.compile(r"^(?:Preparing to unpack|Unpacking|Setting up) (\S+)", re.M)
+
+
+def install_progress(text: str, finished: bool = False) -> tuple[int, str]:
+    """How far an install has got, read from what it has printed so far: a percentage and a line saying what
+    it is doing. The installer prints no count of its own, so this goes by the landmarks in its output. It is
+    a guide for the bar, never proof that anything worked: the result line and the exit code say that."""
+    if finished:
+        return 100, "Finished."
+    percent, stage = 5, "Asking for root."
+    if text.strip():
+        percent, stage = 12, "Refreshing the package lists."
+    if "Reading package lists" in text:
+        percent, stage = 25, "Working out what to change."
+    if "This will install" in text or "This will repair" in text or "This will remove" in text:
+        percent, stage = 35, "Installing packages and files."
+    packages = _APT_STEP.findall(text)
+    if packages:
+        percent = max(percent, min(78, 35 + 2 * len(packages)))
+        stage = "Installing packages: " + packages[-1].split(":")[0].rstrip(".") + "."
+    if "No package changes." in text:
+        percent, stage = max(percent, 78), "Writing settings."
+    if "Installed /etc/sudoers" in text:
+        percent, stage = max(percent, 88), "Writing settings."
+    if re.search(r"^Result\s*$", text, re.M):
+        percent, stage = max(percent, 95), "Checking what went in."
+    return percent, stage
+
+
+def installer_plan_summary(count: int, removing: bool, notes: Iterable[str] | None = None,
+                           errors: Iterable[str] | None = None) -> str:
+    """The few lines shown on the Review step in place of the whole plan, which stays one press away."""
+    lines = [f"{count} feature{'s' if count != 1 else ''} ticked." + (" Some are being removed." if removing else "")]
+    if notes is None and errors is None:
+        return lines[0] + " Checking packages..."
+    errors = [e for e in (errors or ()) if e.strip()]
+    if errors:
+        return "\n".join([lines[0], "This cannot go ahead yet:", *errors])
+    lines += [n for n in (notes or ()) if n.strip() and not n.startswith("Approval token")]
+    lines.append("Nothing has been changed yet.")
+    return "\n".join(lines)
+
+
 def installer_finished_text(mode: str, exit_code: int) -> str:
     what = "Repair" if mode == "repair" else "Install"
     if exit_code == 0:
@@ -18096,6 +18147,11 @@ QCheckBox { font-weight: bold; spacing: 10px; }
 QCheckBox::indicator { width: 22px; height: 22px; }
 QPushButton { padding: 8px 16px; }
 QPlainTextEdit { font-family: monospace; font-size: 10pt; }
+QLabel#step { font-size: 11pt; padding: 4px 14px 4px 0px; color: gray; }
+QLabel#step[state="now"] { font-weight: bold; color: palette(window-text); border-bottom: 3px solid palette(highlight); }
+QLabel#step[state="done"] { color: palette(window-text); }
+QProgressBar { min-height: 26px; text-align: center; }
+QPushButton#next { min-width: 220px; font-weight: bold; }
 """
 
 # With the Ops app's look on the window, its own sheet does the colours, the font and the buttons: only the
@@ -18103,6 +18159,11 @@ QPlainTextEdit { font-family: monospace; font-size: 10pt; }
 INSTALLER_THEMED_STYLE = """
 QLabel#heading { font-size: 24px; font-weight: bold; }
 QCheckBox { spacing: 12px; }
+QLabel#step { padding: 4px 14px 4px 0px; color: gray; }
+QLabel#step[state="now"] { font-weight: bold; color: palette(window-text); border-bottom: 3px solid palette(highlight); }
+QLabel#step[state="done"] { color: palette(window-text); }
+QProgressBar { min-height: 26px; text-align: center; }
+QPushButton#next { min-width: 220px; }
 """
 
 
@@ -18140,8 +18201,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
     """The installer window, built but not shown. Needs a QApplication. Kept apart from run_installer so it can
     be driven by hand on a real screen."""
     from PyQt6.QtCore import QProcess, Qt
-    from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-                                 QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+    from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
+                                 QProgressBar, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
     state = install_state() if state is None else state
     facts = hardware_facts() if facts is None else facts
@@ -18168,11 +18229,35 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.stack = QStackedWidget()
             outer = QVBoxLayout(self)
             outer.setContentsMargins(18, 14, 18, 14)
+            # The steps along the top: where you are, what is behind you and what is still to come.
+            strip = QHBoxLayout()
+            self.step_labels = []
+            for number, name in enumerate(INSTALLER_STEPS, 1):
+                label = QLabel(f"{number} {name}")
+                label.setObjectName("step")
+                strip.addWidget(label)
+                self.step_labels.append(label)
+            strip.addStretch(1)
+            outer.addLayout(strip)
             outer.addWidget(self.stack)
             self.stack.addWidget(self.choose_page())
             self.stack.addWidget(self.plan_page())
             self.stack.addWidget(self.run_page())
             self.show_ticks()
+            self.show_step(0)
+
+        def show_step(self, current: int) -> None:
+            self.step = current
+            for label, state in zip(self.step_labels, installer_step_states(current)):
+                label.setProperty("state", state)
+                label.style().unpolish(label)
+                label.style().polish(label)
+
+        def set_details(self, text: QWidget, fill: QWidget, button: QPushButton, shown: bool, what: str) -> None:
+            """Open or fold away a long text, keeping the page's other parts where they are."""
+            text.setVisible(shown)
+            fill.setVisible(not shown)
+            button.setText(("Hide " if shown else "Show ") + what)
 
         # -- page 1: choose
         def choose_page(self) -> QWidget:
@@ -18226,7 +18311,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.repair_button = QPushButton("Repair what is installed")
             self.repair_button.clicked.connect(lambda: self.show_plan("repair"))
             keys.addWidget(self.repair_button)
-            self.next_button = QPushButton("See the plan")
+            self.next_button = QPushButton("Next: see the plan")
+            self.next_button.setObjectName("next")
             self.next_button.setDefault(True)
             self.next_button.clicked.connect(lambda: self.show_plan("install"))
             keys.addWidget(self.next_button)
@@ -18264,9 +18350,23 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.plan_head = QLabel()
             self.plan_head.setObjectName("heading")
             col.addWidget(self.plan_head)
+            self.plan_summary = QLabel()
+            self.plan_summary.setObjectName("message")
+            self.plan_summary.setWordWrap(True)
+            col.addWidget(self.plan_summary)
+            row = QHBoxLayout()
+            self.plan_toggle = QPushButton()
+            self.plan_toggle.clicked.connect(lambda: self.set_details(
+                self.plan_text, self.plan_fill, self.plan_toggle, not self.plan_text.isVisibleTo(page), "the full plan"))
+            row.addWidget(self.plan_toggle)
+            row.addStretch(1)
+            col.addLayout(row)
             self.plan_text = QPlainTextEdit()
             self.plan_text.setReadOnly(True)
             col.addWidget(self.plan_text, 1)
+            self.plan_fill = QWidget()
+            col.addWidget(self.plan_fill, 1)
+            self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, False, "the full plan")
             self.purge_browser_profile = QCheckBox("Also delete IGA history, bookmarks and saved logins")
             self.purge_browser_profile.setToolTip("Close IGA and the Ops app first. This cannot be undone.")
             col.addWidget(self.purge_browser_profile)
@@ -18276,10 +18376,11 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.how_label)
             keys = QHBoxLayout()
             back = QPushButton("Back")
-            back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+            back.clicked.connect(lambda: (self.stack.setCurrentIndex(0), self.show_step(0)))
             keys.addWidget(back)
             keys.addStretch(1)
             self.go_button = QPushButton("Install")
+            self.go_button.setObjectName("next")
             self.go_button.clicked.connect(self.start)
             keys.addWidget(self.go_button)
             col.addLayout(keys)
@@ -18303,6 +18404,10 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.go_button.setText("Repair" if mode == "repair" else "Remove and install" if lead else "Install")
             self.go_button.setEnabled(False)
             self.approval = None
+            self.removing = bool(lead) and mode != "repair"
+            self.plan_summary.setText(installer_plan_summary(len(self.chosen), self.removing))
+            self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, False, "the full plan")
+            self.show_step(1)
             self.how_label.setText({
                 "sudo": "Nothing has been changed yet. Pressing the button runs this as root with sudo.",
                 "pkexec": "Nothing has been changed yet. Pressing the button asks for your password, then runs "
@@ -18328,6 +18433,10 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             if generation != self.preview_generation:
                 return
             self.plan_text.appendPlainText("\n".join(report["notes"] + report["errors"]))
+            self.plan_summary.setText(installer_plan_summary(len(self.chosen), getattr(self, "removing", False),
+                                                             report["notes"], report["errors"]))
+            if report["errors"]:
+                self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, True, "the full plan")
             if not report["errors"]:
                 self.approval = report["token"]
                 self.go_button.setEnabled(self.how is not None)
@@ -18339,9 +18448,26 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.run_head = QLabel()
             self.run_head.setObjectName("heading")
             col.addWidget(self.run_head)
+            self.stage_label = QLabel()
+            self.stage_label.setObjectName("message")
+            self.stage_label.setWordWrap(True)
+            col.addWidget(self.stage_label)
+            self.bar = QProgressBar()
+            self.bar.setRange(0, 100)
+            col.addWidget(self.bar)
+            row = QHBoxLayout()
+            self.log_toggle = QPushButton()
+            self.log_toggle.clicked.connect(lambda: self.set_details(
+                self.log, self.log_fill, self.log_toggle, not self.log.isVisibleTo(page), "details"))
+            row.addWidget(self.log_toggle)
+            row.addStretch(1)
+            col.addLayout(row)
             self.log = QPlainTextEdit()
             self.log.setReadOnly(True)
             col.addWidget(self.log, 1)
+            self.log_fill = QWidget()
+            col.addWidget(self.log_fill, 1)
+            self.set_details(self.log, self.log_fill, self.log_toggle, False, "details")
             self.done_label = QLabel()
             self.done_label.setObjectName("message")
             self.done_label.setWordWrap(True)
@@ -18351,7 +18477,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.again_button.clicked.connect(self.back_to_list)
             keys.addWidget(self.again_button)
             keys.addStretch(1)
-            self.close_button = QPushButton("Close")
+            self.close_button = QPushButton("Done")
+            self.close_button.setObjectName("next")
             self.close_button.clicked.connect(self.close)
             keys.addWidget(self.close_button)
             col.addLayout(keys)
@@ -18369,6 +18496,10 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")
             self.again_button.setEnabled(False)
             self.close_button.setEnabled(False)
+            self.bar.setValue(0)
+            self.set_details(self.log, self.log_fill, self.log_toggle, False, "details")
+            self.show_progress("")
+            self.show_step(2)
             self.stack.setCurrentIndex(2)
             self.process = QProcess(self)
             self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -18382,22 +18513,38 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.log.moveCursor(self.log.textCursor().MoveOperation.End)
             self.log.insertPlainText(text)
             self.log.ensureCursorVisible()
+            self.show_progress(self.log.toPlainText())
+
+        def show_progress(self, text: str) -> None:
+            percent, stage = install_progress(text)
+            self.bar.setValue(max(self.bar.value(), percent))        # the bar never goes backwards
+            self.stage_label.setText(stage)
 
         def failed_to_start(self, error: QProcess.ProcessError) -> None:
             if error == QProcess.ProcessError.FailedToStart:
                 self.finished(127)
 
         def finished(self, code: int, _status: QProcess.ExitStatus | None = None) -> None:
-            self.run_head.setText("Finished")
+            ok = code == 0
+            self.run_head.setText("All done" if ok else "Finished, with problems")
+            self.stage_label.setText("Finished." if ok else "It stopped before the end. The details say where.")
+            if ok:
+                self.bar.setValue(100)
+            else:
+                self.set_details(self.log, self.log_fill, self.log_toggle, True, "details")
             self.done_label.setText(installer_finished_text(self.mode, code))
             self.again_button.setEnabled(True)
             self.close_button.setEnabled(True)
+            self.close_button.setDefault(True)
+            self.close_button.setFocus()
+            self.show_step(3)
 
         def back_to_list(self) -> None:
             self.state = install_state()
             self.picker.message = ""
             self.show_ticks()
             self.stack.setCurrentIndex(0)
+            self.show_step(0)
 
         def closeEvent(self, event: "QCloseEvent") -> None:
             # An install that is under way is never cut off half done by closing the window.
