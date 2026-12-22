@@ -9,6 +9,8 @@ Aircraft come from readsb's aircraft.json when the readsb service is already run
 Ships and APRS run their own receiver from the buttons on the tab, and only one program can hold the dongle, so
 starting one stops the other. Positions are each sender's own report, never a guess from signal strength.
 
+Covered ground (ops_gui/coverage.py) shades where the owner's saved tracks have been. It is off until switched on.
+
 Everything above build() is pure, so it can be tested without a window. Receive only.
 """
 import collections
@@ -28,6 +30,8 @@ DEFAULT_VIEW = {"lat": 53.38, "lon": -1.47, "z": 10}
 PIXMAPS_KEPT = 300
 LAYERS = (("adsb", "Aircraft"), ("ais", "Ships"), ("aprs", "APRS"), ("hfdl", "HFDL"))
 OFFLINE_HINT = "Offline, cached tiles only"
+COVERAGE_EVERY = 30                 # seconds between looks for new or longer tracks while the shading is on
+COVERAGE_ALPHA = 120
 STALE_ALPHA = 0.5
 DISTRESS = "#ff4040"
 
@@ -253,13 +257,13 @@ def save_setting(win, key, value):
 # ---- the window ------------------------------------------------------------------------------------------------
 
 def build(win):
-    from PyQt6.QtCore import QObject, QPointF, Qt, QTimer, pyqtSignal
-    from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt6.QtCore import QObject, QPointF, QRect, Qt, QTimer, pyqtSignal
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                  QPushButton, QVBoxLayout, QWidget)
     from ops_agent import ais, aprs
 
-    from . import style, tiles_panel
+    from . import coverage, style, tiles_panel
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -270,6 +274,7 @@ def build(win):
 
     class Signals(QObject):
         tile = pyqtSignal(object, bytes)
+        ground = pyqtSignal(object)
 
     store = maplayer.TrackStore()
     signals = Signals()
@@ -288,6 +293,11 @@ def build(win):
             self.shown = {k: True for k, _ in LAYERS}
             self.setMinimumSize(200, 150)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.covering = False
+            self.ground, self.ground_tiles, self.ground_words = None, collections.OrderedDict(), (None, "")
+            self.reader, self.reading = coverage.Reader(), None
+            self.closing = threading.Event()
+            signals.ground.connect(self.got_ground)
             signals.tile.connect(self.got_tile)
             self.worker_thread = threading.Thread(target=self.worker, daemon=True)
             self.worker_thread.start()
@@ -314,6 +324,60 @@ def build(win):
             if self.worker_thread is not None and self.worker_thread.is_alive():
                 self.jobs.put(None)
                 self.worker_thread.join(timeout=2)
+            self.closing.set()
+            if self.reading is not None:
+                self.reading.join(timeout=2)
+
+        def read_ground(self):
+            """Look for new or changed tracks on a thread, one look at a time."""
+            if self.closing.is_set() or (self.reading is not None and self.reading.is_alive()):
+                return
+
+            def work():
+                ground = self.reader.read(self.closing.is_set)
+                if ground is not None and not self.closing.is_set():
+                    signals.ground.emit(ground)
+
+            self.reading = threading.Thread(target=work, daemon=True)
+            self.reading.start()
+
+        def got_ground(self, ground):
+            if ground is not self.ground:
+                self.ground, self.ground_words = ground, (None, "")
+                self.ground_tiles.clear()
+                self.update()
+
+        def set_covering(self, on):
+            self.covering = on
+            if on:
+                self.read_ground()
+            self.update()
+
+        def ground_tile(self, z, x, y, colour):
+            """One map tile of covered ground, a dot a cell, or None when there is none. Drawn once and kept."""
+            key = (z, x, y, colour)
+            if key not in self.ground_tiles:
+                across, cells = self.ground.tile(z, x, y)
+                image = None
+                if cells:
+                    image = QImage(across, across, QImage.Format.Format_ARGB32)
+                    image.fill(0)
+                    c = QColor(colour)
+                    c.setAlpha(COVERAGE_ALPHA)
+                    for cx, cy in cells:
+                        image.setPixel(cx, cy, c.rgba())
+                self.ground_tiles[key] = image
+                while len(self.ground_tiles) > PIXMAPS_KEPT:
+                    self.ground_tiles.popitem(last=False)
+            self.ground_tiles.move_to_end(key)
+            return self.ground_tiles[key]
+
+        def ground_note(self):
+            """The words for the shading, worked out again only when the view or the tracks change."""
+            key = (*self.view.values(), self.width(), self.height())
+            if self.ground_words[0] != key:
+                self.ground_words = key, coverage.words(self.ground, self.view, self.width(), self.height())
+            return self.ground_words[1]
 
         def got_tile(self, key, data):
             self.asked.discard(key)
@@ -338,6 +402,11 @@ def build(win):
                 elif key not in self.asked:
                     self.asked.add(key)
                     self.jobs.put(key)
+            if self.covering and self.ground is not None:
+                for x, y, sx, sy in visible_tiles(self.view, w, h):
+                    image = self.ground_tile(z, x, y, tok()["accent"])
+                    if image is not None:
+                        p.drawImage(QRect(int(sx), int(sy), TILE, TILE), image)
             for rec in store.records():
                 if not self.shown.get(rec.get("source"), True):
                     continue
@@ -410,6 +479,11 @@ def build(win):
             r = p.fontMetrics().boundingRect(note)
             p.drawRect(w - r.width() - 10, h - r.height() - 6, r.width() + 10, r.height() + 6)
             p.drawText(w - r.width() - 5, h - 6, note)
+            if self.covering:
+                note = self.ground_note()
+                r = p.fontMetrics().boundingRect(note)
+                p.drawRect(0, 0, r.width() + 10, r.height() + 6)
+                p.drawText(5, r.height(), note)
             p.end()
 
         def remember(self):
@@ -547,6 +621,14 @@ def build(win):
     satellite_btn.setCheckable(True)
     satellite_btn.setToolTip("Offline imagery in satellite/z/x/y.png or aerial/z/x/y.png inside the map tile cache")
 
+    ground_btn = QPushButton("Covered ground")
+    ground_btn.setCheckable(True)
+    ground_btn.setToolTip(coverage.TOOLTIP)
+
+    def toggle_ground(on):
+        canvas.set_covering(on)
+        save_setting(win, "map_coverage", on)
+
     def refresh_contacts():
         if not canvas.sidebar_open:
             return
@@ -629,6 +711,9 @@ def build(win):
     contacts_btn.setChecked(sidebar_expanded(win.settings))
     contacts_btn.toggled.connect(toggle_sidebar)
     satellite_btn.toggled.connect(set_mode)
+    ground_btn.setChecked((win.settings or {}).get("map_coverage") is True)
+    canvas.set_covering(ground_btn.isChecked())
+    ground_btn.toggled.connect(toggle_ground)
     refresh_views()
     refresh_style()
 
@@ -656,6 +741,7 @@ def build(win):
     controls.addWidget(contacts_btn)
     controls.addWidget(track_radio_btn)
     controls.addWidget(satellite_btn)
+    controls.addWidget(ground_btn)
     controls.addWidget(tiles_panel.download_button(
         win, page, lambda: (canvas.view["lat"], canvas.view["lon"])), 1)
     outer.addLayout(controls)
@@ -779,10 +865,17 @@ def build(win):
         refresh_contacts()
         canvas.update()
 
+    def look_for_tracks():
+        if canvas.covering and page.isVisible():
+            canvas.read_ground()
+
     refresh_track_radio()
     timer = QTimer(page)
     timer.timeout.connect(tick)
     timer.start(1000)
+    ground_timer = QTimer(page)
+    ground_timer.timeout.connect(look_for_tracks)
+    ground_timer.start(COVERAGE_EVERY * 1000)
     page.destroyed.connect(lambda *_: (stop_all(), canvas.shutdown()))
     page.canvas, page.store, page.stop_all = canvas, store, stop_all
 
