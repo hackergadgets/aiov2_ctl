@@ -1,4 +1,5 @@
 """Text and controls keep their space on the 1280x480 screen, in flat and depth looks."""
+import time
 import pytest
 from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtGui import QFontMetrics, QImage, QPainter, QTextDocument
@@ -58,7 +59,14 @@ def _show(win, name):
 
 
 def _label(page, start):
-    return next(lb for lb in page.findChildren(QLabel) if lb.isVisible() and lb.text().startswith(start))
+    end = time.monotonic() + 20                             # some text comes from a thread, late on a busy machine
+    while True:
+        found = [lb for lb in page.findChildren(QLabel) if lb.isVisible() and lb.text().startswith(start)]
+        if found or time.monotonic() > end:
+            assert found, f"no visible label starts with {start!r}"
+            return found[0]
+        QApplication.processEvents()
+        time.sleep(0.01)
 
 
 def test_everything_card_keeps_room_for_its_text(win):

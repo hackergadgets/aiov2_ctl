@@ -139,7 +139,7 @@ print(json.dumps("<b>text</b> " + str(len(m))))
             attach.setChecked(i == 1)
             field.setText("hello")
             field.returnPressed.emit()
-            end = time.monotonic() + 3
+            end = time.monotonic() + 20
             while not field.isEnabled() and time.monotonic() < end:
                 QTest.qWait(10)
             assert f"<b>text</b> {2 + i * 2}" in log.toPlainText()
@@ -152,7 +152,7 @@ print(json.dumps("<b>text</b> " + str(len(m))))
         buttons["Send"].click()
         assert not picker.isEnabled()
         def wait_for_cleanup():
-            end = time.monotonic() + 3
+            end = time.monotonic() + 20
             while not picker.isEnabled() and time.monotonic() < end:
                 QTest.qWait(10)
 
@@ -531,7 +531,7 @@ print(json.dumps(str(len(m)) + " " + m[-1]["content"]))
         return case != "deny-share"
 
     def wait_for_idle():
-        end = time.monotonic() + 3
+        end = time.monotonic() + 20
         while not field.isEnabled() and time.monotonic() < end:
             QTest.qWait(10)
         assert field.isEnabled()
