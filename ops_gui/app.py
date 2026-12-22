@@ -499,9 +499,10 @@ def build_window(plugin_registry=None):
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
                  lambda w: w.make_tiles_page()),
             )
-            from . import mapview, shortcuts_panel
+            from . import comms_plan_page, mapview, shortcuts_panel
             self.page_factories = {"Shortcuts": shortcuts_panel.build_panel,
                                    "Apps": apps.build, mapview.TAB: mapview.build,
+                                   comms_plan_page.TAB: comms_plan_page.build,
                                    **{tab: build for _, _, tab, build in self.optional_tabs}}
             self.page_hosts = {}
             self._needs_recolour = set()
@@ -930,7 +931,8 @@ def build_window(plugin_registry=None):
                                   offline_maps=getattr(self, "offline_tiles", False),
                                   webaccess=bool(self.flag("webaccess_enabled")),
                                   tool_index=bool(self.flag("tool_index_on")),
-                                  occupancy=bool(self.flag("occupancy_on")))
+                                  occupancy=bool(self.flag("occupancy_on")),
+                                  comms_plan=bool(self.flag("comms_plan_on")))
             if getattr(self, "ai_console_on", False) and "AI Console" not in names:
                 anchor = "Terminal" if "Terminal" in names else "Media"
                 names = list(names)
@@ -3153,7 +3155,7 @@ def build_window(plugin_registry=None):
                     webaccess_panel.stop(wa)
                 self.webaccess_off()
             if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
-                       "radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
+                       "radio_tab", "decoders_tab", "transmit_tab", "map_tab", "comms_plan_on"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
             if key == "security_tools":
                 from . import sectools_panel

@@ -106,6 +106,12 @@ SECTION_STEPS = {
     "Favourites": (
         Step("Saved entries", "Select an entry to open its saved frequency, channel or place.", "controls", ("list",)),
     ),
+    "Comms plan": (
+        Step("Sections", "Choose the PACE plan, check-ins, contacts, repeaters or channels.", "controls",
+             ("pace_b",)),
+        Step("Entries", "Press Enter on a line to change it, or on a channel to listen to it.", "controls",
+             ("list",)),
+    ),
     "Files": (
         Step("Files and notes", "Choose a folder, select a file and read its contents.", "controls", ("folder", "list", "view")),
     ),

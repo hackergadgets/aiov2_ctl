@@ -59,6 +59,7 @@ CONSUMERS = {
     "Satellites": Need(frozenset({"sdr", "gps"})),
     "Favourites": Need(),
     "Files": Need(),
+    "Comms plan": Need(),
     "Offline maps": Need(),
     "Web access": Need(),
     "Tool index": Need(),

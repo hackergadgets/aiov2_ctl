@@ -99,6 +99,10 @@ _CURATED = (
        "Your saved frequencies, channels and places in one list, each with a Go that opens it where it belongs."),
     _e("files", "Files and notes", "files notes captures recordings browse folder note", "tab", "Files", "",
        "Browse your saved captures and keep short notes, all held on the uConsole."),
+    _e("comms-plan", "Comms plan", "pace primary alternate contingency emergency check-in contacts repeaters pmr446 "
+       "cb channel 16 calling frequencies", "tab", "Comms plan", "",
+       "Your PACE plan, check-in times, contacts and repeaters in a private file, with a list of UK channels and "
+       "who may transmit on each. It listens only."),
     _e("offline-maps", "Offline maps", "offline map tiles cache save area download mbtiles", "tab",
        "Offline maps", "",
        "Save map tiles for an area to disk so the Map tab draws it with no signal."),
