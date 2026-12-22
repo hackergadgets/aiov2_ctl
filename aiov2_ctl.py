@@ -13425,8 +13425,8 @@ FEATURES = (
      "required": False, "default": False, "apt": ("espeak-ng",), "hardware": "desktop", "needs": ("app",)},
     {"key": "localai", "title": "Local AI model",
      "summary": "A small language model that runs on the uConsole, for Squelch and Local chat. It works offline and "
-                "needs no account. It is a big download, about 1.2 GB, and its engine is built here, which can take half "
-                "an hour. It needs 4 GB of memory or more.",
+                "needs no account. It is a big download, about 1.2 GB, and its engine is built here, which takes about six "
+                "minutes on a CM5 and longer on a CM4. It needs 4 GB of memory or more.",
      "required": False, "default": False,
      "apt": ("python3-venv", "python3-pip", "python3-numpy", "python3-jinja2", "python3-diskcache",
              "python3-typing-extensions", "cmake", "ninja-build", "build-essential"),
@@ -14647,7 +14647,7 @@ def _local_ai_steps(key: str, state: PlannerState) -> list[PlanStep]:
                   f"Download the Qwen2.5 1.5B model ({LOCAL_AI_MODEL[1] / 1e9:.1f} GB, from its makers on Hugging Face) "
                   f"and the source of its engine, llama-cpp-python ({LOCAL_AI_ENGINE_BYTES / 1e6:.0f} MB, from PyPI), "
                   f"into {folder}, as {user}. Both are checked against fixed checksums. The engine is then built here, "
-                  f"which can take half an hour. Nothing about you is sent, and your questions stay on the uConsole.",
+                  f"which takes about six minutes on a CM5 and longer on a CM4. Nothing about you is sent, and your questions stay on the uConsole.",
                   False, f"Remove {folder}/chat-runtime and {folder}/models/{LOCAL_AI_MODEL[0]}", path=folder,
                   source=source, bytes=0 if here else LOCAL_AI_MODEL[1] + LOCAL_AI_ENGINE_BYTES)]
 

@@ -4,6 +4,8 @@
 
 - I've added a **Local AI model** to the installer and to **Settings > Features**. It downloads Qwen2.5 1.5B and builds its engine on the uConsole, so Squelch and Local chat can answer offline with no account.
 
+- Squelch understands ordinary requests much better on the local model, and answers in a second or three once it has loaded. It keeps the model ready for three minutes, then gives the memory back.
+
 - Every download of 100 MB or more now asks a second question of its own, with its size. Several big ones ask one at a time, and saying no leaves only that one out. `--yes` no longer agrees to a big extra for you: name it with `--allow-download`.
 
 - Kit tests now ask who does the pressing. **Do it for me** runs every step while you watch. **Guide me** says what to press, waits for you and can take over any step (#556).

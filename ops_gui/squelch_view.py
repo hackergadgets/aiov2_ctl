@@ -489,6 +489,7 @@ class View(QWidget):
         """The app is closing."""
         self.timer.stop()
         self.stop()
+        squelch_agent.WORKER.end()
         if self.voice is not None:
             self.voice.close()
             self.voice = None
@@ -653,6 +654,8 @@ def open(win):
     view.timer.start()
     view.field.setFocus()
     view.refit()
+    if saved_agent(win.settings) in (squelch_agent.AUTO, squelch_agent.LOCAL) and not view.power_block():
+        threading.Thread(target=squelch_agent.warm_local, name="squelch-warming", daemon=True).start()
     return view
 
 

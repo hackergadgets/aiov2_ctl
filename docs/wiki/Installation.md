@@ -61,7 +61,7 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `passtools` | Password and hash tools for the terminal | no |
 | `wirelesstools` | Wireless and capture tools for the terminal | no |
 | `hamradio` | Amateur radio programs: WSJT-X, JS8Call, fldigi, Pat, CHIRP and KLog | no |
-| `localai` | A small language model that runs on the uConsole, for Squelch and Local chat. About 1.2 GB to download, and the engine is built on the device, which can take half an hour. Needs 4 GB of memory | no |
+| `localai` | A small language model that runs on the uConsole, for Squelch and Local chat. About 1.2 GB to download, and the engine is built on the device, which takes about six minutes on a CM5 and longer on a CM4. Needs 4 GB of memory | no |
 | `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
 

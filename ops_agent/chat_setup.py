@@ -108,7 +108,7 @@ def install_engine(say):
             pip = [str(RUNTIME / "bin/python"), "-m", "pip", "install", "--no-index", "--no-deps", "--no-cache-dir",
                    "--disable-pip-version-check"]
             _run([*pip, *files[:-1]], 300, "Adding the build tools")
-            say("Building the engine. This can take half an hour, and the uConsole will run warm.")
+            say("Building the engine. This takes about six minutes on a CM5 and longer on a CM4.")
             env = dict(os.environ, CMAKE_BUILD_PARALLEL_LEVEL=str(build_jobs()), TMPDIR=str(work),
                        PATH=f"{RUNTIME / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                        CMAKE_ARGS="-DGGML_NATIVE=ON -DLLAVA_BUILD=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF")
