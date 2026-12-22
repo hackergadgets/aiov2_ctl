@@ -119,7 +119,6 @@ def test_the_order_and_the_yes():
     assert not sa.ask("why", sa.LOCAL, allowed=("claude",), **how).ok and asked[-1] == "local"
     assert sa.ask("why", sa.CLAUDE, allowed=("claude",), **how).ok and asked[-1] == "claude "
     count = len(asked)
-    assert sa.ask("why", sa.CODEX, allowed=("claude", "codex"), **how).text == sa.CODEX_WHY
     assert "power" in sa.ask("why", sa.LOCAL, local_block="No power reading.", **how).text
     for state in ("missing", "signed-out"):
         reply = sa.ask("why", sa.CLAUDE, allowed=("claude",), **dict(how, state_of=lambda _n, s=state: s))
@@ -132,3 +131,52 @@ def test_replies_are_plain_and_spoken_briefly():
     assert sa.plain("a\x07b") == "a b" and len(sa.plain("x" * 9000)) <= sa.LONGEST_REPLY
     assert sa.brief("**One.** Two! Three? Four.") == "One. Two!"
     assert len(sa.brief("word " * 400)) <= 220 and "http" not in sa.brief("See https://example.org/x now.")
+
+
+def test_codex_gets_only_the_kits_controls(tmp_path, monkeypatch):
+    known = {"shell_tool", "apps", "something_new"}
+    argv = sa.codex_command("codex", "/empty", known)
+    joined = " ".join(argv)
+    assert argv[1] == "exec" and argv[-1] == "-" and argv[argv.index("--sandbox") + 1] == "read-only"
+    assert {"--ignore-user-config", "--ignore-rules", "--ephemeral", "--no-subagents"} <= set(argv)
+    off = {argv[i + 1] for i, word in enumerate(argv) if word == "--disable"}
+    assert off == {"shell_tool", "apps"}                    # never one this version does not know
+    assert 'approval_policy="never"' in argv and 'web_search="disabled"' in argv
+    assert "bypass" not in joined and "danger" not in joined and "workspace-write" not in joined
+    monkeypatch.setattr(sa, "private_folder", lambda: tmp_path)
+
+    def runner(events, code=0):
+        def run(argv, text, limit, job, seen, cwd, env):
+            for event in events:
+                if seen(json.dumps(event).encode()) is False:
+                    return sa.Ran(why="refused")
+            return sa.Ran(code=code)
+        return run
+
+    def ask(*events, code=0, features=known):
+        return sa.ask_codex("hello", sa.Job(), path="codex", runner=runner(events, code), features=lambda _p: features)
+
+    def item(kind, **more):
+        return {"type": "item.completed", "item": {"type": kind, **more}}
+    good = ask({"type": "thread.started"}, item("mcp_tool_call", server="aio"), item("agent_message", text="Tuned."))
+    assert good.ok and good.text == "Tuned." and good.agent == sa.CODEX
+    for bad in (item("command_execution"), item("file_change"), item("web_search"), item("mcp_tool_call", server="other"), item("new_kind")):
+        assert "stopped it" in ask(bad, item("agent_message", text="done")).text
+    assert "sign in" in ask({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}, code=1).text
+    assert "cannot be limited" in ask(item("agent_message", text="x"), features=set()).text
+
+
+def test_automatic_uses_whichever_assistant_is_signed_in():
+    asked = []
+
+    def remote(name):
+        return lambda question, job, session: asked.append(name) or sa.Reply(True, "yes", name)
+    how = dict(local=lambda *_a: None, claude=remote("claude"), codex=remote("codex"), quiet=lambda: False,
+               allowed=("claude", "codex"))
+    for claude, codex, want in (("ready", "ready", "claude"), ("signed-out", "ready", "codex"), ("missing", "ready", "codex"),
+                                ("ready", "missing", "claude")):
+        assert sa.ask("why", state_of=lambda n, c=claude, x=codex: {"claude": c, "codex": x}[n], **how).agent == want
+        assert asked[-1] == want
+    assert sa.ask("why", sa.CODEX, state_of=lambda _n: "ready", **how).agent == "codex"
+    first = sa.ask("why", state_of=lambda n: "ready" if n == "codex" else "missing", **dict(how, allowed=("claude",)))
+    assert first.consent == "codex"                         # a yes to one company is not a yes to the other

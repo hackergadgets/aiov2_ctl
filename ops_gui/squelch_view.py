@@ -23,6 +23,8 @@ CHOICES = tuple(squelch_agent.NAMES.items())
 HELLO = "Press Talk and ask me something, or type it. Try: tune to 98.8, CB channel 19, or open the map."
 NO_CONTROLS = "The controls for that are not in this copy of the app."
 MARGIN, MOST_LINES = 44, 60
+REPEAT_S = 90                                               # the same words are not read out again within this
+PROGRESS = ((9, "Still working on it."), (30, "Still waiting for {}."), (80, "This one is taking a while. Press Stop to give up."))
 
 
 def saved_agent(settings):
@@ -123,6 +125,7 @@ class View(QWidget):
         self.phase, self.recorder, self.since = "idle", None, 0.0
         self.job, self.voice, self.asked = None, None, ""
         self.session = ""                                   # Claude Code's own id for this conversation
+        self.last_said, self.asking_since, self.updates = ("", 0.0), None, 0
         self.lines = []
         self.setObjectName("squelchView")
         self.setProperty("typing_zone", True)               # the app's single letter shortcuts stay out of it
@@ -310,7 +313,23 @@ class View(QWidget):
             return
         if self.voice is None:
             self.voice = narrate.Narrator()
-        self.voice.say(squelch_agent.brief(text))
+        said, now = squelch_agent.brief(text), time.monotonic()
+        if said == self.last_said[0] and now - self.last_said[1] < REPEAT_S:
+            return                                          # it is on the screen; hearing it again helps nobody
+        self.last_said = (said, now)
+        self.voice.say(said)
+
+    def progress(self):
+        """A word now and then while something is slow, and never the same one twice."""
+        if self.phase != "asking":
+            self.asking_since, self.updates = None, 0
+            return
+        now = time.monotonic()
+        self.asking_since = self.asking_since or now
+        if self.updates < len(PROGRESS) and now - self.asking_since >= PROGRESS[self.updates][0]:
+            agent = squelch_agent.NAMES.get(getattr(self.job, "agent", ""), "")
+            self.speak(PROGRESS[self.updates][1].format(agent if agent else "an answer"))
+            self.updates += 1
 
     def answer(self, text, agent=""):
         self.phase = "idle"
@@ -439,8 +458,6 @@ class View(QWidget):
     def choose(self, _index):
         self.session = ""
         save(self.win, AGENT, self.picker.currentData())
-        if self.picker.currentData() == squelch_agent.CODEX:
-            self.answer(squelch_agent.CODEX_WHY)
 
     def stop(self):
         """Stop listening, asking and speaking. What is already playing on a radio carries on."""
@@ -466,6 +483,7 @@ class View(QWidget):
             self.voice = None
 
     def tick(self):
+        self.progress()
         while True:
             try:
                 kind, turn, value, *rest = self.found.get_nowait()

@@ -2,7 +2,7 @@
 
 A remote assistant gets the kit's own controls (the `aio` MCP server) and nothing else: no shell, files or web. Claude
 Code lists its tools before it asks the model anything. If that list holds more than the kit's controls, the program is
-stopped there. Codex has no documented way to take away its file editing tool, so it is refused.
+stopped there. Codex keeps its file editing tool, so it runs in its read-only sandbox and is stopped if it tries to use it.
 
 The question goes in on standard input, never on a command line. Nothing here needs Qt."""
 from dataclasses import dataclass, field
@@ -29,11 +29,10 @@ MCP = Path(__file__).resolve().parent.parent / "tools/aio-mcp.py"
 OWN = "mcp__aio__"
 # Claude Code's helpers that only end the talk or reach the MCP servers it was given.
 HARMLESS = {"EndConversation", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"}
-CODEX_WHY = ("Codex cannot be used here yet. It has no documented setting that takes away its file editing tool, and "
-             "Squelch only uses assistants that can be limited to the kit's own controls. Choose Claude or the local "
-             "model, or use Codex in the AI Console.")
 CLAUDE_MISSING = "Claude Code is not installed. You can set it up in the AI Console."
 SIGNED_OUT = "Claude Code is not signed in. Open it once in the AI Console and sign in."
+MISSING = {CLAUDE: CLAUDE_MISSING, CODEX: "Codex is not installed. You can set it up in the AI Console."}
+NEEDS_SIGN_IN = {CLAUDE: SIGNED_OUT, CODEX: "Codex is not signed in. Open the AI Console and sign in."}
 
 SYSTEM = (
     "You are Squelch, the voice of AIO v2 on a ClockworkPi uConsole, a handheld computer with radios. Answer in one or "
@@ -327,6 +326,97 @@ def ask_claude(question, job, session="", path=None, runner=run):
     return Reply(True, text, CLAUDE, session=stream.session)
 
 
+# ---- Codex
+
+# Everything of Codex's own that can be switched off is. Its file editing cannot be, so the sandbox stops that.
+CODEX_OFF = ("shell_tool", "unified_exec", "apps", "browser_use", "browser_use_external", "computer_use", "image_generation",
+             "multi_agent", "plugins", "hooks")
+CODEX_ALLOWED = {"agent_message", "reasoning", "todo_list", "mcp_tool_call", "error"}
+
+
+def codex_features(path, run=subprocess.run):
+    """The names this version of Codex knows, as it refuses to start when told to switch off one it does not."""
+    try:
+        out = run([path, "features", "list"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=True)
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    return {line.split()[0] for line in out.stdout.splitlines() if line.strip()}
+
+
+def codex_command(path, folder, known):
+    """https://learn.chatgpt.com/docs/config-file/config-reference.md and `codex exec --help`"""
+    settings = (("approval_policy", "never"), ("web_search", "disabled"), ("developer_instructions", SYSTEM),
+                ("mcp_servers.aio.command", sys.executable), ("mcp_servers.aio.args", [str(MCP)]),
+                ("mcp_servers.aio.default_tools_approval_mode", "approve"),       # only the kit's own controls
+                ("mcp_servers.aio.tool_timeout_sec", REMOTE_LIMIT))
+    argv = [path, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+            "--sandbox", "read-only", "--no-subagents", "-C", folder]
+    for name in CODEX_OFF:
+        if name in known:
+            argv += ["--disable", name]
+    for key, value in settings:
+        argv += ["-c", f"{key}={json.dumps(value)}"]
+    return argv + ["-"]
+
+
+class CodexStream:
+    """Reads Codex's JSON lines, and ends a run that reaches for anything but the kit's own controls."""
+
+    def __init__(self):
+        self.text, self.error = "", ""
+
+    def line(self, raw):
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            return True
+        if not isinstance(event, dict):
+            return True
+        item = event.get("item")
+        if isinstance(item, dict):
+            kind = item.get("type")
+            if kind not in CODEX_ALLOWED or (kind == "mcp_tool_call" and item.get("server") != "aio"):
+                return False
+            if kind == "agent_message" and event.get("type") == "item.completed":
+                self.text = str(item.get("text") or "")
+        elif event.get("type") in ("error", "turn.failed"):
+            why = event.get("error")
+            self.error = str((why.get("message") if isinstance(why, dict) else event.get("message")) or "no reason given")
+        elif event.get("type") == "turn.completed":
+            self.error = ""                                 # an earlier error it got over
+        return True
+
+
+def ask_codex(question, job, session="", path=None, runner=run, features=codex_features):
+    path = path or where(CODEX)
+    if not path:
+        return Reply(False, MISSING[CODEX], CODEX)
+    if not MCP.is_file():
+        return Reply(False, "The kit's controls for assistants are missing from this copy. Update AIO v2 and try again.", CODEX)
+    known = features(path)
+    if not known or "shell_tool" not in known:
+        return Reply(False, "This version of Codex cannot be limited to the kit's own controls, so I did not use it.", CODEX)
+    try:
+        folder = private_folder()
+    except OSError:
+        return Reply(False, "A private folder for Codex could not be made.", CODEX)
+    stream = CodexStream()
+    done = runner(codex_command(path, str(folder), known), as_prompt(question), REMOTE_LIMIT, job, stream.line, str(folder), None)
+    if done.why == "stopped":
+        return Reply(False, "Stopped. A question that was already sent cannot be called back.", CODEX)
+    if done.why == "time":
+        return Reply(False, "Codex took too long, so I stopped it.", CODEX)
+    if done.why == "refused":
+        return Reply(False, "Codex reached for more than the kit's own controls, so I stopped it.", CODEX)
+    if done.why:
+        return Reply(False, "Codex could not be started.", CODEX)
+    if stream.error or done.code or not stream.text.strip():
+        if re.search(r"log ?in|api key|unauthori[sz]ed|401", stream.error.lower()):
+            return Reply(False, NEEDS_SIGN_IN[CODEX], CODEX)
+        return Reply(False, "Codex could not answer: " + (plain(stream.error, 200) or "no reason given"), CODEX)
+    return Reply(True, plain(stream.text), CODEX)
+
+
 # ---- choosing
 
 def where(name):
@@ -356,15 +446,14 @@ def silenced():
 
 
 def ask(question, choice=AUTO, job=None, session="", allowed=(), local_block="", tabs=(), skip_local=False,
-        local=ask_local, claude=ask_claude, state_of=state, quiet=silenced):
-    """Ask, and return a Reply. A remote assistant not in `allowed` gives Reply.consent instead of being asked."""
+        local=ask_local, claude=ask_claude, codex=ask_codex, state_of=state, quiet=silenced):
+    """Ask, and return a Reply. A remote assistant not in `allowed` gives Reply.consent instead of being asked.
+    Automatic tries the model on this device, then whichever of Claude Code and Codex is signed in."""
     question = re.sub(r"\s+", " ", str(question)).strip()[:LONGEST_QUESTION]
     job = job or Job()
     if not question:
         return Reply(False, "I did not catch that.")
-    if choice == CODEX:
-        return Reply(False, CODEX_WHY, CODEX)
-    if choice != CLAUDE and not skip_local:
+    if choice in (AUTO, LOCAL) and not skip_local:
         job.agent = LOCAL
         found = None if local_block else local(question, job, tabs)
         if job.stopped.is_set():
@@ -374,16 +463,18 @@ def ask(question, choice=AUTO, job=None, session="", allowed=(), local_block="",
     if choice == LOCAL:
         return Reply(False, local_block or "The local model had no answer. Check that it is set up in the AI Console, or "
                                            "choose another assistant.", LOCAL)
-    now = state_of(CLAUDE)
-    if now == "missing":
-        return Reply(False, CLAUDE_MISSING if choice == CLAUDE else
+    names = (choice,) if choice in (CLAUDE, CODEX) else (CLAUDE, CODEX)
+    states = {name: state_of(name) for name in names}
+    remote = next((name for want in ("ready", "unknown", "signed-out") for name in names if states[name] == want), None)
+    if remote is None:
+        return Reply(False, MISSING[choice] if choice in MISSING else
                      "I did not understand that, and there is no assistant set up to ask. Try something like: tune to 98.8, "
-                     "or: open the map.", CLAUDE)
-    if now == "signed-out":
-        return Reply(False, SIGNED_OUT, CLAUDE)
+                     "or: open the map.", names[0])
+    if states[remote] == "signed-out":
+        return Reply(False, NEEDS_SIGN_IN[remote], remote)
     if quiet():
-        return Reply(False, "Radio silence is on, so nothing can be sent to Claude.", CLAUDE)
-    if CLAUDE not in allowed:
-        return Reply(False, "", CLAUDE, consent=CLAUDE)
-    job.agent = CLAUDE
-    return claude(question, job, session)
+        return Reply(False, f"Radio silence is on, so nothing can be sent to {NAMES[remote]}.", remote)
+    if remote not in allowed:
+        return Reply(False, "", remote, consent=remote)
+    job.agent = remote
+    return (claude if remote == CLAUDE else codex)(question, job, session if remote == CLAUDE else "")

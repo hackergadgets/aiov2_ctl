@@ -232,3 +232,33 @@ def test_closing_the_app_stops_everything(win):
     view.job = job
     win.close()
     assert voice.closed and job.stopped.is_set() and not Mic.made[-1].on and not view.timer.isActive()
+
+
+def test_it_does_not_repeat_itself_and_only_speaks_up_when_slow(monkeypatch):
+    from types import SimpleNamespace
+    said, clock = [], [100.0]
+    monkeypatch.setattr(sv.time, "monotonic", lambda: clock[0])
+    me = SimpleNamespace(win=SimpleNamespace(settings={sv.VOICE: True}), isVisible=lambda: True, phase="idle", job=None,
+                         voice=SimpleNamespace(say=said.append), last_said=("", 0.0), asking_since=None, updates=0)
+    me.speak = lambda text: sv.View.speak(me, text)
+
+    def at(when):
+        clock[0] = when
+        sv.View.progress(me)
+    for _ in range(10):
+        me.speak("A guide is running.")
+    assert said == ["A guide is running."]
+    clock[0] += sv.REPEAT_S + 1
+    me.speak("A guide is running.")
+    assert len(said) == 2
+    said.clear()
+    me.phase = "asking"
+    for second in range(300, 480):
+        at(float(second))
+    assert said == ["Still working on it.", "Still waiting for an answer.", "This one is taking a while. Press Stop to give up."]
+    me.phase = "idle"
+    at(500.0)
+    me.phase = "asking"
+    at(501.0)
+    at(505.0)
+    assert len(said) == 3                                   # a quick one says nothing extra
