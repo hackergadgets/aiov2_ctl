@@ -22,6 +22,7 @@ import math
 import queue
 import random
 import threading
+import os
 import time
 from decimal import Decimal, getcontext
 
@@ -33,6 +34,82 @@ KINDS = (("mandelbrot", "Mandelbrot"), ("system", "System"), ("stars", "Starfiel
          ("clock", "Clock"), ("signals", "Signals"), ("liquid", "Liquid blobs"))
 MINUTES = (1, 2, 5, 10, 30)
 DEFAULT_KIND, DEFAULT_MINUTES = "mandelbrot", 5
+# How often each saver draws, in milliseconds. Mandelbrot is 30 frames a second: on a uConsole CM5 that measured
+# about 17% of one core against 13% at 20 frames a second, and it held the rate with room to spare.
+TICK_MS = {"mandelbrot": 33, "stars": 66, "rain": 100, "liquid": 83, "signals": 500}
+
+# ---- Mandelbrot sets its own pace ------------------------------------------------------------------------------
+# 30 frames a second suits a CM5 and is too much to ask of a small Pi. So the rate is a ladder: it starts on a
+# rung picked from the cores and memory, then watches its own frames. Frames arriving late, or the work filling
+# too much of the gap, moves it down a rung; clear headroom, held for a while, moves it back up.
+RATE_STEPS = (33, 50, 66, 100)       # milliseconds a frame: 30, 20, 15 and 10 frames a second
+RATE_WINDOW = 45                     # frames judged together
+RATE_LATE = 1.30                     # the usual gap this many times the asked one: it cannot keep up
+RATE_BUSY = 0.60                     # the work taking this much of the gap: too heavy for this rung
+RATE_SPARE = 0.35                    # the work taking under this much of the faster gap: room to go up
+RATE_HOLD_AFTER_DROP = 6             # windows to stay down before trying faster again, so it does not hunt
+RATE_HOLD_AFTER_RISE = 2
+
+
+def memory_mb(path="/proc/meminfo"):
+    """This computer's memory in megabytes, or None when it cannot be read."""
+    try:
+        with open(path, encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def starting_interval(cores, memory=None):
+    """The rung to start on, in milliseconds: the top one only where there are cores and memory to spare."""
+    if not cores or cores <= 1 or (memory is not None and memory < 900):
+        return RATE_STEPS[-1]
+    if cores <= 2 or (memory is not None and memory < 1900):
+        return RATE_STEPS[1]
+    return RATE_STEPS[0]
+
+
+def next_interval(current, gap_ms, work_ms, steps=RATE_STEPS):
+    """The rung to use after a window whose usual gap between frames was gap_ms and usual work work_ms."""
+    index = steps.index(current) if current in steps else 0
+    if (gap_ms > current * RATE_LATE or work_ms > current * RATE_BUSY) and index < len(steps) - 1:
+        return steps[index + 1]
+    if index > 0 and work_ms < steps[index - 1] * RATE_SPARE and gap_ms <= current * 1.15:
+        return steps[index - 1]
+    return current
+
+
+class Pacer:
+    """Counts frames and says when the rate should change. Pure: it is told the times, it reads no clock."""
+
+    def __init__(self, interval=None):
+        self.interval = interval if interval in RATE_STEPS else RATE_STEPS[0]
+        self.gaps, self.work, self.hold = [], [], 0
+
+    def frame(self, gap_ms, work_ms):
+        """Record one frame. Returns the new interval when the rate should change, else None."""
+        if gap_ms > self.interval * 4:           # shown again after being hidden: not a late frame
+            return None
+        self.gaps.append(gap_ms)
+        self.work.append(work_ms)
+        if len(self.gaps) < RATE_WINDOW:
+            return None
+        gap = sorted(self.gaps)[len(self.gaps) // 2]
+        work = sorted(self.work)[len(self.work) // 2]
+        self.gaps, self.work = [], []
+        wanted = next_interval(self.interval, gap, work)
+        if wanted < self.interval and self.hold > 0:
+            self.hold -= 1
+            return None
+        if wanted == self.interval:
+            self.hold = max(0, self.hold - 1)
+            return None
+        self.hold = RATE_HOLD_AFTER_DROP if wanted > self.interval else RATE_HOLD_AFTER_RISE
+        self.interval = wanted
+        return wanted
 WAKE_GRACE = 0.7            # seconds after it appears in which pointer movement does not count: showing it moves things
 WAKE_DISTANCE = 6           # pixels the pointer has to travel to count as someone being there
 
@@ -911,6 +988,7 @@ def build(win):
             self.timer.timeout.connect(self.tick)
             self.state = {}
             self.running = self.presentation_suspended = self._needs_reset = False
+            self.pacer, self.paint_ms = None, 0.0
 
         # ---- showing and hiding
         def start(self, kind):
@@ -919,6 +997,7 @@ def build(win):
             self.running = False
             self.presentation_suspended = win.isMinimized() or not win.isVisible()
             self.kind = kind_of(kind)
+            self.pacer = Pacer(starting_interval(os.cpu_count(), memory_mb())) if self.kind == "mandelbrot" else None
             self.pal = pixel.palette("dark")                # dark whatever the theme; high contrast when that is on
             self.setGeometry(win.rect())
             self.shown_at, self.pointer = time.monotonic(), None
@@ -950,7 +1029,8 @@ def build(win):
                     self.reset()
                     self._needs_reset = False
                 self.last = time.monotonic()
-                self.timer.start({"mandelbrot": 50, "stars": 66, "rain": 100, "liquid": 83, "signals": 500}.get(self.kind, 1000))
+                pacer = getattr(self, "pacer", None)
+                self.timer.start(pacer.interval if pacer else TICK_MS.get(self.kind, 1000))
                 self.tick()                         # refresh once without advancing by time spent minimised
 
         def give_up(self):
@@ -1309,10 +1389,15 @@ def build(win):
             if not self.running or self.presentation_suspended:
                 return
             now = time.monotonic()
-            dt, self.last = min(0.25, now - self.last), now
+            gap = now - self.last
+            dt, self.last = min(0.25, gap), now
             s = self.state
             if self.kind == "mandelbrot":
                 self.dive(now, dt)
+                if self.pacer is not None:
+                    changed = self.pacer.frame(gap * 1000, (time.monotonic() - now) * 1000 + self.paint_ms)
+                    if changed:
+                        self.timer.setInterval(changed)
             elif self.kind == "liquid":
                 s["phase"] += dt
             elif self.kind == "stars":
@@ -1362,7 +1447,12 @@ def build(win):
                         image.setPixel(x, y, colours[min(5, int((field - 0.8) * 4))])
             painter.drawImage(self.rect(), image)
 
-        def paintEvent(self, _event):
+        def paintEvent(self, event):
+            began = time.monotonic()
+            self.paint_frame(event)
+            self.paint_ms = (time.monotonic() - began) * 1000
+
+        def paint_frame(self, _event):
             if not self.running or self.presentation_suspended or not self.state:
                 return
             p = QPainter(self)

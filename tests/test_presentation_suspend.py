@@ -181,7 +181,8 @@ class SaverTests(unittest.TestCase):
         page = SimpleNamespace(running=True, presentation_suspended=False, kind="mandelbrot", state={"flags": [flag]},
                                timer=Timer(True), reset=mock.Mock(), tick=mock.Mock(), _needs_reset=False)
         page.give_up = MethodType(method("ops_gui/screensaver.py", "Saver", "give_up"), page)
-        suspend = method("ops_gui/screensaver.py", "Saver", "set_presentation_suspended", time=SimpleNamespace(monotonic=lambda: 100))
+        suspend = method("ops_gui/screensaver.py", "Saver", "set_presentation_suspended", time=SimpleNamespace(monotonic=lambda: 100),
+                         TICK_MS={"mandelbrot": 33})
         suspend(page, True)
         self.assertTrue(flag.is_set())
         self.assertFalse(page.timer.isActive())
@@ -189,7 +190,7 @@ class SaverTests(unittest.TestCase):
         suspend(page, False)
         page.reset.assert_called_once()
         page.tick.assert_called_once()
-        self.assertEqual(page.timer.starts, [(50,)])
+        self.assertEqual(page.timer.starts, [(33,)])
 
     def test_already_queued_saver_tick_cannot_restart_cosmetic_work(self):
         tick = method("ops_gui/screensaver.py", "Saver", "tick")
