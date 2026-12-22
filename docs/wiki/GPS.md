@@ -17,6 +17,17 @@ sudo aiov2_ctl --boot-rail GPS on
 
 A first fix can take several minutes, and may not come at all indoors.
 
+## If the GPS is slow to start or seems silent
+
+`gpsd` works out the receiver's speed by listening. While the GPS rail is off there is nothing to hear, so it tries other speeds, and it can stay lost for half a minute after the rail comes on. Tick **Steady GPS** in the installer to fix it at the right speed. On mine the GPS was then heard about a second after power on, every time.
+
+```bash
+sudo aiov2_ctl --install --only gpsspeed
+sudo aiov2_ctl --uninstall --only gpsspeed
+```
+
+It applies to every GPS that `gpsd` reads. Leave it off if you also use a serial GPS that runs at a speed other than 9600.
+
 ## Choosing the satellites
 
 The receiver on the AIO v2 is a GP-02, built on a CASIC AT6558R chip. It starts on GPS with GLONASS. It can use GPS with BeiDou instead, which may see more satellites where you are.

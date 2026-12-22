@@ -8423,7 +8423,8 @@ def check_rail_devices(rails: Mapping[str, str | None], usb_ids: Collection[tupl
         else:
             out.append(("warn", f"GPS: the rail is on but nothing is arriving from the receiver on {gps_device}. "
                                 "It sends straight away, fix or no fix, though gpsd can need ten seconds to tune "
-                                "in. If aiov2_ctl --rail-check, which listens longer, says the same, check the board is "
+                                "in. The Steady GPS choice in the installer stops that. If aiov2_ctl --rail-check, "
+                                "which listens longer, says the same, check the board is "
                                 "seated and that the serial port is enabled. If it stays silent the board may be "
                                 "faulty."))
     return out
@@ -12592,6 +12593,11 @@ FEATURES = (
     {"key": "gps", "title": "GPS",
      "summary": "gpsd, which reads the GPS receiver for the app and the console.",
      "required": False, "default": True, "apt": ("gpsd",), "hardware": "aio_board", "needs": ("core",)},
+    {"key": "gpsspeed", "title": "Steady GPS",
+     "summary": "Fixes gpsd at the board receiver's speed (9600), so the GPS is heard about a second after its rail "
+                "comes on instead of sometimes staying lost. It applies to every GPS gpsd reads, so leave it off if "
+                "you also use a serial GPS at another speed.",
+     "required": False, "default": False, "apt": (), "hardware": "aio_board", "needs": ("gps",)},
     {"key": "mesh", "title": "LoRa mesh",
      "summary": "meshtasticd, the service that runs the LoRa mesh radio.",
      "required": False, "default": True, "apt": ("meshtasticd",), "hardware": "aio_board", "needs": ("core",)},
@@ -12716,6 +12722,12 @@ HARDWARE_MISSING = {
     "flipper": "No Flipper is plugged in (USB 0483:5740). The rule is installed anyway and applies when one is.",
     "desktop": "No desktop was found on this machine. It is installed anyway and needs a desktop to show.",
 }
+# With its rail off the receiver is silent, and gpsd guesses at other speeds until it hears something. It was seen to
+# stay lost for over half a minute after power came back, and told the speed it heard the receiver in a second. gpsd's
+# own unit already passes $OPTIONS on, so this one file does it and removing the file undoes it.
+GPS_SPEED_DROPIN_PATH = "/etc/systemd/system/gpsd.service.d/aiov2-speed.conf"
+GPS_SPEED_DROPIN = ("# Installed by aiov2_ctl (Steady GPS). Remove this file to let gpsd find the speed itself.\n"
+                    '[Service]\nEnvironment="OPTIONS=-s 9600 -f 8N1"\n')
 # What install did, in order, before features existed. Flipper permissions now require a choice (#39).
 LEGACY_INSTALL_STEPS = (
     "listening.apt", "core.copy", "tray.assets", "core.completion", "tray.desktop-entry", "flipper.udev",
@@ -13273,6 +13285,8 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         present.add("desktop-entry")
     if _file_is(COMPANION_UDEV_PATH, COMPANION_UDEV_RULES):
         present.add("udev")
+    if _file_is(GPS_SPEED_DROPIN_PATH, GPS_SPEED_DROPIN):
+        present.add("gps-speed")
     if stat.S_ISREG(_optional_app_mode(Path(SDR_RECOVERY_DROPIN_PATH))):
         present.add("sdr-recovery")
     source = app_source(source_repo())
@@ -13356,6 +13370,7 @@ FEATURE_MARKERS = {
     "media": ("media-on",),
     "terminal": ("terminal-on",),
     "wifi-active": ("wifi-active-on",),
+    "gpsspeed": ("gps-speed",),
     "sdr": ("sdr-recovery",),
     **{key: tuple(f"{key}-{tool}" for tool in tools) for key, tools in DECODER_TOOLS.items()},
     "listening": ("sudoers-listening",),
@@ -13972,7 +13987,7 @@ def install_prerequisites(plan: _planner.Sequence[PlanStep]) -> list[PlanStep]:
     """
     anchors = {}
     for step in plan:
-        relevant = (step["kind"] in ("apt", "launchers", "udev") or step["kind"].endswith("-on")
+        relevant = (step["kind"] in ("apt", "launchers", "udev", "gps-speed") or step["kind"].endswith("-on")
                     or step["id"] in ("core.copy", "tray.desktop-entry"))
         if relevant or step.get("blocks") or step.get("skips"):
             for key in (step["feature"], *step.get("shared_with", ())):
@@ -14095,6 +14110,11 @@ def install_plan(
                               f"switches on a rail that is off.", True,
                               f"sudo systemctl disable --now {SDR_WATCHDOG_TIMER}; remove "
                               f"{SDR_RECOVERY_DROPIN_PATH}", enables=(SDR_WATCHDOG_TIMER,)))
+        elif key == "gpsspeed":
+            plan.append(_step(key, "speed", "gps-speed",
+                              f"Write {GPS_SPEED_DROPIN_PATH} so gpsd stays at the receiver's speed, and restart gpsd "
+                              f"if it is running.", True,
+                              f"Remove {GPS_SPEED_DROPIN_PATH}, then: sudo systemctl daemon-reload"))
         elif key == "flipper":
             plan.append(_step(key, "udev", "udev",
                               f"Write {COMPANION_UDEV_PATH} so you can open a Flipper or ESP32 board without "
@@ -15221,7 +15241,7 @@ GROUP_LEFT_OUT = ("flipper", "autostart")
 FEATURE_GROUPS: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("full", "Full kit", None),
     ("desktop", "Desktop", ("tray", "app", "console", "wiki", "wikipics", "terminal")),
-    ("maps", "Maps & GPS", ("app", "gps")),
+    ("maps", "Maps & GPS", ("app", "gps", "gpsspeed")),
     ("media", "Media", ("app", "media")),
     ("receivers", "Receiver tools", ("sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers")),
     ("security", "Security tools", SECURITY_FEATURES),
@@ -16064,6 +16084,23 @@ def _act_flipper_udev(step: InstallStep, ctx: InstallContext) -> tuple[InstallSt
     return "done", "replug the device for the rule to apply"
 
 
+def _gpsd_reread() -> bool:
+    """Have systemd read gpsd's files again. gpsd is only restarted when it is already running."""
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    return (call_command(["systemctl", "daemon-reload"], **quiet) == 0
+            and call_command(["systemctl", "try-restart", "gpsd.service"], **quiet) == 0)
+
+
+def _act_gps_speed(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
+    if _file_is(GPS_SPEED_DROPIN_PATH, GPS_SPEED_DROPIN):
+        return "already", ""
+    ok, reason = verify_unit(GPS_SPEED_DROPIN, kind="dropin")
+    if not ok:
+        return "failed", f"the gpsd setting was not written ({reason})"
+    _write_system_file(GPS_SPEED_DROPIN_PATH, GPS_SPEED_DROPIN)
+    return "done", "" if _gpsd_reread() else "it applies when gpsd next starts"
+
+
 def _act_sdr_recovery(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
     units = (
         (SDR_RECOVERY_DROPIN_PATH, SDR_RECOVERY_DROPIN, "dropin"),
@@ -16309,6 +16346,7 @@ INSTALL_ACTIONS = {
     "tray.desktop-entry": _act_tray_desktop_entry,
     "tray.installer-entry": _act_tray_installer_entry,
     "flipper.udev": _act_flipper_udev,
+    "gpsspeed.speed": _act_gps_speed,
     "sdr.recovery": _act_sdr_recovery,
     "autostart.entry": _act_autostart,
 }
@@ -16732,6 +16770,7 @@ MARKER_WORDS = {
     "wxsat-satdump-data": "the Meteor-M pipeline from satdump-data",
     "sudoers-listening": "the rules for listening without a password",
     "udev": "the Flipper rule",
+    "gps-speed": "the gpsd speed setting",
     "autostart": "the tray's login entry",
 }
 
@@ -18126,6 +18165,9 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                 plan.append(_unstep(key, "sudoers", "wifi-active-sudoers-off",
                                     f"Remove the scoped sudoers rule ({WIFI_ACTIVE_SUDOERS_PATH}): the "
                                     f"active-radio command will ask for a password again.", True))
+        elif key == "gpsspeed":
+            plan.append(_unstep(key, "speed", "gps-speed",
+                                f"Remove {GPS_SPEED_DROPIN_PATH}. gpsd goes back to finding the speed itself.", True))
         elif key == "flipper":
             plan.append(_unstep(key, "udev", "udev",
                                 f"Remove {COMPANION_UDEV_PATH}. After that only root can open a Flipper or ESP32 "
@@ -18482,6 +18524,15 @@ def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]
     return "done", ""
 
 
+def _un_gps_speed(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
+    if not _uninstall_entry_exists(GPS_SPEED_DROPIN_PATH):
+        return "already", ""
+    if not _file_is(GPS_SPEED_DROPIN_PATH, GPS_SPEED_DROPIN):
+        return "note", f"{GPS_SPEED_DROPIN_PATH} is not as this tool wrote it, so it was left alone"
+    os.remove(GPS_SPEED_DROPIN_PATH)
+    return "done", "" if _gpsd_reread() else "it applies when gpsd next starts"
+
+
 def _un_sudoers_quiet(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     if not _uninstall_entry_exists(SUDOERS_PATH):
         return "already", ""
@@ -18639,6 +18690,7 @@ UNINSTALL_ACTIONS = {
     "user-file": _un_user_file,
     "units": _un_units,
     "udev": _un_udev,
+    "gps-speed": _un_gps_speed,
     "sudoers-quiet": _un_sudoers_quiet,
     "wifi-active-sudoers-off": _un_wifi_active_sudoers,
     "firmware-gpio": _un_firmware_gpio,

@@ -1107,7 +1107,8 @@ def check_rail_devices(rails: Mapping[str, str | None], usb_ids: Collection[tupl
         else:
             out.append(("warn", f"GPS: the rail is on but nothing is arriving from the receiver on {gps_device}. "
                                 "It sends straight away, fix or no fix, though gpsd can need ten seconds to tune "
-                                "in. If aiov2_ctl --rail-check, which listens longer, says the same, check the board is "
+                                "in. The Steady GPS choice in the installer stops that. If aiov2_ctl --rail-check, "
+                                "which listens longer, says the same, check the board is "
                                 "seated and that the serial port is enabled. If it stays silent the board may be "
                                 "faulty."))
     return out
