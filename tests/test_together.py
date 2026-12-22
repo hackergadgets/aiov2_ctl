@@ -656,11 +656,17 @@ def test_the_map_layer_is_off_until_ticked_and_goes_with_the_tab(app, tmp_path, 
         page.live_tick()
         assert page.canvas.live == [] and page.live_note.isHidden()
     finally:
+        # The map's timers must go with it, or one fires into another test after this page has been collected.
+        from PyQt6 import sip
+        from PyQt6.QtCore import QCoreApplication, QEvent, QTimer
+        for timer in page.findChildren(QTimer):
+            timer.stop()
         page.close()
         page.canvas.shutdown()
-        page.deleteLater()
-        win.deleteLater()
-        app.processEvents()
+        for widget in (page, win):
+            widget.deleteLater()
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+        assert sip.isdeleted(page)
 
 
 @pytest.mark.parametrize("height", [720, 480])
