@@ -18,6 +18,7 @@ TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder
         "Decoders", "Satellites", "Occupancy", "Favourites", "Files", "Tool index", "Flipper", "Map", "Offline maps",
         "Apps", "Windows", "Tools", "Comms plan", "Everything", "Credits", "Help", "Wiki", "Library", "Ghost hunt",
         "IGA", "Media", "Together", "Local chat")
+BROWSER = "https://all.api.radio-browser.info/json/stations/search"      # public domain, by its community
 TAB_RAIL = {"GPS": "GPS", "LoRa": "LORA", "SDR": "SDR", "Radio": "SDR"}
 TAB_PORT = {"GPS": "gps", "LoRa": "lora", "SDR": "sdr", "Radio": "sdr", "Wi-Fi": "wifi", "Bluetooth": "bt",
             "Media": "audio"}
@@ -242,8 +243,31 @@ def matches(found, wanted):
     return sorted(out, key=lambda row: (row["name"].casefold() != want, not row["name"].casefold().startswith(want)))
 
 
+def radio_browser(client, query):
+    """Stations by name from Radio Browser, which also has the many that give no place. Worker thread."""
+    from urllib.parse import urlencode
+
+    from ops_agent import together
+    status, _, raw = client.request("GET", BROWSER + "?" + urlencode(
+        {"name": together.words(query, 60), "hidebroken": "true", "order": "votes", "reverse": "true", "limit": 50}))
+    try:
+        data = json.loads(raw) if status == 200 and len(raw) <= together.MAX_BYTES else None
+    except (ValueError, RecursionError):
+        data = None
+    out = []
+    for item in data if isinstance(data, list) else ():
+        if not isinstance(item, dict):
+            continue
+        name = together.words(item.get("name"), 160)
+        url = together.web_address(item.get("url_resolved") or item.get("url"))
+        if name and url:
+            out.append({"name": name, "about": together.words(item.get("country"), 80), "url": url, "km": None})
+    return matches(out, query.split())
+
+
 def look_up(client, query):
-    """(rows, credit, note). By name in the whole list, then near the town the words name. Worker thread."""
+    """(rows, credit, note). By name in Together's list, then near the town the words name, then by name in Radio
+    Browser. Worker thread."""
     from ops_agent import together
     words = query.split()
 
@@ -264,6 +288,10 @@ def look_up(client, query):
             note = answer.note or note
             continue
         found, credit, note = ask(name, place["lat"], place["lon"])
+    if not found:
+        more = radio_browser(client, query)
+        if more:
+            return more, "Radio Browser", ""
     return found, credit, note
 
 

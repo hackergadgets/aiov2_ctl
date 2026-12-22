@@ -352,6 +352,9 @@ ROWS = [["a", "BBC Radio Sheffield", 53.4, -1.5, "GB", "United Kingdom", "AAC", 
 
 
 class Client:
+    def request(self, _method, _url, _headers=None, _body=None):
+        return None, {}, b""
+
     def __init__(self, everywhere=ROWS, near=(), note=""):
         self.everywhere, self.around, self.note, self.asked = everywhere, near, note, []
 
@@ -514,3 +517,19 @@ def test_an_action_from_outside_shows_its_card_and_uncovers_the_tab(monkeypatch)
     assert seen == [{"kind": "sdr"}, "closed", None]
     monkeypatch.setattr(squelch_cards, "show", lambda win, card: 1 / 0)
     sq.show_off(win, "tune", {"kind": "sdr"})                   # a card that fails never loses the answer
+
+
+def test_a_station_with_no_place_is_found_in_radio_browser():
+    import json
+    asked = []
+
+    class Wide(Client):
+        def request(self, method, url, headers=None, body=None):
+            asked.append(url)
+            return 200, {}, json.dumps([
+                {"name": "BBC Radio Sheffield", "url_resolved": "https://example.org/a.m3u8", "country": "UK"},
+                {"name": "Radio Leeds", "url_resolved": "https://example.org/b"}, {"name": "Bad", "url": "file:///x"}, 3]).encode()
+    found, credit, note = sq.look_up(Wide(everywhere=(), near=()), "bbc radio sheffield")
+    assert [r["name"] for r in found] == ["BBC Radio Sheffield"] and credit == "Radio Browser" and not note
+    assert len(asked) == 1 and asked[0].startswith("https://all.api.radio-browser.info/")
+    assert sq.look_up(Client(everywhere=(), near=()), "nothing here")[0] == []

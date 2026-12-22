@@ -262,3 +262,21 @@ def test_it_does_not_repeat_itself_and_only_speaks_up_when_slow(monkeypatch):
     at(501.0)
     at(505.0)
     assert len(said) == 3                                   # a quick one says nothing extra
+
+
+def test_an_assistant_gets_a_second_try_at_a_station_and_the_first_answer_is_kept():
+    from types import SimpleNamespace
+    log = []
+    me = SimpleNamespace(asked="play radio shefeeld", instead="", job=None, session="", ask=lambda t: log.append(("ask", t)),
+                         answer=lambda text, agent="": log.append(("say", text)),
+                         perform=lambda name, args, agent="": log.append((name, args, agent)))
+    missed = {"ok": False, "text": "No station matches that."}
+    sv.View.did(me, missed, "play_station", "")
+    assert log == [("ask", "play radio shefeeld")]
+    sv.View.replied(me, squelch_agent.Reply(False, "", "claude", consent="claude"))
+    assert log[-1] == ("say", "No station matches that.")
+    sv.View.replied(me, squelch_agent.Reply(True, "", "local", ("play_station", {"query": "x"})))
+    assert log[-1] == ("play_station", {"query": "x"}, "local")
+    count = len(log)
+    sv.View.did(me, missed, "play_station", "local")        # an assistant's own miss is final
+    assert log[count:] == [("say", "No station matches that.")]

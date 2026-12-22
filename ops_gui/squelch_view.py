@@ -23,6 +23,7 @@ CHOICES = tuple(squelch_agent.NAMES.items())
 HELLO = "Press Talk and ask me something, or type it. Try: tune to 98.8, CB channel 19, or open the map."
 NO_CONTROLS = "The controls for that are not in this copy of the app."
 MARGIN, MOST_LINES = 44, 60
+SECOND_TRY = ("play_station", "find_stations")
 REPEAT_S = 90                                               # the same words are not read out again within this
 PROGRESS = ((9, "Still working on it."), (30, "Still waiting for {}."), (80, "This one is taking a while. Press Stop to give up."))
 
@@ -125,6 +126,7 @@ class View(QWidget):
         self.phase, self.recorder, self.since = "idle", None, 0.0
         self.job, self.voice, self.asked = None, None, ""
         self.session = ""                                   # Claude Code's own id for this conversation
+        self.instead = ""                                   # what to say if an assistant cannot do better
         self.last_said, self.asking_since, self.updates = ("", 0.0), None, 0
         self.lines = []
         self.setObjectName("squelchView")
@@ -388,6 +390,7 @@ class View(QWidget):
         if self.voice is not None:
             self.voice.hush()
         self.add("You", text)
+        self.asked, self.instead = text, ""
         action = squelch_words.parse(text, getattr(self.win, "names", ()))
         if action is None:
             self.ask(text)
@@ -424,6 +427,10 @@ class View(QWidget):
 
     def replied(self, reply):
         self.job = None
+        if self.instead and (reply.consent or not reply.ok):
+            self.answer(self.instead)                       # no new question to answer for the sake of a second try
+            return
+        self.instead = ""
         if reply.consent:
             company, name = squelch_agent.COMPANY[reply.consent], squelch_agent.NAMES[reply.consent]
             from . import dialogs
@@ -449,6 +456,10 @@ class View(QWidget):
 
     def did(self, result, name, agent):
         result = result if isinstance(result, dict) else {}
+        if not result.get("ok") and not agent and name in SECOND_TRY and self.asked:
+            self.instead = str(result.get("text") or "That did not work.")
+            self.ask(self.asked)                            # perhaps a word was misheard, which an assistant can put right
+            return
         self.answer(str(result.get("text") or ("Done." if result.get("ok") else "That did not work.")), agent)
         if result.get("ok") and result.get("card"):
             squelch_cards.show(self.win, result["card"])
