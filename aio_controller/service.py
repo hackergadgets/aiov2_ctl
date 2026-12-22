@@ -381,6 +381,41 @@ def gps_systems_talk(choice: str | None, wait: float = 25.0, settle: float = 12.
         return None, f"gpsd stopped answering ({exc.strerror or exc})"
 
 
+GPS_BAUD = 9600                     # what the board's receiver talks at from power on
+
+
+def gps_help_gpsd(tries: int = 4, connect=None, clock=time.monotonic) -> bool | None:
+    """After the GPS rail comes on: if gpsd does not hear the receiver at once, tell gpsd the speed.
+
+    With the rail off gpsd keeps guessing at a silent port, and was seen to stay lost for over half a minute after
+    power came back. Told the speed, it heard the receiver in about a second. True when heard, None without gpsd."""
+    import socket
+    try:
+        conn = (connect or socket.create_connection)(("127.0.0.1", 2947), timeout=2)
+    except OSError:
+        return None
+    try:
+        with conn:
+            conn.settimeout(0.3)
+            conn.sendall(b'?WATCH={"enable":true,"json":true,"nmea":true};\n')
+            for attempt in range(tries):
+                until, pending = clock() + (2 if attempt == 0 else 3), b""
+                while clock() < until:
+                    try:
+                        chunk = conn.recv(8192)
+                    except TimeoutError:
+                        continue
+                    if not chunk:
+                        return False
+                    pending = (pending + chunk)[-16384:]
+                    if b"$G" in pending:
+                        return True
+                conn.sendall(f'?DEVICE={{"path":"{GPS_SYSTEMS_DEVICE}","bps":{GPS_BAUD}}};\n'.encode("ascii"))
+    except OSError:
+        pass
+    return False
+
+
 def gps_systems_after_power_on() -> None:
     """Send a saved choice again. Does nothing at all unless one has been made."""
     choice = gps_systems_choice()

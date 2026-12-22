@@ -33,7 +33,7 @@ from .install import (
 )
 from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
-from .service import apply_mesh_on_boot, gps_systems_after_power_on, gps_systems_command, lora_owner_command, print_mesh_on_boot_status
+from .service import apply_mesh_on_boot, gps_help_gpsd, gps_systems_after_power_on, gps_systems_command, lora_owner_command, print_mesh_on_boot_status
 from .status import (
     _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, rtc_from_gps_command, rtc_status_command, home_command,
     kit_test_command, radio_silence_command, report_command, show_power_live, show_status, show_watch
@@ -549,7 +549,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if parsed.state == "on":
             # The pin being on is not the device being there: look for it, and say so if it is missing.
             gps = parsed.feature == "GPS"
-            rail_on_followup(parsed.feature, **({"wait": 12.0} if gps else {}))        # see GPS_LISTEN_S
+            if gps:
+                gps_help_gpsd()
+            rail_on_followup(parsed.feature)
             if gps:
                 gps_systems_after_power_on()
         if parsed.feature == "USB":

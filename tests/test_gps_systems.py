@@ -133,15 +133,41 @@ def test_the_command_warns_about_the_fix(config, monkeypatch, capsys):
 
 
 def test_a_power_on_always_tries_the_choice_and_fits_the_apps_patience(monkeypatch):
-    waits, talked = [], []
-    monkeypatch.setattr(a, "rail_on_followup", lambda feature, wait=6.0: waits.append(wait) and False)
+    order, talked = [], []
+    monkeypatch.setattr(a, "gps_help_gpsd", lambda: order.append("help"))
+    monkeypatch.setattr(a, "rail_on_followup", lambda feature: order.append("look") and False)
     monkeypatch.setattr(a.GpioController, "set_feature", staticmethod(lambda *_: 0))
     monkeypatch.setattr(a, "gps_systems_choice", lambda *_: "beidou")
     monkeypatch.setattr(a, "gps_systems_talk", lambda choice, **kw: talked.append(kw) or (choice, None))
     monkeypatch.setattr(a.sys, "argv", ["aiov2_ctl", "GPS", "on"])
     a.main()
-    assert waits == [12.0] and len(talked) == 1             # even though the receiver had not been heard yet
-    assert waits[0] + sum(talked[0].values()) + 5 < 40      # data.set_rail gives the command 40 seconds
+    assert order == ["help", "look"] and len(talked) == 1       # even though the receiver had not been heard yet
+    assert 11 + 6 + sum(talked[0].values()) < 40                # data.set_rail gives the command 40 seconds
+
+
+class Lost(Gpsd):
+    """gpsd on the wrong speed: silent until it is told the right one."""
+    def told(self):
+        return [d for d in self.sent if b'"bps":9600' in d]
+
+    def recv(self, _):
+        self.now += 0.3
+        if not self.told():
+            raise TimeoutError
+        return GLONASS
+
+
+def test_gpsd_is_told_the_speed_only_when_it_is_lost():
+    lost = Lost()
+    assert a.gps_help_gpsd(connect=lost, clock=lambda: lost.now) is True and len(lost.told()) == 1
+    fine = Gpsd()
+    assert a.gps_help_gpsd(connect=fine, clock=lambda: fine.now) is True and len(fine.sent) == 1
+    silent = Gpsd(silent=True)
+    assert a.gps_help_gpsd(connect=silent, clock=lambda: silent.now) is False and silent.now < 12
+
+    def refuse(*_, **__):
+        raise ConnectionRefusedError
+    assert a.gps_help_gpsd(connect=refuse) is None
 
 
 def test_the_words_on_the_card():
