@@ -551,6 +551,31 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
             voices[:] = voices or [narrate.Narrator()]
             voices[0].say("Narration is on.")
 
+    from . import squelch_view
+    v = card("Squelch", right)
+    squelch_box = onoff(lambda on: win.set_flag(squelch_view.ON, on))
+    squelch_box.setAccessibleName("Show Squelch")
+    setting(v, "Show Squelch", "A small face beside the corner keys. Press it to talk or type to the uConsole. The "
+                               "microphone is on only after you press Talk.", squelch_box)
+    reply_box = onoff(lambda on: win.set_flag(squelch_view.VOICE, on))
+    reply_box.setAccessibleName("Squelch speaks its replies")
+    setting(v, "Speak replies", "Says short answers in the robotic voice as well as showing them.", reply_box)
+    agent_box = QComboBox()
+    agent_box.setAccessibleName("Assistant Squelch asks")
+    for value, name in squelch_view.CHOICES:
+        agent_box.addItem(name, value)
+    agent_box.currentIndexChanged.connect(lambda _index: squelch_view.save(win, squelch_view.AGENT, agent_box.currentData()))
+    setting(v, "Assistant", "Simple requests always work offline. Automatic then tries the model on this device before "
+                            "Claude, which needs the internet. Codex cannot be used here yet.", agent_box)
+
+    def refresh_squelch():
+        squelch_box.setChecked(bool(win.flag(squelch_view.ON)))
+        reply_box.setChecked(squelch_view.speaks(win.settings))
+        with QSignalBlocker(agent_box):
+            agent_box.setCurrentIndex(agent_box.findData(squelch_view.saved_agent(win.settings)))
+
+    refresh_squelch()
+
     v = card("Trackball click", left)
     click_box = onoff(lambda on: win.set_flag("trackball_left_click", on))
     click_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -647,6 +672,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     lay.addStretch(1)
 
     def refresh_accessibility():
+        refresh_squelch()
         voice_box.setChecked(bool(win.flag("narration")))
         show_voice_note()
         motion_box.setChecked(bool(win.flag("reduce_motion")))

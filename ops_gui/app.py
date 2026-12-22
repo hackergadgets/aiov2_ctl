@@ -680,6 +680,7 @@ def build_window(plugin_registry=None):
             self.lazy_pages_ready = True
             self.open_selected_page()
             self.sync_edge_glow()
+            self.sync_squelch()
             self.refresh()
 
         # ---- tab construction
@@ -902,7 +903,21 @@ def build_window(plugin_registry=None):
             self.pad_label.hide()
             return page
 
+        def sync_squelch(self):
+            if self.settings.get("squelch_on") or getattr(self, "squelch", None) is not None or \
+                    getattr(self, "squelch_face", None) is not None:
+                from . import squelch_view
+                squelch_view.corner(self)
+
+        def squelch_open(self):
+            """The full Squelch view while it has the screen, else None."""
+            view = getattr(self, "squelch", None)
+            return view if view is not None and view.isVisible() else None
+
         def dictate(self):
+            if self.squelch_open() is not None:
+                self.squelch.talk()
+                return
             from . import dictate_panel
             dictate_panel.toggle(self)
 
@@ -2396,6 +2411,9 @@ def build_window(plugin_registry=None):
             if getattr(self, "tour_overlay", None) is not None and QApplication.activeWindow() is self:
                 self.tour_overlay.act(action)
                 return
+            if self.squelch_open() is not None and QApplication.activeWindow() is self:
+                self.squelch.act(action)
+                return
             # WebEngine and the address field suppress Ops shortcuts, including
             # normal focus navigation. Send gamepad input to IGA itself first.
             if self.iga_showing() and not self.saver_blocks() and not self.nav_sending:
@@ -2552,6 +2570,9 @@ def build_window(plugin_registry=None):
                         self.saver_stop()
                     return True
                 self.last_input = time.monotonic()
+            if kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and self.squelch_open() is not None and \
+                    QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
+                return self.squelch.key_event(obj, event)
             if kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and getattr(self, "iga_on", False) and \
                     self.iga_showing() and QApplication.activeWindow() is self and \
                     QApplication.activeModalWidget() is None:
@@ -3180,6 +3201,8 @@ def build_window(plugin_registry=None):
             if key == "security_tools":
                 from . import sectools_panel
                 sectools_panel.sync(self, self.tools_page)
+            if key == "squelch_on":
+                self.sync_squelch()
             if key == "edge_glow_v2" and getattr(self, "edge_overlay", None) is not None:
                 self.refresh_edge_ports()
             if key in ("edge_glow", "edge_glow_theme"):
@@ -3541,6 +3564,8 @@ def build_window(plugin_registry=None):
             if self.tour_overlay is not None:
                 self.tour_overlay.window_closing()
             self._closing = True
+            if getattr(self, "squelch", None) is not None:
+                self.squelch.shutdown()              # the microphone, the voice and any question
             # Qt can retain a closed window while another one is already handling input.
             # Only detach after the Files page has accepted the exit.
             QApplication.instance().removeEventFilter(self)
