@@ -9272,7 +9272,7 @@ def report_command(args: Sequence[str]) -> int:
 
 
 def kit_test_command(args: Sequence[str]) -> int:
-    """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes]: run the Debug page's kit test in the open Ops app."""
+    """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes] [--speak|--quiet]: run the Debug page's kit test in the open Ops app."""
     module = _ops_gui_module("kit_test")
     if module is None:
         print("The kit test needs the Ops app, which is not installed here.")
@@ -13410,6 +13410,10 @@ FEATURES = (
                 "comes on instead of sometimes staying lost. It applies to every GPS gpsd reads, so leave it off if "
                 "you also use a serial GPS at another speed.",
      "required": False, "default": False, "apt": (), "hardware": "aio_board", "needs": ("gps",)},
+    {"key": "voice", "title": "Spoken voice",
+     "summary": "espeak-ng, a small robotic voice that works offline. The Ops app uses it to read kit tests aloud, once "
+                "you turn that on in Settings > Accessibility.",
+     "required": False, "default": False, "apt": ("espeak-ng",), "hardware": "desktop", "needs": ("app",)},
     {"key": "mesh", "title": "LoRa mesh",
      "summary": "meshtasticd, the service that runs the LoRa mesh radio.",
      "required": False, "default": True, "apt": ("meshtasticd",), "hardware": "aio_board", "needs": ("core",)},
@@ -22965,7 +22969,7 @@ USAGE:
   aiov2_ctl --crash [list|show N|latest|clear --yes] [--json]
   aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
   aiov2_ctl --app [status|restart|log [-n 200]]
-  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|all] [--yes]   (the Debug page's kit test, in the open Ops app)
+  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|all] [--yes] [--speak|--quiet]   (the Debug page's kit test, in the open Ops app)
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>

@@ -1618,7 +1618,7 @@ def report_command(args: Sequence[str]) -> int:
 
 
 def kit_test_command(args: Sequence[str]) -> int:
-    """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes]: run the Debug page's kit test in the open Ops app."""
+    """--kit-test [quick|gps|sdr|lora|usb|together|all] [--yes] [--speak|--quiet]: run the Debug page's kit test in the open Ops app."""
     module = _ops_gui_module("kit_test")
     if module is None:
         print("The kit test needs the Ops app, which is not installed here.")

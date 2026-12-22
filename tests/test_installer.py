@@ -63,7 +63,7 @@ class RegistryTests(unittest.TestCase):
     def test_the_features_are_the_ones_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser",
                                             "media", "terminal", "gps",
-                                            "gpsspeed", "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "listening", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "wifi-active", "autostart"])
+                                            "gpsspeed", "voice", "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "listening", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
         self.assertEqual(len(a.feature_keys()), len(set(a.feature_keys())))
@@ -79,7 +79,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_features_that_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "gpsspeed", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "gpsspeed", "voice", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -2064,7 +2064,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "gpsspeed", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "gpsspeed", "voice", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 

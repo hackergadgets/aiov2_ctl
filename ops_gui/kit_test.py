@@ -12,6 +12,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+from ops_agent import narrate
+
 from . import data, reports, together_check
 
 LOW_BATTERY = 15
@@ -309,8 +311,9 @@ def make_overlay():
         TICK_MS = 200
         follows_tabs = True
 
-        def __init__(self, win, group, clock=time.monotonic):
+        def __init__(self, win, group, clock=time.monotonic, voice=None):
             super().__init__(win, "kit test")
+            self.voice, self.told = voice, False        # reads the test aloud; None is a silent test
             self.group, self.clock = GROUPS[group][0], clock
             self.checks = checks_for(win, group)
             self.steps = [Step(c.title, c.text, "page") for c in self.checks]
@@ -347,7 +350,10 @@ def make_overlay():
         # ---- one check
         def begin(self):
             check = self.checks[self.index]
-            self.since, self.verdict, self.at_tab = self.clock(), None, False
+            self.since, self.verdict, self.at_tab, self.told = self.clock(), None, False, False
+            if self.index == 0:
+                self.tell(f"Kit test. {self.group}. {len(self.checks)} check{'s' if len(self.checks) != 1 else ''}.")
+            self.tell(f"{self.index + 1} of {len(self.checks)}. {check.title}. {check.text}")
             self.demo, self.doing = {}, ""
             rails = dict((self.win.snap or {}).get("rails") or {})
             from . import usb_guard
@@ -371,6 +377,14 @@ def make_overlay():
             else:
                 self.job = None
             self.draw()
+
+        def tell(self, text):
+            if self.voice is not None:
+                self.voice.say(text)
+
+        def talking(self, spent, whole):
+            """Hold the step until its words are out, but never for long: a stuck voice must not stop the test."""
+            return self.voice is not None and self.voice.busy() and spent < whole + VOICE_WAIT
 
         def power_then(self, check):
             self.win.rail_busy = True
@@ -422,7 +436,11 @@ def make_overlay():
             whole = check.seconds if self.verdict else max(check.seconds, check.limit)
             self.bar.setValue(int(1000 * min(1.0, spent / whole)))
             self.describe()
-            if self.verdict is not None and spent >= (4 if self.verdict[0] == "skip" and check.rail not in self.switched else check.seconds):
+            if self.verdict is not None and not self.told:
+                self.told = True
+                self.tell(f"{WORDS[self.verdict[0]]}. {self.verdict[1]}")
+            if self.verdict is not None and not self.talking(spent, whole) and \
+                    spent >= (4 if self.verdict[0] == "skip" and check.rail not in self.switched else check.seconds):
                 self.settle(*self.verdict)
 
         def settle(self, state, detail):
@@ -443,6 +461,9 @@ def make_overlay():
             if early:
                 self.results += [{"key": c.key, "title": c.title, "state": "skip", "detail": "The test was ended"}
                                  for c in self.checks[len(self.results):]]
+            if early and self.voice is not None:
+                self.voice.hush()
+            self.tell("Test ended." if early else "Putting the rails back as they were." if self.switched else "")
             together_check.put_back(self.win)
             self.early, self.phase = early, "leaving"         # not "restore" until there is a job to wait for
             if self.back_tab in self.win.names and self.win.current_name() != self.back_tab:
@@ -477,6 +498,8 @@ def make_overlay():
         def window_closing(self):
             """Put the rails back without showing anything more. quitting() then waits for them."""
             self.timer.stop()
+            if self.voice is not None:
+                self.voice.close()
             self.phase = "closed"
             self.put_back()
             self.win.tour_overlay = None
@@ -500,6 +523,10 @@ def make_overlay():
                 self.saved = True
             except OSError:
                 self.saved = False
+            self.tell(f"Finished. {tally(self.results)}.")
+            for r in self.results:
+                if r["state"] == "fail":
+                    self.tell(f"Failed: {r['title']}. {r['detail']}")
             self.back_button.setText("Close")
             self.next_button.setText("Prepare report")
             self.draw()
@@ -509,6 +536,9 @@ def make_overlay():
 
         def press_right(self):
             if self.phase == "test":
+                if self.voice is not None:
+                    self.voice.hush()
+                self.tell("Skipped.")
                 self.settle("skip", "Skipped by hand")
             elif self.phase == "done":
                 self.close_up()
@@ -527,6 +557,8 @@ def make_overlay():
         def close_up(self):
             QApplication.instance().aboutToQuit.disconnect(self.quitting)
             self.pool.shutdown(wait=False)
+            if self.voice is not None:
+                self.voice.close()
             self.section = "kit test"
             super().dismiss()
 
@@ -591,6 +623,8 @@ def question(group, rails):
 
 
 REQUEST = "kit-test"
+VOICE_WAIT = 25                                             # seconds a step may wait for its words
+SPEAK, QUIET = "speak", "quiet"
 OLD_APP = "The running app does not know this command. Restart it with: aiov2_ctl --app restart"
 CLOSED_APP = "The Ops app is not running. Open it first, then try again."
 
@@ -606,14 +640,19 @@ def request(win, message):
     words = message.split()
     if words[:1] != [REQUEST]:
         return None
-    if len(words) not in (2, 3) or words[1] not in GROUPS or words[2:] not in ([], ["yes"]):
+    extra = words[2:]
+    if len(words) < 2 or words[1] not in GROUPS or len(set(extra)) != len(extra) or set(extra) - {"yes", SPEAK, QUIET} or \
+            {SPEAK, QUIET} <= set(extra):
         return "no: unknown test"
     if win is None or getattr(win, "_closing", False):
         return "no: the app is still opening or closing"
     if in_the_way(win) or win.rail_busy:
         return "no: a guide, a test or a rail change is already running"
     from PyQt6.QtCore import QTimer
-    QTimer.singleShot(0, lambda: start(win, words[1], agreed=words[2:] == ["yes"]))
+    speak = True if SPEAK in extra else False if QUIET in extra else None
+    if speak and not narrate.tool():
+        return "no: " + narrate.MISSING
+    QTimer.singleShot(0, lambda: start(win, words[1], agreed="yes" in extra, speak=speak))
     return "ok"
 
 
@@ -645,15 +684,16 @@ def _stamp():
 
 
 def command(args, say=print, ask=send, sleep=time.sleep, limit=600):
-    """`aiov2_ctl --kit-test [GROUP] [--yes]`: 0 nothing failed, 1 something did, 2 it did not run."""
+    """`aiov2_ctl --kit-test [GROUP] [--yes] [--speak|--quiet]`: 0 nothing failed, 1 something did, 2 it did not run."""
     names = {key.lower(): key for key in GROUPS}
-    rest = [a for a in args if a != "--yes"]
-    if len(rest) > 1 or (rest and rest[0].lower() not in names):
-        say(f"Usage: aiov2_ctl --kit-test [{'|'.join(names)}] [--yes]")
+    flags = [word for word in ("yes", SPEAK, QUIET) if "--" + word in args]
+    rest = [a for a in args if a not in ("--yes", "--" + SPEAK, "--" + QUIET)]
+    if len(rest) > 1 or (rest and rest[0].lower() not in names) or {SPEAK, QUIET} <= set(flags):
+        say(f"Usage: aiov2_ctl --kit-test [{'|'.join(names)}] [--yes] [--speak|--quiet]")
         return 2
     group = names[rest[0].lower()] if rest else "quick"
     before = _stamp()
-    reply = ask(f"{REQUEST} {group}" + (" yes" if "--yes" in args else ""))
+    reply = ask(" ".join([REQUEST, group, *flags]))
     if reply != "ok":
         say(CLOSED_APP if reply is None else OLD_APP if not reply else reply.partition(": ")[2] or reply)
         return 2
@@ -668,8 +708,9 @@ def command(args, say=print, ask=send, sleep=time.sleep, limit=600):
     return 2
 
 
-def start(win, group, agreed=False):
-    """Run a group from its button. False when it cannot start or the question was answered no. `agreed` is for
+def start(win, group, agreed=False, speak=None):
+    """Run a group from its button. False when it cannot start or the question was answered no. `speak` reads this test
+    aloud or keeps it quiet, whatever the setting says; None follows the setting. `agreed` is for
     `--kit-test --yes`, where the owner said yes on the command line."""
     if in_the_way(win) or getattr(win, "_closing", False) or win.rail_busy:
         return False
@@ -681,7 +722,10 @@ def start(win, group, agreed=False):
     if win.tour_overlay is not None:
         win.tour_overlay.dismiss()                          # the last test's results, which are saved
     win.nav_drop()
-    win.tour_overlay = make_overlay()(win, group)
+    if speak is None:
+        speak = bool((getattr(win, "settings", None) or {}).get("narration"))
+    voice = narrate.Narrator() if speak else None
+    win.tour_overlay = make_overlay()(win, group, voice=voice if voice is not None and voice.ready else None)
     win.tour_overlay.start()
     from PyQt6.QtCore import QTimer
     QTimer.singleShot(600, lambda: come_forward(win))       # after the ordinary request has had its chance

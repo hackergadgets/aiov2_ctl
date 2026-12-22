@@ -1548,9 +1548,21 @@ def build_settings(win, Bridge_signals):
     v.addWidget(label("Press Start and watch. It opens each page, says what it is checking and moves on by itself. Skip "
                       "a step or end it whenever you like. The results go in the report you prepare here. It never "
                       "transmits.", True))
+    aloud = onoff(lambda _on: None)
+    aloud.setAccessibleName("Read the next test aloud")
+    aloud.setChecked(bool(win.flag("narration")))
+    setting(v, "Read the next test aloud", "Says each check and its result. This is only for tests you start here. The "
+                                           "usual choice is in Accessibility.", aloud)
+
+    def run_test(group):
+        from ops_agent import narrate
+        if aloud.isChecked() and not narrate.tool():
+            win.notify_user("kit test", "The voice is not installed", narrate.MISSING, "warning")
+        kit_test.start(win, group, speak=aloud.isChecked())
+
     for group, (title, about, _checks) in kit_test.GROUPS.items():
         run = button("Start")
-        run.clicked.connect(lambda _=False, g=group: kit_test.start(win, g) or None)
+        run.clicked.connect(lambda _=False, g=group: run_test(g))
         setting(v, title, about, run)
 
     v = card("Report a problem", right)

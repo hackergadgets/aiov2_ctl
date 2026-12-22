@@ -116,6 +116,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Browser | `python3-pyqt6.qtwebengine` |
 | Media | `python3-pyqt6.qtmultimedia`, `python3-mutagen`, `python3-numpy` |
 | Terminal | `python3-pyte` |
+| Spoken voice | `espeak-ng` |
 | GPS, mesh, SDR, aircraft | `gpsd`, `meshtasticd`, `rtl-sdr`, `readsb` respectively |
 | Mesh QR export | `qrencode` (added by the bootstrap) |
 | Passive listening | `iw` |

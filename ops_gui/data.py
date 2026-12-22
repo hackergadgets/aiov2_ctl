@@ -824,6 +824,7 @@ SETTINGS_SCHEMA = {
     "online_album_art": {"kind": "bool"},
     "trackball_left_click": {"kind": "bool"},
     "trackball_longpress": {"kind": "bool"},
+    "narration": {"kind": "bool"},
     "accent": {"kind": "str"},
     "font": {"kind": "str"},
     "background": {"kind": "str"},

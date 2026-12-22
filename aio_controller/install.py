@@ -1841,6 +1841,10 @@ FEATURES = (
                 "comes on instead of sometimes staying lost. It applies to every GPS gpsd reads, so leave it off if "
                 "you also use a serial GPS at another speed.",
      "required": False, "default": False, "apt": (), "hardware": "aio_board", "needs": ("gps",)},
+    {"key": "voice", "title": "Spoken voice",
+     "summary": "espeak-ng, a small robotic voice that works offline. The Ops app uses it to read kit tests aloud, once "
+                "you turn that on in Settings > Accessibility.",
+     "required": False, "default": False, "apt": ("espeak-ng",), "hardware": "desktop", "needs": ("app",)},
     {"key": "mesh", "title": "LoRa mesh",
      "summary": "meshtasticd, the service that runs the LoRa mesh radio.",
      "required": False, "default": True, "apt": ("meshtasticd",), "hardware": "aio_board", "needs": ("core",)},

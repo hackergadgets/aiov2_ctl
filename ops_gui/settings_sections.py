@@ -527,6 +527,24 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
     scroll, lay = page()
     left, right = columns(lay)
+    from ops_agent import narrate
+    v = card("Narration", left)
+    voice_box = onoff(lambda on: (win.set_flag("narration", on), try_voice() if on else None))
+    voice_box.setAccessibleName("Read kit tests aloud")
+    setting(v, "Read kit tests aloud", "A robotic voice says what each check is doing and how it went, so you can "
+                                       "listen instead of watching. You can still choose for each test in Debug.", voice_box)
+    voice_note = QLabel("")
+    voice_note.setWordWrap(True)
+    v.addWidget(voice_note)
+    voices = []
+
+    def try_voice():
+        voice_note.setText("" if narrate.tool() else narrate.MISSING)
+        voice_note.setVisible(not narrate.tool())
+        if narrate.tool():
+            voices[:] = voices or [narrate.Narrator()]
+            voices[0].say("Narration is on.")
+
     v = card("Trackball click", left)
     click_box = onoff(lambda on: win.set_flag("trackball_left_click", on))
     click_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -623,6 +641,9 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     lay.addStretch(1)
 
     def refresh_accessibility():
+        voice_box.setChecked(bool(win.flag("narration")))
+        voice_note.setText("" if narrate.tool() else narrate.MISSING)
+        voice_note.setVisible(not narrate.tool())
         motion_box.setChecked(bool(win.flag("reduce_motion")))
         reading_box.setChecked(bool(win.flag("reading_preset")))
         refresh_duration()

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added a robotic voice that reads kit tests aloud: each check, what it is doing and its result. Turn it on in **Settings > Accessibility**, or choose for one test in **Debug** or with `aiov2_ctl --kit-test all --speak` or `--quiet`. It works offline and needs **Spoken voice** from the installer.
+
 - I've fixed `aiov2_ctl --app restart` from the installed command and over SSH. It finds the app and its desktop, and leaves the app open when it cannot start it again.
 
 - I've stopped the results of a finished kit test blocking the next one (#556).

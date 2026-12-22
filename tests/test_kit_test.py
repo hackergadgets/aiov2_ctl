@@ -265,7 +265,7 @@ def test_a_request_over_the_socket_starts_the_test_and_agrees_only_when_told(win
     from ops_gui import single_instance
     win = window.win
     started = []
-    monkeypatch.setattr(kt, "start", lambda w, group, agreed=False: started.append((group, agreed)))
+    monkeypatch.setattr(kt, "start", lambda w, group, agreed=False, speak=None: started.append((group, agreed)))
     assert kt.request(win, "raise") is None
     assert kt.request(win, "kit-test nonsense").startswith("no")
     assert kt.request(win, "kit-test all maybe").startswith("no")
@@ -388,3 +388,64 @@ def test_a_finished_tests_results_do_not_block_the_next_one():
         assert kt.in_the_way(win) is blocks
     win.tour_overlay = object()                             # the guide has no phase
     assert kt.in_the_way(win)
+
+
+class FakeVoice:
+    ready = True
+
+    def __init__(self):
+        self.said, self.is_busy, self.closed, self.hushed = [], False, False, 0
+
+    def say(self, text):
+        self.said.append(text)
+
+    def busy(self):
+        return self.is_busy
+
+    def hush(self):
+        self.hushed += 1
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("words,speak", [("", None), (" speak", True), (" yes quiet", False), (" quiet speak", "no"), (" speak speak", "no")])
+def test_a_command_may_choose_the_voice_for_one_test(monkeypatch, words, speak):
+    from types import SimpleNamespace
+    from PyQt6 import QtCore
+    asked = []
+    monkeypatch.setattr(QtCore.QTimer, "singleShot", lambda _ms, work: work())
+    monkeypatch.setattr(kt, "start", lambda win, group, **how: asked.append(how["speak"]))
+    monkeypatch.setattr(kt.narrate, "tool", lambda: "espeak-ng")
+    win = SimpleNamespace(tour_overlay=None, rail_busy=False, _closing=False)
+    reply = kt.request(win, "kit-test quick" + words)
+    assert (reply == "no: unknown test" and asked == []) if speak == "no" else (reply == "ok" and asked == [speak])
+    monkeypatch.setattr(kt.narrate, "tool", lambda: None)
+    assert kt.request(win, "kit-test quick speak") == "no: " + kt.narrate.MISSING
+
+
+@pytest.mark.parametrize("setting,speak,heard", [(True, None, True), (False, None, False), (False, True, True), (True, False, False)])
+def test_the_choice_for_one_test_beats_the_setting(window, monkeypatch, setting, speak, heard):
+    voice = FakeVoice()
+    monkeypatch.setattr(kt.narrate, "Narrator", lambda: voice)
+    window.win.settings["narration"] = setting
+    assert kt.start(window.win, "quick", agreed=True, speak=speak)
+    overlay = window.win.tour_overlay
+    assert (overlay.voice is voice) is heard and bool(voice.said) is heard
+    if heard:
+        count = len(overlay.checks)
+        assert voice.said[0].startswith("Kit test. ") and voice.said[1].startswith(f"1 of {count}. ")
+        overlay.verdict, overlay.job, voice.is_busy = ("pass", "all well"), None, True
+        overlay.since = overlay.clock() - overlay.checks[0].seconds - 1
+        overlay.tick()
+        overlay.tick()
+        assert overlay.index == 0 and voice.said.count("Passed. all well") == 1     # waits for its words, says them once
+        voice.is_busy = False
+        overlay.tick()
+        assert overlay.index == 1 and voice.said[-1].startswith(f"2 of {count}. ")
+        voice.is_busy, overlay.verdict = True, ("pass", "all well")
+        overlay.since = overlay.clock() - 500
+        overlay.tick()
+        assert overlay.index == 2                                                    # a stuck voice does not hold it
+    overlay.end()
+    assert not heard or voice.hushed == 1
