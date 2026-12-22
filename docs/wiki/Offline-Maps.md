@@ -48,3 +48,16 @@ See also [SDR](SDR) and [GPS](GPS).
 On the Map tab, open **Show contacts** to see the tracks alongside the map. I list the contacts from the currently displayed sources. Up and down select a track, A or Enter centres it, and left and right zoom. Space or the Start/Stop button controls the selected track's receiver where available.
 
 <!-- image: map-tracks-list.png - the map and its tracks sidebar -->
+
+## Covered ground
+
+On the Map tab, press **Covered ground** to shade where you have already been. It is off by default and the choice is remembered. It needs no network.
+
+- It reads your saved wardrive logs, the tracks in `~/aiov2-captures/gps` and any walk you exported as GPX from Everything. Bluetooth logs, waypoints and planned routes do not count, and nor does a track point with no time.
+- The map is split into small squares, about 23 metres across in Britain. A square is covered once a track passes through it. When you zoom out, thin tracks are drawn wider so you can still see them, but the figure uses the small squares.
+- Two readings are joined only when they are within 60 seconds and 150 metres of each other at a believable speed. Longer gaps stay empty.
+- The figure at the top left, such as `4.0% of the area in view covered (1.5 km²)`, is a share of all the ground on screen, including fields and buildings. It is not a percentage of streets, because the app has no street data.
+- The map looks for new tracks every 30 seconds while it is open. A GPS track fills in as it is saved. A wardrive log appears once you save it.
+- A damaged or cut-off file is used up to the damage, and the map says how many files it could not read in full.
+
+The shading is worked out in memory. It saves no new position file, and neither your tracks nor the shading are sent anywhere or added to debug reports.

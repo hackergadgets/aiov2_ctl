@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added **Covered ground** to the Map tab. It shades where my saved wardrive logs and GPS tracks have been and says how much of the area in view that is. It is off by default and nothing leaves the uConsole. The idea came from Baph0Mau5's Rune (#552).
+
 - I've added an ASCII reef to the screensavers: a fish that lives in an anemone, a crab, a jellyfish, weed and bubbles, all drawn in text characters in the theme's colours. It follows the look of ASCII Reef by a0s (#540).
 
 - I've stopped the console using expired GPS fixes for distance and bearing or saving them in telemetry exports. A 2D fix no longer supplies a height to the export (#245).

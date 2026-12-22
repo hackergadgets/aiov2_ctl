@@ -103,6 +103,9 @@ Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.m
   flock-you-esp32 fork (Copyright 2024 SimeonOnSecurity, Apache-2.0). No code was
   copied; only the method and the public signature facts.
 
+- **Rune** by Baph0Mau5 is where I first saw the idea of showing covered streets.
+  Covered ground on the Map tab (`ops_gui/coverage.py`) is written fresh, with no
+  code from it.
 - **ASCII Reef** by a0s (github.com/a0s/ascii-reef), a macOS screen saver, which I
   found through Stephen Paul's GitHub. The ASCII reef screensaver (`ops_gui/reef.py`) is a
   fresh version in Python that follows its look and behaviour. The outline of the
