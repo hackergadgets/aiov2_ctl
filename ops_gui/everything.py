@@ -2257,23 +2257,32 @@ def build_page(win):
             self.heard, self.coverage = rows, coverage
             self.show_walk()
 
-        def show_walk(self):
+        def walk_words(self, again=True):
             words = walkmap.status_line(self.track, self.heard, self.coverage)
             if self.mesh_marks:
                 if not self.track:
                     words = "No local GPS track was recorded."
                 words += f" {len(self.mesh_marks)} self-reported mesh positions."
+            if self.track:
+                from .together_views import beside
+                near = beside(win, self.track[0]["lat"], self.track[0]["lon"], self.name_walk if again else None)
+                words += f" Started near {near}." if near else ""
+            return words
+
+        def name_walk(self):
+            """The place names have loaded since the walk was opened (#557)."""
+            if self.session is not None and not self.recording and self.track:
+                self.show_map_info(self.walk_words(again=False))
+
+        def show_walk(self):
+            words = self.walk_words()
             self.map.show_walk(self.track, (self.heard or []) + self.mesh_marks, words)
             self.show_map_info(words)
 
         def show_map_info(self, words=None):
             # The map's cached drawing stays in place while inspecting a track point.
             if words is None:
-                words = walkmap.status_line(self.track, self.heard, self.coverage)
-                if self.mesh_marks:
-                    if not self.track:
-                        words = "No local GPS track was recorded."
-                    words += f" {len(self.mesh_marks)} self-reported mesh positions."
+                words = self.walk_words()
             legend = walkmap.legend_lines(any("sdr" in point for point in self.track),
                                           bool(self.mesh_marks)) if self.track or self.mesh_marks else []
             self.map_info.setText("\n".join([words, *legend]))

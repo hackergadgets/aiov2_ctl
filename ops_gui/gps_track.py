@@ -616,6 +616,11 @@ def build_page(win, Switch, waypoint_file):
             vp.menu_target_at = self._wp_menu_target_at
             vp.menu_do = self._wp_menu_do
             wl.addWidget(self.table, 1)
+            self.near = QLabel("")                      # the selected row's nearest place, while Together is on (#557)
+            self.near.setWordWrap(True)
+            self.near.setStyleSheet("font-size: 12pt;")
+            self.near.hide()
+            wl.addWidget(self.near)
             self.copy_b = QPushButton("Copy position")
             self.copy_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.copy_b.clicked.connect(self.copy)
@@ -626,7 +631,13 @@ def build_page(win, Switch, waypoint_file):
             self.sync()
 
         def sync(self):
-            self.copy_b.setEnabled(0 <= self.table.currentRow() < len(self.rows))
+            r = self.table.currentRow()
+            picked = 0 <= r < len(self.rows)
+            self.copy_b.setEnabled(picked)
+            from .together_views import beside
+            near = beside(win, self.rows[r]["lat"], self.rows[r]["lon"], self.sync) if picked else ""
+            self.near.setText(near)
+            self.near.setVisible(bool(near))
 
         def load_waypoints(self):
             rows, status, skipped = _waypoint_report(waypoint_file())

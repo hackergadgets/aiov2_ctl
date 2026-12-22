@@ -236,7 +236,7 @@ def build_panel(win, Switch=None):
     from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                  QScrollArea, QTabWidget, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import gps_track, notify, style
+    from . import gps_track, notify, style, together_views
     from ops_agent import gnss_watch, gpstime
 
     def gnss_warning_colour():
@@ -420,7 +420,8 @@ def build_panel(win, Switch=None):
             self.values = {}
             for r, (key, name) in enumerate((("alt", "Altitude"), ("speed", "Speed"), ("track", "Heading"),
                                              ("acc", "Accuracy"), ("dop", "Dilution"), ("sats", "Satellites"),
-                                             ("time", "UTC time"), ("grid", "Grid square"))):
+                                             ("time", "UTC time"), ("grid", "Grid square"),
+                                             ("near", "Nearest place"))):
                 a = QLabel(name)
                 a.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
                 b = QLabel("-")
@@ -428,6 +429,9 @@ def build_panel(win, Switch=None):
                 grid.addWidget(a, r, 0)
                 grid.addWidget(b, r, 1)
                 self.values[key] = b
+            self.near_name = a                          # the last row, shown only while Together is on (#557)
+            self.values["near"].setWordWrap(True)
+            self.show_near({})
             mid.addWidget(box, 1)
             sky = QFrame()
             sky.setObjectName("card")
@@ -929,10 +933,18 @@ def build_panel(win, Switch=None):
             self.values["sats"].setText(f"{q['used']} used of {q['visible']} visible" if q else "-")
             self.values["time"].setText(tpv.get("time") or "-")
             self.values["grid"].setText(gps_track.maidenhead(tpv.get("lat"), tpv.get("lon")) or "-")
+            self.show_near(tpv)
             self.sky.set_sats(g.sky_data)
             self.bars.set_rows(sat_rows(g.sky_data))
             # copy, save and check-in act on the position, so they need a fresh fix, not a last-known one
             self.set_position_ready(live)
+
+        def show_near(self, tpv):
+            on = bool(getattr(win, "together_on", False))
+            for label in (self.near_name, self.values["near"]):
+                label.setVisible(on)
+            if on:
+                self.values["near"].setText(together_views.beside(win, tpv.get("lat"), tpv.get("lon")) or "-")
 
         def show_gnss(self, verdicts):
             """Jamming and spoofing indicators above the fix card, and a notification when a warning starts."""

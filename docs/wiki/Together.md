@@ -48,11 +48,12 @@ My site is not taking signals yet. Until it is, the tab says so and does not try
 
 ## Nearby, Night sky and Globe
 
-These three work with no network, and nothing they use is sent anywhere.
+These work with no network, and nothing they use is sent anywhere.
 
 - **Nearby** finds the nearest town to my GPS position, or a place by name. Cities come with the app. **Get all towns** downloads every town and village from my site, about 12 MB, after asking.
 - **Night sky** shows the stars, constellations and Moon above the open place, or above my position. North is marked.
 - **Globe** turns slowly with the real day and night edge. It is also one of the [screensavers](Ops-App).
+- The nearest place also shows on the GPS tab's Live page, under the saved waypoints when one is selected, and for the start of a walk recorded in Everything.
 
 ## On the Map and Home
 

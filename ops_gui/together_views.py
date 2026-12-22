@@ -48,6 +48,21 @@ def shared_places(win):
     return win.together_places
 
 
+def beside(win, lat, lon, again=None):
+    """The nearest place in words, for another page to add to a position. "" when Together is off, and while the
+    lists are still loading; `again`, a method of the asking page, is then called shortly after."""
+    if not getattr(win, "together_on", False):
+        return ""
+    places = shared_places(win)
+    if not places.ready:
+        if again is not None and not places.error:
+            from PyQt6.QtCore import QTimer
+            QTimer.singleShot(500, again)
+        return ""
+    place = places.nearest(lat, lon)
+    return near_text(place) if place else ""
+
+
 def get_towns(fetch=together.fetch_file, install=together_places.install_towns, folder=None):
     """Download and install the towns list. Raises OSError or ValueError. Worker thread."""
     handle, path = tempfile.mkstemp(prefix="aiov2-towns-")

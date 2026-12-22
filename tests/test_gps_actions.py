@@ -104,6 +104,7 @@ class PanelActionTests(unittest.TestCase):
                            **{name: getattr(gps_panel, name) for name in
                               ("fix_headline", "fix_age_text", "metres", "speed_text", "compass_point", "sat_rows")})
             page.set_position_ready = lambda live: handler("ops_gui/gps_panel.py", "LivePage", "set_position_ready")(page, live)
+            page.show_near = lambda tpv: None
             tick(page)
             self.assertIn("live position", page.position_note.setText.call_args.args[0])
             page.fix.setText.assert_called_once_with("Last known")

@@ -114,3 +114,58 @@ def test_the_sky_and_globe_follow_the_open_place(qt, win):
 
 def test_the_tab_has_every_section():
     assert [key for key, _, _ in together_panel.VIEWS] == ["nearby", "sky", "globe"]
+
+
+def test_a_place_beside_a_position_only_while_together_is_on(qt, win, places):
+    win.together_places = places
+    assert tv.beside(win, 53.40, -1.47) == ""
+    win.together_on = True
+    assert tv.beside(win, 53.40, -1.47).startswith("Sheffield, England")
+    assert tv.beside(win, None, None) == ""
+
+
+def test_off_loads_nothing(win):
+    tv.beside(win, 53.40, -1.47)
+    assert getattr(win, "together_places", None) is None
+
+
+def test_while_loading_the_page_is_asked_again(qt, win, places):
+    from PyQt6.QtCore import QObject
+    win.together_on, win.together_places = True, types.SimpleNamespace(ready=False, error="")
+
+    class Page(QObject):
+        calls = 0
+
+        def again(self):
+            self.calls += 1
+
+    page = Page()
+    assert tv.beside(win, 53.40, -1.47, page.again) == ""
+    wait(qt, lambda: page.calls == 1)
+    win.together_places.error = "The list of cities could not be read."
+    assert tv.beside(win, 53.40, -1.47, page.again) == ""
+    from PyQt6.QtTest import QTest
+    QTest.qWait(600)
+    assert page.calls == 1
+
+
+@pytest.mark.parametrize("on", (True, False))
+def test_saved_waypoints_show_the_nearest_place(qt, win, places, on, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QCheckBox
+    from ops_gui import gps_track
+
+    class Switch(QCheckBox):
+        def show_state(self, state):
+            self.setChecked(state)
+
+    monkeypatch.setattr(gps_track.favourites, "load", lambda: {})
+    monkeypatch.setattr(gps_track, "favourite_places", lambda doc: [])
+    monkeypatch.setattr(gps_track, "_waypoint_report",
+                        lambda path: ([{"time": "2026-12-22T10:00:00Z", "lat": 53.40, "lon": -1.47}], "ok", 0))
+    win.together_on, win.together_places, win.gps_format = on, places, "decimal"
+    page = gps_track.build_page(win, Switch, lambda: str(tmp_path / "w"))
+    assert page.near.isHidden()
+    page.table.selectRow(0)
+    assert page.near.isHidden() is not on and page.near.text().startswith("Sheffield, England" if on else "")
+    page.copy()
+    assert "Sheffield" not in qt.clipboard().text() and "53.4" in qt.clipboard().text()
