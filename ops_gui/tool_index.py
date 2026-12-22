@@ -54,7 +54,7 @@ _CURATED = (
        "Nearby wireless networks and the listen-only survey."),
     _e("network", "Network", "net lan ethernet nmap scan reachability speed", "tab", "Network", "",
        "The wired network the uConsole is on: what is on it and how it is doing."),
-    _e("gps", "GPS", "gnss position fix track waypoints map", "tab", "GPS", "gps",
+    _e("gps", "GPS", "gnss position fix track waypoints map sunrise sunset moon", "tab", "GPS", "gps",
        "Your position, recorded tracks and saved waypoints."),
     _e("lora", "LoRa mesh", "mesh meshtastic meshcore chat nodes off grid", "tab", "LoRa", "mesh",
        "Mesh messages and the nodes nearby."),

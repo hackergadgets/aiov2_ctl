@@ -19,7 +19,7 @@ A first fix can take several minutes, and may not come at all indoors.
 
 ## In the Ops app
 
-The GPS tab is there while the GPS rail is on. It has two pages.
+The GPS tab is there while the GPS rail is on. Its pages include the following.
 
 ### Live
 
@@ -51,6 +51,14 @@ Track and waypoint files are private to your account (mode 600) and never leave 
 Choose the start of the recorded walk or a saved place. **Mark start here** saves a place only with a live fix. The compass checks again when you press the button.
 
 The arrow is relative to your direction of travel while there is enough recent movement. With recording off, Back keeps up to eight recent points in memory for the arrow. They are never written to the track and are cleared when you leave Back or lose the fix. When you stop, it shows a bearing from north. If the receiver loses its fix, the link drops or the reading is more than five seconds old, any remaining direction and distance are labelled as coming from the last known position. Invalid coordinates give no arrow.
+
+### Sun and places
+
+- Sunrise, sunset and the length of daylight today for the current fix, in the uConsole's time zone. Where the sun does not rise or does not set, it says so.
+- The phase of the moon and how much of it is lit.
+- Your saved waypoints and places, nearest first, with the distance and the bearing from true north.
+
+It is all worked out on the uConsole, with no network. Sunrise and sunset are for a level horizon, so hills will change what you see. With no live fix the page says so and shows no times or distances.
 
 ## Where else the position is used
 

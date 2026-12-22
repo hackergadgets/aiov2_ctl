@@ -925,6 +925,9 @@ def build_panel(win, Switch=None):
             self.addTab(self.back, "Back")
             self.propagation = build_view(win)
             self.addTab(self.propagation, "Propagation")
+            from . import daylight_view
+            self.sun_places = daylight_view.build_view(win, self.live, waypoint_path)
+            self.addTab(self.sun_places, "Sun and places")
             self.active = False
             self.currentChanged.connect(self.changed)
 
@@ -938,6 +941,10 @@ def build_panel(win, Switch=None):
                 self.propagation.activate()
             else:
                 self.propagation.deactivate()
+            if self.active and self.currentWidget() is self.sun_places:
+                self.sun_places.activate()
+            else:
+                self.sun_places.deactivate()
 
         def activate(self):
             self.active = True
@@ -950,6 +957,7 @@ def build_panel(win, Switch=None):
             win.gps_track_page.leaving()
             self.live.deactivate()
             self.propagation.deactivate()
+            self.sun_places.deactivate()
 
     panel = Panel()
     return panel, panel.activate, panel.deactivate
