@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
@@ -347,12 +348,141 @@ def firmware_gpio_pins() -> dict[int, bool]:
 
 def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = None) -> bool:
     """Write firmware rail defaults explicitly, keeping the first original as a backup."""
+    return _rewrite_firmware_config(
+        lambda text: firmware_gpio_text(text, None if remove else firmware_gpio_pins()), "gpio", "GPIO", remove, path)
+
+
+FAN_BEGIN = "# BEGIN aiov2_ctl fan"
+FAN_END = "# END aiov2_ctl fan"
+# (C, C of hysteresis, speed out of 255) for the firmware's four steps. "cool" is what bored99 runs on this board:
+# https://forum.clockworkpi.com/t/fan-control-speed-control-on-hackergadget-board-cm5/21356
+# "normal" is no settings of ours at all, which leaves Raspberry Pi's own defaults below in charge.
+FAN_DEFAULTS = ((50, 5, 75), (60, 5, 125), (67.5, 5, 175), (75, 5, 250))
+FAN_CURVES = {"normal": None, "cool": ((45, 1.5, 75), (53, 2.5, 127), (58, 3.5, 191), (63, 4.5, 255))}
+
+
+def fan_lines(name: str) -> list[str]:
+    """The config.txt lines for a curve, without the markers. Empty for normal."""
+    lines = []
+    for n, (temp, hyst, speed) in enumerate(FAN_CURVES[name] or ()):
+        lines += [f"dtparam=fan_temp{n}={round(temp * 1000)}", f"dtparam=fan_temp{n}_hyst={round(hyst * 1000)}",
+                  f"dtparam=fan_temp{n}_speed={speed}"]
+    # an empty dtoverlay ends the one above it, so these reach the board and not that overlay
+    return ["[all]", "dtoverlay=", *lines] if lines else []
+
+
+def fan_config_text(text: str, name: str) -> str:
+    """Replace just our fan block, or remove it for normal. Refuses when someone has set the fan by hand."""
+    lines = re.findall(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z", text)       # bytes kept as they are, as for the GPIO block
+    starts = [i for i, line in enumerate(lines) if line.strip() == FAN_BEGIN]
+    ends = [i for i, line in enumerate(lines) if line.strip() == FAN_END]
+    if starts or ends:
+        if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+            raise ValueError("incomplete or duplicate AIO fan markers")
+        inside = [line.strip() for line in lines[starts[0] + 1:ends[0]]]
+        if inside[:2] != ["[all]", "dtoverlay="] or any(
+                not re.fullmatch(r"dtparam=fan_temp[0-3](_hyst|_speed)?=\d+", line) for line in inside[2:]):
+            raise ValueError("unexpected settings inside AIO fan markers")
+        # settings added below our block rely on its two resets, so those stay
+        below = any(line.strip() and not line.lstrip().startswith("#") for line in lines[ends[0] + 1:])
+        lines[starts[0]:ends[0] + 1] = lines[starts[0] + 1:starts[0] + 3] if below else []
+    if not fan_lines(name):
+        return "".join(lines)
+    for line in lines:
+        if re.match(r"\s*dtparam\s*=.*fan_temp\d", line):
+            raise ValueError(f"the fan is already set by hand: {line.strip()}")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    base = "".join(lines)
+    if base and not base.endswith(("\n", "\r")):
+        base += newline
+    return base + newline.join([FAN_BEGIN, *fan_lines(name), FAN_END]) + newline
+
+
+def fan_curve_name(text: str) -> str:
+    """'normal', 'cool', or 'custom' when the fan is set some other way."""
+    lines = [line.strip() for line in re.split(r"\r\n?|\n", text)]
+    ours: list[str] = []
+    if FAN_BEGIN in lines and FAN_END in lines[lines.index(FAN_BEGIN):]:
+        start = lines.index(FAN_BEGIN)
+        end = lines.index(FAN_END, start)
+        ours, lines = lines[start + 1:end], lines[:start] + lines[end + 1:]
+    if any(re.match(r"dtparam\s*=.*fan_temp\d", line) for line in lines):
+        return "custom"
+    return next((name for name in FAN_CURVES if fan_lines(name) == ours), "custom")
+
+
+def fan_found(root: str | Path = "/") -> bool | None:
+    """Whether the firmware found a fan on the CM5's fan control. None when this board describes no such thing."""
+    try:
+        status = (Path(root) / "proc/device-tree/cooling_fan/status").read_bytes()
+    except OSError:
+        return None
+    return status.replace(b"\0", b"").strip() in (b"okay", b"ok")
+
+
+def set_fan_curve(name: str, path: str | Path | None = None) -> bool:
+    return _rewrite_firmware_config(lambda text: fan_config_text(text, name), "fan", "fan", name == "normal", path)
+
+
+def fan_command(args: list[str], root: str | Path = "/", path: str | Path | None = None) -> int:
+    """--fan [status | normal | cool] [--yes]: the CM5's own fan control. Shows the change, and makes it with --yes."""
+    from .status import boot_file
+    rest = [a for a in args if a != "--yes"]
+    if len(rest) > 1 or (rest and rest[0] not in ("status", *FAN_CURVES)):
+        print("Usage: aiov2_ctl --fan [status | normal | cool] [--yes]", file=sys.stderr)
+        return 2
+    want = rest[0] if rest else "status"
+    found = fan_found(root)
+    if found is None and want != "normal":
+        print("This board has no fan control of its own. It needs a CM5; a CM4 has none, so there is nothing to choose.")
+        return 0 if want == "status" else 1
+    where = Path(path or boot_file("config.txt"))
+    try:
+        now = fan_curve_name(where.read_bytes().decode("latin-1"))
+    except OSError as exc:
+        print(f"Could not read {where}: {exc}", file=sys.stderr)
+        return 1
+    if found is not None:
+        print("Fan:     " + ("found" if found else "none found by the firmware, so a curve does nothing until one is "
+                             "connected to the CM5's fan control and it has restarted"))
+    print(f"Curve:   {now}" + (" (set by hand in config.txt, left alone)" if now == "custom" else ""))
+    if want == "status":
+        return 0
+    if now == want:
+        print("Nothing to change.")
+        return 0
+    if now == "custom":
+        print(f"The fan is already set by hand in {where}. Remove those lines first.", file=sys.stderr)
+        return 1
+    print(f"\n{want}:")
+    for n, (temp, hyst, speed) in enumerate(FAN_CURVES[want] or FAN_DEFAULTS):
+        print(f"  step {n + 1}: on at {temp:g} C, off {hyst:g} C below that, {round(speed / 2.55)}% speed")
+    if fan_lines(want):
+        print(f"\nThis adds to {where}:")
+        print("\n".join("  " + line for line in fan_lines(want)))
+    else:
+        print(f"\nThis removes the fan lines aiov2_ctl added to {where}.")
+    if "--yes" not in args:
+        print(f"\nNothing has been changed. To do it: sudo aiov2_ctl --fan {want} --yes")
+        return 0
+    if os.geteuid() != 0:
+        print(f"\nRun with sudo: sudo aiov2_ctl --fan {want} --yes", file=sys.stderr)
+        return 1
+    if not set_fan_curve(want, path):
+        return 1
+    print("Restart the uConsole for it to take effect.")
+    return 0
+
+
+def _rewrite_firmware_config(rewrite: Callable[[str], str], tag: str, what: str, remove: bool,
+                             path: str | Path | None) -> bool:
+    """Put config.txt through `rewrite`, keeping the first original for this `tag` as a backup."""
     from .status import boot_file
     from .install import _atomic_write
     try:
         path = Path(path or boot_file("config.txt")).resolve()
         folder = path.parent
-        prefix = path.name + ".aio-gpio-backup-"
+        prefix = path.name + f".aio-{tag}-backup-"
         # Serialise cooperating sync and remove commands, including the first backup.
         try:
             fd = os.open(folder, os.O_RDONLY)
@@ -370,8 +500,7 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 if remove:
                     return True
                 raise
-            pins = None if remove else firmware_gpio_pins()
-            updated = firmware_gpio_text(original.decode("latin-1"), pins).encode("latin-1")
+            updated = rewrite(original.decode("latin-1")).encode("latin-1")
             backups = sorted(item for item in folder.iterdir()
                              if re.fullmatch(re.escape(prefix) + r"\d{8}T\d{6}Z", item.name))
             def backup_identity(candidate: Path) -> tuple[int, ...] | None:
@@ -380,12 +509,12 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 except FileNotFoundError:
                     return None
                 if not stat.S_ISREG(info.st_mode):
-                    raise ValueError(f"invalid firmware GPIO backup: {candidate}")
+                    raise ValueError(f"invalid firmware {what} backup: {candidate}")
                 return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
             def check_backup() -> None:
                 if backup_identity(backup) != expected_backup:
-                    raise ValueError(f"firmware GPIO backup changed during update: {backup}")
+                    raise ValueError(f"firmware {what} backup changed during update: {backup}")
 
             if backups:
                 # A failed directory sync leaves the rename visible. Confirm it before
@@ -394,13 +523,13 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                 backup = backups[0]
                 expected_backup = backup_identity(backup)
                 if expected_backup is None:
-                    raise ValueError(f"invalid firmware GPIO backup: {backup}")
+                    raise ValueError(f"invalid firmware {what} backup: {backup}")
             if updated == original:
-                print(f"Firmware GPIO config already up to date: {path}")
+                print(f"Firmware {what} config already up to date: {path}")
                 return True
 
             if backups:
-                print(f"Keeping original firmware GPIO backup: {backup}")
+                print(f"Keeping original firmware {what} backup: {backup}")
             else:
                 backup = folder / (prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
                 expected_backup = None
@@ -408,16 +537,16 @@ def sync_firmware_gpio_config(remove: bool = False, path: str | Path | None = No
                               before_replace=check_backup)
                 expected_backup = backup_identity(backup)
                 if expected_backup is None or backup.read_bytes() != original:
-                    raise ValueError(f"could not verify firmware GPIO backup: {backup}")
-                print(f"Saved original firmware GPIO config: {backup}")
+                    raise ValueError(f"could not verify firmware {what} backup: {backup}")
+                print(f"Saved original firmware {what} config: {backup}")
             _atomic_write(path, updated, mode=mode, binary=True, strict_sync=True, expected_original=original,
                           before_replace=check_backup)
-            print(f"Firmware GPIO settings {'removed from' if remove else 'written to'} {path}.")
+            print(f"Firmware {what} settings {'removed from' if remove else 'written to'} {path}.")
             return True
         finally:
             os.close(fd)
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        print(f"Firmware GPIO config failed ({path}): {exc}", file=sys.stderr)
+        print(f"Firmware {what} config failed ({path}): {exc}", file=sys.stderr)
         return False
 
 

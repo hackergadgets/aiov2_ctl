@@ -142,6 +142,25 @@ The ops app's **Power** tab sits after Network and is on by default (Settings, T
 
 See also: [CLI Usage](CLI-Usage), [Power & Telemetry](Power-&-Telemetry), [Reporting Problems](Reporting-Problems).
 
+## Fan curve on a CM5
+
+```bash
+aiov2_ctl --fan
+aiov2_ctl --fan cool
+sudo aiov2_ctl --fan cool --yes
+```
+
+The CM5 runs its own fan from settings in `config.txt`. The first command says whether the firmware has found a fan and which curve is set. The second shows exactly what would change and changes nothing. The third makes the change, keeps a backup of `config.txt` beside it, and needs a restart afterwards.
+
+| Curve | Steps |
+|---|---|
+| normal | Raspberry Pi's own defaults: 50, 60, 67.5 and 75 C |
+| cool | Starts earlier and reaches full speed sooner: 45, 53, 58 and 63 C |
+
+The cool values are the ones bored99 [shared on the ClockworkPi forum](https://forum.clockworkpi.com/t/fan-control-speed-control-on-hackergadget-board-cm5/21356), running on the HackerGadgets board. I have no fan on mine, so I have not been able to try them myself. If you do, please tell me how it goes on [issue 546](https://github.com/AceMedia/aiov2_ctl/issues/546).
+
+`--fan normal` takes the lines out again. If you have set the fan yourself in `config.txt`, this leaves your lines alone and says so. A CM4 has no fan control, so there is nothing to choose.
+
 ## Phone controls
 
 The Power tab includes optional iPhone USB charge control and the Bluetooth tether keeper, also available in Settings > Platform. Charge control manages the charging power offered to a USB-connected iPhone. The tether keeper maintains an existing paired Bluetooth tether to an iPhone or an Android phone (a NetworkManager profile named **iPhone Bluetooth** or **Android Bluetooth**) and reports its status and reason for any connection failure.
