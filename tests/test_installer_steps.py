@@ -252,3 +252,54 @@ def test_keys_are_coloured_in_looks_without_the_ace_keys(monkeypatch):
     assert 'aceTone="back"' not in flat                # going back stays quiet
     monkeypatch.setattr(style, "DEPTH_CONTROLS", True)
     assert "aceTone" not in look.installer_sheet()     # the painted keys colour themselves
+
+
+def test_long_text_scrolls_in_its_own_panel_and_never_hides_the_keys(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(a, "plan_package_preview", lambda *_a: {"errors": [], "notes": [], "token": "t"})
+    window = a.build_installer_window(how="sudo")
+
+    def settle():
+        for _ in range(12):
+            app.processEvents()
+
+    def in_view(*keys):
+        settle()
+        assert window.height() == 440, window.height()          # nothing on the page made the window grow
+        for key in keys:
+            top = key.mapTo(window, QPoint(0, 0)).y()
+            assert key.isVisible() and top >= 0 and top + key.height() <= window.height(), (key.text(), top)
+    try:
+        window.resize(1280, 440)                                # the uConsole's screen, less a title bar
+        window.show()
+        window.add_group("full")
+        window.message.setText("A long message.\n" * 60)
+        in_view(window.next_button)
+        window.show_plan("install")
+        settle()
+        window.preview_generation += 1                          # the real answer is not wanted here
+        names = "\n".join(f"Unavailable in local package lists: package-number-{i}" for i in range(60))
+        window.show_preview(window.preview_generation, {"errors": [], "notes": names.split("\n"), "token": "t"})
+        in_view(window.back_button, window.go_button)
+        bar = window.summary_panel.verticalScrollBar()
+        assert bar.maximum() > 0 and names in window.plan_summary.text()
+        bar.setValue(bar.maximum())
+        assert window.plan_summary.mapTo(window.summary_panel.viewport(), QPoint(0, window.plan_summary.height())).y() <= \
+            window.summary_panel.viewport().height() + 1        # the last line can be reached
+        window.plan_toggle.click()
+        in_view(window.back_button, window.go_button)
+        window.show_preview(window.preview_generation, {"errors": ["No room for " + names], "notes": []})
+        in_view(window.back_button, window.go_button)
+        window.stack.setCurrentIndex(2)
+        window.done_label.setText("Something failed.\n" * 60)
+        in_view(window.again_button, window.close_button)
+        window.done_label.setText("Install complete.")
+        settle()
+        assert window.done_panel.height() >= window.done_label.heightForWidth(window.done_panel.viewport().width())
+    finally:
+        window.preview_generation += 1
+        window.close()
+        app.processEvents()

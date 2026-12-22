@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've fixed the installer pushing its buttons off the bottom of the screen when a lot is ticked. The buttons stay put and long text scrolls in its own panel.
+
 - I've added dictation. Press **F7** in the app, speak and press it again: the words go where the cursor is, including the terminal and the AI Console, and it never presses Enter. `aiov2_ctl --dictate` does the same in any other window. Speech is turned into text on the uConsole and the recording is deleted straight away.
 
 - A small pixel face shows while the uConsole is talking or listening.
