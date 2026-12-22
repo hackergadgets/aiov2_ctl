@@ -603,7 +603,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
               offline_maps=False, webaccess=False, tool_index=False, occupancy=False, shortcuts=False,
-              tools=False, comms_plan=False, library=False):
+              tools=False, comms_plan=False, library=False, open_windows=False):
     """Tabs in order: Home, Shortcuts, Wi-Fi, Bluetooth, hardware and app tabs, Tools, Everything, Credits,
     Help, the optional add-ons, and Settings last. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -656,6 +656,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.insert(names.index(anchor) + 1 if anchor else len(names), "Offline maps")
     if apps:                                    # the installed programs, when switched on in Settings
         names.append("Apps")
+    if open_windows:                            # a card for each open window, beside the programs
+        names.append("Windows")
     if tools:                                   # the stopwatch, calculators and checks: things you use
         names.append("Tools")
     if comms_plan:                              # the private comms plan, when switched on in Settings (#536)
@@ -1090,7 +1092,7 @@ TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
              "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",
              "Web access": "server", "Tool index": "search", "Occupancy": "growth",
-             "Comms plan": "email", "Library": "notes"}
+             "Comms plan": "email", "Library": "notes", "Windows": "blocks"}
 
 SUN = [
     "................",

@@ -561,6 +561,8 @@ def build_window(plugin_registry=None):
             files_widget, self.files_on, self.files_off = files_panel.build_panel(self, Switch)
             self.pages[files_panel.TAB] = files_widget
             self._files_active = False
+            from . import windows_panel                         # open windows; looks only while it is showing
+            self.pages[windows_panel.TAB] = windows_panel.WindowsPanel(self)
             from . import webaccess_panel                       # the status page a paired phone can reach
             webaccess_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
             self.pages["Web access"] = webaccess_widget
@@ -935,7 +937,8 @@ def build_window(plugin_registry=None):
                                   webaccess=bool(self.flag("webaccess_enabled")),
                                   tool_index=bool(self.flag("tool_index_on")),
                                   occupancy=bool(self.flag("occupancy_on")),
-                                  comms_plan=bool(self.flag("comms_plan_on")))
+                                  comms_plan=bool(self.flag("comms_plan_on")),
+                                  open_windows=bool(self.flag("open_windows_on")))
             if getattr(self, "ai_console_on", False) and "AI Console" not in names:
                 anchor = "Terminal" if "Terminal" in names else "Media"
                 names = list(names)
@@ -3158,7 +3161,7 @@ def build_window(plugin_registry=None):
                     webaccess_panel.stop(wa)
                 self.webaccess_off()
             if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
-                       "radio_tab", "decoders_tab", "transmit_tab", "map_tab", "comms_plan_on"):
+                       "radio_tab", "decoders_tab", "transmit_tab", "map_tab", "comms_plan_on", "open_windows_on"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
             if key == "security_tools":
                 from . import sectools_panel

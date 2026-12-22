@@ -879,6 +879,8 @@ PLATFORM_TOGGLES = (
      "Keep a list of favourite frequencies and tune to them quickly. Off hides the list."),
     ("files_notes_on", "Files and notes",
      "A screen for browsing saved files and keeping short notes. Off keeps it out of the way."),
+    ("open_windows_on", "Open windows",
+     "A tab with a card for each open window, to switch to or close from the D-pad. Off hides the tab."),
     ("satpass_on", "Satellite passes",
      "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
     ("occupancy_on", "Spectrum occupancy",
@@ -1129,7 +1131,7 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
 
     v = card("Location, time and tools", right)
     for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on", "occupancy_on",
-                "favourites_on", "files_notes_on", "comms_plan_on", "library_on",
+                "favourites_on", "files_notes_on", "comms_plan_on", "library_on", "open_windows_on",
                 "alert_tones", "quiet_mode", "ui_sounds",
                 "tool_index_on", "security_tools", "traffic_monitor", "steamlink_hint", "steamlink_gamepad",
                 "steamlink_prefer_uconsole"):

@@ -23,6 +23,7 @@
 - [IGA Browser](IGA-Browser)
 - [Steam Link](Steam-Link)
 - [Saved Items](Saved-Items)
+- [Open Windows](Open-Windows)
 - [Ghost Hunt (for fun)](Ghost-Hunt)
 - [Web Access](Web-Access)
 

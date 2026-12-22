@@ -115,6 +115,9 @@ SECTION_STEPS = {
     "Files": (
         Step("Files and notes", "Choose a folder, select a file and read its contents.", "controls", ("folder", "list", "view")),
     ),
+    "Windows": (
+        Step("Open windows", "Choose Switch or Close on a window's card.", "page"),
+    ),
     "Offline maps": (
         Step("Save an area", "Estimate the tile count before saving an area.", "controls", ("estimate_btn", "download_btn")),
     ),

@@ -103,6 +103,9 @@ _CURATED = (
        "cb channel 16 calling frequencies", "tab", "Comms plan", "",
        "Your PACE plan, check-in times, contacts and repeaters in a private file, with a list of UK channels and "
        "who may transmit on each. It listens only."),
+    _e("open-windows", "Open windows", "windows switch close task manager running programs memory processor", "tab",
+       "Windows", "",
+       "A card for each open window with its running time and cost, to switch to or close."),
     _e("offline-maps", "Offline maps", "offline map tiles cache save area download mbtiles", "tab",
        "Offline maps", "",
        "Save map tiles for an area to disk so the Map tab draws it with no signal."),

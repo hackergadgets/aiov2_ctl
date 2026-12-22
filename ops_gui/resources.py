@@ -61,6 +61,7 @@ CONSUMERS = {
     "Favourites": Need(),
     "Files": Need(),
     "Comms plan": Need(),
+    "Windows": Need(),
     "Offline maps": Need(),
     "Web access": Need(),
     "Tool index": Need(),

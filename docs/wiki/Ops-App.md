@@ -545,6 +545,10 @@ A screen over the gated builders where a frame is built and previewed only. No t
 
 Favourites uses the same saved-items store as SDR stations and Radio presets. Each frequency, channel or place has a Go action. Files browses the capture catalogue shared with Media and keeps short notes. Both are opt-in. See [Saved Items](Saved-Items).
 
+### Windows
+
+A card for each open window with its running time, processor and memory, to switch to or close from the D-pad. Opt-in, and it depends on what the desktop allows. See [Open Windows](Open-Windows).
+
 ### Offline maps
 
 Saves map tiles for an area to disk so the Map tab can draw it with no signal. The Map and Offline maps tabs share their download controls and cache. See [Offline Maps](Offline-Maps).
