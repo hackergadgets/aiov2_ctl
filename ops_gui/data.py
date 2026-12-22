@@ -1481,7 +1481,7 @@ def measure_warning(name):
 
 
 RAIL_INFO = {
-    "GPS": ("GPS", "compass", "u-blox GNSS receiver"),
+    "GPS": ("GPS", "compass", "GNSS receiver (GP-02)"),
     "LORA": ("LoRa", "email", "SX1262 mesh radio"),
     "SDR": ("SDR", "search", "RTL-SDR dongle, 24 MHz and up"),
     "USB": ("USB hub", "server", "AIO hub: internal Wi-Fi"),

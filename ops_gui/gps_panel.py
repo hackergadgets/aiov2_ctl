@@ -57,6 +57,32 @@ def clock_run(args, run=None, timeout=90):
     return done.returncode, (done.stdout or "") + (done.stderr or "")
 
 
+# ---- which satellites the receiver uses (#541) ------------------------------------------------------------------
+# The card only asks the controller, which keeps the choice, sends it, and sends it again after each power on.
+SYSTEMS = (("glonass", "GPS + GLONASS"), ("beidou", "GPS + BeiDou"), ("default", "Leave alone"))
+SYSTEMS_BUSY = "Satellites: working. This can take half a minute."
+
+
+def systems_saved(choice):
+    title = dict(SYSTEMS).get(choice)
+    return f"Satellites: {title}, set each time the GPS comes on." if title else \
+        "Satellites: the receiver's own setting, GPS + GLONASS."
+
+
+def systems_question(choice):
+    if choice == "default":
+        return ("Leave the receiver alone from now on?\n\nIt goes back to its own setting when the GPS rail is next "
+                "switched off and on.")
+    return (f"Use {dict(SYSTEMS)[choice]}?\n\nThe receiver restarts, so the fix is lost for a few minutes. The choice "
+            "is kept and set again each time the GPS comes on.")
+
+
+def systems_result(code, text):
+    """One line for the card from what `aiov2_ctl --gps-systems` printed."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return "Satellites: " + (lines[-1] if lines else "the command did not run.")
+
+
 def fix_label(mode):
     return FIX_NAMES.get(mode, "No fix")
 
@@ -490,6 +516,32 @@ def build_panel(win, Switch=None):
             tcl.addLayout(crow)
             self.clock_check_b.clicked.connect(self.check_clock)
             self.clock_set_b.clicked.connect(self.set_clock)
+            # Which satellites the receiver uses alongside GPS (#541).
+            self.systems_signals = ClockSignals()
+            self.systems_signals.done.connect(self.systems_done)
+            srow = QHBoxLayout()
+            skeys = QHBoxLayout()
+            skeys.setProperty("aceCassette", True)
+            self.systems_buttons = {}
+            for key, title in SYSTEMS:
+                b = self.systems_buttons[key] = QPushButton(title)
+                b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                b.setProperty("aceCompact", True)
+                b.setStyleSheet("font-size: 12pt; padding: 0px 12px;")
+                b.clicked.connect(lambda _=False, key=key: self.choose_systems(key))
+                skeys.addWidget(b)
+            srow.addLayout(skeys)
+            from .battery_guard import controller
+            try:
+                saved = controller().gps_systems_choice()
+            except Exception:
+                saved = None
+            self.systems_label = QLabel(systems_saved(saved))
+            self.systems_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.systems_label.setWordWrap(True)
+            self.systems_label.setStyleSheet("font-size: 11pt;")
+            srow.addWidget(self.systems_label, 1)
+            tcl.addLayout(srow)
             root.addWidget(timecard)
             self.gpstime_refresh_b.clicked.connect(self.refresh_gpstime)
             self.gpstime_apply_b.clicked.connect(self.apply_gpstime)
@@ -552,6 +604,29 @@ def build_panel(win, Switch=None):
             if not dialogs.confirm(self, CLOCK_SET_QUESTION, "Set hardware clock", yes="Set clock"):
                 return
             self.run_clock(["sudo", "-n", CLOCK_CONTROLLER, "--rtc-from-gps", "--yes"], clock_set_result)
+
+        # ---- which satellites (#541)
+        def choose_systems(self, key):
+            from . import dialogs
+            if not dialogs.confirm(self, systems_question(key), "Satellites", yes="Leave alone" if key == "default"
+                                   else "Use it"):
+                return
+            for b in self.systems_buttons.values():
+                b.setEnabled(False)
+            self.systems_label.setText(SYSTEMS_BUSY)
+
+            def work():
+                try:
+                    code, text = clock_run([CLOCK_CONTROLLER, "--gps-systems", key])
+                except Exception as exc:
+                    code, text = 1, str(exc)
+                self.systems_signals.done.emit(systems_result(code, text))
+            threading.Thread(target=work, daemon=True).start()
+
+        def systems_done(self, text):
+            for b in self.systems_buttons.values():
+                b.setEnabled(True)
+            self.systems_label.setText(text)
 
         # ---- GPS time (#467)
         def gpstime_apply_on(self):

@@ -1477,6 +1477,141 @@ def lora_owner_command(state: str) -> int:
     return 0
 
 
+# ---- which satellites the GPS listens to (#541) -------------------------------------------------------------------
+# The board's receiver starts on GPS with GLONASS and forgets anything else as soon as its rail goes off. OXOOOOX
+# shared the two commands that move it to GPS with BeiDou, and vileer worked out why it starts where it does:
+# https://forum.clockworkpi.com/t/uconsole-aio-v2-rtl-sdr-lora-gps-rtc-usb-hub-usb-3-0-rj45-ethernet/20800?page=5
+# The choice is saved here and sent again after each power on.
+GPS_SYSTEMS_KEY = "gps_systems"
+GPS_SYSTEMS_DEVICE = "/dev/ttyAMA0"
+GPS_SYSTEMS = {"glonass": ("GPS with GLONASS", 5, "GL"), "beidou": ("GPS with BeiDou", 3, "BD")}
+GPS_RESTART = "PCAS10,2"            # a cold start: the receiver forgets the sky and has to find it all again
+
+
+def nmea_sentence(body: str) -> bytes:
+    """`body` as the receiver wants it: a dollar sign, the checksum and a line ending."""
+    checksum = 0
+    for char in body.encode("ascii"):
+        checksum ^= char
+    return f"${body}*{checksum:02X}\r\n".encode("ascii")
+
+
+def gps_systems_choice(config: dict[str, object] | None = None) -> str | None:
+    """'glonass' or 'beidou' when that has been chosen, or None: then the receiver is never sent anything."""
+    if config is None:
+        config = load_config()
+        if GPS_SYSTEMS_KEY not in config:
+            config = _sudo_user_config()
+    value = config.get(GPS_SYSTEMS_KEY)
+    return value if isinstance(value, str) and value in GPS_SYSTEMS else None
+
+
+def gps_systems_heard(lines) -> str | None:
+    """Which choice these receiver lines belong to, going by who the satellites in view reports are about."""
+    seen = {line[1:3] for line in lines if line[3:6] == "GSV"}
+    if seen & {"BD", "GB"}:
+        return "beidou"
+    return "glonass" if "GL" in seen else None
+
+
+def gps_systems_talk(choice: str | None, wait: float = 25.0, settle: float = 12.0, connect=None,
+                     clock=time.monotonic) -> tuple[str | None, str | None]:
+    """Listen through gpsd, send `choice` if it is given and different, and listen again.
+    Returns (systems heard, None) or (systems heard, what went wrong). Never prints or keeps a position."""
+    import socket
+    try:
+        conn = (connect or socket.create_connection)(("127.0.0.1", 2947), timeout=2)
+    except OSError:
+        return None, "gpsd is not running, and this goes through gpsd"
+    pending = b""
+
+    def listen(until, done):
+        nonlocal pending
+        lines: list[str] = []
+        while clock() < until and not done(lines):
+            try:
+                chunk = conn.recv(8192)
+            except TimeoutError:
+                continue
+            if not chunk:
+                break
+            *whole, pending = (pending + chunk).split(b"\n")
+            lines += [line.decode("latin-1").strip() for line in whole if line.startswith(b"$")]
+        return lines
+
+    try:
+        with conn:
+            conn.settimeout(0.5)
+            conn.sendall(b'?WATCH={"enable":true,"json":false,"nmea":true};\n')
+            now = gps_systems_heard(listen(clock() + wait, gps_systems_heard))
+            if now is None:
+                return None, "the receiver was not heard"
+            if choice is None or now == choice:
+                return now, None
+            number = GPS_SYSTEMS[choice][1]
+            for body in (f"PCAS04,{number}", GPS_RESTART):
+                data = nmea_sentence(body).hex()
+                conn.sendall(f'?DEVICE={{"path":"{GPS_SYSTEMS_DEVICE}","hexdata":"{data}"}};\n'.encode("ascii"))
+            until = clock() + settle
+            while clock() < until:
+                lines = listen(clock() + 2, lambda got: gps_systems_heard(got) == choice)
+                now = gps_systems_heard(lines) or now
+                if now == choice:
+                    return now, None
+            return now, "the receiver did not change over"
+    except OSError as exc:
+        return None, f"gpsd stopped answering ({exc.strerror or exc})"
+
+
+def gps_systems_after_power_on() -> None:
+    """Send a saved choice again. Does nothing at all unless one has been made."""
+    choice = gps_systems_choice()
+    if choice is None:
+        return
+    title = GPS_SYSTEMS[choice][0]
+    _, wrong = gps_systems_talk(choice, wait=15.0, settle=8.0)
+    print(f"GPS: set to {title} again." if wrong is None else
+          f"GPS: could not set {title} again: {wrong}. Try: aiov2_ctl --gps-systems {choice}")
+
+
+def gps_systems_command(state: str) -> int:
+    """--gps-systems: show or choose which satellites the GPS listens to alongside GPS itself."""
+    pin = GPIO_MAP.get("GPS")
+    rail_on = pin is not None and GpioController.rail_state(pin) == "on"
+    if state == "status":
+        choice = gps_systems_choice()
+        print("Chosen:  " + (GPS_SYSTEMS[choice][0] if choice else "nothing, so the receiver is left alone"))
+        if not rail_on:
+            print("Now:     the GPS rail is off")
+            return 0
+        now, wrong = gps_systems_talk(None)
+        print("Now:     " + (GPS_SYSTEMS[now][0] if now else f"not known: {wrong}"))
+        return 0
+    config = load_config()
+    if state == "default":
+        config.pop(GPS_SYSTEMS_KEY, None)
+    else:
+        config[GPS_SYSTEMS_KEY] = state
+    if not save_config(config):
+        print("Could not save the choice.", file=sys.stderr)
+        return 1
+    if state == "default":
+        print("The receiver is left alone from now on. It goes back to its own setting when the GPS rail is next "
+              "switched off and on.")
+        return 0
+    title = GPS_SYSTEMS[state][0]
+    if not rail_on:
+        print(f"Saved. The receiver is set to {title} each time the GPS rail comes on.")
+        return 0
+    print(f"Changing to {title}. The receiver restarts, so the fix is lost for a few minutes.")
+    _, wrong = gps_systems_talk(state)
+    if wrong:
+        print(f"Saved, but not changed yet: {wrong}.", file=sys.stderr)
+        return 1
+    print(f"The receiver is on {title}, and is set to it each time the GPS rail comes on.")
+    return 0
+
+
 # aio_controller/gpio.py
 def apply_rails_on_boot(announce: bool = False) -> int:
     print("AIO boot rails: started", flush=True)
@@ -21887,6 +22022,7 @@ USAGE:
   aiov2_ctl --autostart
   aiov2_ctl --no-autostart
     aiov2_ctl --mesh-on-boot [on|off|status]
+    aiov2_ctl --gps-systems [status|glonass|beidou|default]
     aiov2_ctl --lora-owner [status|meshtastic|meshcore|reticulum|none]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
@@ -21988,6 +22124,7 @@ COMMANDS:
   --autostart        Enable GUI autostart on login
   --no-autostart     Disable GUI autostart
         --mesh-on-boot     Enable meshtasticd autostart (or status)
+        --gps-systems      Which satellites the GPS uses with GPS itself, kept after power off
         --lora-owner       Show or set which mesh program owns the LoRa radio
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
@@ -22095,6 +22232,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # Parse the controller-owned arguments before doing any hardware work.
     state_commands = {
         "--mesh-on-boot": ("on", "off", "status"),
+        "--gps-systems": ("status", "glonass", "beidou", "default"),
         "--lora-owner": ("status", "meshtastic", "meshcore", "reticulum", "none"),
         "--wifi-monitor": ("on", "off", "status"),
         "--sdr-biastee": ("on", "off", "status"),
@@ -22142,7 +22280,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = command_parser(arg or "")
     if arg in state_commands:
         choices = state_commands[arg]
-        optional = arg in ("--mesh-on-boot", "--boot-device", "--lora-owner")
+        optional = arg in ("--mesh-on-boot", "--boot-device", "--lora-owner", "--gps-systems")
         display = "|".join(choices)
         if optional:
             display = f"[{display}]"
@@ -22224,6 +22362,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             print_mesh_on_boot_status()
         else:
             sys.exit(0 if apply_mesh_on_boot(parsed.state == "on") else 1)
+    elif arg == "--gps-systems":
+        sys.exit(gps_systems_command(parsed.state))
     elif arg == "--lora-owner":
         sys.exit(lora_owner_command(parsed.state))
     elif arg == "--mesh-off-boot":
@@ -22268,7 +22408,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             sys.exit(result)
         if parsed.state == "on":
             # The pin being on is not the device being there: look for it, and say so if it is missing.
-            rail_on_followup(parsed.feature)
+            if rail_on_followup(parsed.feature) and parsed.feature == "GPS":
+                gps_systems_after_power_on()
         if parsed.feature == "USB":
             sys.exit(0)
 
