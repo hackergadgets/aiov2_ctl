@@ -595,6 +595,11 @@ OLD_APP = "The running app does not know this command. Restart it with: aiov2_ct
 CLOSED_APP = "The Ops app is not running. Open it first, then try again."
 
 
+def in_the_way(win):
+    """A guide or a test that is still going. The results card of a finished test is not: a new test may close it."""
+    return win.tour_overlay is not None and getattr(win.tour_overlay, "phase", "") != "done"
+
+
 def request(win, message):
     """A message on the app's private socket. Returns the reply, or None when it is not for the kit test.
     The test starts just after the reply, because the question it may ask waits for an answer."""
@@ -605,7 +610,7 @@ def request(win, message):
         return "no: unknown test"
     if win is None or getattr(win, "_closing", False):
         return "no: the app is still opening or closing"
-    if win.tour_overlay is not None or win.rail_busy:
+    if in_the_way(win) or win.rail_busy:
         return "no: a guide, a test or a rail change is already running"
     from PyQt6.QtCore import QTimer
     QTimer.singleShot(0, lambda: start(win, words[1], agreed=words[2:] == ["yes"]))
@@ -666,13 +671,15 @@ def command(args, say=print, ask=send, sleep=time.sleep, limit=600):
 def start(win, group, agreed=False):
     """Run a group from its button. False when it cannot start or the question was answered no. `agreed` is for
     `--kit-test --yes`, where the owner said yes on the command line."""
-    if win.tour_overlay is not None or getattr(win, "_closing", False) or win.rail_busy:
+    if in_the_way(win) or getattr(win, "_closing", False) or win.rail_busy:
         return False
     ask = question(group, (win.snap or {}).get("rails") or {})
     if ask and not agreed and not win.ask(ask):
         return False
-    if win.tour_overlay is not None or win.rail_busy:       # the question runs a nested event loop
+    if in_the_way(win) or win.rail_busy:                    # the question runs a nested event loop
         return False
+    if win.tour_overlay is not None:
+        win.tour_overlay.dismiss()                          # the last test's results, which are saved
     win.nav_drop()
     win.tour_overlay = make_overlay()(win, group)
     win.tour_overlay.start()

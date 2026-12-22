@@ -305,7 +305,7 @@ def test_a_signal_is_sent_and_then_removed_with_its_own_token(tmp_path):
 def test_a_site_that_takes_no_signals_is_not_asked_again(tmp_path, status):
     site, _, signals = signal_set(tmp_path, status)
     turn = signals.switch_on()
-    assert signals.send("{}", turn) == "Together is not taking signals yet."
+    assert signals.send("{}", turn) == "Together is not taking signals at the moment."
     assert not signals.on and signals.send("{}", turn) == "" and signals.remove() == "Sending is off."
     assert len(site.asked) == 1
 
@@ -591,7 +591,7 @@ def test_a_refused_signal_says_so_and_stops(made, monkeypatch):
     page.use_b.click()
     page.ticks["mesh"].setChecked(True)
     page.send_b.click()
-    made.wait(lambda: page.note.text() == "Together is not taking signals yet.")
+    made.wait(lambda: page.note.text() == "Together is not taking signals at the moment.")
     assert not page.signal_timer.isActive() and page.send_b.text() == "Start sending"
 
 

@@ -49,7 +49,7 @@ UNREACHABLE = "Together could not be reached. Check the network and try again."
 UNREADABLE = "Together sent an answer this app cannot read."
 TOO_LARGE = "The answer from Together was too large, so it was not used."
 PAUSE = "Together asked for a pause."
-NOT_TAKING = "Together is not taking signals yet."
+NOT_TAKING = "Together is not taking signals at the moment."
 
 Answer = namedtuple("Answer", "data note")                 # data is a dict or None, note is '' when all is well
 Card = namedtuple("Card", "key label place sky weather notes")

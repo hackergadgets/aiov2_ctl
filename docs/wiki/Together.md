@@ -5,10 +5,10 @@
 It is off by default. Add it in **Settings > Features > Together**, or with:
 
 ```bash
-aiov2_ctl --install --only together
+sudo aiov2_ctl --install --only together
 ```
 
-While it is off there is no tab, no timer and no request. `aiov2_ctl --uninstall --only together` switches it off again.
+While it is off there is no tab, no timer and no request. `sudo aiov2_ctl --uninstall --only together` switches it off again.
 
 ## Place
 
@@ -44,7 +44,9 @@ A signal lasts 15 minutes. **Stop sending** removes it straight away. Changing t
 
 Each signal carries a random token made on your device, so that only you can remove it. The token is kept in a file only you can read, and a new one is made after each removal.
 
-My site is not taking signals yet. Until it is, the tab says so and does not try again until you press the button.
+To see signals from other stations, open the map on [to.gether.earth](https://to.gether.earth) and switch on **Volunteer stations sending signals**. Each place is an unnamed dot. Totals only show for a place once three or more devices are sending from it.
+
+If my site ever stops taking signals, the tab says so and does not try again until you press the button.
 
 ## Nearby, Night sky and Globe
 

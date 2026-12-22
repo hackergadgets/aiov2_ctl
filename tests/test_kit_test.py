@@ -377,3 +377,14 @@ def test_it_only_comes_forward_when_something_is_in_the_way(window, monkeypatch)
     window.begin("quick")
     kt.come_forward(window.win)
     assert calls == ["hide", "show"]
+
+
+def test_a_finished_tests_results_do_not_block_the_next_one():
+    from types import SimpleNamespace
+    win = SimpleNamespace(tour_overlay=None)
+    assert not kt.in_the_way(win)
+    for phase, blocks in (("test", True), ("restore", True), ("done", False)):
+        win.tour_overlay = SimpleNamespace(phase=phase)
+        assert kt.in_the_way(win) is blocks
+    win.tour_overlay = object()                             # the guide has no phase
+    assert kt.in_the_way(win)

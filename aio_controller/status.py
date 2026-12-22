@@ -1501,10 +1501,9 @@ def _ops_package_present(base: Path, package: str) -> bool:
         return False
 
 
-def _ops_module(package: str, name: str) -> ModuleType | None:
-    """Prefer the adjacent package, then try the recorded checkout for a lone-file install."""
+def _ops_bases() -> list[Path]:
+    """Where the app can be: beside the controller, then the recorded checkout for a lone-file install."""
     from .install import app_source, source_repo
-    import importlib
     bases = [Path(CONTROLLER_PATH).parent]
     try:
         source = app_source(source_repo())
@@ -1512,7 +1511,13 @@ def _ops_module(package: str, name: str) -> ModuleType | None:
             bases.append(Path(source))
     except Exception:
         pass
-    for base in bases:
+    return bases
+
+
+def _ops_module(package: str, name: str) -> ModuleType | None:
+    """Prefer the adjacent package, then try the recorded checkout for a lone-file install."""
+    import importlib
+    for base in _ops_bases():
         if _ops_package_present(base, package):
             # Python's import machinery expects strings in sys.path.
             if str(base) not in sys.path:
@@ -1693,12 +1698,16 @@ def battery_cli_command(args: Sequence[str]) -> int:
     return 0
 
 
-def _process_display(pid: int) -> str | None:
+def _process_environment(pid: int) -> dict[str, str]:
     try:
         with open(f"/proc/{pid}/environ", "rb") as f:
-            env = dict(p.split("=", 1) for p in f.read().decode("utf-8", "replace").split("\x00") if "=" in p)
+            return dict(p.split("=", 1) for p in f.read().decode("utf-8", "replace").split("\x00") if "=" in p)
     except OSError:
-        return None
+        return {}
+
+
+def _process_display(pid: int) -> str | None:
+    env = _process_environment(pid)
     return env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")
 
 
@@ -1717,16 +1726,31 @@ def ops_gui_processes() -> list[dict[str, str | int | None]]:
     return found
 
 
+SESSION_KEYS = ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+                "DBUS_SESSION_BUS_ADDRESS")
+
+
 def app_restart() -> int:
     """Close the running app with SIGTERM (never SIGKILL) and start it again the same way the app's own
     Restart button does, reusing ops_gui.features.restart_argv and the controller's close_processes."""
     from .install import close_processes
-    base = Path(CONTROLLER_PATH).parent
+    base = next((b for b in _ops_bases() if _ops_package_present(b, "ops_gui")), None)
     features = _ops_gui_module("features")
-    if features is None or not _ops_package_present(base, "ops_gui"):
-        print("Cannot restart: ops_gui is not beside the controller here.")
+    if features is None or base is None:
+        print("Cannot restart: the Ops app was not found here.")
         return 1
-    pids = [p["pid"] for p in ops_gui_processes() if p["kind"] == "app"]
+    running = ops_gui_processes()
+    pids = [p["pid"] for p in running if p["kind"] == "app"]
+    # Over SSH this shell has no screen, so take the desktop session from the app, or from the tray.
+    env = dict(os.environ)
+    for pid in pids + [p["pid"] for p in running if p["kind"] != "app"]:
+        theirs = _process_environment(pid)
+        if theirs.get("WAYLAND_DISPLAY") or theirs.get("DISPLAY"):
+            env.update({key: theirs[key] for key in SESSION_KEYS if key in theirs})
+            break
+    if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
+        print("Cannot restart: no desktop was found to show the app on. Nothing was closed.")
+        return 1
     if pids:
         print(f"Asked {close_processes(pids)} app process(es) to close.")
     else:
@@ -1736,7 +1760,7 @@ def app_restart() -> int:
         python = str(system_python) if system_python.exists() else sys.executable
     except OSError:
         python = sys.executable
-    subprocess.Popen(features.restart_argv(python), cwd=str(base), start_new_session=True,
+    subprocess.Popen(features.restart_argv(python), cwd=str(base), env=env, start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("Started the app again.")
     return 0

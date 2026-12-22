@@ -42,6 +42,8 @@ def test_restart_checks_adjacent_package_and_uses_string_paths(controller, monke
     monkeypatch.setattr(controller, "_ops_gui_module", lambda name: features)
     monkeypatch.setattr(controller, "ops_gui_processes", processes)
     monkeypatch.setattr(controller.subprocess, "Popen", launch)
+    monkeypatch.setattr(controller, "_ops_bases", lambda: [local])
+    monkeypatch.setenv("DISPLAY", ":0")
     assert controller.app_restart() == 1
     launch.assert_not_called()
     processes.assert_not_called()
@@ -71,3 +73,26 @@ def test_report_read_redaction_and_save_paths(controller, monkeypatch, tmp_path,
     reports.build_report.return_value = "fixture summary"
     assert controller.report_command(["--save", str(output)]) == 0
     assert output.read_text() == "fixture summary\n"
+
+
+def test_restart_from_a_lone_file_install_over_ssh(controller, monkeypatch, tmp_path):
+    """The installed command has no app beside it, and an SSH shell has no screen."""
+    checkout = tmp_path / "checkout"
+    (checkout / "ops_gui").mkdir(parents=True)
+    launch, features, closed = Mock(), Mock(), []
+    features.restart_argv.return_value = ["sh"]
+    monkeypatch.setattr(controller, "_ops_bases", lambda: [tmp_path / "bin", checkout])
+    monkeypatch.setattr(controller, "_ops_gui_module", lambda name: features)
+    monkeypatch.setattr(install if controller is status else controller, "close_processes", lambda pids: closed.extend(pids) or len(pids))
+    monkeypatch.setattr(controller.subprocess, "Popen", launch)
+    monkeypatch.setattr(controller, "ops_gui_processes", lambda: [{"pid": 7, "kind": "app", "display": None}])
+    for key in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(key, raising=False)
+    theirs = {}
+    monkeypatch.setattr(controller, "_process_environment", lambda pid: theirs)
+    assert controller.app_restart() == 1 and closed == []      # never close an app that cannot be started again
+    theirs.update(WAYLAND_DISPLAY="wayland-0", XDG_RUNTIME_DIR="/run/user/1000", SECRET="x")
+    assert controller.app_restart() == 0 and closed == [7]
+    assert launch.call_args.kwargs["cwd"] == str(checkout)
+    env = launch.call_args.kwargs["env"]
+    assert env["WAYLAND_DISPLAY"] == "wayland-0" and env["XDG_RUNTIME_DIR"] == "/run/user/1000" and "SECRET" not in env
