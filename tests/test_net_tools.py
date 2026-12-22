@@ -18,31 +18,32 @@ def lacking(*gone):
 def test_the_installer_feature_brings_the_three_programs_and_is_off_by_default():
     row = ctl.feature_row(panel.NET_TOOLS_FEATURE)
     assert row["title"] == "Network tools"
-    assert row["apt"] == tuple(name for name, _ in panel.NET_TOOLS) == ("nmap", "iperf3", "tcpdump")
+    assert row["apt"][:3] == tuple(name for name, _ in panel.NET_TOOLS) == ctl.NETWORK_TAB_TOOLS
     assert (row["required"], row["default"], row.get("hidden", False)) == (False, False, False)
     assert ctl.feature_tier("nettools") == "optional"
     assert ctl.resolve_features(["nettools"]) == ["core", "nettools"]
     assert "nettools" not in ctl.default_features()
 
 
-def test_full_kit_ticks_it_and_no_other_group_does():
+def test_full_kit_and_the_security_group_tick_it_and_no_other_does():
     offered = ctl.feature_keys()
     for name, _, _ in ctl.FEATURE_GROUPS:
-        assert ("nettools" in ctl.feature_group(name, offered)[1]) == (name == "full"), name
+        assert ("nettools" in ctl.feature_group(name, offered)[1]) == (name in ("full", "security")), name
 
 
 def test_the_plan_installs_only_through_the_reviewed_apt_step():
     facts = ctl.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
     state = {"installed": set(), "unavailable": set(), "present": set()}
     steps = [s for s in ctl.install_plan(["nettools"], facts, state) if s["feature"] == "nettools"]
-    assert [(s["kind"], tuple(s["packages"])) for s in steps] == [("apt", ("nmap", "iperf3", "tcpdump"))]
+    assert [(s["kind"], tuple(s["packages"])) for s in steps] == [("apt", ctl.feature_row("nettools")["apt"])]
     assert not any(s.get("enables") or s.get("starts_at_login") for s in steps)
 
 
 def test_a_missing_program_makes_the_feature_incomplete():
-    state = {"installed": {"nmap", "iperf3", "tcpdump"}, "present": {"nettools-nmap", "nettools-iperf3"}}
+    extras = set(ctl.SKIPPABLE_PACKAGES["nettools"])
+    state = {"installed": {"nmap", "iperf3", "tcpdump"} | extras, "present": {"nettools-nmap", "nettools-iperf3"}}
     assert ctl.feature_missing("nettools", state) == ["the tcpdump executable"]
-    assert ctl.feature_missing("nettools", {"installed": {"nmap"}, "present": set()}) == [
+    assert ctl.feature_missing("nettools", {"installed": {"nmap"} | extras, "present": set()}) == [
         "the package iperf3", "the package tcpdump"]
     # Programs someone installed themselves are never adopted as this tool's to manage.
     present = {"exe", "completion", "rails-unit", "nettools-nmap", "nettools-iperf3", "nettools-tcpdump"}

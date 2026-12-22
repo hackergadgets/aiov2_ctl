@@ -1866,8 +1866,32 @@ FEATURES = (
      "required": False, "default": True, "apt": ("iw",), "hardware": "internal_card", "needs": ("core",)},
     {"key": "nettools", "title": "Network tools",
      "summary": "nmap, iperf3 and tcpdump for the Network tab: its scan, a speed test against your own server "
-                "and the passive traffic picture.",
-     "required": False, "default": False, "apt": ("nmap", "iperf3", "tcpdump"), "hardware": None, "needs": ("core",)},
+                "and the passive traffic picture. Also brings network discovery programs for the terminal, "
+                "such as masscan, arp-scan and sslscan. For networks you own or may test.",
+     "required": False, "default": False,
+     "apt": ("nmap", "iperf3", "tcpdump", "masscan", "arp-scan", "netdiscover", "nbtscan", "smbclient", "snmp",
+             "onesixtyone", "sslscan", "testssl.sh"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "webtools", "title": "Web and DNS tools",
+     "summary": "Terminal programs for checking web sites and DNS, such as nikto, gobuster, sqlmap and dnsrecon. "
+                "For systems you own or may test.",
+     "required": False, "default": False,
+     "apt": ("nikto", "whatweb", "dirb", "gobuster", "ffuf", "wfuzz", "sqlmap", "dnsrecon", "dnsenum", "whois"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "passtools", "title": "Password and hash tools",
+     "summary": "Terminal programs for testing passwords and hashes, such as john, hashcat and hydra. "
+                "For accounts and systems you own or may test.",
+     "required": False, "default": False,
+     "apt": ("john", "hashcat", "hydra", "medusa", "ncrack", "cewl", "crunch"),
+     "hardware": None, "needs": ("core",)},
+    {"key": "wirelesstools", "title": "Wireless and capture tools",
+     "summary": "Terminal programs for Wi-Fi testing and packet capture, such as aircrack-ng, hcxtools and "
+                "Wireshark. It only installs them: authorised Wi-Fi testing in the app keeps its own switch and "
+                "permission check. For networks you own or may test.",
+     "required": False, "default": False,
+     "apt": ("aircrack-ng", "hcxtools", "hcxdumptool", "reaver", "bully", "wifite", "macchanger", "bettercap",
+             "wireshark", "tshark"),
+     "hardware": None, "needs": ("core",)},
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
      "required": False, "default": False, "apt": (), "hardware": "flipper", "needs": ("core",)},
@@ -1887,6 +1911,14 @@ FEATURES = (
 # Packages a feature can do without: where one is not in the package sources the feature still installs.
 OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-scipy"), "wifi-active": ("kismet",),
                      "terminal": ("python3-pyte",)}
+# The security tool groups. Debian and Kali do not carry quite the same packages, so one that is not in this
+# system's sources is reported and skipped. Unlike an optional package, one that is there to be had still counts:
+# without it the feature is incomplete and a repair puts it back. The three programs the Network tab itself runs
+# are not in this list, because that feature does not do its job without them.
+SECURITY_FEATURES = ("nettools", "webtools", "passtools", "wirelesstools")
+NETWORK_TAB_TOOLS = ("nmap", "iperf3", "tcpdump")
+SKIPPABLE_PACKAGES = {f["key"]: tuple(p for p in f["apt"] if p not in NETWORK_TAB_TOOLS)
+                      for f in FEATURES if f["key"] in SECURITY_FEATURES}
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
@@ -2094,7 +2126,8 @@ def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] 
         keys = list(opts["only"])
     elif opts.get("bootstrap"):
         # Keep IGA and companion USB permissions opt-in even with hardware attached.
-        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper")]
+        # The security tools are a choice as well, never part of a first install.
+        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper", *SECURITY_FEATURES)]
     elif opts["all"]:
         keys = installable_keys(state)
     else:
@@ -2365,7 +2398,7 @@ DECODER_TOOLS = {
     "aprs": ("direwolf",),
     "pagers": ("multimon-ng",),
     # Not decoders, but checked the same way: by the programs the Network tab runs, once the packages are in.
-    "nettools": ("nmap", "iperf3", "tcpdump"),
+    "nettools": NETWORK_TAB_TOOLS,
 }
 
 
@@ -2432,8 +2465,22 @@ def _radio_repairs(key: str, missing: Iterable[str], installing: Iterable[str] =
     if key == "wxsat":
         owners = {"satdump": "satdump", "satdump-data": "satdump-data", "ephem": "python3-ephem", "nice": "coreutils", "timeout": "coreutils"}
         return list(dict.fromkeys(pkg for tool, pkg in owners.items() if tool in missing and pkg not in installing))
+    if key == "nettools":
+        # Each of these programs has a package of its own name, so only the broken one is put back.
+        return [tool for tool in NETWORK_TAB_TOOLS if tool in missing and tool not in installing]
     packages = list(feature_row(key)["apt"]) if missing and not installing else []
     return packages
+
+
+def required_unavailable(key: str, unavailable: Iterable[str]) -> list[str]:
+    """The unavailable packages a feature cannot go without, leaving out those it reports and skips."""
+    return [pkg for pkg in unavailable if pkg not in SKIPPABLE_PACKAGES.get(key, ())]
+
+
+def packages_not_needed(key: str, state: Mapping[str, Any]) -> set[str]:
+    """Packages whose absence does not make a feature incomplete on this system."""
+    absent = state.get("unavailable", ())
+    return set(OPTIONAL_PACKAGES.get(key, ())) | {p for p in SKIPPABLE_PACKAGES.get(key, ()) if p in absent}
 
 
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
@@ -2504,7 +2551,7 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
             listening = "--wifi-listen" in out
     missing_radio_tools = {}
     for key, tools in RADIO_TOOLS.items():
-        if all(pkg in installed for pkg in feature_row(key)["apt"]):
+        if all(pkg in installed for pkg in required_unavailable(key, feature_row(key)["apt"])):
             missing_tools = _missing_decoder_tools(key)
             if key not in DECODER_TOOLS:
                 missing_radio_tools[key] = missing_tools
@@ -2551,7 +2598,7 @@ FEATURE_MARKERS = {
 def feature_installed(key: str, state: Mapping[str, Any]) -> Literal["yes", "partly", "no"]:
     """'yes', 'partly' or 'no': whether a feature looks installed, from the state alone."""
     f = feature_row(key)
-    optional = OPTIONAL_PACKAGES.get(key, ())
+    optional = packages_not_needed(key, state)
     packages = [pkg in state.get("installed", ()) for pkg in f["apt"] if pkg not in optional]
     markers = FEATURE_MARKERS.get(key, ())
     marks = [m in state.get("present", ()) for m in markers]
@@ -2569,7 +2616,7 @@ def feature_runtime_ready(key: str, state: Mapping[str, Any]) -> bool:
         return False
     feature = feature_row(key)
     packages = [pkg in state.get("installed", ()) for pkg in feature["apt"]
-                if pkg not in OPTIONAL_PACKAGES.get(key, ())]
+                if pkg not in packages_not_needed(key, state)]
     markers = FEATURE_MARKERS.get(key, ())
     if key == "core":
         markers = ("exe",)               # completion and the boot housekeeping unit do not run the app
@@ -2765,10 +2812,13 @@ def _apt_step(key: str, state: PlannerState) -> list[PlanStep]:
         detail = "Packages already here: " + ", ".join(have)
     steps = [_step(key, "apt", "apt", detail + ".", True,
                    "Remove with: sudo apt remove " + " ".join(f["apt"]),
-                   packages=tuple(f["apt"]), optional=tuple(OPTIONAL_PACKAGES.get(key, ())))]
+                   packages=tuple(f["apt"]),
+                   optional=(*OPTIONAL_PACKAGES.get(key, ()), *SKIPPABLE_PACKAGES.get(key, ())))]
     for pkg in need:
         if pkg in state.get("unavailable", ()):
-            if pkg in OPTIONAL_PACKAGES.get(key, ()):
+            if pkg in SKIPPABLE_PACKAGES.get(key, ()):
+                text = f"{pkg} is not in this system's package sources, so it is skipped. The rest still goes in."
+            elif pkg in OPTIONAL_PACKAGES.get(key, ()):
                 if pkg in PACKAGE_HINTS:
                     text = f"{pkg} is not in this system's package sources. {PACKAGE_HINTS[pkg]}"
                 else:
@@ -3605,8 +3655,9 @@ def features_command(args: Iterable[str] | None = ()) -> int:
                 print(NOT_AVAILABLE)
                 return 1
             report = update_package_preview(_update_with_dependencies(key, policy))
-            if key in RADIO_TOOLS and report["unavailable"]:
-                report["errors"].append("Required decoder packages unavailable: " + ", ".join(report["unavailable"]))
+            required = required_unavailable(key, report["unavailable"])
+            if key in RADIO_TOOLS and required:
+                report["errors"].append("Required decoder packages unavailable: " + ", ".join(required))
         print(json.dumps(report))
         return int(bool(report["errors"]))
     if args and args[0] in ("packages", "update", "refresh"):
@@ -3787,7 +3838,7 @@ def feature_update_plan(key: str, policy: AptPolicy) -> FeatureUpdatePlan:
     """{'upgrade': [...], 'install': [...], 'unavailable': [...]} for one feature's packages."""
     f = feature_packages(key, policy)
     plan: FeatureUpdatePlan = {"upgrade": f["upgradable"], "install": f["missing"], "unavailable": f["unavailable"]}
-    if key in RADIO_TOOLS and not plan["unavailable"]:
+    if key in RADIO_TOOLS and not required_unavailable(key, plan["unavailable"]):
         repairs = _radio_repairs(key, _missing_decoder_tools(key), installing=plan["install"] + plan["upgrade"])
         if repairs:
             plan["repair"] = repairs
@@ -3965,7 +4016,7 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
                 else:
                     lost = state.get("missing_radio_tools", {}).get(key, ())
                 repairs = _radio_repairs(key, lost, installing=missing)
-                if repairs and not set(absent).intersection(missing):
+                if repairs and not set(absent).intersection(required_unavailable(key, missing)):
                     commands.append(_decoder_repair_argv(repairs))
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
@@ -4178,8 +4229,9 @@ def packages_command(
             return 1
         plan = _update_with_dependencies(key, policy)
         title = feature_row(key)["title"]
-        if key in RADIO_TOOLS and plan["unavailable"]:
-            say("Required decoder packages unavailable: " + ", ".join(plan["unavailable"]))
+        required = required_unavailable(key, plan["unavailable"])
+        if key in RADIO_TOOLS and required:
+            say("Required decoder packages unavailable: " + ", ".join(required))
             return 1
         if plan.get("repair"):
             say("Restore missing decoder tools: " + ", ".join(plan["repair"]))
@@ -4403,6 +4455,7 @@ FEATURE_GROUPS: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("maps", "Maps & GPS", ("app", "gps")),
     ("media", "Media", ("app", "media")),
     ("receivers", "Receiver tools", ("sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers")),
+    ("security", "Security tools", SECURITY_FEATURES),
 )
 
 
@@ -5031,6 +5084,8 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     for pkg in soft:
         if pkg in PACKAGE_HINTS:
             words.append(f"{pkg} not in the package sources. {PACKAGE_HINTS[pkg]}")
+        elif pkg in SKIPPABLE_PACKAGES.get(key, ()):
+            words.append(f"{pkg} not in the package sources, skipped")
         else:
             words.append(f"{pkg} not in the package sources: the console installs it on first run, as you")
     if failed or any(p not in PACKAGE_HINTS for p in hard):
@@ -5917,7 +5972,7 @@ MARKER_WORDS = {
 def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     """What a feature should have and does not, in words. Empty when it looks complete."""
     f = feature_row(key)
-    optional = OPTIONAL_PACKAGES.get(key, ())
+    optional = packages_not_needed(key, state)
     gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
     if key in DECODER_TOOLS and gone:
         return gone  # executable checks are only made once the package is installed
@@ -5941,6 +5996,9 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
     if found:
         for key in feature_keys():
             f = feature_row(key)
+            # Kali comes with many security tools. Having them is not a wish for this tool to manage them.
+            if key in SECURITY_FEATURES:
+                continue
             if key not in FEATURE_MARKERS and f["apt"] and all(p in state.get("installed", ()) for p in f["apt"]):
                 found.append(key)
     return [k for k in feature_keys() if k in found]

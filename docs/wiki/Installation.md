@@ -32,7 +32,7 @@ Before running the controller, the script checks that it compiles as Python. It 
 sh install.sh --dry-run
 ```
 
-On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
+On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools) and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
 
 ## 2. Choose the features
 
@@ -55,6 +55,10 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `sdr` | Software radio (`rtl-sdr`, and a check that recovers `readsb`) | yes |
 | `adsb` | Aircraft receiver (`readsb`) | no |
 | `listening` | Passive Wi-Fi and Bluetooth listening without a password | yes |
+| `nettools` | Network tools: the programs the Network tab runs, and network discovery programs for the terminal | no |
+| `webtools` | Web and DNS tools for the terminal | no |
+| `passtools` | Password and hash tools for the terminal | no |
+| `wirelesstools` | Wireless and capture tools for the terminal | no |
 | `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
 
@@ -85,7 +89,7 @@ In a window, from the start menu ("AIO v2 installer") or:
 aiov2_ctl --installer
 ```
 
-Tick what you want. "The usual set", "Everything" and "Only what is needed" set the ticks for you. **Add a group** ticks a named set on top of what is ticked already and never unticks anything: **Full kit**, **Desktop** (tray, Ops app, console, wiki and its pictures, terminal), **Maps & GPS** (Ops app and GPS), **Media** (Ops app and Media) and **Receiver tools** (software radio and the receivers and decoders that use it). Full kit is every feature on offer except the Flipper permission and the tray at login, which stay individual choices. The plan on the next page lists anything that would be removed before you confirm.
+Tick what you want. "The usual set", "Everything" and "Only what is needed" set the ticks for you. **Add a group** ticks a named set on top of what is ticked already and never unticks anything: **Full kit**, **Desktop** (tray, Ops app, console, wiki and its pictures, terminal), **Maps & GPS** (Ops app and GPS), **Media** (Ops app and Media), **Receiver tools** (software radio and the receivers and decoders that use it) and **Security tools** (the four security tool groups). Full kit is every feature on offer except the Flipper permission and the tray at login, which stay individual choices. The plan on the next page lists anything that would be removed before you confirm.
 
 <!-- image: installer-04-window-picker.png - the feature tiers and selection buttons -->
 
@@ -113,7 +117,12 @@ The installer uses apt for the packages selected by the features. Here are the m
 | GPS, mesh, SDR, aircraft | `gpsd`, `meshtasticd`, `rtl-sdr`, `readsb` respectively |
 | Mesh QR export | `qrencode` (added by the bootstrap) |
 | Passive listening | `iw` |
-| Network tools | `nmap`, `iperf3`, `tcpdump` |
+| Network tools | `nmap`, `iperf3`, `tcpdump`, `masscan`, `arp-scan`, `netdiscover`, `nbtscan`, `smbclient`, `snmp`, `onesixtyone`, `sslscan`, `testssl.sh` |
+| Web and DNS tools | `nikto`, `whatweb`, `dirb`, `gobuster`, `ffuf`, `wfuzz`, `sqlmap`, `dnsrecon`, `dnsenum`, `whois` |
+| Password and hash tools | `john`, `hashcat`, `hydra`, `medusa`, `ncrack`, `cewl`, `crunch` |
+| Wireless and capture tools | `aircrack-ng`, `hcxtools`, `hcxdumptool`, `reaver`, `bully`, `wifite`, `macchanger`, `bettercap`, `wireshark`, `tshark` |
+
+The security tools come from the system's own package sources, the same way on Debian and Kali. One that a system does not have is named in the plan and skipped, and the rest still goes in. On Debian `nikto` is in the `non-free` section, so it is skipped unless that section is enabled. Only use these tools on networks and systems you own or have permission to test. Installing the wireless group does not switch on authorised Wi-Fi testing in the app, which keeps its own switch and permission check.
 
 The bootstrap treats the bitmap fonts and qrencode as optional when unavailable in the package sources. It also installs missing bundled font families under your own data directory (normally `~/.local/share/fonts/aiov2_ctl`) and refreshes the font cache.
 

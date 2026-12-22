@@ -63,7 +63,7 @@ class RegistryTests(unittest.TestCase):
     def test_the_features_are_the_ones_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser",
                                             "media", "terminal", "gps",
-                                            "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "listening", "nettools", "flipper", "wifi-active", "autostart"])
+                                            "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "listening", "nettools", "webtools", "passtools", "wirelesstools", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
         self.assertEqual(len(a.feature_keys()), len(set(a.feature_keys())))
@@ -79,7 +79,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_features_that_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "flipper", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -1316,9 +1316,9 @@ class PickerTests(unittest.TestCase):
         p.press("n")
         self.assertEqual(p.selected(), ["core"])
 
-    def test_the_groups_are_the_five_on_offer(self):
+    def test_the_groups_are_the_six_on_offer(self):
         self.assertEqual([title for _, title, _ in a.FEATURE_GROUPS],
-                         ["Full kit", "Desktop", "Maps & GPS", "Media", "Receiver tools"])
+                         ["Full kit", "Desktop", "Maps & GPS", "Media", "Receiver tools", "Security tools"])
         for _, _, members in a.FEATURE_GROUPS:
             for key in members or ():
                 self.assertIn(key, a.feature_keys())
@@ -2060,7 +2060,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "flipper", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 
@@ -2191,7 +2191,8 @@ class PlainInstallTests(unittest.TestCase):
             self.assertIn("flipper", next(line for line in text.splitlines() if line.startswith("This will install:")))
 
     def test_bootstrap_keeps_iga_opt_in_and_honours_existing_choices(self):
-        for known, expected in [([], [key for key in a.installable_keys() if key not in ("browser", "flipper")]),
+        chosen = ("browser", "flipper", *a.SECURITY_FEATURES)
+        for known, expected in [([], [key for key in a.installable_keys() if key not in chosen]),
                                 (["core"], ["core"]), (["browser"], a.resolve_features(["browser"]))]:
             code, text = self.said(["--dry-run", "--bootstrap"], known)
             self.assertEqual(code, 0)
