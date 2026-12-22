@@ -72,7 +72,7 @@ def test_page_rows(offline_layout, monkeypatch, depth, height):
         app.processEvents()
         check_rows(gps, [("Refresh", "Apply GPS time", "NTP adapter..."), ("Check clock", "Set clock from GPS"),
                          ("GPS + GLONASS", "GPS + BeiDou", "Leave alone"),
-                         ("Copy coordinates", "Save waypoint")])
+                         ("Copy coordinates", "Save waypoint", "Copy grid square")])
         assert not gps.live.copy_b.isEnabled() and not gps.live.save_b.isEnabled()
         gps.live.set_position_ready(True)
         assert gps.live.copy_b.isEnabled() and gps.live.save_b.isEnabled()

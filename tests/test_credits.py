@@ -302,7 +302,7 @@ def test_shane_is_credited_for_the_app_and_its_long_list():
     # Nobody else's credit was taken away to make it longer.
     roles = [e["role"] for e in credits.CREDITS]
     assert roles == ["Original hardware and software", "Software", "Contributed features", "Contributors",
-                     "Ideas from Openseason", "Screensaver art", "Dependencies"]
+                     "Ideas from Openseason", "Amateur radio list", "Screensaver art", "Dependencies"]
     others = [line for e in credits.CREDITS if e["names"] != ["Shane Rounce"] for _, g in e.get("groups", ()) for line in g]
     assert not set(lines) & set(others)
 

@@ -52,6 +52,7 @@ The GPS tab is there while the GPS rail is on. Its pages include the following.
 - A sky plot: each satellite by where it is in the sky, overhead in the middle and the horizon on the rim.
 - A signal bar per satellite. Green bars are the ones used in the fix.
 - **Copy coordinates** puts the position on the clipboard.
+- **Grid square** shows your six character Maidenhead locator while there is a live fix. **Copy grid square** puts it on the clipboard, ready to paste into WSJT-X, JS8Call, Pat or any other program that asks for one. The app does not change another program's settings.
 - Save a waypoint: one line is added to `~/aiov2-captures/waypoints.csv`.
 
 The app only talks to `gpsd` while this tab is showing.

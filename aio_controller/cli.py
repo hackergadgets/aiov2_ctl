@@ -25,6 +25,7 @@ from .gpio import (
 )
 from .gui import run_gui
 from .install import (
+    finish_update_command, update_status_command,
     add_apps, apply_command, boot_device_command, channel_command, check_update_interactive,
     disable_autostart, enable_autostart, features_command, fix_sdr, install_command, pending_update,
     remove_apps, restore_command, run_installer, sdr_biastee, sdr_recovery, setup_sudoers, sync_rtc,
