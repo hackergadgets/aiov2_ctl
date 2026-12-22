@@ -786,6 +786,7 @@ SETTINGS_SCHEMA = {
     "high_contrast": {"kind": "bool"},
     "crash_reports": {"kind": "bool"},
     "home_tab": {"kind": "bool"},
+    "home_sitrep": {"kind": "bool"},
     "shortcuts_tab": {"kind": "bool"},
     "shortcut_slots": {"kind": "list"},
     "power_tab": {"kind": "bool"},

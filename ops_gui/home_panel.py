@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import data as appdata, flipper_session, home_awareness, pixel, runtime, slideswitch, statusbar
+from . import data as appdata, flipper_session, home_awareness, pixel, runtime, sitrep_strip, slideswitch, statusbar
 
 SLOW_SECONDS = 10
 
@@ -388,6 +388,8 @@ def build_panel(win):
         got = pyqtSignal(object)
 
     class Home(QWidget):
+        top = 0                     # what the SITREP strip takes, while it is switched on
+
         def __init__(self):
             super().__init__()
             self.setMinimumSize(900, 320)
@@ -436,6 +438,7 @@ def build_panel(win):
             self.slow_timer = QTimer(self)
             self.slow_timer.timeout.connect(self.fetch_slow)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.sitrep = sitrep_strip.build_strip(self, win)
 
         # ---- presentation work pauses while hidden, covered or minimised
         def set_presentation_suspended(self, suspended):
@@ -466,6 +469,11 @@ def build_panel(win):
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
+            self.relayout()
+
+        def relayout(self):
+            """Fit the dashboard to the widget, below the SITREP strip when that is showing."""
+            self.sitrep.place()
             self.layout_home(self.width(), self.height())
             self.static = None
             for target, rect in self.nav_targets():
@@ -475,11 +483,13 @@ def build_panel(win):
         def layout_home(self, width, height):
             # Reserve the full soft-key height. Compress the dashboard above it when the
             # tab bar and status bar leave less room than the full drawing needs.
+            height -= self.top
             self.draw_lay = home_layout(width, max(560, height))
             self.lay = home_layout(width, height)
             self.dashboard_scale = self.lay["keys"][0][1] / self.draw_lay["keys"][0][1]
             for key, rect in self.draw_lay.items():
                 if key in ("keys", "depth_keys"):
+                    self.lay[key] = [(x, y + self.top, w, h) for x, y, w, h in self.lay[key]]
                     continue
                 self.lay[key] = ([self.dashboard_rect(r) for r in rect] if isinstance(rect, list)
                                  else self.dashboard_rect(rect))
@@ -487,7 +497,7 @@ def build_panel(win):
         def dashboard_rect(self, rect):
             x, y, w, h = rect
             top = round(y * self.dashboard_scale)
-            return x, top, w, round((y + h) * self.dashboard_scale) - top
+            return x, top + self.top, w, round((y + h) * self.dashboard_scale) - top
 
         def refresh_palette(self):
             """The feature colour changed: draw everything again with it."""
@@ -644,6 +654,8 @@ def build_panel(win):
             if getattr(every, "recording", False) and getattr(every, "session", None) is not None:
                 ctx["session"] = now - every.session.t0
             head, sub, level, _pinned = pixel.pick_ticker(pixel.ticker_messages(ctx), self.ticks)
+            if second:
+                self.sitrep.refresh(radio, mesh_up, now)
             if second or gps_changed:
                 bluetooth = (getattr(win, "pages", None) or {}).get("Bluetooth")
                 awareness = home_awareness.indicators(radio, bluetooth, now)
@@ -1005,6 +1017,7 @@ def build_panel(win):
 
             def panels(q, part):
                 q.save()
+                q.translate(0, self.top)
                 q.scale(1, self.dashboard_scale)
                 for key in ("clock", "power"):
                     self.panel(q, lay[key], part=part)
@@ -1036,6 +1049,7 @@ def build_panel(win):
             p.setOpacity(1.0)
             panels(p, "marks")
             p.save()
+            p.translate(0, self.top)
             p.scale(1, self.dashboard_scale)
             if not self.tiles_view:
                 for i, name in enumerate(pixel.RACK_NAMES):
@@ -1118,6 +1132,7 @@ def build_panel(win):
                     self.paint_block(p, key, self.content[key], rect_by_key[key])
                 else:
                     p.save()
+                    p.translate(0, self.top)
                     p.scale(1, self.dashboard_scale)
                     self.paint_block(p, key, self.content[key], self.rect_of(key, drawing=True))
                     p.restore()
