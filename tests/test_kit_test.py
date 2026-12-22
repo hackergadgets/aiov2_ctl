@@ -205,3 +205,66 @@ def test_the_whole_result_list_is_visible(window):
     overlay.card.layout().activate()
     assert text.height() >= text.heightForWidth(text.width())
     assert overlay.rect().contains(overlay.card.geometry())
+
+
+def test_the_radio_check_reads_what_the_page_drew():
+    page = SimpleNamespace(sdr=object(), frames=SimpleNamespace(current=False, last_frame_at=None))
+    overlay = SimpleNamespace(win=SimpleNamespace(pages={"SDR": page}))
+    assert kt.look_sdr(overlay) is None
+    page.frames = SimpleNamespace(current=True, last_frame_at=12.0)
+    assert kt.look_sdr(overlay)[0] == "pass"
+    page.sdr = None
+    assert kt.look_sdr(overlay) is None
+
+
+def test_the_command_waits_for_a_new_result(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    said, sent = [], []
+    assert kt.command(["nonsense"], said.append) == 2 and "Usage" in said[-1]
+    assert kt.command([], said.append, ask=lambda m: None) == 2 and "not running" in said[-1]
+    assert kt.command([], said.append, ask=lambda m: "") == 2 and "Restart" in said[-1]
+    assert kt.command([], said.append, ask=lambda m: "no: busy") == 2 and said[-1] == "busy"
+    kt.save([{"key": "x", "title": "Old", "state": "fail", "detail": "old"}], "Old")
+
+    def finish(state):
+        def nap(_seconds):
+            kt.save([{"key": "gps", "title": "GPS", "state": state, "detail": "d"}], "GPS")
+        return nap
+    ask = lambda m: sent.append(m) or "ok"      # noqa: E731
+    assert kt.command(["GPS", "--yes"], said.append, ask, finish("pass")) == 0 and "Old" not in said[-1]
+    assert kt.command(["gps"], said.append, ask, finish("fail")) == 1
+    assert sent == ["kit-test GPS yes", "kit-test GPS"]
+    assert kt.command(["all"], said.append, ask, lambda s: None, limit=2) == 2
+
+
+def test_a_request_over_the_socket_starts_the_test_and_agrees_only_when_told(window, monkeypatch):
+    import threading
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import single_instance
+    win = window.win
+    started = []
+    monkeypatch.setattr(kt, "start", lambda w, group, agreed=False: started.append((group, agreed)))
+    assert kt.request(win, "raise") is None
+    assert kt.request(win, "kit-test nonsense").startswith("no")
+    assert kt.request(win, "kit-test all maybe").startswith("no")
+    assert kt.request(None, "kit-test all").startswith("no")
+    name = f"aio_kit_test_{time.monotonic_ns()}"
+    server = single_instance.start_server(name)
+    single_instance.serve_raise_requests(server, lambda: None, lambda text: kt.request(win, text))
+    try:
+        for message, want in (("kit-test all yes", ("all", True)), ("kit-test GPS", ("GPS", False))):
+            replies = []
+            asker = threading.Thread(target=lambda m=message: replies.append(kt.send(m, name)))
+            asker.start()
+            end = time.monotonic() + 10
+            while (asker.is_alive() or not started) and time.monotonic() < end:
+                QApplication.processEvents()
+                time.sleep(0.005)
+            assert replies == ["ok"] and started == [want]
+            started.clear()
+    finally:
+        server.close()
+    assert kt.send("kit-test all", name) is None
+    win.rail_busy = True
+    assert "already running" in kt.request(win, "kit-test all")
+    win.rail_busy = False

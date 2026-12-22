@@ -98,8 +98,8 @@ def look_wifi(overlay):
 
 def look_sdr(overlay):
     page = overlay.win.pages.get("SDR")
-    engine = getattr(page, "sdr", None)
-    if engine is not None and getattr(engine, "last_line_time", 0):
+    frames = getattr(page, "frames", None)          # what the page really drew, whichever way the engine is reading
+    if getattr(page, "sdr", None) is not None and getattr(frames, "current", False) and frames.last_frame_at is not None:
         return "pass", "samples are arriving from the receiver"
     return None
 
@@ -458,12 +458,81 @@ def question(group, rails):
             "Nothing transmits. Fit the antennas you want to test first. Start?")
 
 
-def start(win, group):
-    """Run a group from its button. False when it cannot start or the question was answered no."""
+REQUEST = "kit-test"
+OLD_APP = "The running app does not know this command. Restart it with: aiov2_ctl --app restart"
+CLOSED_APP = "The Ops app is not running. Open it first, then try again."
+
+
+def request(win, message):
+    """A message on the app's private socket. Returns the reply, or None when it is not for the kit test.
+    The test starts just after the reply, because the question it may ask waits for an answer."""
+    words = message.split()
+    if words[:1] != [REQUEST]:
+        return None
+    if len(words) not in (2, 3) or words[1] not in GROUPS or words[2:] not in ([], ["yes"]):
+        return "no: unknown test"
+    if win is None or getattr(win, "_closing", False):
+        return "no: the app is still opening or closing"
+    if win.tour_overlay is not None or win.rail_busy:
+        return "no: a guide, a test or a rail change is already running"
+    from PyQt6.QtCore import QTimer
+    QTimer.singleShot(0, lambda: start(win, words[1], agreed=words[2:] == ["yes"]))
+    return "ok"
+
+
+def send(message, name=None, wait_ms=4000):
+    """Ask the running app. Its reply, '' when it gave none, or None when it is not running."""
+    from PyQt6.QtNetwork import QLocalSocket
+    from . import single_instance
+    sock = QLocalSocket()
+    sock.connectToServer(name or single_instance.server_name())
+    if not sock.waitForConnected(1000):
+        return None
+    sock.write(message.encode() + b"\n")
+    sock.waitForBytesWritten(1000)
+    if not sock.bytesAvailable():
+        sock.waitForReadyRead(wait_ms)
+    return bytes(sock.readAll()).decode("utf-8", "replace").strip()
+
+
+def _stamp():
+    try:
+        return os.stat(path()).st_mtime_ns
+    except OSError:
+        return None
+
+
+def command(args, say=print, ask=send, sleep=time.sleep, limit=600):
+    """`aiov2_ctl --kit-test [GROUP] [--yes]`: 0 nothing failed, 1 something did, 2 it did not run."""
+    names = {key.lower(): key for key in GROUPS}
+    rest = [a for a in args if a != "--yes"]
+    if len(rest) > 1 or (rest and rest[0].lower() not in names):
+        say(f"Usage: aiov2_ctl --kit-test [{'|'.join(names)}] [--yes]")
+        return 2
+    group = names[rest[0].lower()] if rest else "quick"
+    before = _stamp()
+    reply = ask(f"{REQUEST} {group}" + (" yes" if "--yes" in args else ""))
+    if reply != "ok":
+        say(CLOSED_APP if reply is None else OLD_APP if not reply else reply.partition(": ")[2] or reply)
+        return 2
+    say(f"{GROUPS[group][0]} has started in the Ops app." + ("" if "--yes" in args else " Answer its question there if it asks one."))
+    for _ in range(limit):
+        if _stamp() != before:
+            text = report_text()
+            say(text)
+            return 1 if "\nFailed: " in text else 0
+        sleep(1)
+    say("No result yet. Look at the Ops app.")
+    return 2
+
+
+def start(win, group, agreed=False):
+    """Run a group from its button. False when it cannot start or the question was answered no. `agreed` is for
+    `--kit-test --yes`, where the owner said yes on the command line."""
     if win.tour_overlay is not None or getattr(win, "_closing", False) or win.rail_busy:
         return False
     ask = question(group, (win.snap or {}).get("rails") or {})
-    if ask and not win.ask(ask):
+    if ask and not agreed and not win.ask(ask):
         return False
     if win.tour_overlay is not None or win.rail_busy:       # the question runs a nested event loop
         return False

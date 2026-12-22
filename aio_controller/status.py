@@ -1598,6 +1598,19 @@ def report_command(args: Sequence[str]) -> int:
     return 0
 
 
+def kit_test_command(args: Sequence[str]) -> int:
+    """--kit-test [quick|gps|sdr|lora|usb|all] [--yes]: run the Debug page's kit test in the open Ops app."""
+    module = _ops_gui_module("kit_test")
+    if module is None:
+        print("The kit test needs the Ops app, which is not installed here.")
+        return 2
+    try:
+        return int(module.command(list(args)))
+    except ImportError:
+        print("The kit test needs the Ops app's Qt packages, which are not installed here.")
+        return 2
+
+
 def gather_wifi() -> dict[str, bool | str | int | None]:
     """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
     try:

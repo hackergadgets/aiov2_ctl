@@ -3633,7 +3633,9 @@ def main(plugin_registry=None):
         return 1
     holder = {"win": None}
     app._single_instance_server = single_instance.start_server(lock_name)
-    single_instance.serve_raise_requests(app._single_instance_server, lambda: holder["win"])
+    from . import kit_test
+    single_instance.serve_raise_requests(app._single_instance_server, lambda: holder["win"],
+                                         lambda text: kit_test.request(holder["win"], text))
     startup_result = startup.repair()                    # an older version wrote a file the desktop refuses
     full = startup.wants_fullscreen(sys.argv)            # opened at login in full screen (Settings > General)
     # Building the window takes most of a second: put the loading screen up first, so something shows at once.

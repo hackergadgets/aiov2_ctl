@@ -8606,6 +8606,19 @@ def report_command(args: Sequence[str]) -> int:
     return 0
 
 
+def kit_test_command(args: Sequence[str]) -> int:
+    """--kit-test [quick|gps|sdr|lora|usb|all] [--yes]: run the Debug page's kit test in the open Ops app."""
+    module = _ops_gui_module("kit_test")
+    if module is None:
+        print("The kit test needs the Ops app, which is not installed here.")
+        return 2
+    try:
+        return int(module.command(list(args)))
+    except ImportError:
+        print("The kit test needs the Ops app's Qt packages, which are not installed here.")
+        return 2
+
+
 def gather_wifi() -> dict[str, bool | str | int | None]:
     """Connected SSID and signal from nmcli, or {'connected': False}. Best effort; never raises."""
     try:
@@ -21711,6 +21724,7 @@ USAGE:
   aiov2_ctl --crash [list|show N|latest|clear --yes] [--json]
   aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
   aiov2_ctl --app [status|restart|log [-n 200]]
+  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|all] [--yes]   (the Debug page's kit test, in the open Ops app)
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
@@ -21793,6 +21807,7 @@ COMMANDS:
   --battery    Battery percent, volts, amps, watts, direction, time left and per-rail draw  [--json]
   --crash      Saved crash reports, redacted: list | show N | latest | clear --yes  [--json]
   --report     The redacted report the Debug page prepares  [--save FILE] [--issue-url]
+  --kit-test   Run the kit test in the open Ops app and print the results. --yes agrees to switching rails
   --app        Is the app running and where; restart it; tail its log: status | restart | log [-n 200]
   --power-report   Read only report of CPU, temperature, throttling, battery, radios and services, with suggestions
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
@@ -21898,6 +21913,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--restore-previous": restore_command, "--channel": channel_command,
         "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
         "--crash": crash_command, "--report": report_command, "--home": home_command,
+        "--kit-test": kit_test_command,
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,

@@ -80,6 +80,7 @@ aiov2_ctl --battery [--json]
 aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]
 aiov2_ctl --report [--save FILE] [--issue-url]
 aiov2_ctl --app [status | restart | log [-n 200]]
+aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | all] [--yes]
 ```
 
 - `--home` is the one to reach for first: it prints the Home tiles as text - rails, battery percent, watts and
@@ -90,6 +91,9 @@ aiov2_ctl --app [status | restart | log [-n 200]]
   the saved reports, log and sessions.
 - `--report` prints the same report the app's Debug page prepares, and can save it to a file or print a
   pre-filled issue link.
+- `--kit-test` runs the [kit test](Reporting-Problems#test-the-kit) in the open Ops app, waits and prints the results.
+  The app asks on screen before it switches a rail on. `--yes` answers that from here. It exits with 0 when nothing
+  failed, 1 when something did and 2 when it could not run.
 - `--app` says whether the GUI is running and on which display, tails its log, or restarts it the safe way
   (a SIGTERM to the running app, then a fresh start - never a hard kill).
 

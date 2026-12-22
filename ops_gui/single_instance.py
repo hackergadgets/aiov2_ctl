@@ -118,10 +118,11 @@ def raise_window(win):
         print(f"single-instance: could not raise the window ({exc})", file=sys.stderr)
 
 
-def serve_raise_requests(server, win_getter):
+def serve_raise_requests(server, win_getter, on_message=None):
     """Wire the primary's server so that each incoming connection (a second launch's raise message) brings the
     window `win_getter()` returns to the front. `win_getter` is a callable so the window can be attached after
-    the server starts. Returns nothing; the connection is read and discarded."""
+    the server starts. `on_message(text)` may answer a request (the kit test); without one, or when it returns
+    None, the message is read and discarded."""
     if server is None:
         return
 
@@ -133,7 +134,13 @@ def serve_raise_requests(server, win_getter):
 
             def handle(c=conn):
                 try:
-                    c.readAll()                         # drain the raise message; its arrival is the signal
+                    text = bytes(c.readAll()).decode("utf-8", "replace").strip()
+                    reply = on_message(text) if on_message is not None and text else None
+                    if reply is not None:
+                        c.write(reply.encode() + b"\n")
+                        c.flush()
+                except Exception as exc:
+                    print(f"single-instance: a request failed ({exc})", file=sys.stderr)
                 finally:
                     raise_window(win_getter())
                     try:

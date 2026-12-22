@@ -29,6 +29,8 @@ The next time the app starts it shows a notice with two buttons:
 - **LoRa** is only checked if its rail is already on, because switching it on can start the mesh, which sends.
 - **Everything** runs the lot.
 
+`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results.
+
 The test itself never transmits. It leaves the rails alone when the battery is low, and leaves the USB rail alone on a unit marked as affected by the brown-out. A step that could not run is shown as skipped, not passed.
 
 The last results go into the report below. They hold no network names, addresses or positions, and **Delete local data** removes them.
