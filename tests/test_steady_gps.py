@@ -23,7 +23,7 @@ def test_on_and_off_again(dropin):
     assert 'Environment="OPTIONS=-s 9600 -f 8N1"' in path.read_text()
     assert calls == [["daemon-reload"], ["try-restart", "gpsd.service"]]        # never started if it was stopped
     assert a._act_gps_speed({}, {}) == ("already", "")
-    assert a._un_gps_speed({}, {}) == ("done", "") and not path.exists()
+    assert a._un_gps_speed({}, {}) == ("done", "") and not path.parent.exists()
     assert a._un_gps_speed({}, {}) == ("already", "")
 
 
@@ -32,6 +32,14 @@ def test_a_file_someone_changed_is_left_alone(dropin):
     path.parent.mkdir()
     path.write_text("mine")
     assert a._un_gps_speed({}, {})[0] == "note" and path.read_text() == "mine"
+
+
+def test_another_setting_in_the_same_folder_stays(dropin):
+    path, _ = dropin
+    a._act_gps_speed({}, {})
+    other = path.with_name("mine.conf")
+    other.write_text("mine")
+    assert a._un_gps_speed({}, {})[0] == "done" and other.exists()
 
 
 def test_it_is_a_choice_that_brings_gpsd_with_it():

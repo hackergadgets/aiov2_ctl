@@ -52,7 +52,7 @@ These three work with no network, and nothing they use is sent anywhere.
 
 - **Nearby** finds the nearest town to my GPS position, or a place by name. Cities come with the app. **Get all towns** downloads every town and village from my site, about 12 MB, after asking.
 - **Night sky** shows the stars, constellations and Moon above the open place, or above my position. North is marked.
-- **Globe** turns slowly with the real day and night edge. It is also one of the [screensavers](Media-Player).
+- **Globe** turns slowly with the real day and night edge. It is also one of the [screensavers](Ops-App).
 
 ## On the Map and Home
 

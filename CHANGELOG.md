@@ -2,7 +2,15 @@
 
 ## Unreleased on fork beta
 
-- I've added an optional **Together** tab for my site to.gether.earth: look up a place, compare two, see world moments, and find radio stations and KiwiSDR receivers near a place. The Map tab can show who is on Together now and Home can show the latest moment. It is off by default. Your position is sent only when you press Find me, rounded to about a kilometre. You can also choose to send counts of what your uConsole hears, behind a separate switch that shows exactly what goes. My site is not taking those yet, and the tab says so (#557).
+- I've added an optional **Together** tab for my site to.gether.earth: look up a place, compare two, see world moments, and find radio stations and KiwiSDR receivers near a place. The Map tab can show who is on Together now and Home can show the latest moment. It is off by default. Your position is sent only when you press Find me, rounded to about a kilometre. You can also choose to send counts of what your uConsole hears, behind a separate switch that shows exactly what goes. My site is not taking those yet, and the tab says so. The nearest town, the night sky and a globe with day and night work with no network, and the globe is a screensaver too (#557).
+
+- I've added **Steady GPS** to the installer, off by default. It fixes `gpsd` at the receiver's speed, so the GPS is heard straight after its rail comes on (#541).
+
+- I've added a choice of which program gets the SDR dongle: the app, ADS-B, AIS or SDR++. It says what it would stop and asks first (#549).
+
+- I've added a Keyboard page to Settings. It shows which firmware the keyboard has, a guide to its keys, and how to recover one stuck in update mode (#550).
+
+- I've added an optional installer group of amateur radio programs, and a button to copy my grid square from GPS (#551).
 
 - I've added **Covered ground** to the Map tab. It shades where my saved wardrive logs and GPS tracks have been and says how much of the area in view that is. It is off by default and nothing leaves the uConsole. The idea came from Baph0Mau5's Rune (#552).
 

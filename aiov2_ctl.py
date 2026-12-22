@@ -19373,6 +19373,10 @@ def _un_gps_speed(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str,
     if not _file_is(GPS_SPEED_DROPIN_PATH, GPS_SPEED_DROPIN):
         return "note", f"{GPS_SPEED_DROPIN_PATH} is not as this tool wrote it, so it was left alone"
     os.remove(GPS_SPEED_DROPIN_PATH)
+    try:
+        os.rmdir(os.path.dirname(GPS_SPEED_DROPIN_PATH))        # only goes when nothing else is in it
+    except OSError:
+        pass
     return "done", "" if _gpsd_reread() else "it applies when gpsd next starts"
 
 
