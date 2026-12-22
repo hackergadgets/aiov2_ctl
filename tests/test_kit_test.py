@@ -12,7 +12,7 @@ from ops_gui import reports
 def test_what_may_run():
     off = {"GPS": "off", "SDR": "off", "LORA": "off", "USB": "off"}
     assert kt.cannot_run(kt.GPS, off, {"capacity": 80}) == ""
-    assert "sends" in kt.cannot_run(kt.LORA, off, None)
+    assert kt.cannot_run(kt.LORA, off, None) == ""
     assert kt.cannot_run(kt.LORA, {"LORA": "on"}, None) == ""
     assert "brown-out" in kt.cannot_run(kt.USB, off, None, affected=True)
     assert "too low" in kt.cannot_run(kt.GPS, off, {"capacity": 9, "status": "Discharging"})
@@ -22,11 +22,11 @@ def test_what_may_run():
     assert kt.cannot_run(kt.SPEED, {}, None) == ""
 
 
-def test_the_question_names_the_rails_and_never_offers_lora():
+def test_the_question_names_the_rails():
     off = {"GPS": "off", "SDR": "on", "LORA": "off", "USB": "off"}
     text = kt.question("all", off)
-    assert "GPS, USB" in text and "LoRa" not in text and "SDR" not in text
-    assert kt.question("quick", off) == "" and kt.question("LORA", off) == ""
+    assert "GPS" in text and "LoRa" in text and "USB" in text and "SDR" not in text and "Nothing transmits" in text
+    assert kt.question("quick", off) == "" and kt.question("LORA", {"LORA": "on"}) == ""
 
 
 def test_rail_check_output():
@@ -166,10 +166,8 @@ def test_skip_moves_on_and_steps_wait_to_be_read(window):
     assert overlay.index == 0                           # it passed at once, but there is time to read it
     overlay.press_right()
     assert overlay.index == 1 and overlay.results[0]["detail"] == "Skipped by hand"
-    overlay.act("left")
-    window.clock.now += 5
-    overlay.tick()
-    assert overlay.results[1]["state"] == "pass" and overlay.index == 2
+    overlay.press_right()
+    assert overlay.index == 2
     assert window.moves == []
 
 
@@ -292,3 +290,69 @@ def test_a_request_over_the_socket_starts_the_test_and_agrees_only_when_told(win
     win.rail_busy = True
     assert "already running" in kt.request(win, "kit-test all")
     win.rail_busy = False
+
+
+def test_the_dpad_step_plays_itself(window, monkeypatch):
+    monkeypatch.setattr(kt, "own_keys", lambda: True)
+    monkeypatch.setitem(kt.GROUPS, "quick", ("Quick check", "", (kt.KEYS,)))
+    overlay = window.begin("quick")
+    said = set()
+
+    def done():
+        said.add(overlay.doing)
+        return overlay.phase == "done"
+    window.until(done, step=0.3)
+    assert overlay.results[0]["state"] == "pass", overlay.results
+    assert {"Pressing down.", "Pressing left.", "Pressing up."} <= said
+    assert window.win.nav_on is False and window.win.current_name() == "Home"
+    monkeypatch.setattr(kt, "own_keys", lambda: False)
+    overlay.dismiss()
+    overlay = window.begin("quick")
+    window.until(lambda: overlay.phase == "done", step=0.3)
+    assert overlay.results[0]["state"] == "skip"        # the app works, but that says nothing of a missing keyboard
+
+
+def test_own_keys(tmp_path):
+    listing = tmp_path / "devices"
+    listing.write_text('N: Name="ClockworkPI uConsole Keyboard"\n')
+    assert kt.own_keys(listing) and not kt.own_keys(tmp_path / "none")
+
+
+OWNER = "LoRa radio belongs to: Meshtastic (meshtastic)\n  Meshtastic  installed  {}\n  MeshCore    not found  stopped\nINFO  No mesh program is running.\n"
+
+
+def test_lora_is_powered_without_the_mesh_and_put_back(window, monkeypatch):
+    calls = []
+    fake = SimpleNamespace(GPIO_MAP={"LORA": 16}, GpioController=SimpleNamespace(
+        set_gpio=lambda pin, on: calls.append((pin, on)) or 0))
+    monkeypatch.setattr("ops_gui.battery_guard.controller", lambda: fake)
+    monkeypatch.setattr(reports, "_run", lambda args, timeout=20: OWNER.format("stopped"))
+    monkeypatch.setitem(kt.GROUPS, "LORA", ("LoRa", "", (kt.Check("lora", "LoRa", "l", lambda: ("pass", "here"), rail="LORA"),)))
+    overlay = window.begin("LORA")
+    window.until(lambda: overlay.phase == "done")
+    assert calls == [(16, True), (16, False)] and window.moves == []        # never the switch that starts the mesh
+    assert overlay.results[0]["state"] == "pass"
+
+
+def test_a_running_mesh_is_never_given_power(window, monkeypatch):
+    monkeypatch.setattr("ops_gui.battery_guard.controller", lambda: pytest.fail("the rail was touched"))
+    monkeypatch.setattr(kt, "quiet_lora", lambda on, ctl=None: pytest.fail("powered") if on else (True, ""))
+    monkeypatch.setattr(reports, "_run", lambda args, timeout=20: OWNER.format("running"))
+    overlay = window.begin("LORA")
+    window.until(lambda: overlay.phase == "done")
+    assert overlay.results[0]["state"] == "skip" and "could make it send" in overlay.results[0]["detail"]
+
+
+def test_lora_work_lifts_reset_and_gives_it_back(monkeypatch):
+    ran = []
+
+    def run(args, timeout=20):
+        ran.append(args)
+        return OWNER.format("stopped") if "--lora-owner" in args else "25: no    pd | -- // GPIO25 = none"
+    monkeypatch.setattr(reports, "_run", run)
+    assert kt.lora_work(lambda: (True, "yes"), lambda s: None) == ("pass", "yes")
+    assert ran[-2:] == [["pinctrl", "set", "25", "op", "dh"], ["pinctrl", "set", "25", "no", "pd"]]
+    assert kt.lora_work(lambda: (None, "busy"), lambda s: None)[0] == "skip"
+    monkeypatch.setattr(reports, "_run", lambda args, timeout=20: OWNER.format("running") if "--lora-owner" in args
+                        else "PASS  LORA: meshtasticd is running")
+    assert kt.lora_work(lambda: pytest.fail("the radio was touched"))[0] == "pass"

@@ -1533,7 +1533,7 @@ def build_settings(win, Bridge_signals):
 
     from . import kit_test
     v = card("Test the kit", right)
-    v.addWidget(label("A guided test on a timer. It opens each page, says what it is checking and moves on by itself. Skip "
+    v.addWidget(label("Press Start and watch. It opens each page, says what it is checking and moves on by itself. Skip "
                       "a step or end it whenever you like. The results go in the report you prepare here. It never "
                       "transmits.", True))
     for group, (title, about, _checks) in kit_test.GROUPS.items():

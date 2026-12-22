@@ -22,11 +22,11 @@ The next time the app starts it shows a notice with two buttons:
 
 ## Test the kit
 
-**Settings > Debug > Test the kit** runs a guided test on a timer. Each step opens the page it is about, says what it is checking and moves on by itself. **Skip** goes to the next step and **End** stops the test.
+**Settings > Debug > Test the kit** runs a guided test on a timer. Press Start and watch: there is nothing to do while it runs. Each step opens the page it is about, says what it is checking and moves on by itself. **Skip** goes to the next step and **End** stops the test.
 
-- **Quick check** looks at the battery, the D-pad, the speed of the processor and storage, the decoders and Wi-Fi. It switches nothing.
+- **Quick check** looks at the battery, shows the D-pad moving round Home, and checks the speed of the processor and storage, the decoders and Wi-Fi. It switches nothing.
 - **GPS**, **Software radio** and **Internal USB** switch their rail on if it is off, look for the device, and switch it back off. I ask once before any of that.
-- **LoRa** is only checked if its rail is already on, because switching it on can start the mesh, which sends.
+- **LoRa** powers the radio without starting the mesh, asks the chip whether it is there, and powers it back off. If a mesh program is already using the radio, it leaves the radio to that program.
 - **Everything** runs the lot.
 
 `aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results.

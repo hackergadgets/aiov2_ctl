@@ -1,8 +1,9 @@
 """The guided kit test (#556): checks each part of the uConsole on a timer while showing the page it belongs to.
 
 It uses the tour's window, but moves on by itself. Results go to one private file that the debug report includes.
-Rails are only switched after the one question start() asks, and every rail switched on here is put back however
-the test ends. Nothing transmits: the LoRa rail is never switched on, because that can start the mesh service."""
+Nobody has to do anything while it runs. Rails are only switched after the one question start() asks, and every rail
+switched on here is put back however the test ends. Nothing transmits: the LoRa radio is powered without starting the
+mesh service, and is only asked who it is."""
 import hashlib
 import json
 import os
@@ -95,8 +96,89 @@ def look_power(overlay):
     return "pass", f"battery {power['capacity']}%, {power.get('status') or 'state unknown'}"
 
 
+MOVES = ("down", "down", "right", "left", "up")
+MOVE_S = 0.9
+
+
+def own_keys(path="/proc/bus/input/devices"):
+    """Whether the uConsole's own keyboard, which the D-pad is part of, is connected."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return "uConsole" in handle.read()
+    except OSError:
+        return False
+
+
 def look_keys(overlay):
-    return ("pass", "a direction was pressed") if overlay.presses else None
+    """Move the highlight round Home by itself, one step at a time, as the D-pad would."""
+    win, demo = overlay.win, overlay.demo
+    if win.current_name() != "Home":
+        return None
+    now = overlay.clock()
+    if not demo:
+        target = win.nav_into_page(win.nav_widgets())
+        if target is None:
+            return "fail", "there was nothing on the page to highlight"
+        win.nav_to(target)
+        demo.update(step=0, at=now, moved=0, place=win.nav_ring_rect())
+        overlay.doing = "This is the highlight."
+        return None
+    if now - demo["at"] < MOVE_S:
+        return None
+    if demo["step"] < len(MOVES):
+        way = MOVES[demo["step"]]
+        win.nav(way)
+        place = win.nav_ring_rect()
+        demo.update(step=demo["step"] + 1, at=now, moved=demo["moved"] + (place != demo["place"]), place=place)
+        overlay.doing = f"Pressing {way}."
+        return None
+    win.nav_drop()
+    if not demo["moved"]:
+        return "fail", "the highlight did not move"
+    if not own_keys():
+        return "skip", "the highlight moved, but the uConsole's own keyboard was not found"
+    return "pass", "the highlight moves and the uConsole's keys are connected" + (
+        ", and a real press was felt" if overlay.presses else "")
+
+
+# ---- LoRa without the mesh
+
+LORA_RESET = "25"           # held low by the Pi until a mesh program lifts it, and the radio is silent while it is
+
+
+def mesh_running(text):
+    """Whether `aiov2_ctl --lora-owner` shows a mesh program running."""
+    return any(line.startswith("  ") and line.split()[-1:] == ["running"] for line in (text or "").splitlines())
+
+
+def quiet_lora(on, ctl=None):
+    """Power the LoRa radio directly. The normal switch would also start the mesh service, which transmits."""
+    from . import battery_guard
+    ctl = ctl or battery_guard.controller()
+    pin = (getattr(ctl, "GPIO_MAP", None) or {}).get("LORA")
+    if pin is None:
+        return False, "The LoRa rail could not be found"
+    ok = ctl.GpioController.set_gpio(pin, bool(on)) == 0
+    return ok, "" if ok else "The LoRa rail could not be switched"
+
+
+def lora_work(probe=None, sleep=time.sleep):
+    if mesh_running(reports._run(["aiov2_ctl", "--lora-owner"], 20)):
+        # The radio belongs to that program, so it is not touched. Its own log says how it is getting on.
+        return rail_line(reports._run(["aiov2_ctl", "--rail-check"], 30), "LORA")
+    if probe is None:
+        from ops_agent.lora_probe import probe
+    before = reports._run(["pinctrl", "get", LORA_RESET], 5)
+    free = " no " in before or " ip " in before             # an input: nobody is driving it
+    if free:
+        reports._run(["pinctrl", "set", LORA_RESET, "op", "dh"], 5)
+    try:
+        sleep(0.6)
+        found, words = probe()
+    finally:
+        if free:
+            reports._run(["pinctrl", "set", LORA_RESET, "ip" if " ip " in before else "no", "pd"], 5)
+    return {True: "pass", False: "fail"}.get(found, "skip"), words
 
 
 def look_wifi(overlay):
@@ -114,8 +196,8 @@ def look_sdr(overlay):
 
 POWER = Check("power", "Battery and power", "Home shows the charge, the draw and the time left. The switches below it power "
               "each radio.", look=look_power)
-KEYS = Check("keys", "D-pad and keys", "Press any direction on the D-pad or an arrow key. That is how you move round "
-             "every page.", look=look_keys, seconds=4, limit=12)
+KEYS = Check("keys", "D-pad and keys", "The D-pad moves the highlight round every page, and A presses what it is on. "
+             "Watch it move by itself.", look=look_keys, seconds=8, limit=25)
 SPEED = Check("speed", "Speed", "Timing the processor and the storage. A slow card is a common cause of a slow "
               "uConsole.", speed_work)
 DECODERS = Check("decoders", "Decoders", "Feeding stored signals to the decoders to see that they read them correctly. No "
@@ -125,16 +207,16 @@ GPS = Check("gps", "GPS", "The GPS rail powers the receiver. It talks straight a
             "of the sky.", rail_work("GPS"), tab="GPS", rail="GPS", seconds=8, limit=70)
 SDR = Check("sdr", "Software radio", "The SDR rail powers the receiver. The page starts listening and draws the signals it "
             "finds. It only receives.", rail_work("SDR"), look_sdr, tab="SDR", rail="SDR", seconds=10, limit=80)
-LORA = Check("lora", "LoRa", "The LoRa radio carries the mesh. This looks for the radio and its service, and sends nothing.",
-             rail_work("LORA"), tab="LoRa", rail="LORA", limit=40)
+LORA = Check("lora", "LoRa", "The LoRa radio carries the mesh. This powers it with the mesh kept off, asks the radio "
+             "whether it is there, and sends nothing.", lora_work, tab="LoRa", rail="LORA", seconds=8, limit=60)
 USB = Check("usb", "Internal USB", "This rail powers the internal Wi-Fi and Bluetooth card and the USB sockets.",
             rail_work("USB"), rail="USB", seconds=14, limit=70)     # its driver needs about 8 s: do not cut it off
 
 GROUPS = {
-    "quick": ("Quick check", "Battery, keys, speed, decoders and Wi-Fi. Switches nothing.", (POWER, KEYS, SPEED, DECODERS, WIFI)),
+    "quick": ("Quick check", "Battery, D-pad, speed, decoders and Wi-Fi. Switches nothing.", (POWER, KEYS, SPEED, DECODERS, WIFI)),
     "GPS": ("GPS", "Powers the receiver and listens for it.", (GPS,)),
     "SDR": ("Software radio", "Powers the receiver and checks that signals arrive.", (SDR,)),
-    "LORA": ("LoRa", "Looks for the radio. Its rail has to be on already.", (LORA,)),
+    "LORA": ("LoRa", "Powers the radio with the mesh off and asks if it is there.", (LORA,)),
     "USB": ("Internal USB", "Powers the internal card and looks for it.", (USB,)),
     "all": ("Everything", "All of the above, one after another.",
             (POWER, KEYS, SPEED, DECODERS, WIFI, GPS, SDR, LORA, USB)),
@@ -147,8 +229,6 @@ def cannot_run(check, rails, power, affected=False, sdr_ready=False):
         return ""
     if check.rail not in rails:
         return "This uConsole has no such rail"
-    if check.rail == "LORA":
-        return "The LoRa rail is off. Switching it on can start the mesh, which sends, so that is left to you"
     if check.rail == "USB" and affected:
         return "This unit is marked as affected by the USB brown-out, so the rail was left alone"
     pct = (power or {}).get("capacity")
@@ -208,6 +288,7 @@ def make_overlay():
             self.results, self.switched = [], []
             self.sdr_held = (getattr(win, "res_held", None) or {}).get("sdr")       # ours to stop only if nobody had it
             self.presses = 0
+            self.demo, self.doing = {}, ""              # the D-pad's own show, and what is happening right now
             self.phase = "test"                         # then "restore", then "done"
             self.pool = ThreadPoolExecutor(max_workers=1)      # one at a time, so rails never cross
             self.job = None
@@ -237,6 +318,7 @@ def make_overlay():
         def begin(self):
             check = self.checks[self.index]
             self.since, self.verdict, self.at_tab = self.clock(), None, False
+            self.demo, self.doing = {}, ""
             rails = dict((self.win.snap or {}).get("rails") or {})
             from . import usb_guard
             ready = self.win.radio_rails().get("SDR") == "on"
@@ -248,6 +330,7 @@ def make_overlay():
                 self.verdict = ("skip", why)
             elif check.rail and rails.get(check.rail) == "off" and not (check.rail == "SDR" and ready):
                 self.switched.append(check.rail)
+                self.doing = f"Switching the {data.RAIL_LABEL.get(check.rail, check.rail)} rail on."
                 self.job = self.pool.submit(self.power_then, check)
             elif check.rail == "SDR" and rails.get("SDR") != "on":
                 self.job = self.pool.submit(lambda: ("pass", "a USB receiver is connected"))
@@ -260,9 +343,15 @@ def make_overlay():
         def power_then(self, check):
             self.win.rail_busy = True
             try:
-                ok, note = data.set_rail(check.rail, True)
+                if check.rail == "LORA":
+                    if mesh_running(reports._run(["aiov2_ctl", "--lora-owner"], 20)):
+                        return "skip", "a mesh program is running with the rail off, so powering it could make it send"
+                    ok, note = quiet_lora(True)
+                else:
+                    ok, note = data.set_rail(check.rail, True)
             finally:
                 self.win.rail_busy = False
+            self.doing = "The rail is on. Looking for the device."
             self.win.bridge.railop.emit(note)
             return check.work() if ok else ("fail", note or "The rail did not switch on")
 
@@ -297,7 +386,7 @@ def make_overlay():
             if self.verdict is None and self.job is None and check.look is not None:
                 self.verdict = check.look(self)
             if self.verdict is None and spent >= check.limit:
-                self.verdict = ("skip", "No key was pressed") if check is KEYS else ("fail", "No answer in time")
+                self.verdict = ("fail", "No answer in time")
             whole = check.seconds if self.verdict else max(check.seconds, check.limit)
             self.bar.setValue(int(1000 * min(1.0, spent / whole)))
             self.describe()
@@ -307,6 +396,8 @@ def make_overlay():
         def settle(self, state, detail):
             check = self.checks[self.index]
             self.results.append({"key": check.key, "title": check.title, "state": state, "detail": str(detail)[:200]})
+            if self.demo:
+                self.win.nav_drop()
             if self.index + 1 < len(self.checks):
                 self.index += 1
                 self.begin()
@@ -340,7 +431,7 @@ def make_overlay():
                 for rail in rails:
                     self.win.rail_busy = True
                     try:
-                        ok, _note = data.set_rail(rail, False)
+                        ok, _note = quiet_lora(False) if rail == "LORA" else data.set_rail(rail, False)
                     except Exception:
                         ok = False
                     finally:
@@ -419,7 +510,7 @@ def make_overlay():
             else:
                 check = self.checks[self.index]
                 title = f"{self.index + 1}/{len(self.checks)}  {check.title}"
-                now = "Checking..." if self.verdict is None else f"{WORDS[self.verdict[0]]}: {self.verdict[1].rstrip(chr(46))}."
+                now = (self.doing or "Checking...") if self.verdict is None else f"{WORDS[self.verdict[0]]}: {self.verdict[1].rstrip(chr(46))}."
                 text = f"{check.text}\n{now}"
             if (title, text) != (self.title.text(), self.description.text()):
                 self.title.setText(title)
@@ -458,7 +549,7 @@ def make_overlay():
 
 def question(group, rails):
     """The one question before rails are switched, or '' when none will be."""
-    need = [c.rail for c in GROUPS[group][2] if c.rail and c.rail != "LORA" and rails.get(c.rail) == "off"]
+    need = [c.rail for c in GROUPS[group][2] if c.rail and rails.get(c.rail) == "off"]
     if not need:
         return ""
     names = ", ".join(data.RAIL_LABEL.get(r, r) for r in need)
