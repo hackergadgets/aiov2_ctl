@@ -239,7 +239,7 @@ def clear_all():
     every crash file and the Bluetooth page's memory of addresses. Returns how many files were removed."""
     from . import bt_memory, everything, fieldlog
     removed = bt_memory.clear_files()
-    for path in ([log_path()] + fieldlog.files() + everything.all_files()
+    for path in ([log_path(), os.path.join(state_dir(), "kit-test.json")] + fieldlog.files() + everything.all_files()
                  + [os.path.join(crash_dir(), f) for f in pending_crashes()]):
         try:
             os.remove(path)
@@ -272,7 +272,7 @@ def build_report(tab_names=None):
     """The text a person reviews before sharing. Redacted, and no scan or capture data."""
     from ops_agent import selfcheck
 
-    from . import installed_release
+    from . import installed_release, kit_test
     build = build_info()
     try:
         from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
@@ -296,6 +296,9 @@ def build_report(tab_names=None):
         "",
         "## No-radio self-check",
         selfcheck_report_text(selfcheck.report_section()["selfcheck"]),
+        "",
+        "## Kit test",
+        kit_test.report_text(),
         "",
         "## Recent app log",
         tail_log() or "(logging is off or empty)",

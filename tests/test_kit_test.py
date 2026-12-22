@@ -1,0 +1,207 @@
+"""The guided kit test (#556): timers, Skip, End, and rails always put back. All rails here are fake."""
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from ops_gui import kit_test as kt
+from ops_gui import reports
+
+
+def test_what_may_run():
+    off = {"GPS": "off", "SDR": "off", "LORA": "off", "USB": "off"}
+    assert kt.cannot_run(kt.GPS, off, {"capacity": 80}) == ""
+    assert "sends" in kt.cannot_run(kt.LORA, off, None)
+    assert kt.cannot_run(kt.LORA, {"LORA": "on"}, None) == ""
+    assert "brown-out" in kt.cannot_run(kt.USB, off, None, affected=True)
+    assert "too low" in kt.cannot_run(kt.GPS, off, {"capacity": 9, "status": "Discharging"})
+    assert kt.cannot_run(kt.GPS, off, {"capacity": 9, "status": "Charging"}) == ""
+    assert "no such rail" in kt.cannot_run(kt.GPS, {}, None)
+    assert kt.cannot_run(kt.SDR, {}, None, sdr_ready=True) == ""        # a USB receiver needs no rail
+    assert kt.cannot_run(kt.SPEED, {}, None) == ""
+
+
+def test_the_question_names_the_rails_and_never_offers_lora():
+    off = {"GPS": "off", "SDR": "on", "LORA": "off", "USB": "off"}
+    text = kt.question("all", off)
+    assert "GPS, USB" in text and "LoRa" not in text and "SDR" not in text
+    assert kt.question("quick", off) == "" and kt.question("LORA", off) == ""
+
+
+def test_rail_check_output():
+    text = "aiov2_ctl rail check (read only)\nPASS  GPS: the receiver is sending.\nFAIL  SDR: not on USB.\nSKIP  USB: rail off"
+    assert kt.rail_line(text, "GPS") == ("pass", "the receiver is sending.")
+    assert kt.rail_line(text, "SDR")[0] == "fail" and kt.rail_line(text, "USB")[0] == "skip"
+    assert kt.rail_line("", "GPS")[0] == "skip"
+
+
+def test_results_reach_the_report_and_clear_removes_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert kt.report_text() == "(not run)"
+    kt.save([{"key": "gps", "title": "GPS", "state": "fail", "detail": "nothing heard"}], "GPS", True)
+    assert "0 passed, 1 failed, 0 skipped, ended early" in kt.report_text() and "Failed: GPS: nothing heard" in kt.report_text()
+    assert (tmp_path / "ops_gui/kit-test.json").stat().st_mode & 0o777 == 0o600
+    (tmp_path / "ops_gui/kit-test.json").write_text("{broken")
+    assert kt.report_text() == "(not run)"
+    reports.clear_all()
+    assert not (tmp_path / "ops_gui/kit-test.json").exists()
+    assert "kit_test.report_text()" in open(reports.__file__).read()
+
+
+def test_the_speed_check_cleans_up(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    state, detail = kt.speed_work()
+    assert state == "pass" and "MB/s" in detail and not list((tmp_path / "ops_gui").iterdir())
+
+
+@pytest.fixture
+def window(offline_layout, tmp_path, monkeypatch):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import app, data
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {})
+    qt = QApplication.instance() or QApplication([])
+    assert data.save_settings({"guided_tour_seen": True, "theme": "dark", "home_tab": True})
+    snap = {"rails": {"GPS": "off", "SDR": "off", "LORA": "off", "USB": "off"}, "power": {"capacity": 80, "status": "Full"}}
+    monkeypatch.setattr(data, "fetch_snapshot", lambda **kw: data.SnapshotResult(snap, None, ""))   # refreshes agree with it
+    win = app.build_window()
+    moves = []
+    monkeypatch.setattr(data, "set_rail", lambda name, on, runner=None: moves.append((name, on)) or (True, ""))
+    monkeypatch.setattr(reports, "_run", lambda args, timeout=20: "PASS  GPS: sending\nPASS  USB: found")
+    monkeypatch.setattr("ops_gui.usb_guard.is_affected", lambda path=None: False)
+    monkeypatch.setattr(win, "rail_done", lambda note: None)
+    win.snap = snap
+    win.resize(1280, 720)
+    win.show()
+    qt.processEvents()
+    clock = SimpleNamespace(now=0.0)
+
+    def until(test, step=1.0):
+        end = time.monotonic() + 20
+        while not test():
+            assert time.monotonic() < end, "it never got there"
+            clock.now += step
+            win.tour_overlay.tick()
+            qt.processEvents()
+            time.sleep(0.005)
+
+    def begin(group):
+        win.nav_drop()
+        win.tour_overlay = kt.make_overlay()(win, group, clock=lambda: clock.now)
+        win.tour_overlay.show()
+        win.tour_overlay.begin()
+        return win.tour_overlay
+    yield SimpleNamespace(win=win, moves=moves, until=until, begin=begin, clock=clock)
+    if win.tour_overlay is not None:
+        win.tour_overlay.timer.stop()
+        win.tour_overlay.pool.shutdown(wait=True)
+        win.tour_overlay = None
+    win.close()
+    offline_layout(win)
+
+
+def test_a_rail_is_switched_checked_and_put_back(window):
+    overlay = window.begin("GPS")
+    window.until(lambda: overlay.phase == "done")
+    assert window.moves == [("GPS", True), ("GPS", False)]
+    assert [(r["key"], r["state"]) for r in overlay.results] == [("gps", "pass")]
+    assert json.load(open(kt.path()))["ended_early"] is False
+    overlay.dismiss()
+    assert window.win.tour_overlay is None
+
+
+def test_ending_early_puts_the_rail_back(window):
+    overlay = window.begin("GPS")
+    overlay.act("b")                                    # Escape, B or End
+    assert overlay.phase == "restore"
+    window.until(lambda: overlay.phase == "done")
+    assert window.moves == [("GPS", True), ("GPS", False)]
+    assert overlay.results[0]["state"] == "skip" and json.load(open(kt.path()))["ended_early"]
+
+
+def test_quitting_puts_the_rail_back(window):
+    overlay = window.begin("USB")
+    overlay.quitting()
+    overlay.quitting()
+    assert window.moves == [("USB", True), ("USB", False)]
+
+
+def test_closing_the_window_puts_the_rail_back(window):
+    overlay = window.begin("GPS")
+    window.win.close()
+    overlay.quitting()
+    assert window.moves == [("GPS", True), ("GPS", False)] and window.win.tour_overlay is None
+
+
+def test_skip_moves_on_and_steps_wait_to_be_read(window):
+    overlay = window.begin("quick")
+    overlay.tick()
+    assert overlay.index == 0                           # it passed at once, but there is time to read it
+    overlay.press_right()
+    assert overlay.index == 1 and overlay.results[0]["detail"] == "Skipped by hand"
+    overlay.act("left")
+    window.clock.now += 5
+    overlay.tick()
+    assert overlay.results[1]["state"] == "pass" and overlay.index == 2
+    assert window.moves == []
+
+
+def test_a_check_that_breaks_or_hangs_is_a_failure_and_the_test_goes_on(window, monkeypatch):
+    def broken():
+        raise RuntimeError("secret detail")
+    checks = (kt.Check("a", "A", "a", broken, seconds=1), kt.Check("b", "B", "b", look=lambda o: None, seconds=1, limit=3))
+    monkeypatch.setitem(kt.GROUPS, "quick", ("Quick check", "", checks))
+    overlay = window.begin("quick")
+    window.until(lambda: overlay.phase == "done")
+    assert [r["state"] for r in overlay.results] == ["fail", "fail"]
+    assert "secret" not in str(overlay.results) and "in time" in overlay.results[1]["detail"]
+
+
+def test_no_means_nothing_happens(window, monkeypatch):
+    monkeypatch.setattr(window.win, "ask", lambda text: False)
+    assert kt.start(window.win, "all") is False
+    assert window.moves == [] and window.win.tour_overlay is None
+
+
+def test_a_radio_page_waits_for_its_rail_so_nothing_asks_twice(window, monkeypatch):
+    asked, opened = [], []
+    monkeypatch.setattr(window.win, "ask", lambda text: asked.append(text) or True)
+    monkeypatch.setattr(window.win, "goto", lambda index: opened.append(window.win.names[index]))
+    overlay = window.begin("GPS")
+    window.win.names = list(window.win.names) + ["GPS"]
+    overlay.tick()
+    assert opened == [] and asked == []                 # the window still believes the rail is off
+    window.win.snap = {"rails": {"GPS": "on"}}
+    overlay.tick()
+    assert opened == ["GPS"] and asked == []
+    window.win.names.remove("GPS")
+
+
+def test_it_survives_its_own_tab_changes_and_comes_back(window):
+    from PyQt6.QtWidgets import QApplication
+    window.win.goto_settings("Debug")
+    seen = set()
+    overlay = window.begin("quick")
+
+    def done():
+        QApplication.processEvents()
+        seen.add(window.win.current_name())
+        window.win.rebuild_tabs()                       # what a rail or a radio turning up does
+        return overlay.phase == "done"
+    window.until(done)
+    assert "Home" in seen and window.win.tour_overlay is overlay
+    assert overlay.early is False and window.win.current_name() == "Settings"
+
+
+def test_the_whole_result_list_is_visible(window):
+    overlay = window.begin("quick")
+    overlay.phase, overlay.saved = "done", True
+    overlay.results = [{"key": str(n), "title": f"Step {n}", "state": "fail", "detail": "a long reason " * 8} for n in range(5)]
+    overlay.draw()
+    text = overlay.description
+    overlay.card.layout().activate()
+    assert text.height() >= text.heightForWidth(text.width())
+    assert overlay.rect().contains(overlay.card.geometry())

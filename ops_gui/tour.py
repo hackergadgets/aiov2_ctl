@@ -257,6 +257,8 @@ class TourCassette(QWidget):
 
 
 class TourOverlay(QWidget):
+    follows_tabs = False            # True for a guide that changes tabs itself, so a change must not end it
+
     def __init__(self, win, section=GENERAL):
         super().__init__(win)
         self.win = win
@@ -398,6 +400,9 @@ class TourOverlay(QWidget):
         elif action in ("tab", "backtab"):
             index = buttons.index(current) if current in buttons else 0
             buttons[(index + (1 if action == "tab" else -1)) % len(buttons)].setFocus()
+
+    def window_closing(self):
+        self.dismiss()
 
     def dismiss(self):
         self.hide()

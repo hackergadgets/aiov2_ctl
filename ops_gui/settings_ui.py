@@ -1531,6 +1531,16 @@ def build_settings(win, Bridge_signals):
     texts["crashes"] = label("", True)
     v.addWidget(texts["crashes"])
 
+    from . import kit_test
+    v = card("Test the kit", right)
+    v.addWidget(label("A guided test on a timer. It opens each page, says what it is checking and moves on by itself. Skip "
+                      "a step or end it whenever you like. The results go in the report you prepare here. It never "
+                      "transmits.", True))
+    for group, (title, about, _checks) in kit_test.GROUPS.items():
+        run = button("Start")
+        run.clicked.connect(lambda _=False, g=group: kit_test.start(win, g) or None)
+        setting(v, title, about, run)
+
     v = card("Report a problem", right)
     v.addWidget(label("Prepare a report to read it first. It has versions, the status and --doctor output "
                       "and the recent app log. Field logs are excluded. Check the preview for private details "
@@ -1585,6 +1595,8 @@ def build_settings(win, Bridge_signals):
             Bridge_signals.report.emit(text)
 
         threading.Thread(target=work, daemon=True).start()
+
+    win.prepare_report = do_prepare             # the kit test's last key
 
     def got_report(text):
         wait_timer.stop()

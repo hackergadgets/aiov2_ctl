@@ -20,6 +20,19 @@ The next time the app starts it shows a notice with two buttons:
 - **Report** opens Settings, Debug and prepares the report.
 - **Dismiss** hides the notice until there is another crash.
 
+## Test the kit
+
+**Settings > Debug > Test the kit** runs a guided test on a timer. Each step opens the page it is about, says what it is checking and moves on by itself. **Skip** goes to the next step and **End** stops the test.
+
+- **Quick check** looks at the battery, the D-pad, the speed of the processor and storage, the decoders and Wi-Fi. It switches nothing.
+- **GPS**, **Software radio** and **Internal USB** switch their rail on if it is off, look for the device, and switch it back off. I ask once before any of that.
+- **LoRa** is only checked if its rail is already on, because switching it on can start the mesh, which sends.
+- **Everything** runs the lot.
+
+The test itself never transmits. It leaves the rails alone when the battery is low, and leaves the USB rail alone on a unit marked as affected by the brown-out. A step that could not run is shown as skipped, not passed.
+
+The last results go into the report below. They hold no network names, addresses or positions, and **Delete local data** removes them.
+
 ## The report
 
 **Prepare report** shows versions, controller status, doctor output, the local self-check, recent app log and up to three saved crash reports. The field log is excluded. Automatic redaction can miss details in free text. I check for credentials, locations, device names and network details before sharing. **Save to file** writes a private copy on the kit.

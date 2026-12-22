@@ -3350,8 +3350,8 @@ def build_window(plugin_registry=None):
             if self.tour_overlay is not None:
                 from .tour import GENERAL, section_available
                 overlay = self.tour_overlay
-                if overlay.original_tab != self.current_name() or (
-                        overlay.section != GENERAL and not section_available(self, overlay.section)):
+                if not overlay.follows_tabs and (overlay.original_tab != self.current_name() or (
+                        overlay.section != GENERAL and not section_available(self, overlay.section))):
                     overlay.dismiss()
                 else:
                     overlay.refresh_geometry()
@@ -3532,7 +3532,7 @@ def build_window(plugin_registry=None):
                 event.ignore()
                 return
             if self.tour_overlay is not None:
-                self.tour_overlay.dismiss()
+                self.tour_overlay.window_closing()
             self._closing = True
             # Qt can retain a closed window while another one is already handling input.
             # Only detach after the Files page has accepted the exit.

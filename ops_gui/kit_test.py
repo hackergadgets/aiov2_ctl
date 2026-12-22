@@ -1,0 +1,473 @@
+"""The guided kit test (#556): checks each part of the uConsole on a timer while showing the page it belongs to.
+
+It uses the tour's window, but moves on by itself. Results go to one private file that the debug report includes.
+Rails are only switched after the one question start() asks, and every rail switched on here is put back however
+the test ends. Nothing transmits: the LoRa rail is never switched on, because that can start the mesh service."""
+import hashlib
+import json
+import os
+import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from . import data, reports
+
+LOW_BATTERY = 15
+FILE = "kit-test.json"
+WORDS = {"pass": "Passed", "fail": "Failed", "skip": "Skipped"}
+
+
+@dataclass(frozen=True)
+class Check:
+    key: str
+    title: str
+    text: str
+    work: object = None             # work() in the worker thread -> (state, detail)
+    look: object = None             # look(overlay) on the page, once work has passed -> (state, detail) or None yet
+    tab: str = "Home"
+    rail: str = ""                  # the rail it needs
+    seconds: int = 6                # the least time it stays up, so it can be read
+    limit: int = 30
+
+
+# ---- what each check does. Details must hold no names, addresses or positions: they go into a report.
+
+def speed_work():
+    block, done, start = b"\0" * (1 << 20), 0, time.perf_counter()
+    while time.perf_counter() - start < 1.0:
+        hashlib.sha256(block).digest()
+        done += 1
+    cpu = done / (time.perf_counter() - start)
+    folder = reports._private_dir(reports.state_dir())
+    path = os.path.join(folder, "kit-test.tmp")
+    chunk = os.urandom(1 << 20)
+    try:
+        start = time.perf_counter()
+        with open(path, "wb") as handle:
+            for _ in range(16):
+                handle.write(chunk)
+            handle.flush()
+            os.fsync(handle.fileno())
+        disk = 16 / max(1e-6, time.perf_counter() - start)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    free = shutil.disk_usage(folder).free / (1 << 30)
+    return "pass", f"processor {cpu:.0f} MB/s, storage write {disk:.0f} MB/s, {free:.0f} GB free"
+
+
+def decoder_work():
+    from ops_agent import selfcheck
+    found = selfcheck.report_section()["selfcheck"]
+    counts = found["counts"]
+    state = "fail" if counts["fail"] else "pass" if counts["pass"] else "skip"
+    return state, f"{counts['pass']} passed, {counts['fail']} failed, {counts['skipped']} skipped"
+
+
+def rail_line(text, rail):
+    """(state, detail) for one rail from `aiov2_ctl --rail-check`."""
+    for line in (text or "").splitlines():
+        tag, _, rest = line.partition("  ")
+        if rest.strip().startswith(rail + ":"):
+            return {"PASS": "pass", "FAIL": "fail"}.get(tag, "skip"), rest.strip()[len(rail) + 1:].strip()
+    return "skip", "The rail check gave no answer for it"
+
+
+def rail_work(rail):
+    return lambda: rail_line(reports._run(["aiov2_ctl", "--rail-check"], 30), rail)
+
+
+def look_power(overlay):
+    power = (overlay.win.snap or {}).get("power") or {}
+    if power.get("capacity") is None:
+        return None
+    return "pass", f"battery {power['capacity']}%, {power.get('status') or 'state unknown'}"
+
+
+def look_keys(overlay):
+    return ("pass", "a direction was pressed") if overlay.presses else None
+
+
+def look_wifi(overlay):
+    names = overlay.win.names
+    return ("pass", "the Wi-Fi page is available" + (", Bluetooth too" if "Bluetooth" in names else ""))
+
+
+def look_sdr(overlay):
+    page = overlay.win.pages.get("SDR")
+    engine = getattr(page, "sdr", None)
+    if engine is not None and getattr(engine, "last_line_time", 0):
+        return "pass", "samples are arriving from the receiver"
+    return None
+
+
+POWER = Check("power", "Battery and power", "Home shows the charge, the draw and the time left. The switches below it power "
+              "each radio.", look=look_power)
+KEYS = Check("keys", "D-pad and keys", "Press any direction on the D-pad or an arrow key. That is how you move round "
+             "every page.", look=look_keys, seconds=4, limit=12)
+SPEED = Check("speed", "Speed", "Timing the processor and the storage. A slow card is a common cause of a slow "
+              "uConsole.", speed_work)
+DECODERS = Check("decoders", "Decoders", "Feeding stored signals to the decoders to see that they read them correctly. No "
+                 "radio is used.", decoder_work)
+WIFI = Check("wifi", "Wi-Fi", "The Wi-Fi page finds networks and shows which channels are busy.", look=look_wifi, tab="Wi-Fi")
+GPS = Check("gps", "GPS", "The GPS rail powers the receiver. It talks straight away. A position takes longer and needs a view "
+            "of the sky.", rail_work("GPS"), tab="GPS", rail="GPS", seconds=8, limit=70)
+SDR = Check("sdr", "Software radio", "The SDR rail powers the receiver. The page starts listening and draws the signals it "
+            "finds. It only receives.", rail_work("SDR"), look_sdr, tab="SDR", rail="SDR", seconds=10, limit=80)
+LORA = Check("lora", "LoRa", "The LoRa radio carries the mesh. This looks for the radio and its service, and sends nothing.",
+             rail_work("LORA"), tab="LoRa", rail="LORA", limit=40)
+USB = Check("usb", "Internal USB", "This rail powers the internal Wi-Fi and Bluetooth card and the USB sockets.",
+            rail_work("USB"), rail="USB", seconds=8, limit=70)
+
+GROUPS = {
+    "quick": ("Quick check", "Battery, keys, speed, decoders and Wi-Fi. Switches nothing.", (POWER, KEYS, SPEED, DECODERS, WIFI)),
+    "GPS": ("GPS", "Powers the receiver and listens for it.", (GPS,)),
+    "SDR": ("Software radio", "Powers the receiver and checks that signals arrive.", (SDR,)),
+    "LORA": ("LoRa", "Looks for the radio. Its rail has to be on already.", (LORA,)),
+    "USB": ("Internal USB", "Powers the internal card and looks for it.", (USB,)),
+    "all": ("Everything", "All of the above, one after another.",
+            (POWER, KEYS, SPEED, DECODERS, WIFI, GPS, SDR, LORA, USB)),
+}
+
+
+def cannot_run(check, rails, power, affected=False, sdr_ready=False):
+    """Why a check must be skipped before it starts, or ''."""
+    if not check.rail or rails.get(check.rail) == "on" or (check.rail == "SDR" and sdr_ready):
+        return ""
+    if check.rail not in rails:
+        return "This uConsole has no such rail"
+    if check.rail == "LORA":
+        return "The LoRa rail is off. Switching it on can start the mesh, which sends, so that is left to you"
+    if check.rail == "USB" and affected:
+        return "This unit is marked as affected by the USB brown-out, so the rail was left alone"
+    pct = (power or {}).get("capacity")
+    if isinstance(pct, (int, float)) and pct <= LOW_BATTERY and str((power or {}).get("status")).lower() != "charging":
+        return "The battery is too low to switch a rail on"
+    return ""
+
+
+# ---- the results
+
+def path():
+    return os.path.join(reports.state_dir(), FILE)
+
+
+def save(results, group, ended=False):
+    from ops_agent.persistence import atomic_write_text
+    reports._private_dir(reports.state_dir())
+    atomic_write_text(path(), json.dumps({"when": time.strftime("%Y-%m-%d %H:%M"), "group": group, "ended_early": ended,
+                                          "results": results}, indent=1), mode=0o600)
+
+
+def tally(results):
+    count = {state: sum(1 for r in results if r["state"] == state) for state in WORDS}
+    return f"{count['pass']} passed, {count['fail']} failed, {count['skip']} skipped"
+
+
+def report_text():
+    """The report's section, from the last test."""
+    try:
+        with open(path(), encoding="utf-8") as handle:
+            held = json.load(handle)
+        lines = [f"{WORDS[r['state']]}: {r['title']}: {r['detail']}" for r in held["results"]]
+        head = f"{held['when']}, {held['group']}: {tally(held['results'])}" + (", ended early" if held["ended_early"] else "")
+    except (OSError, ValueError, KeyError, TypeError):
+        return "(not run)"
+    return "\n".join([head, *lines])
+
+
+# ---- the window
+
+def make_overlay():
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QProgressBar
+    from . import focusnav
+    from .tour import Step, TourOverlay
+
+    class KitTest(TourOverlay):
+        TICK_MS = 200
+        follows_tabs = True
+
+        def __init__(self, win, group, clock=time.monotonic):
+            super().__init__(win, "kit test")
+            self.group, self.clock = GROUPS[group][0], clock
+            self.checks = GROUPS[group][2]
+            self.steps = [Step(c.title, c.text, "page") for c in self.checks]
+            self.back_tab = self.original_tab
+            self.results, self.switched = [], []
+            self.sdr_held = (getattr(win, "res_held", None) or {}).get("sdr")       # ours to stop only if nobody had it
+            self.presses = 0
+            self.phase = "test"                         # then "restore", then "done"
+            self.pool = ThreadPoolExecutor(max_workers=1)      # one at a time, so rails never cross
+            self.job = None
+            self.skip_button.hide()
+            self.dismiss_button.setAccessibleName("End the kit test")
+            self.back_button.setText("End")
+            self.next_button.setText("Skip")
+            for b, fn in ((self.back_button, self.press_left), (self.next_button, self.press_right)):
+                b.clicked.disconnect()
+                b.clicked.connect(fn)
+            self.bar = QProgressBar()
+            self.bar.setTextVisible(False)
+            self.bar.setFixedHeight(8)
+            self.bar.setRange(0, 1000)
+            self.card.layout().insertWidget(2, self.bar)
+            self.timer = QTimer(self)
+            self.timer.setInterval(self.TICK_MS)
+            self.timer.timeout.connect(self.tick)
+            QApplication.instance().aboutToQuit.connect(self.quitting)
+
+        def start(self):
+            self.show()
+            self.begin()
+            self.timer.start()
+
+        # ---- one check
+        def begin(self):
+            check = self.checks[self.index]
+            self.since, self.verdict, self.at_tab = self.clock(), None, False
+            rails = dict((self.win.snap or {}).get("rails") or {})
+            from . import usb_guard
+            ready = self.win.radio_rails().get("SDR") == "on"
+            why = cannot_run(check, rails, (self.win.snap or {}).get("power"), usb_guard.is_affected(), ready)
+            held = (getattr(self.win, "res_held", None) or {}).get("sdr")
+            if check.rail == "SDR" and held not in (None, "SDR"):
+                why = f"{held} is using the receiver"
+            if why:
+                self.verdict = ("skip", why)
+            elif check.rail and rails.get(check.rail) == "off" and not (check.rail == "SDR" and ready):
+                self.switched.append(check.rail)
+                self.job = self.pool.submit(self.power_then, check)
+            elif check.rail == "SDR" and rails.get("SDR") != "on":
+                self.job = self.pool.submit(lambda: ("pass", "a USB receiver is connected"))
+            elif check.work:
+                self.job = self.pool.submit(check.work)
+            else:
+                self.job = None
+            self.draw()
+
+        def power_then(self, check):
+            self.win.rail_busy = True
+            try:
+                ok, note = data.set_rail(check.rail, True)
+            finally:
+                self.win.rail_busy = False
+            self.win.bridge.railop.emit(note)
+            return check.work() if ok else ("fail", note or "The rail did not switch on")
+
+        def open_tab(self, check):
+            """Show the page once it exists: a radio's tab only appears after its rail is on."""
+            if self.at_tab or check.tab not in self.win.names:
+                return
+            if check.rail and check.tab != "Home" and self.win.radio_rails().get(check.rail) != "on":
+                return                                  # opening it now would ask to switch the rail on again
+            self.at_tab = True
+            if self.win.current_name() != check.tab:
+                self.win.goto(self.win.names.index(check.tab))
+            self.draw()
+
+        def tick(self):
+            if self.phase == "restore":
+                if self.job.done():
+                    self.finish()
+                return
+            if self.phase != "test":
+                return
+            check, spent = self.checks[self.index], self.clock() - self.since
+            self.open_tab(check)
+            if self.verdict is None and self.job is not None and self.job.done():
+                try:
+                    found = self.job.result()
+                except Exception as exc:                # one check must not end the test
+                    found = ("fail", f"{type(exc).__name__} while checking")
+                self.job = None
+                if found[0] != "pass" or check.look is None:
+                    self.verdict = found
+            if self.verdict is None and self.job is None and check.look is not None:
+                self.verdict = check.look(self)
+            if self.verdict is None and spent >= check.limit:
+                self.verdict = ("skip", "No key was pressed") if check is KEYS else ("fail", "No answer in time")
+            whole = check.seconds if self.verdict else max(check.seconds, check.limit)
+            self.bar.setValue(int(1000 * min(1.0, spent / whole)))
+            self.describe()
+            if self.verdict is not None and spent >= min(check.seconds, 4 if self.verdict[0] == "skip" else check.seconds):
+                self.settle(*self.verdict)
+
+        def settle(self, state, detail):
+            check = self.checks[self.index]
+            self.results.append({"key": check.key, "title": check.title, "state": state, "detail": str(detail)[:200]})
+            if self.index + 1 < len(self.checks):
+                self.index += 1
+                self.begin()
+            else:
+                self.end(False)
+
+        # ---- the end
+        def end(self, early=True):
+            if self.phase != "test":
+                return
+            if early:
+                self.results += [{"key": c.key, "title": c.title, "state": "skip", "detail": "The test was ended"}
+                                 for c in self.checks[len(self.results):]]
+            self.early, self.phase = early, "leaving"         # not "restore" until there is a job to wait for
+            if self.back_tab in self.win.names and self.win.current_name() != self.back_tab:
+                self.win.goto(self.win.names.index(self.back_tab))
+            self.job = self.put_back()
+            self.phase = "restore"
+            self.draw()
+
+        def put_back(self):
+            """Queue every rail switched on here to go off again. Safe to call twice, and while quitting."""
+            rails, self.switched = self.switched[::-1], []
+            if "SDR" in rails or (self.sdr_held is None and any(r["key"] == "sdr" for r in self.results)):
+                # give the receiver back before its power goes, and do not leave it listening
+                getattr(self.win, "res_held", {}).pop("sdr", None)
+                self.win.sdr_off()
+
+            def work():
+                notes = []
+                for rail in rails:
+                    self.win.rail_busy = True
+                    try:
+                        ok, _note = data.set_rail(rail, False)
+                    except Exception:
+                        ok = False
+                    finally:
+                        self.win.rail_busy = False
+                    if not ok:
+                        notes.append(rail)
+                return rails, notes
+            return self.pool.submit(work)
+
+        def window_closing(self):
+            """Put the rails back without showing anything more. quitting() then waits for them."""
+            self.timer.stop()
+            self.phase = "closed"
+            self.put_back()
+            self.win.tour_overlay = None
+            self.hide()
+
+        def quitting(self):
+            """The app is closing: wait for the rails, or they would be left on."""
+            self.put_back().result(90)
+
+        def finish(self):
+            rails, stuck = self.job.result()
+            self.phase = "done"
+            self.timer.stop()
+            if stuck:
+                self.results.append({"key": "restore", "title": "Rails", "state": "fail",
+                                     "detail": f"Could not switch {', '.join(stuck)} back off. Check the Home switches"})
+            if rails:
+                self.win.bridge.railop.emit("Rails put back as they were.")
+            try:
+                save(self.results, self.group, self.early)
+                self.saved = True
+            except OSError:
+                self.saved = False
+            self.back_button.setText("Close")
+            self.next_button.setText("Prepare report")
+            self.draw()
+
+        def press_left(self):
+            self.dismiss()
+
+        def press_right(self):
+            if self.phase == "test":
+                self.settle("skip", "Skipped by hand")
+            elif self.phase == "done":
+                self.close_up()
+                self.win.goto_settings("Debug")
+                prepare = getattr(self.win, "prepare_report", None)
+                if callable(prepare):
+                    prepare()
+
+        def dismiss(self):
+            """The close key, End and Escape: the first one ends the test, the next closes the results."""
+            if self.phase == "test":
+                self.end()
+            elif self.phase == "done":
+                self.close_up()
+
+        def close_up(self):
+            QApplication.instance().aboutToQuit.disconnect(self.quitting)
+            self.pool.shutdown(wait=False)
+            self.section = "kit test"
+            super().dismiss()
+
+        # ---- what it says
+        def describe(self):
+            if self.phase in ("leaving", "restore"):
+                title, text = "Finishing", "Putting the rails back as they were."
+            elif self.phase == "done":
+                title = tally(self.results)
+                text = "\n".join(f"{WORDS[r['state']]}: {r['title']}" + (f": {r['detail']}" if r["state"] == "fail" else "")
+                                 for r in self.results)
+                if not self.saved:
+                    text += "\nThe results could not be saved."
+            else:
+                check = self.checks[self.index]
+                title = f"{self.index + 1}/{len(self.checks)}  {check.title}"
+                now = "Checking..." if self.verdict is None else f"{WORDS[self.verdict[0]]}: {self.verdict[1].rstrip(chr(46))}."
+                text = f"{check.text}\n{now}"
+            if (title, text) != (self.title.text(), self.description.text()):
+                self.title.setText(title)
+                self.description.setText(text)
+                self.refresh_geometry()
+
+        def refresh_geometry(self):
+            """Sit in the bottom corner, tall enough for every line, so the page being shown stays in view."""
+            self.description.setMinimumHeight(0)
+            super().refresh_geometry()
+            room = self.card.layout().contentsMargins()
+            wide = self.card.width() - room.left() - room.right()
+            self.description.setMinimumHeight(self.description.heightForWidth(wide))
+            self.card.adjustSize()
+            self.card.move(max(0, self.width() - self.card.width() - 16), max(0, self.height() - self.card.height() - 40))
+
+        def draw(self):
+            busy = self.phase in ("leaving", "restore")
+            self.bar.setVisible(self.phase == "test")
+            for b in (self.back_button, self.next_button, self.dismiss_button):
+                b.setEnabled(not busy)
+            self.describe()
+            self.refresh_geometry()
+            if not busy:
+                self.next_button.setFocus()
+
+        def act(self, action):
+            if action in focusnav.DIRECTIONS:
+                self.presses += 1
+                if self.phase == "test" and self.checks[self.index] is KEYS:
+                    return                              # being counted, not moving the focus
+            super().act(action)
+
+    return KitTest
+
+
+def question(group, rails):
+    """The one question before rails are switched, or '' when none will be."""
+    need = [c.rail for c in GROUPS[group][2] if c.rail and c.rail != "LORA" and rails.get(c.rail) == "off"]
+    if not need:
+        return ""
+    names = ", ".join(data.RAIL_LABEL.get(r, r) for r in need)
+    return (f"This switches on power for {names}, one at a time, and switches each back off at the end. "
+            "Nothing transmits. Fit the antennas you want to test first. Start?")
+
+
+def start(win, group):
+    """Run a group from its button. False when it cannot start or the question was answered no."""
+    if win.tour_overlay is not None or getattr(win, "_closing", False) or win.rail_busy:
+        return False
+    ask = question(group, (win.snap or {}).get("rails") or {})
+    if ask and not win.ask(ask):
+        return False
+    if win.tour_overlay is not None or win.rail_busy:       # the question runs a nested event loop
+        return False
+    win.nav_drop()
+    win.tour_overlay = make_overlay()(win, group)
+    win.tour_overlay.start()
+    return True
