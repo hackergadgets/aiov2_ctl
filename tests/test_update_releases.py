@@ -19,6 +19,11 @@ class UpdateReleaseTests(unittest.TestCase):
         folder = Path(temporary.name)
         self.origin = folder / "origin"
         self.checkout = folder / "checkout"
+        # These releases are empty commits. test_release_check.py covers the checks made on a release.
+        for name in ("release_matches", "release_starts"):
+            patcher = patch.object(controller, name, return_value=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.origin.mkdir()
         self.git(self.origin, "init", "-b", "main")
         self.git(self.origin, "config", "user.name", "Test")

@@ -622,9 +622,10 @@ Two commands are for a run with nobody at the keyboard, such as a script over SS
 | `stale` | Which of `tray` and `app` are still running the old version |
 | `root` | `sudo` when sudo needs no password, `pkexec` when the desktop will ask, or nothing |
 | `last` | How the last install run ended |
+| `release_check` | The last release looked at by an update: `outcome` (`verified`, `not-provided` or `refused`), `release`, `commit`, `reason` in plain words and `checked` (when, in seconds since 1970), or nothing |
 
 `aiov2_ctl --finish-update --yes` finishes an update that is part done and never asks a question. It does nothing when there is nothing to finish, and it waits its turn when another install is running. Without `--yes` it asks on a terminal and refuses anywhere else.
 
-To take a new release with no questions, run `aiov2_ctl --update --yes`, then `aiov2_ctl --update-status --json` to see that `state` is `current` and what is in `stale`.
+To take a new release with no questions, run `aiov2_ctl --update --yes`, then `aiov2_ctl --update-status --json` to see that `state` is `current` and what is in `stale`. If the update was refused, `--update` exits with 1, `state` stays as it was and `release_check` says why.
 
 Putting a new `aiov2_ctl` in place by hand, without its installer, leaves the update part done: the tray then offers to finish it at every start. Use the commands above instead.

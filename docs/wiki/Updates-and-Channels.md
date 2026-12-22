@@ -66,6 +66,21 @@ In the ops app: Settings, Features, "Switch to beta".
 
 Going back to stable returns to the tested version, which is older. What beta set up is not removed. The ops app and console change channel with the rest, since they are in the same checkout.
 
+## Release checks
+
+A release can carry a `SHA256SUMS` file on GitHub. It names the release, the commit it was published from and the SHA-256 of every file. `--update` and `--channel` compare it with what was fetched before the checkout moves and before anything runs as root.
+
+- Everything matches: the update goes on.
+- Anything differs, is missing or is extra: the update is refused and says why. The installed version carries on.
+- The release has no checksum file: the update goes on as before, with a note.
+- The checksum file could not be downloaded: the update is refused for now. Try again later.
+
+Then the new `aiov2_ctl` is started once with `--version`, as you and not as root. If it does not start, the update is refused in the same way. A version from before `--version` existed is only checked for errors that stop it being read.
+
+`aiov2_ctl --update-status` shows the last result.
+
+The checksums sit on the same GitHub account as the release, so they catch a moved tag, a damaged copy or an incomplete release. They do not protect against somebody who has taken over that account. For that, require signed updates: see [CLI Usage](CLI-Usage).
+
 ## Beta and crash reports
 
 Switching to beta in the ops app also turns on saving a crash report on your uConsole if the app crashes. Nothing is sent. You can turn it off in Settings, Debug. See [Reporting Problems](Reporting-Problems).

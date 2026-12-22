@@ -168,6 +168,7 @@ def test_update_with_no_new_revision_still_reports_legacy_key(monkeypatch, capsy
     monkeypatch.setattr(a, "fetch_update_target", lambda *args, **kw: "a" * 40)
     monkeypatch.setattr(a, "_run_text", lambda *args, **kw: (0, "", ""))
     monkeypatch.setattr(a, "pending_update", lambda: None)
+    monkeypatch.setattr(a, "forget_old_refusal", lambda commit: None)
     monkeypatch.setattr(a, "meshtastic_repo_notice", lambda: "legacy key warning")
     monkeypatch.setattr(a, "ensure_meshtastic_repo", Mock(side_effect=AssertionError("changed APT")))
     assert a._update_self_locked(".", "beta", True) == 0

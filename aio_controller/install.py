@@ -38,6 +38,10 @@ from .devices import (
 )
 from .gpio import GpioController
 from .power import POWER_PROFILES
+from .release_check import (
+    check_release, forget_old_refusal, load_release_check, new_version_problem, release_check_line,
+    save_release_check
+)
 from .service import print_mesh_on_boot_status_hint, report_and_disable_mesh_autostart_if_default
 from .status import KERNEL_PACKAGES
 from .telemetry import Telemetry
@@ -6569,6 +6573,56 @@ def fetch_update_target(repo: str | Path, branch: str, timeout: float = 30, run:
     return commit
 
 
+def _release_tag(repo: str | Path, branch: str, commit: str) -> str:
+    """The release tag that made `commit` the update target, or '' when the target is only the branch tip."""
+    pattern = _RELEASE_PATTERNS.get(branch)
+    if not pattern:
+        return ""
+    rc, out, _ = _run_text(["git", "for-each-ref", f"--points-at={commit}", "--format=%(refname)",
+                            RELEASE_REFS + "/"], cwd=repo, timeout=5)
+    if rc:
+        raise OSError("git could not read the release tags")
+    names = (ref.removeprefix(RELEASE_REFS + "/") for ref in out.splitlines())
+    found = [(tuple(map(int, match.groups())), name) for name in names if (match := pattern.fullmatch(name))]
+    return max(found)[1] if found else ""
+
+
+def _refuse_release(tag: str, commit: str, reason: str) -> bool:
+    save_release_check("refused", tag, commit, reason)
+    print(f"\nRefused: {tag or commit[:12]} was not installed. {reason}\n"
+          "Nothing was changed: the installed version carries on.")
+    return False
+
+
+def release_matches(repo: str | Path, branch: str, commit: str) -> bool:
+    """Compare the reviewed commit with the release's own checksums, before the checkout moves. The result is
+    kept for --update-status. A release with no checksums goes on with a note."""
+    try:
+        tag = _release_tag(repo, branch, commit)
+    except OSError as exc:
+        return _refuse_release("", commit, f"It could not be checked ({exc}).")
+    outcome, reason = check_release(repo, tag, commit, web_url_from_origin(origin_url(repo)))
+    if outcome == "refused":
+        return _refuse_release(tag, commit, reason)
+    save_release_check(outcome, tag, commit, reason)
+    print(f"\nRelease check: {reason}")
+    return True
+
+
+def release_starts(repo: str | Path, branch: str, commit: str) -> bool:
+    """Try the new aiov2_ctl, as this user, before the checkout moves. Called only once the update is agreed to,
+    since it runs the new code."""
+    print("\nChecking that the new version starts…")
+    reason = new_version_problem(repo, commit)
+    if not reason:
+        return True
+    try:
+        tag = _release_tag(repo, branch, commit)
+    except OSError:
+        tag = ""
+    return _refuse_release(tag, commit, reason)
+
+
 def remote_heads(text: str | None) -> set[str]:
     """The branch names in the output of `git ls-remote --heads`."""
     heads = set()
@@ -6882,6 +6936,8 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
         print("\n" + (reason.replace("was not installed", "was not switched to")
                       if "was not installed" in reason else reason))
         return 1
+    if not release_matches(repo, target, commit):
+        return 1
 
     if not confirmed:
         if not sys.stdin.isatty():
@@ -6891,6 +6947,8 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
         if resp.strip().lower() not in ("y", "yes"):
             print("Left on the channel it was on.")
             return 0
+    if not release_starts(repo, target, commit):
+        return 1
 
     def back(why: str) -> int:
         run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
@@ -6966,7 +7024,8 @@ STALE_TITLES = {"tray": "the tray", "app": "the Ops app"}
 
 
 def update_report(state: str, branch: str | None, channel: str | None, root: str | None, busy: bool,
-                  installer_open: bool, last: object, stale: Iterable[str] = ()) -> dict[str, Any]:
+                  installer_open: bool, last: object, stale: Iterable[str] = (),
+                  release_check: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Where an update stands, as data. state is 'current', 'program' or 'installer' (see update_state); next is
     the one command that moves it on, or '' when there is nothing to do or it has to wait for another install."""
     keep = ("phase", "outcome", "failed", "left", "restart", "finished")
@@ -6975,6 +7034,7 @@ def update_report(state: str, branch: str | None, channel: str | None, root: str
             "root": root, "busy": bool(busy), "installer_open": bool(installer_open),
             "stale": [s for s in stale if s in STALE_TITLES],
             "last": {k: last.get(k) for k in keep} if isinstance(last, dict) else None,
+            "release_check": dict(release_check) if release_check else None,
             "next": "" if busy else UPDATE_NEXT.get(name, "")}
 
 
@@ -7048,7 +7108,7 @@ def gather_update_report() -> dict[str, Any]:
              if stale_programs(newest, {name: pids[name]}, lambda pid: _mtime(f"/proc/{pid}"))]
     return update_report(pending_update(), branch, channel_of(branch) if branch else None,
                          elevation(sudo_free, shutil.which("pkexec")), privileged_lock_busy(),
-                         installer_window_open(), load_install_result(), stale)
+                         installer_window_open(), load_install_result(), stale, load_release_check())
 
 
 def update_status_lines(report: Mapping[str, Any]) -> list[str]:
@@ -7067,6 +7127,8 @@ def update_status_lines(report: Mapping[str, Any]) -> list[str]:
     last = report.get("last")
     if last:
         lines.append(f"Last run: {last.get('phase')}, {last.get('outcome')}.")
+    if report.get("release_check"):
+        lines.append(release_check_line(report["release_check"]))
     if report.get("stale"):
         names = " and ".join(STALE_TITLES[s] for s in report["stale"])
         lines.append(f"Still running the old version: {names}. Close and open again to use the new one.")
@@ -8897,6 +8959,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
                 if reason:
                     print("\n" + reason)
                     return 1
+                if not release_matches(repo, branch, commit):
+                    return 1
             if not confirmed:
                 if not sys.stdin.isatty():
                     print(f"Finish the update with: {later}")
@@ -8905,8 +8969,11 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
                 if resp.strip().lower() not in ("y", "yes"):
                     print(f"Left as it is. Finish it later with: {later.replace(' --yes', '')}")
                     return 0
+            if commit and not release_starts(repo, branch, commit):
+                return 1
             report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
             return finish_update(two_steps=pulled, commit=commit)
+        forget_old_refusal(target)
         print("Already up to date.")
         if notice := meshtastic_repo_notice():
             print(notice)
@@ -8932,6 +8999,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
         return 1
     if require_signed:
         print("\nSignature on %s (%s) verified." % (branch, commit[:12]))
+    if not release_matches(repo, branch, commit):
+        return 1
 
     if not confirmed:
         if not sys.stdin.isatty():
@@ -8941,6 +9010,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
         if resp.strip().lower() not in ("y", "yes"):
             print("Update cancelled.")
             return 0
+    if not release_starts(repo, branch, commit):
+        return 1
 
     # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
     # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse

@@ -24,7 +24,8 @@ def test_report_has_fixed_keys_and_keeps_only_the_plain_parts_of_the_last_run():
     last = {"phase": "install", "outcome": "ok", "failed": [], "left": [], "restart": True, "finished": 5.0,
             "features": ["core"], "started": 1.0, "version": 1}
     report = a.update_report("", None, None, None, False, True, last, ["tray", "other"])
-    assert sorted(report) == ["branch", "busy", "channel", "installer_open", "last", "next", "root", "stale",
+    assert sorted(report) == ["branch", "busy", "channel", "installer_open", "last", "next", "release_check",
+                              "root", "stale",
                               "state", "version"]
     assert sorted(report["last"]) == ["failed", "finished", "left", "outcome", "phase", "restart"]
     assert report["stale"] == ["tray"] and report["installer_open"] is True

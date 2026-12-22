@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "aio_controller"
 # Dependencies precede consumers so default argument expressions work just as in the package.
 MODULES = ("config", "common", "desktop", "service", "gpio", "devices", "telemetry",
-           "status", "power", "install", "gui", "network", "fixes", "cli")
+           "status", "power", "release_check", "install", "gui", "network", "fixes", "cli")
 
 
 def render():

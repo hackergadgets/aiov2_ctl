@@ -59,6 +59,8 @@ def test_review_survives_release_race(tmp_path, monkeypatch, capsys, changed):
     monkeypatch.setattr(ctl, "load_config", lambda: {})
     monkeypatch.setattr(ctl, "report_and_disable_mesh_autostart_if_default", Mock())
     monkeypatch.setattr(ctl, "finish_update", finish)
+    monkeypatch.setattr(ctl, "release_matches", lambda *a: True)
+    monkeypatch.setattr(ctl, "release_starts", lambda *a: True)
     monkeypatch.setattr(ctl, "update_self", lambda **kw: ctl._update_self_locked(tmp_path, "beta", **kw))
     with pytest.raises(SystemExit) as result:
         ctl.main(argv[1:])

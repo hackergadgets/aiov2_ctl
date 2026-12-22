@@ -27,6 +27,8 @@ def test_reviewed_update_checks_checkout_before_and_after_merge(monkeypatch, sce
 
     monkeypatch.setattr(ctl, "_run_text", git)
     monkeypatch.setattr(ctl, "signed_updates_required", lambda: False)
+    monkeypatch.setattr(ctl, "release_matches", lambda *args: True)
+    monkeypatch.setattr(ctl, "release_starts", lambda *args: True)
     monkeypatch.setattr(ctl, "fetch_update_target", Mock(return_value=target))
     monkeypatch.setattr(ctl, "resolve_verified_commit", Mock(return_value=(target, "")))
     monkeypatch.setattr(ctl, "repo_changes_link", Mock(return_value=""))

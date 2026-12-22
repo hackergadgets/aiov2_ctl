@@ -23,6 +23,30 @@ the channel's remote history. Until a channel has its first release tag, the
 updater follows its branch tip. Development checkouts on other branches follow
 their own branch.
 
+Every release carries a `SHA256SUMS` file, and an updater refuses a release that
+does not match it. Attach it as the release is published, never afterwards: a
+device that updates in between sees a release without checksums.
+
+1. Commit the generated `aiov2_ctl.py`, push the channel branch and tag that
+   commit locally: `git tag -a v1.2.3-beta.4 -m "v1.2.3-beta.4"`. Do not push the
+   tag yet.
+2. Run `tools/release-checksums.py v1.2.3-beta.4`. It writes `SHA256SUMS` from the
+   tagged commit, and refuses if that `aiov2_ctl` does not start.
+3. Create a draft release for the tag with the file attached:
+   `gh release create v1.2.3-beta.4 SHA256SUMS --draft --prerelease --target <full commit ID>`.
+   Leave out `--prerelease` for a stable release.
+4. Check that the draft shows `SHA256SUMS`, then push the tag and publish the
+   draft straight away.
+5. Download the published file and compare it with the tag:
+   `tools/release-checksums.py v1.2.3-beta.4 --check <downloaded file>`. Then take
+   the release on a device with `aiov2_ctl --update --yes`.
+
+Never move a published tag or replace its `SHA256SUMS`. Publish the next number
+instead. Do not commit `SHA256SUMS`.
+
+`aiov2_ctl --version` has to keep working with no hardware, no settings and no
+other files beside it: updaters already installed use it to try a new version.
+
 ## Debian package prototype
 
 Run `tools/build-deb.sh <Debian version> <output directory>` from a committed
