@@ -29,6 +29,10 @@ def runtime_files():
         "ops_agent/data/selfcheck_fixtures.json",
         "ops_agent/data/macmakers.tsv.gz",
         "ops_agent/data/radar-names.json",
+        "ops_agent/data/places-v1.json",      # together_places.py: CITIES_FILE
+        "ops_agent/data/sky-*-v1.json",       # night_sky.py: STARS_FILE and LINES_FILE
+        "ops_agent/data/world-110m-v1.json",  # globe.py: WORLD_FILE
+        "ops_agent/data/THIRD_PARTY.md",      # the licences that travel with those files
         "img/*.png",                          # launchers.icon_for and the controller's tray icons
         "tools/fonts/*.ttf",                  # the fonts aiov2-ctl-setup and install.sh install
         "tools/fonts/OFL.txt",

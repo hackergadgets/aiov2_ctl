@@ -11,7 +11,7 @@ def test_mandelbrot_tops_out_at_thirty_frames_a_second():
 
 def test_the_other_savers_keep_their_rates():
     assert {k: v for k, v in s.TICK_MS.items() if k != "mandelbrot"} == {
-        "stars": 66, "rain": 100, "liquid": 83, "signals": 500, "reef": 50}
+        "stars": 66, "rain": 100, "liquid": 83, "signals": 500, "reef": 50, "globe": 66}
 
 
 def test_a_small_computer_starts_slow_and_a_big_one_at_the_top():
@@ -79,6 +79,6 @@ def test_a_kind_with_a_slower_top_rate_is_never_paced_past_it():
 
 def test_only_the_heavier_kinds_are_paced_and_the_timer_follows_them():
     source = inspect.getsource(s)
-    assert s.PACED == ("mandelbrot", "reef") and "if self.kind in PACED:" in source
+    assert s.PACED == ("mandelbrot", "reef", "globe") and "if self.kind in PACED:" in source
     assert "self.timer.start(pacer.interval if pacer else TICK_MS.get(self.kind, 1000))" in source
     assert "self.timer.setInterval(changed)" in source

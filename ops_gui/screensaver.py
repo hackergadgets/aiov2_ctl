@@ -15,6 +15,7 @@ Each one is drawn dark, in the app's pixel style and the feature colour, whateve
   clock       the time and date, drifting so nothing stays in one place
   signals     what the radios the app is already listening to can hear, as a level meter per radio
   reef        a fish, an anemone, a crab and a jellyfish drawn in text characters (see reef.py)
+  globe       the world turning, with the real edge of day and night (see globe.py)
 
 Everything above build() is plain Python and is tested without a screen."""
 import colorsys
@@ -25,22 +26,23 @@ import random
 import threading
 import os
 import time
+from datetime import datetime, timezone
 from decimal import Decimal, getcontext
 
-from . import reef
+from . import globe, reef
 from .radio_snapshot import dbm_of, wifi_heard
 
 getcontext().prec = 60     # plenty of digits to hold a deep centre, so a pan far below the float floor still tells
 
 KINDS = (("mandelbrot", "Mandelbrot"), ("system", "System"), ("stars", "Starfield"), ("rain", "Falling code"),
          ("clock", "Clock"), ("signals", "Signals"), ("liquid", "Liquid blobs"),
-         ("reef", "ASCII reef"))
+         ("reef", "ASCII reef"), ("globe", "World globe"))
 MINUTES = (1, 2, 5, 10, 30)
 DEFAULT_KIND, DEFAULT_MINUTES = "mandelbrot", 5
 # How often each saver draws, in milliseconds. Mandelbrot is 30 frames a second: on a uConsole CM5 that measured
 # about 17% of one core against 13% at 20 frames a second, and it held the rate with room to spare.
-TICK_MS = {"mandelbrot": 33, "stars": 66, "rain": 100, "liquid": 83, "signals": 500, "reef": 50}
-PACED = ("mandelbrot", "reef")       # these watch their own frames and slow down on a smaller computer
+TICK_MS = {"mandelbrot": 33, "stars": 66, "rain": 100, "liquid": 83, "signals": 500, "reef": 50, "globe": 66}
+PACED = ("mandelbrot", "reef", "globe")       # these watch their own frames and slow down on a smaller computer
 
 # ---- Mandelbrot sets its own pace ------------------------------------------------------------------------------
 # 30 frames a second suits a CM5 and is too much to ask of a small Pi. So the rate is a ladder: it starts on a
@@ -117,6 +119,11 @@ class Pacer:
         return wanted
 WAKE_GRACE = 0.7            # seconds after it appears in which pointer movement does not count: showing it moves things
 WAKE_DISTANCE = 6           # pixels the pointer has to travel to count as someone being there
+
+
+def new_pacer(kind):
+    """A pacer for one of the PACED kinds, which never goes faster than the kind asks for."""
+    return Pacer(max(TICK_MS[kind], starting_interval(os.cpu_count(), memory_mb())), TICK_MS[kind])
 
 
 def kind_of(value):
@@ -1003,9 +1010,8 @@ def build(win):
             self.presentation_suspended = win.isMinimized() or not win.isVisible()
             self.kind = kind_of(kind)
             self.pacer = None
-            if self.kind in PACED:               # never faster than the kind asks for
-                self.pacer = Pacer(max(TICK_MS[self.kind], starting_interval(os.cpu_count(), memory_mb())),
-                                   TICK_MS[self.kind])
+            if self.kind in PACED:
+                self.pacer = new_pacer(self.kind)
             self.pal = pixel.palette("dark")                # dark whatever the theme; high contrast when that is on
             self.setGeometry(win.rect())
             self.shown_at, self.pointer = time.monotonic(), None
@@ -1086,6 +1092,8 @@ def build(win):
             elif self.kind == "reef":
                 cols, rows, s["px"] = reef.grid_size(w, h)
                 s["reef"], s["view"] = reef.new_reef(cols, rows, self.rng.random()), {}
+            elif self.kind == "globe":
+                s["globe"], s["turned"] = globe.Globe(self.pal, mix, np), self.rng.uniform(0, globe.TURN_SECONDS)
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
             elif self.kind == "rain":
@@ -1409,6 +1417,8 @@ def build(win):
                 s["phase"] += dt
             elif self.kind == "reef":
                 reef.step(s["reef"], dt)
+            elif self.kind == "globe":
+                s["turned"] += dt
             elif self.kind == "stars":
                 for star in s["stars"]:
                     star_step(star, dt, self.rng)
@@ -1486,6 +1496,10 @@ def build(win):
                 self.draw_liquid(p, w, h)
             elif self.kind == "reef":
                 reef.paint(p, s["reef"], s["view"], pal, mix, style.pixel_font(s["px"]), s["px"])
+            elif self.kind == "globe":
+                size = int(min(w, h) * 0.9)
+                x, y = drift(time.monotonic(), w, h, size, size)
+                s["globe"].paint(p, x, y, size, globe.middle_at(s["turned"]), datetime.now(timezone.utc))
             elif self.kind == "stars":
                 for i, star in enumerate(s.get("stars", ())):
                     at = star_at(star, w, h)
