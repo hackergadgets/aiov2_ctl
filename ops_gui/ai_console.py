@@ -348,7 +348,8 @@ def build(win):
 
     def install(name):
         plan = "\n\n".join(f"{i}. {step}" for i, step in enumerate(assistants.install_plan(name), 1))
-        if dialogs.confirm(page.window(), plan, f"Install {ASSISTANTS[name]}?", yes="Install", scroll_text=True):
+        if dialogs.confirm(page.window(), plan, f"Install {ASSISTANTS[name]}?", yes="Install", scroll_text=True) and \
+                dialogs.confirm(page.window(), assistants.download_question(name), "Big download", yes="Download"):
             status.setText(f"Installing {ASSISTANTS[name]}...")
             run_job("install", name, lambda: assistants.install(name, bridge.progress.emit))
 

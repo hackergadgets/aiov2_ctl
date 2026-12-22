@@ -510,7 +510,8 @@ def build(win):
         elif picker.count():
             status.setText("Model unavailable. Choose another model or restore the file and refresh.")
         else:
-            status.setText(f"Place a trusted, readable, non-empty .gguf in {MODEL_DIR} and press Refresh.")
+            status.setText("Add the Local AI model in Settings > Features, or place a trusted, readable, "
+                           f"non-empty .gguf in {MODEL_DIR} and press Refresh.")
         send.setEnabled(ready)
         remember.setEnabled(ready and not remote())
         warn_missing()

@@ -83,6 +83,13 @@ def state(name):
 
 
 # ---- installing
+def download_question(name):
+    """Asked on its own after the plan, as every big download is."""
+    tool = KNOWN[name]
+    return (f"This is a big download: about {tool.download_mb} MB. It can use up a mobile data allowance and take a long "
+            "time on a slow connection.\n\nDo you want to download it?")
+
+
 def install_plan(name):
     """What install() will do, as plain lines to show first."""
     tool = KNOWN[name]

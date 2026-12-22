@@ -181,16 +181,18 @@ def confirm_text(row, names, what):
     return text + "\n\nPackages, rails and your saved settings are left as they are."
 
 
-def change_arguments(what, key):
-    return ["--install" if what == "add" else "--uninstall", "--only", key, "--yes"]
+def change_arguments(what, key, downloads=()):
+    """`downloads` are the big ones already agreed to, each by its own question."""
+    allow = ["--allow-download", ",".join(downloads)] if downloads and what == "add" else []
+    return ["--install" if what == "add" else "--uninstall", "--only", key, *allow, "--yes"]
 
 
-def change_argv(root, what, key, program="/usr/local/bin/aiov2_ctl"):
+def change_argv(root, what, key, program="/usr/local/bin/aiov2_ctl", downloads=()):
     """The command that makes the change as root, or None when this page has no way to get root."""
     if what not in ("add", "remove") or root not in ("sudo", "pkexec"):
         return None
     lead = ["sudo", "-n"] if root == "sudo" else ["pkexec"]
-    return [*lead, program, *change_arguments(what, key)]
+    return [*lead, program, *change_arguments(what, key, downloads)]
 
 
 def command_text(what, key):

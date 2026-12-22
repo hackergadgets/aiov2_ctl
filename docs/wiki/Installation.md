@@ -61,6 +61,7 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `passtools` | Password and hash tools for the terminal | no |
 | `wirelesstools` | Wireless and capture tools for the terminal | no |
 | `hamradio` | Amateur radio programs: WSJT-X, JS8Call, fldigi, Pat, CHIRP and KLog | no |
+| `localai` | A small language model that runs on the uConsole, for Squelch and Local chat. About 1.2 GB to download, and the engine is built on the device, which can take half an hour. Needs 4 GB of memory | no |
 | `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
 
@@ -216,5 +217,13 @@ A failed prerequisite is recorded against its step. The installer skips dependen
 Run `aiov2_ctl --install --only media --dry-run` to check a selection without root. For machine-readable output use `aiov2_ctl --features preview add media` or `aiov2_ctl --features preview update media`. Settings → Features and the standalone installer also show a preview before asking for approval.
 
 The check reads the local package lists, checks dpkg and dependencies, checks the destination filesystems and budgets the archive and unpacked sizes with 128 MiB of working space. Connect external power if the device reports battery operation. If dpkg reports an interruption, inspect `dpkg --audit` and follow the proposed recovery command before trying again.
+
+### Big downloads
+
+Anything that would download 100 MB or more asks a second question of its own, with its size, after you have chosen it. Several big ones ask one at a time, and saying no leaves only that one out. `--yes` does not agree to a big extra for you. A script has to name it:
+
+```bash
+sudo aiov2_ctl --install --only localai --yes --allow-download localai
+```
 
 The preview lists the resolved packages and versions, including dependencies, upgrades and removals. A removal or protected-package change needs explicit approval. For unattended use, pass the displayed `--approve-plan=TOKEN` only after reviewing that transaction. A changed resolution requires a new preview. If refreshing package lists fails, the installer stops and reports the refresh error.

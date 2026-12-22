@@ -440,7 +440,14 @@ and refresh the status before relying on the clock.
 
 ### Local chat
 
-This optional tab uses a trusted GGUF file you already have. Create
+The easy way is the **Local AI model** feature in the installer or in
+**Settings > Features**. It downloads Qwen2.5 1.5B Instruct (Apache 2.0, 1.1 GB)
+and builds its llama.cpp engine as your own user. Both are checked against fixed
+checksums. It asks again before the big download. The model answers offline, and
+Squelch can use it too. Removing the feature deletes that model and
+the engine, and leaves any other model alone.
+
+You can also use a trusted GGUF file you already have. Create
 `~/.local/share/aiov2_ctl/models/`, place your model files directly inside it and
 restart Ops. The Python environment running Ops needs `llama-cpp-python` available
 in isolated mode. Alternatively, create a private virtual environment at

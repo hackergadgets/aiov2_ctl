@@ -135,6 +135,9 @@ CREDITS = [
      "detail": "hConsole (github.com/ko6ejv/hConsole, MIT licence), where the list of what works on a uConsole "
                "comes from",
      "features": ("hamradio",)},
+    {"role": "Local AI model", "names": ["Qwen team", "ggml-org", "Andrei Betlen"],
+     "detail": "the Qwen2.5 1.5B Instruct model (Apache 2.0), llama.cpp (MIT) that runs it and llama-cpp-python (MIT)",
+     "features": ("localai",)},
     {"role": "Screensaver art", "names": ["a0s"],
      "detail": "ASCII Reef (github.com/a0s/ascii-reef, MIT licence), which the ASCII reef screensaver follows",
      "features": ("app",)},

@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added a **Local AI model** to the installer and to **Settings > Features**. It downloads Qwen2.5 1.5B and builds its engine on the uConsole, so Squelch and Local chat can answer offline with no account.
+
+- Every download of 100 MB or more now asks a second question of its own, with its size. Several big ones ask one at a time, and saying no leaves only that one out. `--yes` no longer agrees to a big extra for you: name it with `--allow-download`.
+
 - Kit tests now ask who does the pressing. **Do it for me** runs every step while you watch. **Guide me** says what to press, waits for you and can take over any step (#556).
 
 - I've added **Squelch**, a small pixel face you can talk to. Turn it on in **Settings > Accessibility**, then press the face at the top right. It can open tabs, play internet radio, and tune the SDR or a CB channel, and a small card slides out from that radio's glow. Common requests work offline. Anything else can go to a local model or Claude, and it says so before anything leaves the uConsole. It asks before switching a rail and it cannot transmit.

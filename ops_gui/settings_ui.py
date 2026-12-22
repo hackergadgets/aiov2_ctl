@@ -18,6 +18,7 @@ UPDATE_OFFER_KEY = "settings:update"     # tags the update offer so it can be wi
 class PackageReview(NamedTuple):
     details: str
     token: str | None  # blocked previews remain readable but cannot authorise a job
+    downloads: tuple[tuple[str, str], ...] = ()     # (feature, question) for each big one, asked one by one
 
 
 def parse_package_preview(value: str) -> PackageReview | None:
@@ -54,7 +55,12 @@ def parse_package_preview(value: str) -> PackageReview | None:
         token = hashlib.sha256(payload.encode()).hexdigest()
         if doc.get("token") != token:
             return None
-        return PackageReview("\n".join(doc["notes"] + doc["errors"]), None if doc["errors"] else token)
+        downloads = doc.get("big_downloads", [])             # absent from a controller older than this app
+        if not isinstance(downloads, list) or not all(
+                isinstance(item, dict) and strings([item.get("key"), item.get("question")]) for item in downloads):
+            return None
+        return PackageReview("\n".join(doc["notes"] + doc["errors"]), None if doc["errors"] else token,
+                             tuple((item["key"], item["question"]) for item in downloads))
     except (TypeError, ValueError, RecursionError):
         return None
 
@@ -1315,10 +1321,14 @@ def build_settings(win, Bridge_signals):
         dialog.resize(min(720, win.width()), min(440, win.height()))
         feat_note.setText("Preview complete." if preview.token is not None else "Installation blocked by readiness checks.")
         if dialog.exec() == QDialog.DialogCode.Accepted and preview.token is not None:
+            for _key, question in preview.downloads:        # each big one is asked about by itself
+                if not win.ask(question + "\n\nDo you want to download it?"):
+                    feat_note.setText("Not downloaded, so nothing was changed.")
+                    return
             if what == "update":
                 package_job(what, row, preview.token)
             else:
-                change_feature(row, what, preview.token)
+                change_feature(row, what, preview.token, [key for key, _question in preview.downloads])
 
     def package_job(what, row=None, token=None):
         """Update one feature's packages, or refresh the package lists, in the same way as add and remove."""
@@ -1373,11 +1383,11 @@ def build_settings(win, Bridge_signals):
 
     lists_b.clicked.connect(lambda: package_job("refresh"))
 
-    def change_feature(row, what, token=None):
+    def change_feature(row, what, token=None, downloads=()):
         report = feat["report"]
         if apt_busy() or report is None:
             return
-        argv = features.change_argv(report["root"], what, row["key"])
+        argv = features.change_argv(report["root"], what, row["key"], downloads=downloads)
         if argv is None:
             feat_note.setText("Run this in a terminal: " + features.command_text(what, row["key"]))
             feat_note.show()

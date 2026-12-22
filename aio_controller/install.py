@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, MutableMapping
-from typing import Any, Callable, Collection, Iterable, Literal, Sequence, TYPE_CHECKING, TypedDict
+from typing import Any, Callable, Collection, Iterable, Literal, NotRequired, Sequence, TYPE_CHECKING, TypedDict
 from . import CONTROLLER_PATH, asset
 from .common import (
     _directory_exists, checked_command, checked_output, command_status,
@@ -1845,6 +1845,14 @@ FEATURES = (
      "summary": "espeak-ng, a small robotic voice that works offline. The Ops app uses it to read kit tests aloud, once "
                 "you turn that on in Settings > Accessibility.",
      "required": False, "default": False, "apt": ("espeak-ng",), "hardware": "desktop", "needs": ("app",)},
+    {"key": "localai", "title": "Local AI model",
+     "summary": "A small language model that runs on the uConsole, for Squelch and Local chat. It works offline and "
+                "needs no account. It is a big download, about 1.2 GB, and its engine is built here, which can take half "
+                "an hour. It needs 4 GB of memory or more.",
+     "required": False, "default": False,
+     "apt": ("python3-venv", "python3-pip", "python3-numpy", "python3-jinja2", "python3-diskcache",
+             "python3-typing-extensions", "cmake", "ninja-build", "build-essential"),
+     "hardware": "desktop", "needs": ("app",)},
     {"key": "mesh", "title": "LoRa mesh",
      "summary": "meshtasticd, the service that runs the LoRa mesh radio.",
      "required": False, "default": True, "apt": ("meshtasticd",), "hardware": "aio_board", "needs": ("core",)},
@@ -2000,6 +2008,7 @@ INSTALL_USAGE = (
     "Usage: sudo aiov2_ctl --install [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]\n"
     "       --pick lets you tick features on screen. LIST is feature keys separated by commas.\n"
     "       --dry-run includes readiness and the apt transaction. --approve-plan=TOKEN approves that exact preview.\n"
+    "       A download of 100 MB or more asks for its own yes. --allow-download LIST agrees to them beforehand.\n"
     "       See them with: aiov2_ctl --features"
 )
 
@@ -2119,6 +2128,11 @@ def parse_install_args(args: list[str]) -> dict[str, Any]:
             i += 1
         elif arg.startswith("--approve-plan=") and re.fullmatch(r"[0-9a-f]{64}", arg[15:]):
             opts["approve_plan"] = arg[15:]
+        elif arg == "--allow-download":
+            if i + 1 >= len(args):
+                raise InstallError("--allow-download needs a list of features.\n" + INSTALL_USAGE)
+            opts["allow_download"] = opts.get("allow_download", []) + _key_list(args[i + 1])
+            i += 1
         elif arg == "--dry-run":
             opts["dry_run"] = True
         elif arg == "--pick":
@@ -2576,6 +2590,8 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
             present.add("media-on")
         if _user_marker_present(Path(terminal_home(who.pw_dir)) / "enabled"):
             present.add("terminal-on")
+        if local_ai_present(who.pw_dir):
+            present.add("local-ai")
         if _user_marker_present(Path(together_home(who.pw_dir)) / "enabled"):
             present.add("together-on")
         if _user_marker_present(Path(wifi_active_home(who.pw_dir)) / "enabled"):
@@ -2631,6 +2647,7 @@ FEATURE_MARKERS = {
     "media": ("media-on",),
     "terminal": ("terminal-on",),
     "together": ("together-on",),
+    "localai": ("local-ai",),
     "wifi-active": ("wifi-active-on",),
     "gpsspeed": ("gps-speed",),
     "sdr": ("sdr-recovery",),
@@ -2700,7 +2717,7 @@ class PlannerState(TypedDict, total=False):
 
 
 # Steps carry action-specific fields as well as their common metadata.
-PlanValue = str | bool | tuple[str, ...] | None
+PlanValue = str | bool | int | tuple[str, ...] | None
 
 
 class PlanStep(TypedDict):
@@ -2808,6 +2825,8 @@ class PackagePreview(TypedDict):
     risk: bool
     errors: list[str]
     notes: list[str]
+    downloads: NotRequired[dict[str, int]]
+    big_downloads: NotRequired[list[dict[str, str]]]
 
 
 class SystemUpgrade(AptUpgrade):
@@ -3014,6 +3033,114 @@ def _terminal_steps(key: str, state: PlannerState) -> list[PlanStep]:
                   f"runs your own login shell in a pseudo terminal, as you, never as root; it switches no rail "
                   f"and sends nothing anywhere.",
                   False, f"Remove {folder}/enabled", path=folder)]
+
+
+LOCAL_AI_MODEL = ("qwen2.5-1.5b-instruct-q4_k_m.gguf", 1117320736)      # ops_agent/chat_setup.py holds the checksums
+LOCAL_AI_ENGINE_BYTES = 79441646
+
+
+def local_ai_home(home: PlannerPath) -> str:
+    return str(Path(home) / ".local" / "share" / "aiov2_ctl")
+
+
+def local_ai_present(home: PlannerPath) -> bool:
+    """Whether the model and its engine are both in place, by looking only."""
+    root = Path(local_ai_home(home))
+    try:
+        model = (root / "models" / LOCAL_AI_MODEL[0]).lstat()
+        return (stat.S_ISREG(model.st_mode) and model.st_size == LOCAL_AI_MODEL[1]
+                and any((root / "chat-runtime").glob("lib/python3*/site-packages/llama_cpp/__init__.py")))
+    except OSError:
+        return False
+
+
+def _local_ai_steps(key: str, state: PlannerState) -> list[PlanStep]:
+    user, home, source = state.get("user"), state.get("home"), state.get("app_source")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the local model"), False, "",
+                      blocks=True)]
+    if not source:
+        return [_step(key, "no-files", "note",
+                      "The local model is set up by this tool's git checkout, and this install is not running from one. "
+                      "Install git and run install.sh, and choose it again.", False, "", skips=True)]
+    here, folder = "local-ai" in state.get("present", ()), local_ai_home(home)
+    return [_step(key, "model", "local-ai",
+                  f"The Qwen2.5 1.5B model and its engine are already in {folder}." if here else
+                  f"Download the Qwen2.5 1.5B model ({LOCAL_AI_MODEL[1] / 1e9:.1f} GB, from its makers on Hugging Face) "
+                  f"and the source of its engine, llama-cpp-python ({LOCAL_AI_ENGINE_BYTES / 1e6:.0f} MB, from PyPI), "
+                  f"into {folder}, as {user}. Both are checked against fixed checksums. The engine is then built here, "
+                  f"which can take half an hour. Nothing about you is sent, and your questions stay on the uConsole.",
+                  False, f"Remove {folder}/chat-runtime and {folder}/models/{LOCAL_AI_MODEL[0]}", path=folder,
+                  source=source, bytes=0 if here else LOCAL_AI_MODEL[1] + LOCAL_AI_ENGINE_BYTES)]
+
+
+# ---- big downloads: each one is a question of its own
+
+BIG_DOWNLOAD = 100 * 10 ** 6
+
+
+class BigDownload(TypedDict):
+    key: str
+    title: str
+    bytes: int
+
+
+def size_words(count: int) -> str:
+    return f"{count / 1e9:.1f} GB" if count >= 1e9 else f"{count / 1e6:.0f} MB"
+
+
+def big_downloads(plan: _planner.Sequence[PlanStep], preview: Mapping[str, Any] | None = None) -> list[BigDownload]:
+    """Every feature in a plan that would download BIG_DOWNLOAD or more, packages and files together."""
+    sizes: dict[str, int] = dict((preview or {}).get("downloads") or {})
+    for step in plan:
+        size = step.get("bytes")
+        if isinstance(size, int) and size:
+            sizes[step["feature"]] = sizes.get(step["feature"], 0) + size
+    return [{"key": key, "title": feature_row(key)["title"], "bytes": sizes[key]}
+            for key in dict.fromkeys(step["feature"] for step in plan) if sizes.get(key, 0) >= BIG_DOWNLOAD]
+
+
+def big_download_question(item: BigDownload) -> str:
+    return (f"{item['title']} is a big download: about {size_words(item['bytes'])}. It can use up a mobile data "
+            f"allowance and take a long time on a slow connection.")
+
+
+def refused_downloads(items: Iterable[BigDownload], allowed: _planner.Collection[str], yes: bool, interactive: bool,
+                      ask: PlannerAsk, say: PlannerSay) -> list[str]:
+    """Ask about each big download by itself. Returns what was not agreed to, with everything that needs it.
+    --yes covers the usual set, which is all a plain install brings, and never an extra."""
+    refused: list[str] = []
+    for item in items:
+        key = item["key"]
+        if key in allowed:
+            continue
+        if yes and feature_row(key)["default"]:
+            say(big_download_question(item))
+        elif not interactive or not _confirm(ask, f"\n{big_download_question(item)}\nDownload it? [y/N]: "):
+            refused.append(key)
+    if refused:
+        say("Left out, because a big download needs its own yes: "
+            + ", ".join(feature_row(k)["title"] for k in refused)
+            + f".\nTo agree to it in a script, add: --allow-download {','.join(refused)}")
+        for key in feature_keys():                          # the registry lists a feature after what it needs
+            if key not in refused and set(refused) & set(feature_row(key)["needs"]):
+                refused.append(key)
+    return refused
+
+
+def without_downloads(plan: _planner.Sequence[PlanStep], refused: _planner.Collection[str]) -> list[PlanStep]:
+    """The plan with a refused feature's work replaced by one line that says so. Whatever needs it is left out too."""
+    out, said = [], set()
+    for step in plan:
+        key = step["feature"]
+        if key not in refused:
+            out.append(step)
+        elif key not in said:
+            said.add(key)
+            out.append(_step(key, "download-refused", "note",
+                             f"{feature_row(key)['title']} was left out, because its big download was not agreed to. Add "
+                             f"it with: sudo aiov2_ctl --install --only {key}", False, "", skips=True))
+    return out
 
 
 def _together_steps(key: str, state: PlannerState) -> list[PlanStep]:
@@ -3385,6 +3512,8 @@ def install_plan(
             plan += _terminal_steps(key, state)
         elif key == "together":
             plan += _together_steps(key, state)
+        elif key == "localai":
+            plan += _local_ai_steps(key, state)
         elif key == "wifi-active":
             plan += _wifi_active_steps(key, state)
         elif key == "sdr":
@@ -3722,7 +3851,10 @@ def features_command(args: Iterable[str] | None = ()) -> int:
         what, key = args[1:]
         if what == "add":
             state = install_state()
-            report = plan_package_preview(install_plan([key], hardware_facts(), state), state)
+            plan = install_plan([key], hardware_facts(), state)
+            report = plan_package_preview(plan, state)
+            report["big_downloads"] = [{"key": item["key"], "question": big_download_question(item)}
+                                       for item in big_downloads(plan, report)]
         else:
             policy = read_policy(_update_packages(key))
             if policy is None:
@@ -4000,8 +4132,11 @@ def install_readiness(destinations: Iterable[str], run: PlannerRun = _run_text) 
     return errors, notes
 
 
-def package_space(transactions: Iterable[AptTransaction], run: PlannerRun) -> tuple[list[str], list[str]]:
-    """Budget the full unpacked size plus archives, counting shared dependencies only once."""
+def package_space(transactions: Iterable[AptTransaction], run: PlannerRun,
+                  each: list[int] | None = None) -> tuple[list[str], list[str]]:
+    """Budget the full unpacked size plus archives, counting shared dependencies only once. `each` is given the
+    download size of every transaction, with a shared dependency counted in the first one that brings it."""
+    transactions = list(transactions)
     versions = sorted({name + "=" + new for t in transactions
                        for kind, name, old, new in transaction_rows(t["changes"]) if kind != "remove"})
     if not versions:
@@ -4020,6 +4155,12 @@ def package_space(transactions: Iterable[AptTransaction], run: PlannerRun) -> tu
         sizes[fields["Package"] + ":" + fields["Architecture"] + "=" + fields["Version"]] = size
     if code or any(v not in sizes for v in versions):
         return ["Could not establish the archive and unpacked sizes from the package lists. Refresh and retry."], []
+    if each is not None:
+        counted: set[str] = set()
+        for t in transactions:
+            mine = {name + "=" + new for kind, name, old, new in transaction_rows(t["changes"]) if kind != "remove"}
+            each.append(sum(sizes[v][0] for v in mine - counted))
+            counted |= mine
     archive = sum(sizes[v][0] for v in versions)
     unpacked = sum(sizes[v][1] for v in versions)
     errors = []
@@ -4036,18 +4177,20 @@ def package_space(transactions: Iterable[AptTransaction], run: PlannerRun) -> tu
 
 def package_preview(
         commands: Iterable[list[str]], unavailable: Iterable[str] = (), destinations: Iterable[str] = (),
-        run: PlannerRun = _run_text) -> PackagePreview:
+        run: PlannerRun = _run_text, owners: _planner.Sequence[str] = ()) -> PackagePreview:
     """The approval identifies requested commands, exact versions, dependencies and unavailable packages."""
     errors, notes = install_readiness(("/var/lib/dpkg", "/var/cache/apt/archives", *destinations), run)
     transactions = []
     risky = False
-    for argv in commands:
+    whose, each, downloads = [], [], {}
+    for index, argv in enumerate(commands):
         try:
             changes = feature_simulation(argv, run)
         except InstallError as exc:
             errors.append(str(exc))
             continue
         transactions.append({"argv": argv, "changes": changes})
+        whose.append(owners[index] if index < len(owners) else "")
         notes.append("Requested: " + " ".join(argv))
         for kind, name, old, new in sorted(transaction_rows(changes)):
             risky |= kind == "remove" or name.split(":")[0] in PROTECTED_PACKAGES or needs_restart(name.split(":")[0])
@@ -4055,7 +4198,10 @@ def package_preview(
                 notes.append(f"Reinstall {name} {new}")
             else:
                 notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
-    space_errors, budget = package_space(transactions, run)
+    space_errors, budget = package_space(transactions, run, each)
+    for key, size in zip(whose, each):
+        if key:
+            downloads[key] = downloads.get(key, 0) + size
     errors.extend(space_errors)
     notes.extend(budget)
     unavailable = sorted(unavailable)
@@ -4066,11 +4212,12 @@ def package_preview(
     if risky:
         notes.append("This transaction removes packages or changes a protected package. Review before approving.")
     digest = hashlib.sha256(json.dumps([transactions, unavailable], sort_keys=True).encode()).hexdigest()
-    return {"version": 1, "token": digest, "transactions": transactions, "unavailable": unavailable, "risk": risky, "errors": errors, "notes": notes}
+    return {"version": 1, "token": digest, "transactions": transactions, "unavailable": unavailable, "risk": risky, "errors": errors, "notes": notes,
+            "downloads": downloads}
 
 
 def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState) -> PackagePreview:
-    commands, unavailable = [], set()
+    commands, unavailable, owners = [], set(), []
     installed, absent = state.get("installed", ()), state.get("unavailable", ())
     blocked, prerequisite_notes = set(), []
     for step in plan:
@@ -4092,10 +4239,12 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
                 repairs = _radio_repairs(key, lost, installing=missing)
                 if repairs and not set(absent).intersection(required_unavailable(key, missing)):
                     commands.append(_decoder_repair_argv(repairs))
+                    owners.append(key)
             unavailable.update(p for p in missing if p in absent)
             wanted = [p for p in missing if p not in absent]
             if wanted:
                 commands.append(apt_install_argv(wanted))
+                owners.append(step["feature"])
     dirs = ["/usr/local/bin", "/usr/local/share", "/etc/systemd/system", "/etc/sudoers.d",
             str(Path(COMPLETION_PATH).parent)]
     kinds = {step["kind"] for step in plan}
@@ -4106,7 +4255,7 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
     if state.get("home"):
         home = Path(state["home"])
         dirs += [str(home / ".config"), str(home / ".local" / "share")]
-    preview = package_preview(commands, unavailable, dirs)
+    preview = package_preview(commands, unavailable, dirs, owners=owners)
     preview["notes"].extend(prerequisite_notes)
     if (commands or unavailable) and state.get("no_package_lists"):
         preview["errors"].append("Package lists are missing. Run sudo aiov2_ctl --features refresh and preview again.")
@@ -5534,6 +5683,20 @@ def _act_wiki_pictures(step: InstallStep, ctx: InstallContext,
     return "done", (said[0] if said else "")
 
 
+def _act_local_ai(step: InstallStep, ctx: InstallContext,
+                  run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
+    """The download and the build, as the user. It checks what is there first, so a repeat costs nothing."""
+    user = ctx.get("user")
+    if not user:
+        return "failed", NO_USER_MESSAGE
+    rc, out, err = run(as_user(user, ["/usr/bin/python3", "-m", "ops_agent.chat_setup", "install"]),
+                       cwd=step["source"], timeout=4 * 3600)
+    if rc:
+        why = ([line.strip() for line in err.splitlines() if line.strip()] or ["it could not be set up"])[-1]
+        return ("skipped" if rc == 3 else "failed"), why     # 3: this uConsole has too little memory or space
+    return ("already" if "Already installed." in out else "done"), ""
+
+
 def _shortcut_texts(home: str | Path, launcher: str | None = None) -> list[bytes | None]:
     texts = []
     selected = (OPS_SHORTCUTS[0 if launcher == "app" else 1],) if launcher else OPS_SHORTCUTS
@@ -5657,6 +5820,7 @@ INSTALL_ACTIONS_BY_KIND = {
     "wifi-active-on": _act_wifi_active_on,
     "wifi-active-sudoers": _act_wifi_active_sudoers,
     "wiki-pictures": _act_wiki_pictures,
+    "local-ai": _act_local_ai,
     "note": _act_note,
 }
 
@@ -5920,8 +6084,23 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             for line in preview["notes"] + preview["errors"]:
                 say(line)
             say("Approval token: --approve-plan=" + preview["token"])
-        elif not approve_preview(preview, opts.get("approve_plan"), interactive, ask, say):
-            return 1
+    refused: list[str] = []
+    downloads = big_downloads(plan, preview)
+    if opts["dry_run"]:
+        for item in downloads:
+            say(big_download_question(item) + f" It asks for its own yes, or --allow-download {item['key']}.")
+    else:
+        refused = refused_downloads(downloads, opts.get("allow_download", ()), opts["yes"], interactive, ask, say)
+    if any(feature_row(key)["required"] for key in refused):
+        say("Everything else needs that, so nothing was changed.")
+        return 1
+    if refused:
+        plan = without_downloads(plan, refused)
+        if preview is not None:
+            preview = plan_package_preview(plan, state)
+    if preview is not None and not opts["dry_run"] and \
+            not approve_preview(preview, opts.get("approve_plan"), interactive, ask, say):
+        return 1
     if opts["dry_run"]:
         say("\nDry run: nothing was changed.")
         if preview and preview["errors"]:
@@ -5937,7 +6116,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             return 0
 
     # What is recorded as installed afterwards: what was there before, and this selection.
-    keep = set(recorded_features(meta, state)) | set(selected)
+    keep = set(recorded_features(meta, state)) | (set(selected) - set(refused))
     # Even --all can omit a recorded hidden feature. A partial selection must never
     # replace the full recovery journal or advance its completion fingerprint.
     full_install = opts["only"] is None and not opts.get("pick") and keep.issubset(selected)
@@ -6056,6 +6235,7 @@ MARKER_WORDS = {
     "media-on": "the Media tab's switch",
     "terminal-on": "the Terminal tab's switch",
     "together-on": "the Together tab's switch",
+    "local-ai": "the local model or its engine",
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
@@ -7389,6 +7569,15 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
             else:
                 plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the tray"),
                                     False, blocks=True))
+        elif key == "localai":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the local model"),
+                                    False, blocks=True))
+            else:
+                folder = local_ai_home(home)
+                plan.append(_unstep(key, "model", "local-ai-gone",
+                                    f"Remove the Qwen2.5 1.5B model and its engine from {folder}, as {user}. Any other "
+                                    f"model you put there stays, but needs the engine to run.", False, path=folder))
         elif key in ("wiki", "wikipics"):
             if not home:
                 plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the wiki"),
@@ -7804,6 +7993,21 @@ def _un_wiki_pictures(step: Mapping[str, Any], ctx: Mapping[str, Any],
     return "done", ""
 
 
+def _un_local_ai(step: Mapping[str, Any], ctx: Mapping[str, Any],
+                 run: InstallerTextRunner = _run_text) -> tuple[str, str]:
+    user, home = ctx.get("user"), ctx.get("home")
+    if not user or not home:
+        return "failed", NO_USER_MESSAGE
+    root = Path(local_ai_home(home))
+    if step["path"] != str(root):
+        return "failed", f"{step['path']} is not where the local model goes; nothing was removed"
+    gone = [str(p) for p in (root / "chat-runtime", root / "models" / LOCAL_AI_MODEL[0]) if _uninstall_entry_exists(p)]
+    if not gone:
+        return "already", ""
+    rc, _, err = run(as_user(user, ["rm", "-rf", "--", *gone]), cwd="/", timeout=120)
+    return ("failed", (err.strip().splitlines() or ["could not be removed"])[-1]) if rc else ("done", "")
+
+
 def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
@@ -8006,6 +8210,7 @@ UNINSTALL_ACTIONS = {
     "close-tray": _un_close_tray,
     "close-ops": _un_close_ops,
     "wiki-pictures-gone": _un_wiki_pictures,
+    "local-ai-gone": _un_local_ai,
     "browser-profile-gone": _un_browser_profile,
     "checkout": _un_checkout,
     "note": _un_note,
@@ -8140,7 +8345,8 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
 APPLY_USAGE = (
     "Usage: sudo aiov2_ctl --apply --keep LIST [--dry-run] [--yes]\n"
     "       Makes the installed features exactly LIST (feature keys separated by commas, and whatever they\n"
-    "       need): installed features not in it are removed, then LIST is installed or brought up to date."
+    "       need): installed features not in it are removed, then LIST is installed or brought up to date.\n"
+    "       A download of 100 MB or more asks for its own yes. --allow-download LIST agrees to them beforehand."
 )
 
 
@@ -8154,6 +8360,11 @@ def parse_apply_args(args: Iterable[str]) -> dict[str, list[str] | bool | str | 
             if i + 1 >= len(args):
                 raise InstallError("--keep needs a list of features.\n" + APPLY_USAGE)
             opts["keep"] = (opts["keep"] or []) + _key_list(args[i + 1])
+            i += 1
+        elif arg == "--allow-download":
+            if i + 1 >= len(args):
+                raise InstallError("--allow-download needs a list of features.\n" + APPLY_USAGE)
+            opts["allow_download"] = opts.get("allow_download", []) + _key_list(args[i + 1])
             i += 1
         elif arg == "--purge-browser-profile":
             opts["purge_browser_profile"] = True
@@ -8200,7 +8411,18 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
     flags = (["--dry-run"] if opts["dry_run"] else []) + (["--yes"] if opts["yes"] else [])
     approved = opts.get("approve_plan")
     if changes["remove"] and install is install_command and not opts["dry_run"]:
-        preview = plan_package_preview(install_plan(changes["install"], hardware_facts(), state), state)
+        plan = install_plan(changes["install"], hardware_facts(), state)
+        preview = plan_package_preview(plan, state)
+        # Settled here, before anything is removed, so that a no cannot stop the change half way.
+        downloads = big_downloads(plan, preview)
+        refused = refused_downloads(downloads, opts.get("allow_download", ()), opts["yes"], sys.stdin.isatty(), input, say)
+        if any(feature_row(key)["required"] for key in refused):
+            say("Everything else needs that, so nothing was changed.")
+            return 1
+        if refused:
+            changes["install"] = [key for key in changes["install"] if key not in refused]
+            preview = plan_package_preview(install_plan(changes["install"], hardware_facts(), state), state)
+        opts["allow_download"] = [item["key"] for item in downloads if item["key"] not in refused]
         if not approve_preview(preview, approved, sys.stdin.isatty(), input, say):
             return 1
         approved = preview["token"]
@@ -8214,6 +8436,8 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
         say("")
     if approved:
         flags.append("--approve-plan=" + approved)
+    if opts.get("allow_download"):
+        flags += ["--allow-download", ",".join(opts["allow_download"])]
     return install(["--only", ",".join(changes["install"]), *flags])
 
 
@@ -8431,7 +8655,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
     """The installer window, built but not shown. Needs a QApplication. Kept apart from run_installer so it can
     be driven by hand on a real screen."""
     from PyQt6.QtCore import QEvent, QProcess, QSize, Qt, QTimer
-    from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
+    from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
                                  QProgressBar, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
     state = install_state() if state is None else state
@@ -8727,6 +8951,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.purge_browser_profile.setVisible("browser" in gone)
                 lead = format_uninstall_plan(uninstall_plan(gone, self.state), gone) + chr(10) if gone else ""
             plan = install_plan(self.chosen, self.facts, self.state)
+            self.plan, self.downloads = plan, []
             self.plan_head.setText("This is what repair will do" if mode == "repair" else "This is what will happen")
             self.plan_text.setPlainText((lead + chr(10) if lead else lead) + format_plan(plan, self.chosen))
             self.go_button.setText("Repair" if mode == "repair" else "Remove and install" if lead else "Install")
@@ -8770,6 +8995,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, True, "the full plan")
             if not report["errors"]:
                 self.approval = report["token"]
+                self.downloads = big_downloads(self.plan, report)
                 self.go_button.setEnabled(self.how is not None)
 
         # -- page 3: doing it
@@ -8822,11 +9048,40 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addLayout(keys)
             return page
 
+        def agree_to_download(self, item: BigDownload) -> bool:
+            """One question for each big download, with No as the usual answer."""
+            box = QMessageBox(self)
+            box.setWindowTitle("Big download")
+            box.setText(big_download_question(item))
+            box.setInformativeText("Do you want to download it?")
+            yes = box.addButton(f"Download {size_words(item['bytes'])}", QMessageBox.ButtonRole.AcceptRole)
+            no = box.addButton("Leave it out", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(no)
+            box.setEscapeButton(no)
+            box.exec()
+            return box.clickedButton() is yes
+
+        def leave_out(self, item: BigDownload) -> None:
+            """Untick it, and show the plan again without it. Nothing has been changed yet."""
+            if self.mode == "repair" or item["key"] not in self.picker.ticked:
+                self.how_label.setText(f"{item['title']} was not downloaded, so nothing was changed.")
+                return
+            self.picker.toggle(item["key"])
+            self.show_ticks()
+            self.show_plan(self.mode)
+            self.how_label.setText(f"{item['title']} was left out. " + self.how_label.text())
+
         def start(self) -> None:
             argv = installer_argv(self.how, self.program, self.mode, self.chosen)
             if not self.approval:
                 return
+            for item in self.downloads:
+                if not self.agree_to_download(item):
+                    self.leave_out(item)
+                    return
             argv.append("--approve-plan=" + self.approval)
+            if self.downloads:
+                argv += ["--allow-download", ",".join(item["key"] for item in self.downloads)]
             if self.purge_browser_profile.isChecked():
                 argv.append("--purge-browser-profile")
             self.run_head.setText("Repairing" if self.mode == "repair" else "Installing")

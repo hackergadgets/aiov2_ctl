@@ -118,7 +118,7 @@ def test_install_shows_its_plan_and_asks_first(console, monkeypatch):
     console.button("Install Claude Code").click()
     wait_for(lambda: console.usable("Sign in to Claude Code"))
     assert ran == ["claude"] and console.says("Claude Code is installed")
-    assert len(console.asked) == 2                     # nothing offered before signing in
+    assert len(console.asked) == 3                     # the big download is asked about by itself
 
 
 def test_a_failed_install_says_why_and_can_be_tried_again(console, monkeypatch):
