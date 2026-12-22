@@ -548,7 +548,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             sys.exit(result)
         if parsed.state == "on":
             # The pin being on is not the device being there: look for it, and say so if it is missing.
-            if rail_on_followup(parsed.feature) and parsed.feature == "GPS":
+            gps = parsed.feature == "GPS"
+            rail_on_followup(parsed.feature, **({"wait": 12.0} if gps else {}))        # see GPS_LISTEN_S
+            if gps:
                 gps_systems_after_power_on()
         if parsed.feature == "USB":
             sys.exit(0)

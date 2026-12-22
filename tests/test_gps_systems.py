@@ -129,6 +129,19 @@ def test_the_command_warns_about_the_fix(config, monkeypatch, capsys):
     assert "fix can drop out" in capsys.readouterr().out
     monkeypatch.setattr(a, "gps_systems_talk", lambda choice, **kw: (None, "the receiver was not heard"))
     assert a.gps_systems_command("glonass") == 1 and config == {"gps_systems": "glonass"}
+    assert "off and on" in capsys.readouterr().err
+
+
+def test_a_power_on_always_tries_the_choice_and_fits_the_apps_patience(monkeypatch):
+    waits, talked = [], []
+    monkeypatch.setattr(a, "rail_on_followup", lambda feature, wait=6.0: waits.append(wait) and False)
+    monkeypatch.setattr(a.GpioController, "set_feature", staticmethod(lambda *_: 0))
+    monkeypatch.setattr(a, "gps_systems_choice", lambda *_: "beidou")
+    monkeypatch.setattr(a, "gps_systems_talk", lambda choice, **kw: talked.append(kw) or (choice, None))
+    monkeypatch.setattr(a.sys, "argv", ["aiov2_ctl", "GPS", "on"])
+    a.main()
+    assert waits == [12.0] and len(talked) == 1             # even though the receiver had not been heard yet
+    assert waits[0] + sum(talked[0].values()) + 5 < 40      # data.set_rail gives the command 40 seconds
 
 
 def test_the_words_on_the_card():

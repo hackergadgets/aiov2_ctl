@@ -387,9 +387,9 @@ def gps_systems_after_power_on() -> None:
     if choice is None:
         return
     title = GPS_SYSTEMS[choice][0]
-    _, wrong = gps_systems_talk(choice, wait=15.0, settle=8.0)
+    _, wrong = gps_systems_talk(choice, wait=10.0, settle=9.0)
     print(f"GPS: set to {title} again." if wrong is None else
-          f"GPS: could not set {title} again: {wrong}. Try: aiov2_ctl --gps-systems {choice}")
+          f"GPS: could not set {title} again: {wrong}. Switch the GPS rail off and on to try again.")
 
 
 def gps_systems_command(state: str) -> int:
@@ -425,7 +425,10 @@ def gps_systems_command(state: str) -> int:
     print(f"Changing to {title}. The fix can drop out for a moment.")
     _, wrong = gps_systems_talk(state)
     if wrong:
-        print(f"Saved, but not changed yet: {wrong}.", file=sys.stderr)
+        # Seen on the real one: while gpsd is still working out what the receiver is, commands are ignored until the
+        # next power on, and then they work.
+        print(f"Saved, but not changed yet: {wrong}. Switch the GPS rail off and on and it is set then.",
+              file=sys.stderr)
         return 1
     print(f"The receiver is on {title}, and is set to it each time the GPS rail comes on.")
     return 0

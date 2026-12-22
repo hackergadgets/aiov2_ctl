@@ -27,7 +27,7 @@ aiov2_ctl --gps-systems beidou
 aiov2_ctl --gps-systems default
 ```
 
-The first command shows what is chosen and what the receiver is on now. The receiver forgets the setting when its rail goes off, so the choice is kept and sent again each time the GPS rail comes on. The fix can drop out for a moment while it changes over. `default` goes back to leaving the receiver alone, which is how it starts. The same three choices are on the GPS tab, under Live.
+The first command shows what is chosen and what the receiver is on now. The receiver forgets the setting when its rail goes off, so the choice is kept and sent again each time the GPS rail comes on. The fix can drop out for a moment while it changes over. If the receiver ignores the first try, it says so: switch the GPS rail off and on and the choice is set then. `default` goes back to leaving the receiver alone, which is how it starts. The same three choices are on the GPS tab, under Live.
 
 This goes through `gpsd`, so `gpsd` has to be running. Thanks to OXOOOOX for sharing the command and to vileer for finding why it starts on GLONASS, both [on the ClockworkPi forum](https://forum.clockworkpi.com/t/uconsole-aio-v2-rtl-sdr-lora-gps-rtc-usb-hub-usb-3-0-rj45-ethernet/20800?page=5).
 
