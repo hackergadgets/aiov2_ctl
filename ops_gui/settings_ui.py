@@ -454,7 +454,8 @@ def build_settings(win, Bridge_signals):
                              ("Alerts", "Whether the alert watch is listening, and any alert in force."),
                              ("Sun", "The next sunrise or sunset where you are. Needs a GPS fix."),
                              ("Battery", "Charge and time left. Opens Power."),
-                             ("Library", "The book you last had open.")):
+                             ("Library", "The book you last had open."),
+                             ("World", "The latest world moment the Together tab has shown. Home asks for nothing.")):
         b = onoff(lambda on, n=tile_name: toggle_extra_tile(n, on))
         setting(v, f"{tile_name} tile", about, b)
         extra_buttons[tile_name] = b

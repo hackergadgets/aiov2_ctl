@@ -83,7 +83,7 @@ class FeatureReconcileAcrossAll(unittest.TestCase):
         # be a real feature key, or reconcile silently keys off a name the report never carries.
         block = inspect.getsource(app).split("def optional_switches", 1)[1].split("\n        def ", 1)[0]
         switch_keys = set(re.findall(r'"([a-z0-9-]+)":', block))
-        self.assertEqual(switch_keys, {"wiki", "ghost", "browser", "media", "terminal", "wifi-active"})
+        self.assertEqual(switch_keys, {"wiki", "ghost", "browser", "media", "terminal", "together", "wifi-active"})
         real_keys = set(aiov2_ctl.feature_keys())
         self.assertTrue(switch_keys <= real_keys, switch_keys - real_keys)
 

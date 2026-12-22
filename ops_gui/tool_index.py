@@ -127,6 +127,9 @@ _CURATED = (
        "A web browser inside the app."),
     _e("terminal", "Terminal", "terminal shell console command line tty prompt", "tab", "Terminal", "terminal",
        "A real interactive terminal inside the app, running your own login shell."),
+    _e("together", "Together", "together earth places weather moon time zones compare cities world moments kiwisdr "
+       "internet radio stations", "tab", "Together", "together",
+       "Places, weather and world moments from to.gether.earth, with radio stations and receivers near a place."),
     _e("wifi-plus", "Wi-Fi+", "wifi plus operator controls advanced listening monitor", "tab", "Wi-Fi+",
        "listening", "The opt-in, operator-only controls for Wi-Fi, beyond the passive survey."),
     _e("adsb", "Aircraft", "ads-b adsb planes 1090 dump1090 readsb tar1090 mode s", "inside", "Decoders", "adsb",

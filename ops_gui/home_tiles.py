@@ -11,8 +11,8 @@ SHOWN_KEY = "home_tiles_shown"                  # settings: the tiles here that 
 VIEW_KEY = "home_feature_view"                  # settings: Home was left on the feature view
 # name -> the tab it opens, in display order after the radio tiles
 TABS = {"Messages": "LoRa", "Check-in": "Comms plan", "Alerts": "Decoders", "Sun": "GPS", "Battery": "Power",
-        "Library": "Library"}
-CHOSEN = ("Messages", "Alerts", "Sun", "Battery")            # off until switched on
+        "Library": "Library", "World": "Together"}
+CHOSEN = ("Messages", "Alerts", "Sun", "Battery", "World")   # off until switched on
 ACTIVE = ("Charging", "Listening", "Unread", "Daylight")     # states drawn as on
 URGENT = ("In force", "Low")                                 # states drawn as a warning
 LOW_BATTERY = 20
@@ -38,7 +38,7 @@ def shown(names, settings):
 
 def columns(count):
     """(columns, rows) of the grid: the six radio tiles keep their size until more are chosen."""
-    return (3, 2) if count <= 6 else (3, 3) if count <= 9 else (4, 3)
+    return (3, 2) if count <= 6 else (3, 3) if count <= 9 else (4, 3) if count <= 12 else (5, 3)
 
 
 def messages(connected, unread):
@@ -134,6 +134,10 @@ class Extra:
             at = time.localtime(now)
             return comms_plan_page.checkin_tile(self.from_file(name, comms_plan_page.checkin_times),
                                                 at.tm_hour * 60 + at.tm_min)
+        if name == "World":
+            # Only what the Together tab last fetched: Home itself never asks the network for anything.
+            found = getattr(getattr(win, "together", None), "latest", None)
+            return ("Moment", " ".join(x for x in found if x)) if found else ("Idle", "Open World in Together")
         from ops_agent import library
         return self.from_file(name, lambda: library.last_open(library.Store().read()["positions"]))
 

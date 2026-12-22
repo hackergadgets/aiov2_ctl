@@ -11,6 +11,9 @@ starting one stops the other. Positions are each sender's own report, never a gu
 
 Covered ground (ops_gui/coverage.py) shades where the owner's saved tracks have been. It is off until switched on.
 
+Live now (off until ticked, and only offered while the Together tab is switched on) shows how many people are on
+to.gether.earth, by coarse place. It asks at most once a minute, and only while the map is showing.
+
 Everything above build() is pure, so it can be tested without a window. Receive only.
 """
 import collections
@@ -32,6 +35,8 @@ LAYERS = (("adsb", "Aircraft"), ("ais", "Ships"), ("aprs", "APRS"), ("hfdl", "HF
 OFFLINE_HINT = "Offline, cached tiles only"
 COVERAGE_EVERY = 30                 # seconds between looks for new or longer tracks while the shading is on
 COVERAGE_ALPHA = 120
+LIVE_EVERY = 60                      # seconds between looks at Live now
+LIVE_COLOUR = "#3ddc97"
 STALE_ALPHA = 0.5
 DISTRESS = "#ff4040"
 
@@ -275,6 +280,7 @@ def build(win):
     class Signals(QObject):
         tile = pyqtSignal(object, bytes)
         ground = pyqtSignal(object)
+        live = pyqtSignal(object)
 
     store = maplayer.TrackStore()
     signals = Signals()
@@ -294,6 +300,7 @@ def build(win):
             self.setMinimumSize(200, 150)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.covering = False
+            self.live = []                              # [(lat, lon, label)] from Together, while the layer is on
             self.ground, self.ground_tiles, self.ground_words = None, collections.OrderedDict(), (None, "")
             self.reader, self.reading = coverage.Reader(), None
             self.closing = threading.Event()
@@ -445,6 +452,12 @@ def build(win):
                     p.drawEllipse(QPointF(sx, sy), 4, 4)
                 p.setPen(c)
                 p.drawText(QPointF(sx + 12, sy + 4), rec.get("label") or "")
+            for lat, lon, label in self.live:
+                spot = QPointF(*to_screen(lat, lon, self.view, w, h))
+                p.setPen(QPen(QColor(LIVE_COLOUR), 2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(spot, 9, 9)
+                p.drawText(QPointF(spot.x() + 14, spot.y() + 4), label)
             # Unverified Remote ID. A ground point may be a takeoff site, not a person.
             for label, drone, op in drone_marks(win):
                 dpt = QPointF(*to_screen(*drone, self.view, w, h)) if drone else None
@@ -722,6 +735,11 @@ def build(win):
         box.setChecked(True)
         box.toggled.connect(lambda on, k=key: (canvas.shown.__setitem__(k, on), refresh_contacts(), canvas.update()))
         bar.addWidget(box)
+    live_box = QCheckBox("Live now")
+    live_box.setToolTip("How many people are on to.gether.earth, by coarse place. Uses the network.")
+    live_box.setChecked((win.settings or {}).get("map_live_now") is True)
+    live_box.setVisible(getattr(win, "together_on", False))
+    bar.addWidget(live_box)
     zoom_in, zoom_out = QPushButton("+"), QPushButton("-")
     zoom_in.clicked.connect(lambda: canvas.step(1))
     zoom_out.clicked.connect(lambda: canvas.step(-1))
@@ -737,6 +755,11 @@ def build(win):
     body.addWidget(canvas, 1)
     outer.addLayout(body, 1)
     outer.addWidget(status)
+    live_note = QLabel("")
+    live_note.setTextFormat(Qt.TextFormat.PlainText)
+    live_note.setWordWrap(True)
+    live_note.hide()
+    outer.addWidget(live_note)
     controls = QHBoxLayout()
     controls.addWidget(contacts_btn)
     controls.addWidget(track_radio_btn)
@@ -839,7 +862,57 @@ def build(win):
     ships_btn.clicked.connect(lambda: toggle("ais"))
     aprs_btn.clicked.connect(lambda: toggle("aprs"))
 
+    live = {"at": None, "busy": False}
+
+    def live_wanted():
+        return live_box.isChecked() and bool(getattr(win, "together_on", False))
+
+    def live_tick():
+        """Ask Together again when it is time. Nothing is asked while the layer, the tab or the map is off."""
+        live_box.setVisible(bool(getattr(win, "together_on", False)))
+        if not live_wanted():
+            if canvas.live or live_note.isVisible():
+                canvas.live = []
+                live_note.hide()
+                canvas.update()
+            return
+        now = time.monotonic()
+        unseen = not page.isVisible() or getattr(win, "presentation_suspended", False)
+        if unseen or live["busy"] or (live["at"] is not None and now - live["at"] < LIVE_EVERY):
+            return
+        live["at"], live["busy"] = now, True
+        from . import together_panel
+        client = together_panel.shared(win).client
+
+        def work():
+            answer = client.live()
+            try:
+                signals.live.emit(answer)
+            except RuntimeError:                        # the app has closed since
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def got_live(answer):
+        from ops_agent import together
+        live["busy"] = False
+        if not live_wanted():
+            return
+        people, canvas.live = together.live_marks(answer.data)
+        text = f"Live now: {people} on the map. " + " ".join(together.credit_lines(answer.data)[:1])
+        live_note.setText(" ".join(x for x in (text if answer.data else "", answer.note) if x))
+        live_note.show()
+        canvas.update()
+
+    def toggle_live(on):
+        save_setting(win, "map_live_now", on)
+        live_tick()
+
+    signals.live.connect(got_live)
+    live_box.toggled.connect(toggle_live)
+
     def tick():
+        live_tick()
         if not page.isVisible() and radio["ais"] is None and radio["aprs"] is None and radio["hfdl"] is None:
             return
         planes = aircraft.read_file(store)
@@ -878,6 +951,7 @@ def build(win):
     ground_timer.start(COVERAGE_EVERY * 1000)
     page.destroyed.connect(lambda *_: (stop_all(), canvas.shutdown()))
     page.canvas, page.store, page.stop_all = canvas, store, stop_all
+    page.live_box, page.live_note, page.live_tick = live_box, live_note, live_tick
 
     def go_to(lat, lon):
         """Centre the map on a saved place (Favourites)."""

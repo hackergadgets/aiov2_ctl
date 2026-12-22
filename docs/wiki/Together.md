@@ -1,0 +1,56 @@
+# Together
+
+[Together](https://to.gether.earth) is my site about places and the people in them. It has a free API that needs no key and no account. This optional tab uses it.
+
+It is off by default. Add it in **Settings > Features > Together**, or with:
+
+```bash
+aiov2_ctl --install --only together
+```
+
+While it is off there is no tab, no timer and no request. `aiov2_ctl --uninstall --only together` switches it off again.
+
+## Place
+
+Type a city, town or country and press **Search**. Highlight a result and press **Open** to see its local time, daylight, Moon, weather, climate, languages, currency and other facts.
+
+**Find me** opens the nearest place to you. It needs a GPS fix. It is the only thing here that sends a position, it does so only when you press it, and it rounds the position to two decimals first. That is about a kilometre.
+
+## Compare
+
+Open a place, search for another, highlight it and press **Compare**. The tab works out the distance, both local times, the hours when it is between 08:00 and 22:00 in both, daylight, weather and what the two have in common.
+
+## World
+
+A quiet list of what has happened on Together in the last two hours: sunrises, sunsets, arrivals and weather. It names places, never people. It refreshes once a minute, and only while it is on the screen. Press Enter on a line to open the place it names.
+
+## Listen
+
+Open a place first. **Radio stations** and **KiwiSDR receivers** then list the nearest ones.
+
+Playing a station or opening a receiver contacts it directly, not through Together, so its owner can see your internet address. The tab tells you this and asks each time. Stations play in the [Media player](Media-Player), so that feature has to be on. Receivers open in your browser. Addresses on private networks are refused.
+
+## Signals
+
+A signal tells Together what your uConsole can hear. It has its own switch and is off until you press **Start sending**. It is off again each time you open the app.
+
+1. Open a place, then press **Use the open place**. Your GPS position is never used for this.
+2. Tick what to include: mesh nodes, GPS, aircraft or ships. Nothing is ticked at first.
+3. Read the exact text that will be sent, then press **Start sending**.
+
+Signals hold counts, and whether the GPS has a fix. Together shows them as volunteer figures that are not checked. They never hold names, ids, positions or messages. The app sends one every ten minutes from what it already has, and never switches a radio or a service on to do it. Aircraft are counted while readsb is running. Ships are counted while the Map tab is listening for them.
+
+A signal lasts 15 minutes. **Stop sending** removes it straight away. Changing the place or a tick also stops sending, so you always see a new signal before it goes.
+
+Each signal carries a random token made on your device, so that only you can remove it. The token is kept in a file only you can read, and a new one is made after each removal.
+
+My site is not taking signals yet. Until it is, the tab says so and does not try again until you press the button.
+
+## On the Map and Home
+
+- **Live now** on the Map tab shows how many people are on Together, by place. It appears once Together is installed, and is off until you tick it.
+- The **World** tile for Home shows the latest moment the tab has fetched. Switch it on in **Settings > Home tiles**. Home itself never uses the network.
+
+## Credits
+
+Each page shows the credits that came with its answer. The full list is at [to.gether.earth/sources](https://to.gether.earth/sources). Nothing here is for navigation, safety or emergencies.

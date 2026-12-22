@@ -1146,6 +1146,7 @@ def build(win):
     video_windows = set(QApplication.allWindows()) - before_video
     now_playing = QLabel("")
     now_playing.setObjectName("card")
+    now_playing.setTextFormat(Qt.TextFormat.PlainText)         # a station server words its own errors
     now_playing.setWordWrap(True)
     now_playing.setAlignment(Qt.AlignmentFlag.AlignCenter)
     music_view = MusicView()
@@ -1413,7 +1414,11 @@ def build(win):
 
     search.textChanged.connect(filter_browser)
 
+    streams = {}                                               # a station's address -> its entry, for this run only
+
     def entry_for(path):
+        if path in streams:
+            return streams[path]
         for e in order:
             if e["path"] == path:
                 return e
@@ -1580,6 +1585,21 @@ def build(win):
         player.play()
         on_state(player.playbackState())
         update_artwork()
+
+    def play_stream(url, name):
+        """Play a station from its web address. Its name is shown, and it joins no list and reads no file."""
+        streams.clear()
+        streams[url] = {"path": url, "name": name, "kind": "audio"}
+        tag_cache[url] = {"title": name}
+        pip_stop()
+        state["path"] = url
+        player.setSource(QUrl(url))
+        music_view.now_playing(tag_cache[url], url)
+        music_view.set_level(0.7)
+        stack.setCurrentWidget(music_view)
+        sync_transport()
+        player.play()
+        on_state(player.playbackState())
 
     def selected_path():
         """The path of the file the highlight is on, or None when the highlight is on a heading or nothing."""
@@ -1920,6 +1940,8 @@ def build(win):
 
     def on_status(status):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            if state["path"] in streams:
+                return                                         # a station that stops is not followed by a file
             here = index_of(order, state["path"]) if state["path"] else -1
             nxt = after_track(here, len(order), state["repeat"])
             if nxt is None:
@@ -1932,7 +1954,7 @@ def build(win):
 
     def on_error(*_a):
         if player.error() != QMediaPlayer.Error.NoError:
-            set_error("This file would not play: " + (player.errorString() or "unknown error") + ".")
+            set_error(f"This {'station' if state['path'] in streams else 'file'} would not play: " + (player.errorString() or "unknown error") + ".")
 
     seek.sliderPressed.connect(lambda: state.update(seeking=True))
 
@@ -2507,6 +2529,7 @@ def build(win):
     box.player, box.side = player, side
     # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
+    box.play_stream = play_stream
     box.stop_playback = player.stop
     box.play_next = lambda: jump(1)
     box.play_prev = lambda: jump(-1)

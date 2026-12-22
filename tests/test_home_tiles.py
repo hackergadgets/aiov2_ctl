@@ -7,14 +7,14 @@ import pytest
 from ops_agent import library
 from ops_gui import home_tiles as ht
 
-EVERY = ("Home", "Wi-Fi", "LoRa", "GPS", "Power", "Decoders", "Comms plan", "Library")
+EVERY = ("Home", "Wi-Fi", "LoRa", "GPS", "Power", "Decoders", "Comms plan", "Library", "Together")
 
 
 def test_an_update_adds_only_tiles_whose_optional_tab_is_already_on():
     assert ht.shown(("Home", "Wi-Fi", "LoRa", "GPS", "Power", "Decoders"), {}) == ()
     assert ht.shown(EVERY, {}) == ("Check-in", "Library")
     assert ht.shown(EVERY, {"home_tiles_hidden": ["Library"]}) == ("Check-in",)
-    chosen = {ht.SHOWN_KEY: ["Sun", "Battery", "Messages", "Alerts"]}
+    chosen = {ht.SHOWN_KEY: ["Sun", "Battery", "Messages", "Alerts", "World"]}
     assert ht.shown(EVERY, chosen) == tuple(ht.TABS)
     assert ht.shown(("GPS",), chosen) == ("Sun",)
     assert ht.shown(EVERY, {ht.SHOWN_KEY: "garbage", "home_tiles_hidden": 3}) == ("Check-in", "Library")
@@ -22,9 +22,10 @@ def test_an_update_adds_only_tiles_whose_optional_tab_is_already_on():
 
 
 def test_the_grid_keeps_its_size_until_more_are_chosen():
-    assert [ht.columns(n) for n in (0, 6, 7, 9, 10, 12)] == [(3, 2), (3, 2), (3, 3), (3, 3), (4, 3), (4, 3)]
+    assert [ht.columns(n) for n in (0, 6, 7, 9, 10, 12, 13)] == [(3, 2), (3, 2), (3, 3), (3, 3), (4, 3), (4, 3),
+                                                                (5, 3)]
     from ops_gui.home_panel import HOME_TILES
-    assert len(HOME_TILES) + len(ht.TABS) <= 12                     # there is room for every one of them
+    assert len(HOME_TILES) + len(ht.TABS) <= 15                     # there is room for every one of them
 
 
 def test_messages_alerts_and_battery_never_claim_more_than_they_know():

@@ -146,6 +146,7 @@ SECTION_STEPS = {
     "Ghost hunt": (Step("Sensor tools", "Choose a layout or open the sensor tools.", "buttons", ("LAYOUT", "TOOLS")),),
     "IGA": (Step("Address", "Enter a web address or search term.", "search"),),
     "Media": (Step("Playback", "Play or pause the selected media and move between tracks.", "buttons", ("Play", "Pause", "|<", ">|")),),
+    "Together": (Step("Places", "Type a place and press Search, or press Find me.", "buttons", ("Search", "Find me")),),
     "Terminal": (Step("Shell tabs", "Choose an open shell or create another terminal tab.", "subtabs"),),
     "Wi-Fi+": (Step("Stop operations", "Use the hard kill control to stop operations and restore the radio.", "buttons", ("HARD KILL  (stop everything, restore radio)",)),),
 }

@@ -119,6 +119,16 @@ CREDITS = [
     {"role": "Covered ground idea", "names": ["Baph0Mau5"],
      "detail": "Rune, where showing the streets already covered was first seen",
      "features": ("app",)},
+    {"role": "Together", "names": ["Shane Rounce"],
+     "detail": "Places, weather and world moments from to.gether.earth. Every answer shows its own credits in the "
+               "tab, and the full list is at to.gether.earth/sources",
+     "groups": [
+         (("together",), ("Place data from GeoNames (CC BY 4.0)",
+                          "Weather data from MET Norway (CC BY 4.0)",
+                          "Facts from Wikidata, Unicode CLDR, GBIF, NASA POWER, FAOSTAT and the World Bank",
+                          "Radio stations from Radio Browser",
+                          "Receivers listed by KiwiSDR and run by their owners")),
+     ]},
     {"role": "Amateur radio list", "names": ["ko6ejv"],
      "detail": "hConsole (github.com/ko6ejv/hConsole, MIT licence), where the list of what works on a uConsole "
                "comes from",

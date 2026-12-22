@@ -619,7 +619,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
               offline_maps=False, webaccess=False, tool_index=False, occupancy=False, shortcuts=False,
-              tools=False, comms_plan=False, library=False, open_windows=False):
+              tools=False, comms_plan=False, library=False, open_windows=False, together=False):
     """Tabs in order: Home, Shortcuts, Wi-Fi, Bluetooth, hardware and app tabs, Tools, Everything, Credits,
     Help, the optional add-ons, and Settings last. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
@@ -695,6 +695,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
         names.append("Media")
     if terminal:                                # the optional interactive terminal, only when it is installed
         names.append("Terminal")
+    if together:                                # the optional tab for to.gether.earth, only when it is installed
+        names.append("Together")
     if wifi_active:                             # the opt-in, operator-only Wi-Fi+ tab, only when its switch is on
         names.append("Wi-Fi+")
     names.append("Settings")                    # preferences come last, after every tab you work in
@@ -1111,7 +1113,7 @@ TAB_ICONS = {"Wi-Fi": "globe", "GPS": "compass", "LoRa": "email",
              "IGA": "iga", "Media": "media", "Terminal": "code", "Radio": "media", "Decoders": "search", "Transmit": "shield",
              "Satellites": "compass", "Favourites": "notes", "Files": "notes", "Offline maps": "globe",
              "Web access": "server", "Tool index": "search", "Occupancy": "growth",
-             "Comms plan": "email", "Library": "notes", "Windows": "blocks"}
+             "Comms plan": "email", "Library": "notes", "Windows": "blocks", "Together": "globe"}
 
 SUN = [
     "................",

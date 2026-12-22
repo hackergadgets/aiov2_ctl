@@ -205,6 +205,7 @@ TAB_PURPOSE = {
     "Wiki": "Read the offline AIO guides.",
     "Library": "Read your own books, PDFs and Kiwix files with no network.",
     "Ghost hunt": "Review and record changes across sensors.",
+    "Together": "Look up and compare places, and see world moments, from to.gether.earth.",
     "IGA": "Browse the web.",
     "Media": "Play local music and videos.",
     "Terminal": "Open shells in separate terminal tabs.",
@@ -486,6 +487,26 @@ TAB_ICONS["Transmit"] = [                              # an antenna mast radiati
     ".....#....#.....",
     ".....#....#.....",
     "....#......#....",
+    "................",
+]
+
+
+TAB_ICONS["Together"] = [                              # a globe with two people's marks on it
+    "................",
+    ".....######.....",
+    "...##..#...##...",
+    "..#...#.#....#..",
+    "..#..#...#...#..",
+    ".#..oo....#...#.",
+    ".#..oo....#...#.",
+    ".##############.",
+    ".#...#....oo..#.",
+    ".#...#....oo..#.",
+    "..#..#...#...#..",
+    "..#...#.#....#..",
+    "...##..#...##...",
+    ".....######.....",
+    "................",
     "................",
 ]
 

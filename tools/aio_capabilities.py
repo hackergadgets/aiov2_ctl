@@ -18,6 +18,7 @@ FEATURES = {
     "browser": ("gui", "Ops-App.md"),
     "media": ("gui", "Media-Player.md"),
     "terminal": ("gui", "Ops-App.md"),
+    "together": ("gui", "Together.md"),
     "gps": ("gui console", "GPS.md"),
     "mesh": ("gui console", "LoRa-Mesh.md"),
     "sdr": ("gui console", "SDR.md"),

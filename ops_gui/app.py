@@ -100,7 +100,7 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get(terminal.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
-    for tab in ("AI Console", "Local chat"):
+    for tab in ("AI Console", "Local chat", "Together"):
         page = getattr(win, "pages", {}).get(tab)
         if callable(getattr(page, "stop", None)):
             out.append(page)
@@ -485,8 +485,8 @@ def build_window(plugin_registry=None):
             self.home = home_panel.build_panel(self)
             self.pages = {"Home": self.home, "Network": net_panel.build_panel(self), "Wi-Fi": self.wifi, "Flipper": self.flip,
                           "Help": self.help}
-            from . import (ai_console, apps, ghost, iga, library_panel, local_chat, media, power_tools, terminal, wiki,
-                           wifi_active)
+            from . import (ai_console, apps, ghost, iga, library_panel, local_chat, media, power_tools, terminal,
+                           together_panel, wiki, wifi_active)
             self.pages[power_tools.TAB] = power_tools.build_panel(self, Switch)
             self.optional_tabs = (
                 ("wiki_on", wiki.enabled, "Wiki", wiki.build),
@@ -496,6 +496,7 @@ def build_window(plugin_registry=None):
                 ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
                 ("local_chat_on", local_chat.wanted, local_chat.TAB, local_chat.build),
                 ("ai_console_on", lambda: bool(ai_console.available_assistants()), ai_console.TAB, ai_console.build),
+                ("together_on", together_panel.wanted, together_panel.TAB, together_panel.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
                  lambda w: w.make_tiles_page()),
@@ -923,6 +924,7 @@ def build_window(plugin_registry=None):
                                   iga=getattr(self, "iga_on", False),
                                   media=getattr(self, "media_on", False),
                                   terminal=getattr(self, "terminal_on", False),
+                                  together=getattr(self, "together_on", False),
                                   wifi_active=getattr(self, "wifi_active_on", False),
                                   radio=bool(self.settings.get("radio_tab")),
                                   decoders=bool(self.settings.get("decoders_tab")),
@@ -1095,7 +1097,8 @@ def build_window(plugin_registry=None):
         def sync_optional_tabs(self):
             """Re-read feature switches and reconcile the tab strip without building unopened pages."""
             self.read_optional_tabs()
-            for flag, tab in (("ai_console_on", "AI Console"), ("local_chat_on", "Local chat")):
+            for flag, tab in (("ai_console_on", "AI Console"), ("local_chat_on", "Local chat"),
+                              ("together_on", "Together")):
                 if getattr(self, flag, False):
                     continue
                 page = getattr(self, "pages", {}).get(tab)
@@ -1120,10 +1123,10 @@ def build_window(plugin_registry=None):
         def optional_switches(self):
             """{feature key: switch present} for the features whose tab the app gates on its own switch file,
             so the Features list can be reconciled to what the tab actually follows (features.reconcile)."""
-            from . import wiki, ghost, iga, media, terminal, wifi_active
+            from . import wiki, ghost, iga, media, terminal, together_panel, wifi_active
             return {"wiki": bool(wiki.enabled()), "ghost": bool(ghost.wanted()),
                     "browser": bool(iga.wanted()), "media": bool(media.wanted()),
-                    "terminal": bool(terminal.wanted()),
+                    "terminal": bool(terminal.wanted()), "together": bool(together_panel.wanted()),
                     "wifi-active": bool(wifi_active.wanted())}
 
         def tab_dragged(self):

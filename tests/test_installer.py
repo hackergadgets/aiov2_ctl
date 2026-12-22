@@ -63,7 +63,7 @@ class RegistryTests(unittest.TestCase):
     def test_the_features_are_the_ones_asked_for_in_order(self):
         self.assertEqual(a.feature_keys(), ["core", "tray", "app", "console", "wiki", "wikipics", "ghost", "browser",
                                             "media", "terminal", "gps",
-                                            "gpsspeed", "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "listening", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "flipper", "wifi-active", "autostart"])
+                                            "gpsspeed", "mesh", "sdr", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "listening", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "wifi-active", "autostart"])
 
     def test_keys_are_unique(self):
         self.assertEqual(len(a.feature_keys()), len(set(a.feature_keys())))
@@ -79,7 +79,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([f["key"] for f in a.FEATURES if f["required"]], ["core"])
 
     def test_features_that_are_off_by_default(self):
-        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "gpsspeed", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "flipper", "wifi-active", "autostart"])
+        self.assertEqual([f["key"] for f in a.FEATURES if not f["default"]], ["wikipics", "ghost", "browser", "gpsspeed", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "wifi-active", "autostart"])
 
     def test_every_hardware_key_is_one_the_facts_report_and_has_words_for_when_it_is_missing(self):
         facts = a.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
@@ -275,7 +275,7 @@ class PlanTests(unittest.TestCase):
 
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
         kinds = {"apt", "copy", "sudoers", "udev", "gps-speed", "systemd", "service-off", "launchers", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
-                 "browser-on", "media-on", "terminal-on", "wifi-active-on", "wifi-active-sudoers",
+                 "browser-on", "media-on", "terminal-on", "together-on", "wifi-active-on", "wifi-active-sudoers",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
             for field in ("id", "feature", "kind", "detail", "root", "undo"):
@@ -1650,6 +1650,7 @@ class UninstallTests(unittest.TestCase):
                    "/home/shane/.local/share/aiov2_ctl/iga/enabled",
                    "/home/shane/.local/share/aiov2_ctl/media/enabled",
                    "/home/shane/.local/share/aiov2_ctl/terminal/enabled",
+                   "/home/shane/.local/share/aiov2_ctl/together/enabled",
                    "/home/shane/.local/share/applications/iga-browser.desktop")
         for p in paths:
             self.assertTrue(p.startswith(allowed), p)
@@ -2063,7 +2064,7 @@ class TierTests(unittest.TestCase):
         self.assertEqual(a.feature_tier("core"), "required")        # the only required feature
         for key in ("tray", "app", "gps", "sdr", "media", "terminal"):
             self.assertEqual(a.feature_tier(key), "recommended", key)
-        for key in ("wikipics", "ghost", "browser", "gpsspeed", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "flipper", "autostart"):
+        for key in ("wikipics", "ghost", "browser", "gpsspeed", "adsb", "wxsat", "dab", "iqfiles", "wxalerts", "aprs", "sensors433", "pagers", "nettools", "webtools", "passtools", "wirelesstools", "hamradio", "library", "together", "flipper", "autostart"):
             self.assertEqual(a.feature_tier(key), "optional", key)
         self.assertEqual(a.feature_tier(a.feature_row("app")), "recommended")   # a row works as well as a key
 

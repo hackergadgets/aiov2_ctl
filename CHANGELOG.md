@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added an optional **Together** tab for my site to.gether.earth: look up a place, compare two, see world moments, and find radio stations and KiwiSDR receivers near a place. The Map tab can show who is on Together now and Home can show the latest moment. It is off by default. Your position is sent only when you press Find me, rounded to about a kilometre. You can also choose to send counts of what your uConsole hears, behind a separate switch that shows exactly what goes. My site is not taking those yet, and the tab says so (#557).
+
 - I've added **Covered ground** to the Map tab. It shades where my saved wardrive logs and GPS tracks have been and says how much of the area in view that is. It is off by default and nothing leaves the uConsole. The idea came from Baph0Mau5's Rune (#552).
 
 - I've added a light sleep, off by default: the screen goes off and the processor drops to its lowest speed until a short press of the power key puts everything back. Radios, rails and programs keep running. Use `aiov2_ctl --light-sleep` or Settings > Power. The idea comes from uConsole-sleep by paragonnov (#547).

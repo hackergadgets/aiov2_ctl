@@ -13459,6 +13459,10 @@ FEATURES = (
                 "Platform.",
      "required": False, "default": False, "apt": ("poppler-utils", "python3-libzim", "kiwix-tools"), "hardware": None,
      "needs": ("app",)},
+    {"key": "together", "title": "Together",
+     "summary": "A tab for to.gether.earth: look up and compare places, see world moments, and find radio stations and "
+                "KiwiSDR receivers. It uses the network when you ask it to and never sends your exact position.",
+     "required": False, "default": False, "apt": (), "hardware": None, "needs": ("app",)},
     {"key": "flipper", "title": "Flipper and Marauder",
      "summary": "The rule that lets you, not just root, open a Flipper Zero or ESP32 board on USB.",
      "required": False, "default": False, "apt": (), "hardware": "flipper", "needs": ("core",)},
@@ -14113,6 +14117,8 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
             present.add("media-on")
         if _user_marker_present(Path(terminal_home(who.pw_dir)) / "enabled"):
             present.add("terminal-on")
+        if _user_marker_present(Path(together_home(who.pw_dir)) / "enabled"):
+            present.add("together-on")
         if _user_marker_present(Path(wifi_active_home(who.pw_dir)) / "enabled"):
             present.add("wifi-active-on")
     # The rules file can only be read by root; anyone else asks sudo what they may run, which needs no password
@@ -14165,6 +14171,7 @@ FEATURE_MARKERS = {
     "browser": ("browser-on", "browser-launcher"),
     "media": ("media-on",),
     "terminal": ("terminal-on",),
+    "together": ("together-on",),
     "wifi-active": ("wifi-active-on",),
     "gpsspeed": ("gps-speed",),
     "sdr": ("sdr-recovery",),
@@ -14464,6 +14471,11 @@ def terminal_home(home: PlannerPath) -> str:
     return _feature_home(home, "terminal")
 
 
+def together_home(home: PlannerPath) -> str:
+    """Where a user's Together tab switch and private file are kept: only on the device, only for that user."""
+    return _feature_home(home, "together")
+
+
 def wifi_active_home(home: PlannerPath) -> str:
     """Where the operator's Wi-Fi+ switch and private captures live: only on the device, only for that user."""
     return _feature_home(home, "wifi-active")
@@ -14542,6 +14554,22 @@ def _terminal_steps(key: str, state: PlannerState) -> list[PlanStep]:
                   f"Switch on the Terminal tab in the ops app for {user}: an empty file, {folder}/enabled. It "
                   f"runs your own login shell in a pseudo terminal, as you, never as root; it switches no rail "
                   f"and sends nothing anywhere.",
+                  False, f"Remove {folder}/enabled", path=folder)]
+
+
+def _together_steps(key: str, state: PlannerState) -> list[PlanStep]:
+    """The one step for the Together tab: an empty switch file, written as the user. Nothing is installed."""
+    user, home = state.get("user"), state.get("home")
+    if not user or not home:
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the Together tab"), False,
+                      "", blocks=True)]
+    folder = together_home(home)
+    return [_step(key, "on", "together-on",
+                  f"Switch on the Together tab in the ops app for {user}: an empty file, {folder}/enabled, the "
+                  f"folder 0700. It reads places, weather and world moments from to.gether.earth while you use it. "
+                  f"It installs no packages and switches no rail. Your position is sent only when you press Find "
+                  f"me, rounded to about a kilometre. Sending signals has its own switch in the tab, off to begin "
+                  f"with.",
                   False, f"Remove {folder}/enabled", path=folder)]
 
 
@@ -14896,6 +14924,8 @@ def install_plan(
             plan += _media_steps(key, state)
         elif key == "terminal":
             plan += _terminal_steps(key, state)
+        elif key == "together":
+            plan += _together_steps(key, state)
         elif key == "wifi-active":
             plan += _wifi_active_steps(key, state)
         elif key == "sdr":
@@ -16968,6 +16998,11 @@ def _act_terminal_on(step: InstallStep, ctx: InstallContext,
     return _act_feature_switch_on(step, ctx, run, "Terminal")
 
 
+def _act_together_on(step: InstallStep, ctx: InstallContext,
+                     run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
+    return _act_feature_switch_on(step, ctx, run, "Together", private=True)
+
+
 def _act_browser_on(step: InstallStep, ctx: InstallContext,
                     run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
     """The IGA switch file (folder 0700) and its start-menu entry, both as the user, never as root."""
@@ -17157,6 +17192,7 @@ INSTALL_ACTIONS_BY_KIND = {
     "browser-on": _act_browser_on,
     "media-on": _act_media_on,
     "terminal-on": _act_terminal_on,
+    "together-on": _act_together_on,
     "wifi-active-on": _act_wifi_active_on,
     "wifi-active-sudoers": _act_wifi_active_sudoers,
     "wiki-pictures": _act_wiki_pictures,
@@ -17558,6 +17594,7 @@ MARKER_WORDS = {
     "browser-launcher": "the IGA start-menu entry",
     "media-on": "the Media tab's switch",
     "terminal-on": "the Terminal tab's switch",
+    "together-on": "the Together tab's switch",
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
@@ -18949,6 +18986,15 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     f"Switch off the Terminal tab in the ops app, as {user}. The package stays "
                                     f"installed, remove it with apt if you want it gone.", False,
                                     paths=(str(Path(terminal_home(home)) / "enabled"),)))
+        elif key == "together":
+            if not home:
+                plan.append(_unstep(key, "no-user", "note",
+                                    NO_USER_MESSAGE.replace("the ops app", "the Together tab"), False, blocks=True))
+            else:
+                plan.append(_unstep(key, "off", "user-file",
+                                    f"Switch off the Together tab in the ops app, as {user}. The last place you "
+                                    f"looked up stays in {together_home(home)} until you delete it.", False,
+                                    paths=(str(Path(together_home(home)) / "enabled"),)))
         elif key == "wifi-active":
             if not home:
                 plan.append(_unstep(key, "no-user", "note",

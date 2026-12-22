@@ -50,6 +50,7 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `browser` | [IGA browser](IGA-Browser): a small web browser as a tab in the ops app (an open page takes about 350 MB) | no |
 | `media` | [Media player](Media-Player): a native player for local video and audio as a tab in the ops app | yes |
 | `terminal` | A real terminal (your own login shell) as a tab in the ops app | yes |
+| `together` | [Together](Together): places, weather and world moments from to.gether.earth as a tab in the ops app | no |
 | `gps` | GPS (`gpsd`) | yes |
 | `mesh` | LoRa mesh (`meshtasticd`) | yes |
 | `sdr` | Software radio (`rtl-sdr`, and a check that recovers `readsb`) | yes |
