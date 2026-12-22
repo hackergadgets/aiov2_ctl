@@ -96,8 +96,8 @@ class PanelActionTests(unittest.TestCase):
             sock.recv.side_effect = [b'{"class":"TPV","mode":1}\n']
             engine.last_valid_tpv.update(speed=4, track=90, epx=2, epy=3, time="10:21")
             page = SimpleNamespace(gps=engine, tpv=engine.last_tpv, on_fix=None,
-                                   values={key: mock.Mock() for key in ("alt", "speed", "track", "acc", "dop", "sats", "time")})
-            for name in ("status", "fix", "coords", "sky", "bars", "copy_b", "save_b", "position_note"):
+                                   values={key: mock.Mock() for key in ("alt", "speed", "track", "acc", "dop", "sats", "time", "grid")})
+            for name in ("status", "fix", "coords", "sky", "bars", "copy_b", "save_b", "grid_b", "position_note"):
                 setattr(page, name, mock.Mock())
             tick = handler("ops_gui/gps_panel.py", "LivePage", "tick", time=gps.time,
                            gps_track=gps_track, win=SimpleNamespace(gps_format="decimal"),
@@ -111,6 +111,7 @@ class PanelActionTests(unittest.TestCase):
             self.assertIn("51.50000", page.coords.setText.call_args.args[0])
             page.copy_b.setEnabled.assert_called_once_with(False)
             page.save_b.setEnabled.assert_called_once_with(False)
+            page.grid_b.setEnabled.assert_called_once_with(False)
             for label in page.values.values():
                 label.setText.assert_called_once_with("-")
 

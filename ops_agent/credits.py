@@ -62,6 +62,7 @@ CREDITS = [
                       "Mesh quick replies")),
          (("nettools",), ("Network tools",)),
          (("nettools", "webtools", "passtools", "wirelesstools"), ("Security tool groups and the Security page",)),
+         (("hamradio",), ("Amateur radio programs",)),
          (("app", "console"), ("The band plan and MQTT bridge",)),
          (("sdr",), ("DAB, NAVTEX and HFDL",
                      "Automatic PPM calibration",
@@ -115,6 +116,10 @@ CREDITS = [
                      "Presets that are typed and never run")),
          (("library",), ("Offline library and reader",)),
      ]},
+    {"role": "Amateur radio list", "names": ["ko6ejv"],
+     "detail": "hConsole (github.com/ko6ejv/hConsole, MIT licence), where the list of what works on a uConsole "
+               "comes from",
+     "features": ("hamradio",)},
     {"role": "Screensaver art", "names": ["a0s"],
      "detail": "ASCII Reef (github.com/a0s/ascii-reef, MIT licence), which the ASCII reef screensaver follows",
      "features": ("app",)},

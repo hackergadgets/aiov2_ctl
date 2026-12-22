@@ -1898,6 +1898,12 @@ FEATURES = (
      "apt": ("aircrack-ng", "hcxtools", "hcxdumptool", "reaver", "bully", "wifite", "macchanger", "bettercap",
              "wireshark", "tshark"),
      "hardware": None, "needs": ("core",)},
+    {"key": "hamradio", "title": "Amateur radio programs",
+     "summary": "WSJT-X, JS8Call, fldigi, Pat for Winlink, CHIRP and the KLog logbook. It only installs them: "
+                "nothing is started or set up, and transmitting in the app keeps its own switch.",
+     "required": False, "default": False,
+     "apt": ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog"),
+     "hardware": None, "needs": ("core",)},
     {"key": "library", "title": "Offline library",
      "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in Settings, "
                 "Platform.",
@@ -1927,9 +1933,11 @@ OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-sc
 # without it the feature is incomplete and a repair puts it back. The three programs the Network tab itself runs
 # are not in this list, because that feature does not do its job without them.
 SECURITY_FEATURES = ("nettools", "webtools", "passtools", "wirelesstools")
+# The amateur radio programs follow the same rules: a choice, and what a system does not carry is skipped.
+CHOSEN_TOOLS = (*SECURITY_FEATURES, "hamradio")
 NETWORK_TAB_TOOLS = ("nmap", "iperf3", "tcpdump")
 SKIPPABLE_PACKAGES = {f["key"]: tuple(p for p in f["apt"] if p not in NETWORK_TAB_TOOLS)
-                      for f in FEATURES if f["key"] in SECURITY_FEATURES}
+                      for f in FEATURES if f["key"] in CHOSEN_TOOLS}
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
@@ -2139,8 +2147,8 @@ def select_features(args: list[str] | dict[str, Any], facts: Mapping[str, bool] 
         keys = list(opts["only"])
     elif opts.get("bootstrap"):
         # Keep IGA and companion USB permissions opt-in even with hardware attached.
-        # The security tools are a choice as well, never part of a first install.
-        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper", *SECURITY_FEATURES)]
+        # The security tools and amateur radio programs are a choice as well, never part of a first install.
+        keys = [k for k in installable_keys(state) if k not in ("browser", "flipper", *CHOSEN_TOOLS)]
     elif opts["all"]:
         keys = installable_keys(state)
     else:
@@ -6009,8 +6017,9 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
     if found:
         for key in feature_keys():
             f = feature_row(key)
-            # Kali comes with many security tools. Having them is not a wish for this tool to manage them.
-            if key in SECURITY_FEATURES:
+            # Kali comes with many security tools, and an operator may have the radio programs already.
+            # Having them is not a wish for this tool to manage them.
+            if key in CHOSEN_TOOLS:
                 continue
             if key not in FEATURE_MARKERS and f["apt"] and all(p in state.get("installed", ()) for p in f["apt"]):
                 found.append(key)

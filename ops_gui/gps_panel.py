@@ -420,7 +420,7 @@ def build_panel(win, Switch=None):
             self.values = {}
             for r, (key, name) in enumerate((("alt", "Altitude"), ("speed", "Speed"), ("track", "Heading"),
                                              ("acc", "Accuracy"), ("dop", "Dilution"), ("sats", "Satellites"),
-                                             ("time", "UTC time"))):
+                                             ("time", "UTC time"), ("grid", "Grid square"))):
                 a = QLabel(name)
                 a.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
                 b = QLabel("-")
@@ -561,14 +561,22 @@ def build_panel(win, Switch=None):
             self.position_note = QLabel()
             self.position_note.setWordWrap(True)
             row.addWidget(self.position_note, 1)
+            self.grid_b = QPushButton("Copy grid square")
+            self.grid_b.setToolTip("For programs that ask for your locator, such as WSJT-X, JS8Call and Pat.")
+            self.grid_b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.grid_b.setProperty("aceCompact", True)
+            self.grid_b.setStyleSheet("font-size: 12pt; padding: 0px 12px;")
+            position_keys.addWidget(self.grid_b)
             self.set_position_ready(False)
             root.addLayout(row)
             self.copy_b.clicked.connect(self.copy)
             self.save_b.clicked.connect(self.save)
+            self.grid_b.clicked.connect(self.copy_grid)
 
         def set_position_ready(self, live):
             self.copy_b.setEnabled(live)
             self.save_b.setEnabled(live)
+            self.grid_b.setEnabled(live)
             self.position_note.setText("" if live else "Waiting for a live position.")
 
         # ---- the hardware clock (#529)
@@ -920,6 +928,7 @@ def build_panel(win, Switch=None):
             self.values["dop"].setText("   ".join(dop) or "-")
             self.values["sats"].setText(f"{q['used']} used of {q['visible']} visible" if q else "-")
             self.values["time"].setText(tpv.get("time") or "-")
+            self.values["grid"].setText(gps_track.maidenhead(tpv.get("lat"), tpv.get("lon")) or "-")
             self.sky.set_sats(g.sky_data)
             self.bars.set_rows(sat_rows(g.sky_data))
             # copy, save and check-in act on the position, so they need a fresh fix, not a last-known one
@@ -956,6 +965,15 @@ def build_panel(win, Switch=None):
                 return
             QApplication.clipboard().setText(f"{t.get('lat'):.6f}, {t.get('lon'):.6f}")
             self.status.setText("Coordinates copied.")
+
+        def copy_grid(self):
+            t = self.gps.current_fix() if self.gps else None
+            grid = gps_track.maidenhead(t.get("lat"), t.get("lon")) if t else ""
+            if not grid:
+                self.status.setText("A live GPS fix is needed to copy the grid square.")
+                return
+            QApplication.clipboard().setText(grid)
+            self.status.setText(f"Grid square {grid} copied.")
 
         def save(self):
             t = self.gps.current_fix() if self.gps else None

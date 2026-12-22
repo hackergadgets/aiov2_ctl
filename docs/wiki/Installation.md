@@ -32,7 +32,7 @@ Before running the controller, the script checks that it compiles as Python. It 
 sh install.sh --dry-run
 ```
 
-On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools) and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
+On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools), the amateur radio programs and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
 
 ## 2. Choose the features
 
@@ -59,6 +59,7 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `webtools` | Web and DNS tools for the terminal | no |
 | `passtools` | Password and hash tools for the terminal | no |
 | `wirelesstools` | Wireless and capture tools for the terminal | no |
+| `hamradio` | Amateur radio programs: WSJT-X, JS8Call, fldigi, Pat, CHIRP and KLog | no |
 | `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
 
@@ -121,9 +122,12 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Web and DNS tools | `nikto`, `whatweb`, `dirb`, `gobuster`, `ffuf`, `wfuzz`, `sqlmap`, `dnsrecon`, `dnsenum`, `whois` |
 | Password and hash tools | `john`, `hashcat`, `hydra`, `medusa`, `ncrack`, `cewl`, `crunch` |
 | Wireless and capture tools | `aircrack-ng`, `hcxtools`, `hcxdumptool`, `reaver`, `bully`, `wifite`, `macchanger`, `bettercap`, `wireshark`, `tshark` |
+| Amateur radio programs | `wsjtx`, `js8call`, `fldigi`, `pat`, `chirp`, `klog` |
 | Offline library | `poppler-utils`, `python3-libzim`, `kiwix-tools` |
 
 The security tools come from the system's own package sources, the same way on Debian and Kali. One that a system does not have is named in the plan and skipped, and the rest still goes in. On Debian `nikto` is in the `non-free` section, so it is skipped unless that section is enabled. Only use these tools on networks and systems you own or have permission to test. Installing the wireless group does not switch on authorised Wi-Fi testing in the app, which keeps its own switch and permission check.
+
+The amateur radio programs come from the system's own sources too, and one that a system does not have is named and skipped in the same way. GridTracker is not in the Debian or Kali sources, so it is not part of the group. The feature only installs the programs. It starts nothing, changes none of their settings and does not touch the app's own transmit switch. You need a licence to transmit on the amateur bands. For your locator, use **Copy grid square** on the [GPS](GPS.md) tab. The list of what works on a uConsole comes from [hConsole](https://github.com/ko6ejv/hConsole) by ko6ejv.
 
 The bootstrap treats the bitmap fonts and qrencode as optional when unavailable in the package sources. It also installs missing bundled font families under your own data directory (normally `~/.local/share/fonts/aiov2_ctl`) and refreshes the font cache.
 
