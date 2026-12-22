@@ -152,10 +152,13 @@ def test_focus_starts_on_next_and_never_on_install(monkeypatch):
         assert window.focusWidget() is window.back_button       # a stray press goes back, it does not install
         window.back_button.click()
         assert window.stack.currentIndex() == 0 and window.focusWidget() is window.next_button
-        window.repair_button.setFocus()
+        # Only placed when the window first opens. Which control has it after a hide is up to Qt, and that differs.
+        placed = []
+        monkeypatch.setattr(window, "place_focus", lambda: placed.append(1))
         window.hide()
         window.show()
-        assert window.focusWidget() is window.repair_button     # only placed when the window first opens
+        app.processEvents()
+        assert placed == []
     finally:
         window.close()
         app.processEvents()
