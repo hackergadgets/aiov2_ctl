@@ -500,3 +500,17 @@ def test_in_the_real_window(qt, offline_layout, tmp_path, monkeypatch):
         panel.sdr = win.sdr = None
         win.close()
         offline_layout(win)
+
+
+def test_an_action_from_outside_shows_its_card_and_uncovers_the_tab(monkeypatch):
+    from types import SimpleNamespace
+    from ops_gui import squelch_cards, squelch_view
+    seen = []
+    monkeypatch.setattr(squelch_cards, "show", lambda win, card: seen.append(card))
+    monkeypatch.setattr(squelch_view, "close", lambda win: seen.append("closed"))
+    win = SimpleNamespace()
+    sq.show_off(win, "tune", {"kind": "sdr"})
+    sq.show_off(win, "open_tab", None)
+    assert seen == [{"kind": "sdr"}, "closed", None]
+    monkeypatch.setattr(squelch_cards, "show", lambda win, card: 1 / 0)
+    sq.show_off(win, "tune", {"kind": "sdr"})                   # a card that fails never loses the answer

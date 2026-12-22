@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- I've added **Squelch**, a small pixel face you can talk to. Turn it on in **Settings > Accessibility**, then press the face at the top right. It can open tabs, play internet radio, and tune the SDR or a CB channel, and a small card slides out from that radio's glow. Common requests work offline. Anything else can go to a local model or Claude, and it says so before anything leaves the uConsole. It asks before switching a rail and it cannot transmit.
+
+- I've made Claude Code and Codex easy to add. The **AI Console** tab installs them, signs you in and starts them, and web links in both terminals can be opened from the app.
+
 - I've fixed the installer pushing its buttons off the bottom of the screen when a lot is ticked. The buttons stay put and long text scrolls in its own panel.
 - I've added tools that let an assistant use the open app: open tabs, find and play internet radio stations, tune the SDR or a CB channel, and stop them again. It has to ask on the screen before it switches a power rail, and it can never transmit. The [agent guide](docs/agent-guide.md) lists them.
 

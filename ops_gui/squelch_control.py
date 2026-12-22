@@ -624,6 +624,17 @@ def run_async(win, name, args, done):
 
 # ---- the app's private socket
 
+def show_off(win, name, card):
+    """The little card for what an assistant just did, with the full view out of the way when it opened a tab."""
+    from . import squelch_cards, squelch_view
+    try:
+        if name == "open_tab":
+            squelch_view.close(win)
+        squelch_cards.show(win, card)
+    except Exception as exc:                                    # the action worked, and its answer still has to go back
+        print(f"squelch: no card ({type(exc).__name__})", file=sys.stderr)
+
+
 def request(win, message):
     """A message on the app's private socket: `squelch {"action": ..., "args": {...}}`. None when it is not for us,
     otherwise a reply that comes when the action is over. The window is left where it is."""
@@ -643,6 +654,7 @@ def request(win, message):
     def tell(got):
         if got["ok"] and asked["action"] not in READS:
             win.say(f"Squelch: {got['text']}")
+            show_off(win, asked["action"], got["card"])
         later.send(json.dumps(got))
     from PyQt6.QtCore import QTimer
     QTimer.singleShot(0, lambda: run_async(win, asked["action"], asked["args"], tell))
