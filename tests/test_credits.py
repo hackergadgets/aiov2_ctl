@@ -273,10 +273,122 @@ def test_fullscreen_audio_duck_and_restore(monkeypatch, finish):
             off()
         assert win.sdr.audio_gain == 16
         assert audio.volume() == pytest.approx(0.8)
+        if finish == "complete":
+            # The film is over: sound is back, and the picture rests on the end card until it is dismissed.
+            assert win.isFullScreen() and overlay.isVisible()
+            assert not overlay.findChild(QPushButton).isVisible()
+            assert not overlay.grab().isNull()
+            now[0] += 60
+            timer.timeout.emit()
+            assert win.isFullScreen()
+            overlay.findChild(QPushButton).click()
         if finish != "silent":
             assert not win.isFullScreen()
             assert not timer.isActive()
     finally:
         off()
         ended.set()
+        win.close()
+
+
+def test_shane_is_credited_for_the_app_and_its_long_list():
+    entry = next(e for e in credits.CREDITS if e["names"] == ["Shane Rounce"])
+    assert "began as its own program" in entry["detail"]
+    lines = [line for _, group in entry["groups"] for line in group]
+    assert len(lines) >= 45 and len(lines) == len(set(lines))
+    for line in ("The Ops app: its design, layout and tabs", "The Ops console", "Feature installer, plans and repair",
+                 "Tests, continuous integration and releases", "Screensavers and the desktop idle service"):
+        assert line in lines
+    # Nobody else's credit was taken away to make it longer.
+    roles = [e["role"] for e in credits.CREDITS]
+    assert roles == ["Original hardware and software", "Software", "Contributed features", "Contributors", "Dependencies"]
+    others = [line for e in credits.CREDITS if e["names"] != ["Shane Rounce"] for _, g in e.get("groups", ()) for line in g]
+    assert not set(lines) & set(others)
+
+
+def test_credits_only_show_what_is_installed_for_the_new_lines():
+    lines = credits.roll_lines(credits.credits_for({"core"}))
+    assert "Design, architecture and direction" in lines
+    assert "The Ops console" not in lines and "Network tools" not in lines
+    assert "Network tools" in credits.roll_lines(credits.credits_for({"core", "nettools"}))
+
+
+def test_roll_is_finished_once_it_has_left_the_top():
+    assert not credits.roll_finished(0, 200, 400)
+    assert not credits.roll_finished(14999, 200, 400, px_per_s=40)
+    assert credits.roll_finished(15000, 200, 400, px_per_s=40)
+    assert not credits.roll_finished(-5, 0, 10)
+
+
+def test_block_letters_are_five_even_rows_for_both_names():
+    for name in credits.END_NAMES:
+        rows = credits.banner_rows(name)
+        assert len(rows) == 5 and len({len(row) for row in rows}) == 1
+        assert set("".join(rows)) <= {"#", " "} and all("#" in row for row in rows)
+        assert all(ch in credits.BLOCK_LETTERS for ch in name)
+    for letter, rows in credits.BLOCK_LETTERS.items():
+        assert len(rows) == 5 and len({len(row) for row in rows}) == 1, letter
+    assert len(credits.banner_rows("ACE MEDIA")[0]) == 8 * 5 + 3 + 8
+    assert credits.banner_rows("a?c") == credits.banner_rows("AC")
+
+
+def test_end_card_thanks_and_names_both():
+    card = credits.end_card()
+    assert card["thanks"] == "THANK YOU FOR WATCHING"
+    assert [name for name, _ in card["names"]] == ["ACE MEDIA", "HACKER GADGETS"]
+    assert "uConsole" in card["note"]
+
+
+def test_close_button_waits_for_a_real_move_of_the_pointer():
+    assert not credits.controls_due(50, 0.2)          # things moving under the pointer as it appears
+    assert not credits.controls_due(3, 5.0)           # a nudge
+    assert credits.controls_due(6, 0.7)
+    assert credits.controls_due(40, 2.0)
+
+
+def test_nothing_is_on_the_roll_until_the_pointer_moves(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication, QPushButton, QVBoxLayout, QWidget
+    from ops_gui import credits_panel
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(credits, "start_tune", lambda run=None: None)
+    monkeypatch.setattr(credits_panel, "load_installed", lambda run=None: None)
+    now = [500.0]
+    monkeypatch.setattr(credits_panel.time, "monotonic", lambda: now[0])
+
+    class Win(QWidget):
+        theme = "dark"
+    win = Win()
+    w, _on, off = credits_panel.build_panel(win)
+    QVBoxLayout(win).addWidget(w)
+    win.resize(640, 480)
+    win.show()
+
+    def move(overlay, x, y):
+        event = QMouseEvent(QEvent.Type.MouseMove, QPointF(x, y), QPointF(x, y), Qt.MouseButton.NoButton,
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+        overlay.mouseMoveEvent(event)
+    try:
+        next(b for b in w.findChildren(QPushButton) if b.text() == "Play").click()
+        overlay = win.findChild(QWidget, "creditsFullscreen")
+        close = overlay.findChild(QPushButton)
+        assert [b.text() for b in overlay.findChildren(QPushButton)] == ["X"]
+        assert not close.isVisible() and overlay.cursor().shape() == Qt.CursorShape.BlankCursor
+        move(overlay, 100, 100)
+        move(overlay, 160, 100)
+        assert not close.isVisible()                       # too soon after it appeared
+        now[0] += 2
+        move(overlay, 161, 100)
+        assert close.isVisible() and overlay.cursor().shape() == Qt.CursorShape.ArrowCursor
+        app.processEvents()
+        assert close.geometry().right() <= overlay.width() and close.geometry().top() == 12
+        assert close.pos() == QPoint(overlay.width() - close.width() - 12, 12)
+        overlay.hide_controls()
+        assert not close.isVisible() and overlay.cursor().shape() == Qt.CursorShape.BlankCursor
+        close.click()
+        assert win.findChild(QWidget, "creditsFullscreen") is None or not overlay.isVisible()
+    finally:
+        off()
         win.close()

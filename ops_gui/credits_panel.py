@@ -13,6 +13,7 @@ import time
 from ops_agent import credits
 
 TICK_MS = 33
+CONTROLS_HIDE_MS = 3000          # the close button goes away again this long after the pointer stops
 
 
 def load_installed(run=subprocess.run):
@@ -27,7 +28,7 @@ def load_installed(run=subprocess.run):
 
 def build_panel(win, Switch=None):
     """Return (widget, activate, deactivate). Leaving the panel stops the roll and the tune."""
-    from PyQt6.QtCore import QRect, QRectF, Qt, QTimer
+    from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
     from PyQt6.QtGui import QColor, QPainter, QPen, QShortcut
     from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -36,7 +37,7 @@ def build_panel(win, Switch=None):
     def tok():
         return style.TOKENS["light" if getattr(win, "theme", "dark") == "light" else "dark"]
 
-    state = {"entries": credits.credits_for(None), "start": None, "session": None}
+    state = {"entries": credits.credits_for(None), "start": None, "session": None, "ended": False}
     volumes = []
     window_return = None
     fullscreen = fullscreen_roll = None
@@ -69,12 +70,41 @@ def build_panel(win, Switch=None):
             self.setMinimumHeight(200)
             self.content_h = None
 
+        def paint_end_card(self, p, t):
+            """What the roll rests on: the thanks and the two names as pixel block letters."""
+            card = credits.end_card()
+            w, h = self.width(), self.height()
+            widest = max(len(rows[0]) for _, rows in card["names"])
+            cell = max(2, min((w - 48) // widest, h // 40))
+            block = 5 * cell
+            total = 40 + 28 + sum(block + 26 for _ in card["names"]) + 30
+            y = max(8, (h - total) // 2)
+            p.setFont(style.pixel_font(32 if w >= 700 else 16))
+            p.setPen(QColor(t["text"]))
+            p.drawText(QRectF(0, y, w, 40), int(Qt.AlignmentFlag.AlignCenter), card["thanks"])
+            y += 40 + 28
+            for index, (_name, rows) in enumerate(card["names"]):
+                colour = QColor(t["accent"] if index == 0 else t["accent2"])
+                left = (w - len(rows[0]) * cell) // 2
+                for r, row in enumerate(rows):
+                    for c, mark in enumerate(row):
+                        if mark == "#":
+                            p.fillRect(QRect(left + c * cell, y + r * cell, cell, cell), colour)
+                y += block + 26
+            p.setFont(style.pixel_font(16))
+            p.setPen(QColor(t["muted"]))
+            p.drawText(QRectF(0, y, w, 24), int(Qt.AlignmentFlag.AlignCenter), card["note"])
+
         def paintEvent(self, _e):
             t = tok()
             p = QPainter(self)
             p.fillRect(self.rect(), QColor(t["field"]))
             p.setPen(QPen(QColor(t["border"]), 2))
             p.drawRect(self.rect().adjusted(1, 1, -1, -1))
+            if state["ended"] and state["start"] is not None:
+                self.paint_end_card(p, t)
+                p.end()
+                return
             font = style.pixel_font(16)
             p.setFont(font)
             line_h = 22
@@ -98,6 +128,66 @@ def build_panel(win, Switch=None):
                     p.drawText(QRectF(8, top, width, height), int(flags), text)
                 top += height
             p.end()
+
+    class Overlay(QWidget):
+        """The full screen roll. Nothing but the credits shows until the pointer is really moved; then a
+        small close button appears in the corner for a few seconds."""
+
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.setMouseTracking(True)
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.setCursor(Qt.CursorShape.BlankCursor)
+            self.shown_at, self.origin = time.monotonic(), None
+            self.close_b = QPushButton("X", self)
+            self.close_b.setObjectName("iconbtn")
+            self.close_b.setToolTip("Close the credits")
+            self.close_b.setFixedSize(44, 44)
+            self.close_b.hide()
+            self.hide_timer = QTimer(self)
+            self.hide_timer.setSingleShot(True)
+            self.hide_timer.setInterval(CONTROLS_HIDE_MS)
+            self.hide_timer.timeout.connect(self.hide_controls)
+
+        def place(self):
+            self.close_b.move(self.width() - self.close_b.width() - 12, 12)
+
+        def resizeEvent(self, event):
+            self.place()
+            super().resizeEvent(event)
+
+        def show_controls(self):
+            self.place()
+            self.close_b.show()
+            self.close_b.raise_()
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.hide_timer.start()
+
+        def hide_controls(self):
+            self.close_b.hide()
+            self.setCursor(Qt.CursorShape.BlankCursor)
+            self.origin = None
+
+        def mouseMoveEvent(self, event):
+            here = event.position().toPoint()
+            if self.origin is None:
+                self.origin = QPoint(here)
+            moved = (here - self.origin).manhattanLength()
+            if self.close_b.isVisible() or credits.controls_due(moved, time.monotonic() - self.shown_at):
+                self.show_controls()
+            super().mouseMoveEvent(event)
+
+        def mousePressEvent(self, event):
+            if state["ended"]:
+                on_stop()                      # resting on the end card: a click anywhere closes it
+            else:
+                self.show_controls()
+
+        def keyPressEvent(self, event):
+            if state["ended"]:
+                on_stop()
+            else:
+                super().keyPressEvent(event)
 
     w = QWidget()
     lay = QVBoxLayout(w)
@@ -153,11 +243,18 @@ def build_panel(win, Switch=None):
         now = time.monotonic()
         if hasattr(win, "last_input"):
             win.last_input = now  # keep the app screensaver away during the roll
+        if state["ended"]:
+            return                             # resting on the end card: nothing moves
         elapsed = now - state["start"]
-        if fullscreen_roll.content_h is not None and elapsed * 40 >= fullscreen_roll.height() + fullscreen_roll.content_h:
-            on_stop()
-        else:
-            fullscreen_roll.update()
+        if fullscreen_roll.content_h is not None and credits.roll_finished(
+                elapsed * 1000, fullscreen_roll.height(), fullscreen_roll.content_h):
+            # The film is over: the tune stops, other sound comes back, and the picture rests on the end card.
+            state["ended"] = True
+            session = state["session"]
+            session["done"].set()
+            credits.stop_tune(session["proc"])
+            restore_audio()
+        fullscreen_roll.update()
 
     timer.timeout.connect(tick)
 
@@ -170,17 +267,17 @@ def build_panel(win, Switch=None):
             win.saver_stop()
         if hasattr(win, "nav_drop"):
             win.nav_drop()
-        fullscreen = QWidget(window)
+        fullscreen = Overlay(window)
         fullscreen.setObjectName("creditsFullscreen")
         fullscreen.setAutoFillBackground(True)
         layout = QVBoxLayout(fullscreen)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         fullscreen_roll = Roll()
+        fullscreen_roll.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        fullscreen_roll.setMouseTracking(True)
         layout.addWidget(fullscreen_roll, 1)
-        full_stop = QPushButton("Stop")
-        full_stop.clicked.connect(on_stop)
-        layout.addWidget(full_stop)
+        fullscreen.close_b.clicked.connect(on_stop)
         shortcut = QShortcut(Qt.Key.Key_Escape, fullscreen)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(on_stop)
@@ -190,9 +287,10 @@ def build_panel(win, Switch=None):
         fullscreen.setGeometry(window.rect())
         fullscreen.show()
         fullscreen.raise_()
-        full_stop.setFocus()
+        fullscreen.setFocus()
         session = {"done": threading.Event(), "proc": None}
         state["session"] = session
+        state["ended"] = False
         state["start"] = time.monotonic()
         duck_audio()
         timer.start()
@@ -205,6 +303,7 @@ def build_panel(win, Switch=None):
             return
         state["session"] = None
         state["start"] = None
+        state["ended"] = False
         timer.stop()
         session["done"].set()
         credits.stop_tune(session["proc"])

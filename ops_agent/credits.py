@@ -18,14 +18,35 @@ CREDITS = [
      "detail": "The original uConsole AIO v2 hardware, aiov2_ctl code and tooling this fork builds on",
      "features": ()},
     {"role": "Software", "names": ["Shane Rounce"],
-     "detail": "The app and the fork's software features",
+     "detail": "The Ops app, the Ops console and this fork's software. The app began as its own program and "
+               "was brought into this project later",
      "groups": [
-         ((), ("Controller and command line additions",
-               "Wiring and integration")),
-         (("app",), ("Contextual notifications",
+         ((), ("Design, architecture and direction",
+               "Controller and command line additions",
+               "Wiring and integration",
+               "Feature installer, plans and repair",
+               "Updates, release channels and rollback",
+               "Rail control, boot rails and the rail check",
+               "USB rail guard and brownout check",
+               "Battery guard, power profiles and power reports",
+               "Doctor, crash reports and debug reports",
+               "Hardware clock and GPS time tools",
+               "Tests, continuous integration and releases",
+               "Wiki and documentation")),
+         (("tray",), ("Tray, its rail switches and its notices",)),
+         (("app",), ("The Ops app: its design, layout and tabs",
+                     "Home dashboard and the rack",
+                     "Contextual notifications",
                      "Three-skin system and Ace Controls depth skin",
+                     "Pixel look, themes and feature colour",
+                     "Keyboard, D-pad and trackball navigation",
+                     "High contrast and accessibility settings",
+                     "Guided tours and the Everything index",
+                     "Screensavers and the desktop idle service",
+                     "Sounds and the credits roll",
                      "Dashboard, maps and field logging",
                      "Settings, updates and installer interface")),
+         (("console",), ("The Ops console",)),
          (("browser",), ("IGA browser",)),
          (("media",), ("Music and video player",)),
          (("terminal",), ("Interactive terminal",)),
@@ -33,7 +54,9 @@ CREDITS = [
          (("wiki",), ("Offline wiki viewer",)),
          (("flipper",), ("Flipper and Marauder integration",)),
          (("wifi-active",), ("Authorised Wi-Fi testing",)),
-         (("mesh",), ("Meshtastic and LoRa integration",)),
+         (("mesh",), ("Meshtastic and LoRa integration",
+                      "LoRa radio owner switch")),
+         (("nettools",), ("Network tools",)),
          (("app", "console"), ("The band plan and MQTT bridge",)),
          (("sdr",), ("DAB, NAVTEX and HFDL",
                      "Automatic PPM calibration",
@@ -138,6 +161,52 @@ def roll_lines(entries, title="aiov2_ctl", footer="Thanks for installing!"):
         lines += ["", ""]
     lines += ["", footer]
     return lines
+
+
+def roll_finished(elapsed_ms, view_h, content_h, px_per_s=40.0):
+    """True once the whole roll has risen off the top of the view: time for the end card."""
+    return max(0, elapsed_ms) / 1000.0 * px_per_s >= view_h + content_h
+
+
+# ---- the end card ---------------------------------------------------------------------------------------------
+# What the roll comes to rest on: a thank you, and the two names in block letters. The letters are plain data,
+# five rows of '#' and spaces, so the same art can be drawn as pixels or printed as ASCII.
+THANKS = "THANK YOU FOR WATCHING"
+END_NAMES = ("ACE MEDIA", "HACKER GADGETS")
+END_NOTE = "aiov2_ctl for the uConsole AIO v2"
+BLOCK_LETTERS = {
+    "A": (" ### ", "#   #", "#####", "#   #", "#   #"),
+    "C": (" ####", "#    ", "#    ", "#    ", " ####"),
+    "D": ("#### ", "#   #", "#   #", "#   #", "#### "),
+    "E": ("#####", "#    ", "#### ", "#    ", "#####"),
+    "G": (" ####", "#    ", "#  ##", "#   #", " ####"),
+    "H": ("#   #", "#   #", "#####", "#   #", "#   #"),
+    "I": ("#####", "  #  ", "  #  ", "  #  ", "#####"),
+    "K": ("#   #", "#  # ", "###  ", "#  # ", "#   #"),
+    "M": ("#   #", "## ##", "# # #", "#   #", "#   #"),
+    "R": ("#### ", "#   #", "#### ", "#  # ", "#   #"),
+    "S": (" ####", "#    ", " ### ", "    #", "#### "),
+    "T": ("#####", "  #  ", "  #  ", "  #  ", "  #  "),
+    " ": ("   ", "   ", "   ", "   ", "   "),
+}
+
+
+def banner_rows(text):
+    """A name in block letters: five strings of '#' and spaces, one column between letters. Letters the
+    alphabet above does not have are left out rather than drawn wrongly."""
+    letters = [BLOCK_LETTERS[ch] for ch in text.upper() if ch in BLOCK_LETTERS]
+    return [" ".join(letter[row] for letter in letters) for row in range(5)]
+
+
+def end_card():
+    """The end card as data: the thanks, each name with its block letters, and the closing note."""
+    return {"thanks": THANKS, "names": [(name, banner_rows(name)) for name in END_NAMES], "note": END_NOTE}
+
+
+def controls_due(moved_px, since_shown_s, grace_s=0.7, distance_px=6):
+    """True when the pointer has really been moved, so the close button should show. Putting the roll on
+    the screen moves things under the pointer by itself, which does not count."""
+    return since_shown_s >= grace_s and moved_px >= distance_px
 
 
 def scroll_offset(elapsed_ms, view_h, content_h, px_per_s=40.0):
