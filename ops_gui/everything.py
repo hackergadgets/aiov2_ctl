@@ -97,7 +97,8 @@ def availability(snapshot, bt_adapter=False, air_there=False, air_connected=Fals
                  mesh_service=False, mesh_connected=False, sdr_mhz=None, air_name="wlan1", aircraft=None):
     """{source: (usable now, why not)} from the app's last status and a few plain facts. Nothing here switches
     anything: a source that is off is reported as off, with the reason to show beside it."""
-    rails = (snapshot or {}).get("rails") or {}
+    from ops_agent import dongles
+    rails = dongles.rails_for_radio((snapshot or {}).get("rails"))
 
     def on(rail):
         return rails.get(rail) == "on"

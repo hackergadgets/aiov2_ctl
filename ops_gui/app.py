@@ -1163,7 +1163,7 @@ def build_window(plugin_registry=None):
                 active = (page.ghost_state() or {}).get("active") or ()
             except Exception:
                 return set()
-            rails = (self.snap or {}).get("rails") or {}        # same read as sdr_sync: keys "SDR"/"GPS"
+            rails = self.radio_rails()                          # same read as sdr_sync: keys "SDR"/"GPS"
             rail_on = {"sdr": rails.get("SDR") == "on", "gps": rails.get("GPS") == "on"}
             # A rail that is off is offered once, through the usual rail question in sdr_sync. A refusal is
             # remembered until the rail comes on or the tools change, so the question is not repeated.
@@ -1172,11 +1172,16 @@ def build_window(plugin_registry=None):
             return (ghost_tools.needs_running(active, rail_on)
                     | ghost_tools.offered_needs(active, known, self.ghost_declined))
 
+        def radio_rails(self):
+            """The rails as the radio pages see them: an extra USB receiver does not need the SDR rail."""
+            from ops_agent import dongles
+            return dongles.rails_for_radio((self.snap or {}).get("rails"))
+
         def ghost_station_context(self):
             """Current receiver state, rechecked after any confirmation's nested event loop."""
             page = self.pages.get("Ghost hunt")
             panel = self.pages["SDR"]
-            rail = ((self.snap or {}).get("rails") or {}).get("SDR")
+            rail = self.radio_rails().get("SDR")
             return (rail, self.res_held.get("sdr"), panel.sdr, panel.bias_busy, panel.tuning_activity(),
                     bool(page and page.ghost_sweeping()))
 
@@ -1222,7 +1227,7 @@ def build_window(plugin_registry=None):
             page = self.pages["Ghost hunt"]
             page.ghost_release_sweep()             # restore its audio and stop its timer before queuing the new tune
             self.goto(self.names.index("SDR"))      # ordinary tab arbitration starts or keeps the shared engine
-            if (self.current_name() == "SDR" and (self.snap or {}).get("rails", {}).get("SDR") == "on"
+            if (self.current_name() == "SDR" and self.radio_rails().get("SDR") == "on"
                     and "sdr" in self.res_held and self.res_held["sdr"] in ("SDR", before[1])
                     and not getattr(self, "_handoff_pending", False) and self.pages["SDR"].tune_ghost_fm(mhz)):
                 self.res_held["sdr"] = "SDR"         # the explicit tune was confirmed above
@@ -1237,7 +1242,7 @@ def build_window(plugin_registry=None):
                 return
             if self.current_name() != "Ghost hunt" or getattr(self, "_handoff_pending", False):
                 self.pending_ghost_station = None
-            elif "SDR" in self.names and (self.snap or {}).get("rails", {}).get("SDR") == "on":
+            elif "SDR" in self.names and self.radio_rails().get("SDR") == "on":
                 self.pending_ghost_station = None
                 self.tune_ghost_station(*request)
 
@@ -1409,7 +1414,7 @@ def build_window(plugin_registry=None):
             held = {key: owner for key, owner in self.res_held.items() if key != "wifi_monitor"}
             background_users = {res for res, holder in held.items()
                                 if resources.is_background_capable(holder)}
-            rails = (self.snap or {}).get("rails") or {}
+            rails = self.radio_rails()
             rail_key = {"SDR": "SDR", "GPS": "GPS", "LoRa": "LORA"}     # resources name -> data rail
             rail_state = {rn: rails.get(dk) == "on" for rn, dk in rail_key.items()}
             user_locked = {rn for rn, on in rail_state.items()

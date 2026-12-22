@@ -29,7 +29,7 @@ import subprocess
 import threading
 import time
 
-from . import sensors433
+from . import dongles, sensors433
 
 HISTORY_LEN = 50                  # messages kept per flight
 MAX_FLIGHTS = 300                 # flights beyond this are dropped, oldest first
@@ -360,7 +360,7 @@ class HfdlRunner:
         argv[0] = binary
         self.tracker.offset_khz = offset_khz
         try:
-            self.proc = self.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            self.proc = self.popen(dongles.with_device(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    errors="replace", bufsize=1)
         except FileNotFoundError:
             self._helper._drop_lock()

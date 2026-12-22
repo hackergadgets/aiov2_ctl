@@ -161,9 +161,12 @@ class PpmStore:
 
 def device_key(engine=None, env=None):
     """The key a dongle's ppm is stored under: RTLSDR_DEVICE from the environment, else the engine's
-    rtlsdr_device, else 'default'. The CLI and the SDR engine both use this so they agree."""
+    rtlsdr_device, else the receiver in use (ops_agent.dongles), else 'default'. The CLI and the SDR engine both use this so they agree."""
     env = os.environ if env is None else env
     key = env.get("RTLSDR_DEVICE") or getattr(engine, "rtlsdr_device", None)
+    if not (key and str(key).strip()):
+        from . import dongles
+        key = getattr(engine, "receiver_key", None) or dongles.active_key()
     key = str(key).strip() if key is not None else ""
     return key or "default"
 

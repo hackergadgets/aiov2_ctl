@@ -32,7 +32,9 @@ AB_CELL_CHARS = 27              # one station cell of the A/B table: '  88.100 +
 
 # The radio engine loads NumPy on its worker when a receiver is constructed.
 # tests/test_upconverter.py checks this matches the engine.
-UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", 125.0))
+UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", 125.0),
+                       ("Ham It Up Nano (+125 MHz)", 125.0))
+NANO = 2                        # the one that may take its power up the antenna lead
 
 TICK_MS = 100
 SCHEDULE_TICK_MS = 1000        # #480: how often the capture schedule is checked, whichever tab is showing
@@ -584,7 +586,8 @@ RF_GAIN_TIP = ("RF gain is the tuner's own gain, set before anything is decoded.
                "Manual holds a fixed gain. Weak uses the maximum, for faint signals such as CB. Too much gain "
                "on a strong signal overloads and adds noise, so back off if a loud band sounds rough.")
 UPCONVERTER_TIP = ("An upconverter such as the Nooelec Ham It Up lets the dongle hear short wave. "
-                   "Frequencies are then the real ones. If it is powered from the dongle, use Bias-T.")
+                   "Frequencies are then the real ones, and the setting belongs to the receiver it is plugged into. "
+                   "The Ham It Up and Plus are powered over USB, so Bias-T stays off. The Nano can use Bias-T.")
 STARTING = "Starting the SDR..."
 NO_DONGLE = "No RTL-SDR found. Is the SDR rail on?"
 
@@ -696,9 +699,12 @@ def bias_result_text(wanted, ok, error=None):
     return f"Could not switch Bias-T {'on' if wanted else 'off'}: {reason}"
 
 
-def upconverter_text(mhz):
+def upconverter_text(mhz, usb_powered=False):
     if not mhz:
         return "Upconverter off."
+    if usb_powered:
+        return (f"Upconverter +{mhz:g} MHz. Tune the real frequency, for example 7.1 for 40m. "
+                "Power it over USB. Bias-T stays off.")
     return (f"Upconverter +{mhz:g} MHz. Tune the real frequency, for example 7.1 for 40m. "
             "If it is powered from the dongle, turn on Bias-T.")
 
@@ -4641,6 +4647,25 @@ def build_panel(win, Switch):
             self.retry_btn.hide()
             self.activate()
 
+        def powered(self):
+            """Whether the chosen receiver has power: the SDR rail for the on-board one, USB for any other."""
+            from ops_agent import dongles
+            return dongles.rails_for_radio((getattr(win, "snap", None) or {}).get("rails")).get("SDR") == "on"
+
+        def change_receiver(self, key):
+            """Move to another receiver. The old one is given back first, with its antenna power off."""
+            from ops_agent import dongles
+            if self.starting or self.bias_busy:
+                return False
+            running = self.sdr is not None or self.retry_btn.isVisible()
+            if self.sdr is not None:
+                self.halt()
+                self.deactivate()
+            dongles.save_choice(key)
+            if running and self.isVisible():
+                self.activate()
+            return True
+
         def activate(self):
             if self.capture_runner.meteor:
                 self.view.message = "Scheduled Meteor-M pass in progress. Retry after it finishes."
@@ -4678,7 +4703,7 @@ def build_panel(win, Switch):
                 return
             self.starting = False
             ghost_station, self.pending_ghost_station = self.pending_ghost_station, None
-            if win.current_name() != "SDR" or (win.snap or {}).get("rails", {}).get("SDR") != "on":
+            if win.current_name() != "SDR" or not self.powered():
                 ghost_station = None
             if isinstance(engine, Exception):
                 self.show_no_radio(f"SDR engine unavailable: {engine}")
@@ -5586,15 +5611,34 @@ def build_panel(win, Switch):
 
         def sync_upconverter(self, engine):
             """Show the engine's offset in the combo without triggering a change."""
+            from ops_agent import dongles
             known = [m for _n, m in UPCONVERTER_PRESETS]
             idx = known.index(engine.upconverter_mhz) if engine.upconverter_mhz in known else len(known)
+            key = getattr(engine, "receiver_key", None)
+            if idx == 1 and dongles.profiles().get(key or dongles.ONBOARD, {}).get("bias_ok"):
+                idx = NANO
             self.upconv.blockSignals(True)
+            while self.upconv.count() > len(known) + 1:
+                self.upconv.removeItem(self.upconv.count() - 1)
+            # the receivers are in this menu too, once there is more than one to choose from
+            here = [(k, name) for k, name, there in dongles.known() if there]
+            self.receiver_rows = here if len(here) > 1 else []
+            for k, name in self.receiver_rows:
+                self.upconv.addItem(("In use: " if k == key else "Use ") + name)
             self.upconv.setCurrentIndex(idx)
             self.upconv.blockSignals(False)
 
         def pick_upconverter(self, i):
             e = self.sdr
             if not e:
+                return
+            row = i - len(UPCONVERTER_PRESETS) - 1
+            if 0 <= row < len(getattr(self, "receiver_rows", ())):
+                key, name = self.receiver_rows[row]
+                if key != getattr(e, "receiver_key", None) and self.change_receiver(key):
+                    self.say(f"Changing to {name}.", 8.0)
+                else:
+                    self.sync_upconverter(e)
                 return
             if i < len(UPCONVERTER_PRESETS):
                 mhz = UPCONVERTER_PRESETS[i][1]
@@ -5606,9 +5650,10 @@ def build_panel(win, Switch):
                     self.sync_upconverter(e)
                     return
             self.halt()
-            if e.set_upconverter(mhz):
+            # A custom offset may be a converter that is fed this way, so only the USB powered Ham It Up is refused.
+            if e.set_upconverter(mhz, bias_ok=i >= NANO) if i >= NANO else e.set_upconverter(mhz):
                 self.fill_bands(e)
-                self.say(upconverter_text(mhz), 8.0)
+                self.say(upconverter_text(mhz, usb_powered=i == 1), 8.0)
             self.sync_upconverter(e)
 
         def pick_cb(self, i):
@@ -5805,8 +5850,7 @@ def build_panel(win, Switch):
                 held = getattr(win, "res_held", {})
                 busy = (held.get("sdr") not in (None, "SDR") or self.bias_busy
                         or any(self.tuning_activity()[:3]))
-                rail = ((getattr(win, "snap", None) or {}).get("rails") or {}).get("SDR")
-                self.capture_runner.meteor_ready = (rail == "on" and not self.starting and not self.bias_busy
+                self.capture_runner.meteor_ready = (self.powered() and not self.starting and not self.bias_busy
                                                     and not getattr(win, "_closing", False))
                 self.capture_runner.block_start = busy
                 self.capture_runner.step(self.sdr, now)
@@ -5824,7 +5868,7 @@ def build_panel(win, Switch):
 
         def wake_for_capture(self):
             if (not self.starting and not getattr(win, "_closing", False)
-                    and (getattr(win, "snap", None) or {}).get("rails", {}).get("SDR") == "on"):
+                    and self.powered()):
                 win.res_held["sdr"] = "SDR"
                 self.schedule_woke_sdr = True
                 self.activate()

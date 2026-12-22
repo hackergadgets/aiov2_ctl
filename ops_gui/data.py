@@ -607,6 +607,8 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     """Tabs in order: Home, Shortcuts, Wi-Fi, Bluetooth, hardware and app tabs, Tools, Everything, Credits,
     Help, the optional add-ons, and Settings last. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
     Everything is always there in the app: it has no radio of its own and uses whichever are on."""
+    from ops_agent import dongles
+    snapshot = dongles.snapshot_for_radio(snapshot)
     rails = (snapshot or {}).get("rails") or {}
     names = (["Home"] if home else []) + (["Shortcuts"] if shortcuts else []) + ["Wi-Fi"]
     if bluetooth:

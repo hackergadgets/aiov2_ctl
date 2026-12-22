@@ -26,6 +26,7 @@ EXPECTED_MODULE = {
     "--record": "cli_sdr",
     "--calibrate": "cli_sdr",
     "--fm": "cli_sdr",
+    "--receivers": "cli_receivers",
     "--satpasses": "cli_geo",
     "--tiles": "cli_geo",
     "--gps-time": "cli_geo",

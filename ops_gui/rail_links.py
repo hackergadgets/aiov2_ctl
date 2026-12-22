@@ -22,7 +22,8 @@ def usb_offer_state(rails, declined):
 
 
 def _rails(win):
-    return (getattr(win, "snap", None) or {}).get("rails") or {}
+    from ops_agent import dongles
+    return dongles.rails_for_radio((getattr(win, "snap", None) or {}).get("rails"))
 
 
 def open_tab(win, name, then=None, later=None):

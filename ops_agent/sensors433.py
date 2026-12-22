@@ -30,6 +30,7 @@ import subprocess
 import threading
 import time
 
+from . import dongles
 from .persistence import atomic_write_text, ensure_directory
 from .preferences import PREFERENCES_DIR
 
@@ -473,7 +474,7 @@ class Rtl433Runner:
         argv = rtl433_command(freqs_mhz, ppm=sdr.load_ppm(), gain_db=None if mode == "auto" else db,
                               hop_s=hop_s)
         try:
-            self.proc = self.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            self.proc = self.popen(dongles.with_device(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    errors="replace", bufsize=1)
         except FileNotFoundError:
             self._drop_lock()

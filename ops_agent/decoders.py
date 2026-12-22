@@ -28,7 +28,7 @@ import subprocess
 import threading
 import time
 
-from . import sensors433
+from . import dongles, sensors433
 
 # UK and Europe defaults. ACARS in Europe sits on 131.525 / 131.725 / 131.825 / 131.850 (131.725 is the
 # busiest); acarsdec needs its channels within about 2 MHz of each other, which these are.
@@ -381,7 +381,7 @@ class DecoderRunner:
             prev = None
             for i, argv in enumerate(pipeline):
                 last = i == len(pipeline) - 1
-                p = self.popen(argv, stdin=prev.stdout if prev else subprocess.DEVNULL,
+                p = self.popen(dongles.with_device(argv), stdin=prev.stdout if prev else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                text=last, bufsize=1 if last else -1)
                 if prev is not None and prev.stdout is not None:

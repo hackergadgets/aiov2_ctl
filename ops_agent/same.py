@@ -36,6 +36,8 @@ import time
 
 import numpy as np
 
+from . import dongles
+
 BAUD = 520.0 + 5.0 / 6.0
 MARK, SPACE = 2083.0 + 1.0 / 3.0, 1562.5
 TONE = 1050.0                                   # the attention tone of NOAA Weather Radio
@@ -349,7 +351,7 @@ class SameRunner:
             return False, self.status
         self.lock_fd, helper.lock_fd = helper.lock_fd, None
         try:
-            self.proc = self.popen(rtl_fm_command(freq_mhz, ppm=ppm, gain_db=gain_db),
+            self.proc = self.popen(dongles.with_device(rtl_fm_command(freq_mhz, ppm=ppm, gain_db=gain_db)),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
             self._drop_lock()

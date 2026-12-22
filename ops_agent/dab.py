@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.request
 
+from . import dongles
 from .sensors433 import SDR_CONFLICTS, _lock_path, detect_conflicts
 
 WEB_PORT = 7979                   # local port for welle-cli's web server; bound to localhost by us only
@@ -462,7 +463,7 @@ class DabRunner:
                 self.status = "Stopped"
                 return False      # a stop() landed before us: never spawn after the lock is being released
             try:
-                self.proc = self.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                self.proc = self.popen(dongles.with_device(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                        errors="replace", bufsize=1)
             except FileNotFoundError:
                 self.status = f"{tool} not found (apt install welle.io, or dablin)"

@@ -33,6 +33,8 @@ import time
 
 from ops_agent import remotes_rx
 
+from . import dongles
+
 CAPDIR = os.environ.get('OPS_SUBGHZ_DIR') or os.path.join(os.path.expanduser('~'), 'Recordings', 'SubGHz')
 CAP_MAX = 500                       # the most captures kept; the oldest go first
 BANDS = (315.0, 390.0, 433.92, 868.3, 915.0)       # the ISM frequencies a remote is normally on
@@ -790,7 +792,7 @@ def run_analyzer(mhz=DEFAULT_MHZ, secs=20, gain=None, runner=None):
     argv = analyzer_cmd(mhz=mhz, secs=secs, gain=gain)
     if runner is None:
         def runner(cmd, timeout):
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(dongles.with_device(cmd), capture_output=True, text=True, timeout=timeout)
             return (p.stdout or '') + '\n' + (p.stderr or '')
     try:
         text = runner(argv, int(secs) + 15)

@@ -43,13 +43,23 @@ MAX_TUNE_MHZ = 1766.0
 # sees and types is the real frequency; only the call to rtl_sdr adds the offset. The Ham It Up is a
 # plain sum mixer, so the spectrum is not flipped.
 HAM_IT_UP_MHZ = 125.0
-UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", HAM_IT_UP_MHZ))
+UPCONVERTER_PRESETS = (("None", 0.0), ("Ham It Up (+125 MHz)", HAM_IT_UP_MHZ),
+                       ("Ham It Up Nano (+125 MHz)", HAM_IT_UP_MHZ))
 MAX_UPCONVERTER_MHZ = 1000.0
 HF_START_MHZ = 7.1
 
 
 def load_upconverter_mhz():
-    """The saved upconverter offset in MHz, 0 when there is none or the file is odd."""
+    """The active receiver's upconverter offset in MHz, 0 when there is none or the file is odd."""
+    from . import dongles
+    own = dongles.upconverter(dongles.active_key())
+    if own is not None:
+        return own
+    return saved_upconverter_mhz()
+
+
+def saved_upconverter_mhz():
+    """The one setting from before each receiver had its own."""
     from .preferences import load_preferences
     try:
         value = float(load_preferences().get("sdr_upconverter_mhz", 0.0))
@@ -58,8 +68,13 @@ def load_upconverter_mhz():
     return value if 0.0 <= value <= MAX_UPCONVERTER_MHZ else 0.0
 
 
-def save_upconverter_mhz(mhz):
+def save_upconverter_mhz(mhz, bias_ok=False):
+    """Save the offset for the active receiver. bias_ok: it is one that takes its power up the antenna lead."""
+    from . import dongles
     from .preferences import update_preferences
+    key = dongles.active_key()
+    if key is not None or bias_ok or dongles.ONBOARD in dongles.profiles():
+        return dongles.save_profile(key or dongles.ONBOARD, upconverter_mhz=float(mhz), bias_ok=bool(bias_ok))
     return update_preferences({"sdr_upconverter_mhz": float(mhz)})
 
 
@@ -94,7 +109,16 @@ def load_ppm():
             return max(-MAX_PPM, min(MAX_PPM, int(env)))
         except (TypeError, ValueError):
             pass
+    from . import dongles
     from .preferences import load_preferences
+    key = dongles.active_key()
+    if key is not None:
+        from . import ppm as ppm_mod
+        own = ppm_mod.PpmStore().get(key)
+        if own is not None:
+            return own
+        if not dongles.shares_old_settings(key):
+            return 0
     try:
         value = int(load_preferences().get("sdr_ppm", 0))
     except (TypeError, ValueError):
@@ -1018,6 +1042,8 @@ class SDR:
     def __init__(self):
         _require_numpy()
         self.drop_counts = {}
+        from . import dongles
+        self.receiver_key = dongles.active_key()     # kept for this engine's life: a new choice gets a new engine
         self.upconverter_mhz = load_upconverter_mhz()
         self.rf_gain_mode, self.rf_gain_db = load_rf_gain()
         self.rf_gain_db = snap_rf_gain_db(self.rf_gain_db)
@@ -1194,7 +1220,7 @@ class SDR:
 
         try:
             result = subprocess.run(
-                ["rtl_test", "-t"],
+                self._for_receiver(["rtl_test", "-t"]),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1209,6 +1235,9 @@ class SDR:
             self.status_reason = "RTL-SDR did not respond"
             debug("SDR: rtl_test timed out")
             log("SDR: No device or rtl-sdr tools not installed")
+        except OSError as exc:                  # the chosen receiver is not there, or cannot be told apart
+            self.status_reason = str(exc)
+            log(f"SDR: {self.status_reason}")
         else:
             kind, message = classify_rtl_error(result.stderr, dvb_driver_loaded())
             if kind in ("missing", "dvb", "busy", "permission", "open_failed"):
@@ -1407,7 +1436,7 @@ class SDR:
         low, high = self.tune_limits()
         return [p for p in self.BAND_PROFILES if low <= p["freq_mhz"] <= high]
 
-    def set_upconverter(self, mhz):
+    def set_upconverter(self, mhz, bias_ok=False):
         """Set the upconverter offset (0 for none), remember it, and retune so it takes effect."""
         try:
             mhz = round(float(mhz), 6)
@@ -1416,7 +1445,9 @@ class SDR:
         if not (0.0 <= mhz <= MAX_UPCONVERTER_MHZ):
             return False
         self.upconverter_mhz = mhz
-        save_upconverter_mhz(mhz)
+        save_upconverter_mhz(mhz, bias_ok)
+        if self.bias_t_enabled and self.bias_problem():
+            self.set_bias_t(False)
         low, high = self.tune_limits()
         target = self.pending_freq if self.pending_freq is not None else self.freq_mhz
         if not (low <= target <= high):
@@ -1479,7 +1510,9 @@ class SDR:
         if ppm == self.freq_correction_ppm:
             return True
         self.freq_correction_ppm = ppm
-        save_ppm(ppm)
+        from . import dongles
+        if self.receiver_key in (None, dongles.ONBOARD):
+            save_ppm(ppm)
         self._store_ppm(ppm, source)
         target = self.pending_freq if self.pending_freq is not None else self.freq_mhz
         self.request_tune(target, recenter=False)
@@ -2073,7 +2106,7 @@ class SDR:
         cmd.append("-")
         try:
             self.panadapter_proc = subprocess.Popen(
-                cmd,
+                self._for_receiver(cmd),
                 stdout=subprocess.PIPE,
                 stderr=self._pan_stderr,
                 preexec_fn=_die_with_parent,
@@ -3783,19 +3816,33 @@ class SDR:
         m = self._morse
         return m.state() if (m is not None and self.modulation in MORSE_MODES) else None
 
+    def _for_receiver(self, argv):
+        """argv told which receiver this engine is for. RTLSDR_DEVICE, when set, was already put in."""
+        from . import dongles
+        return argv if self.rtlsdr_device is not None else dongles.with_device(argv, self.receiver_key)
+
+    def bias_problem(self):
+        """Why antenna power must stay off here, or ''."""
+        from . import dongles
+        return "" if self.rtlsdr_device is not None else dongles.bias_problem(self.receiver_key, self.upconverter_mhz)
+
     def _rtl_biast_cmds(self, enabled):
+        """Always names the receiver. Without -d the tool takes the first one it finds, which with two plugged in
+        could put voltage on the other one's antenna lead."""
         device = str(self.rtlsdr_device) if self.rtlsdr_device is not None else "0"
-        value = "1" if enabled else "0"
-        primary = ["sudo", "-n", "rtl_biast", "-d", device, "-b", value]
-        fallback = ["sudo", "-n", "rtl_biast", "-b", value]
-        direct_primary = ["rtl_biast", "-d", device, "-b", value]
-        direct_fallback = ["rtl_biast", "-b", value]
-        return [primary, fallback, direct_primary, direct_fallback]
+        direct = self._for_receiver(["rtl_biast", "-d", device, "-b", "1" if enabled else "0"])
+        return [["sudo", "-n", *direct], direct]
 
     def set_bias_t(self, enabled):
         """Enable or disable RTL-SDR bias-t"""
         if not self.active:
             return False
+        problem = self.bias_problem()
+        if problem and (enabled or not self.bias_t_enabled):
+            self.last_bias_t_error = problem if enabled else None
+            if enabled:
+                log(f"SDR: bias-t stays off: {problem}")
+            return not enabled
 
         was_panadapter_running = bool(self.panadapter_proc and self.panadapter_proc.poll() is None)
         if was_panadapter_running:
@@ -3835,7 +3882,7 @@ class SDR:
             debug(f"SDR: bias-t toggle failed: {self.last_bias_t_error[:120]}")
             log(f"SDR: bias-t toggle failed - {self.last_bias_t_error[:60]}")
             return False
-        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        except (OSError, subprocess.TimeoutExpired) as e:
             self.last_bias_t_error = str(e)
             debug(f"SDR: bias-t toggle failed: {e}")
             log(f"SDR: bias-t toggle failed - {str(e)[:60]}")

@@ -35,6 +35,8 @@ import subprocess
 import sys
 import time
 
+from . import dongles
+
 OCC_DIR = os.environ.get('OPS_OCCUPANCY_DIR') or os.path.join(os.path.expanduser('~'), 'Recordings', 'Occupancy')
 INSTALL_HINT = 'apt install rtl-sdr'
 SURVEY_OVER = 10.0          # dB over the floor that counts as a transmission (Spectral's SURVEY_OVER)
@@ -528,7 +530,7 @@ class Recorder:
     def __init__(self, session, run=None, clock=time.time, sleep=time.sleep, position=lambda: None,
                  interval=10.0):
         self.session = session
-        self.run = run or (lambda argv, timeout: subprocess.run(argv, capture_output=True, text=True,
+        self.run = run or (lambda argv, timeout: subprocess.run(dongles.with_device(argv), capture_output=True, text=True,
                                                                 timeout=timeout))
         self.clock, self.sleep, self.position = clock, sleep, position
         self.interval = max(1.0, float(interval))

@@ -13,6 +13,31 @@ aiov2_ctl SDR off
 
 Or tap the SDR rail in the tray or the Ops app, or press `D` in the app.
 
+## More than one receiver
+
+You can use the receiver on the AIO board, a USB RTL-SDR such as a Nooelec NESDR, or have both connected and choose. Open **Settings > SDR > Receivers**. With two connected, they are also at the bottom of the converter menu on the SDR tab.
+
+- **Automatic** takes the board's receiver first, then a USB one.
+- A receiver you choose is never swapped for another. If it is missing, the page says so.
+- A USB receiver does not need the SDR rail. The SDR tab appears while it is plugged in.
+- Calibration and converter settings are kept for each receiver.
+
+From a terminal:
+
+```
+aiov2_ctl --receivers
+aiov2_ctl --receivers --use nesdr
+aiov2_ctl --receivers --converter on-board ham-it-up
+```
+
+### Ham It Up
+
+A Ham It Up can go on a USB dongle or straight into the SDR port on the AIO. Connect its output to the receiver and your antenna to its input, power it over USB, then set the converter for that receiver. Tune the real frequency: the app adds the 125 MHz for you. Set the converter to **None** when the Ham It Up is switched to passthrough.
+
+The Ham It Up and Ham It Up Plus are powered over USB, so Bias-T is held off while one is set. The Ham It Up Nano can be powered up the antenna lead, so choose **Ham It Up Nano** if you have that one.
+
+Only one receiver is used at a time. SatDump and dablin cannot be told which receiver to use, so unplug one, or switch the SDR rail off, before using them.
+
 ## One program at a time
 
 The dongle has a single owner. The SDR engine and the decoder runners take a shared per-device lock, including when used from the CLI. The Ops app's SDR tab, the Ops console, SDR++, `readsb` and tar1090 cannot use it at the same moment. If a program says the device is busy, close the other one.

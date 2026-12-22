@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 
-from . import maplayer
+from . import dongles, maplayer
 
 FREQS_MHZ = (161.975, 162.025)
 PART_TIMEOUT_S = 4.0              # a multi-part message whose parts are this far apart is dropped
@@ -481,7 +481,7 @@ class SdrRunner:
         stdin = None
         try:
             for argv in self.commands():
-                proc = self.popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                proc = self.popen(dongles.with_device(argv), stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, errors='replace', bufsize=1)
                 if stdin is not None:
                     stdin.close()         # the next program owns the pipe now

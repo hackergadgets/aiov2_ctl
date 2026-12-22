@@ -11465,11 +11465,13 @@ def rtlsdr_sysfs() -> str | None:
     except OSError:
         return None
 
-    for dev in devices:
-        if (read_sysfs(dev / "idVendor") == "0bda"
-                and read_sysfs(dev / "idProduct") in ("2832", "2838")):
+    found = [dev for dev in devices if read_sysfs(dev / "idVendor") == "0bda"
+             and read_sysfs(dev / "idProduct") in ("2832", "2838")]
+    # The board's own receiver names itself. An extra USB one must not be reset or judged in its place.
+    for dev in found:
+        if (read_sysfs(dev / "manufacturer") or "").lower() == "hackergadgets":
             return str(dev)
-    return None
+    return str(found[0]) if found else None
 
 
 def rtlsdr_high_speed() -> bool:
@@ -21607,6 +21609,7 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
                takes the shared SDR dongle lock and fails closed if it is busy; --seconds defaults to 20
   --record [--iq|--audio] --mhz F [--seconds N] [--json]  record I/Q (default) or demodulated audio at F MHz to the recordings store
   --calibrate [--mhz F] [--json]  measure oscillator ppm from an FM pilot and print the old and new value
+  --receivers [--use NAME|auto] [--converter NAME off|ham-it-up|nano|MHZ] [--json]  list and choose the RTL-SDR receivers
   --fm --mhz F [--seconds N] [--json]  listen to FM broadcast at F MHz and report the RDS station and signal
   aiov2_ctl --satpasses [--hours N] [--json]                              (upcoming satellite passes with downlink frequency; needs a GPS fix)
   aiov2_ctl --tiles download --bbox MINLON,MINLAT,MAXLON,MAXLAT [--zoom A-B]   (cache OSM map tiles offline for the Map tab; honours the no-bulk policy)
@@ -21772,6 +21775,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     agent_commands = {
         "--decode": "cli_decode", "--transmit": "cli_tx",
         "--record": "cli_sdr", "--calibrate": "cli_sdr", "--fm": "cli_sdr",
+        "--receivers": "cli_receivers",
         "--satpasses": "cli_geo", "--tiles": "cli_geo", "--gps-time": "cli_geo",
         "--webaccess": "cli_link", "--mqtt": "cli_link", "--meshcore": "cli_link",
         "--phone-charge": "cli_link",

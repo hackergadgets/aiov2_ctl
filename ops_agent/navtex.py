@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import lfilter
 
+from . import dongles
+
 BAUD = 100.0
 SHIFT_HZ = 170.0
 AUDIO_CENTRE_HZ = 1000.0           # USB dial this far below the carrier puts the tones either side of it
@@ -409,7 +411,7 @@ class NavtexRunner:
         self.lock_fd, helper.lock_fd = helper.lock_fd, None
         argv = rtl_fm_command(tuned, ppm=sdr.load_ppm() if ppm is None else ppm, gain_db=gain_db)
         try:
-            self.proc = self.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.proc = self.popen(dongles.with_device(argv), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
             self._drop_lock()
             self.status = "rtl_fm not found (apt install rtl-sdr)"

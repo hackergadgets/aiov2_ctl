@@ -593,6 +593,89 @@ SDR_RADIO_HINT = ("Add a retro FM tuner tab beside SDR: a dial, presets and a si
                   "SDR dongle. It appears whenever the SDR rail is on. Receive only.")
 
 
+RECEIVERS_HINT = ("Each receiver keeps its own calibration and converter, so a Ham It Up can sit on the AIO's SDR port or "
+                  "on a USB dongle. The Ham It Up and Plus are powered over USB, and Bias-T is held off for them.")
+CONVERTERS = (("None", 0.0, False), ("Ham It Up", 125.0, False), ("Ham It Up Nano", 125.0, True))
+
+
+def build_receivers(win, v, setting, label):
+    """Which RTL-SDR to use, and what is on each one's antenna lead. Returns the refresh."""
+    from PyQt6.QtWidgets import QComboBox, QVBoxLayout, QWidget
+    from ops_agent import dongles
+
+    v.addWidget(label(RECEIVERS_HINT, True))
+    chosen = QComboBox()
+    setting(v, "Receiver to use", "Automatic takes the on-board one first. A receiver you choose is never swapped "
+                                  "for another when it is missing.", chosen)
+    holder = QWidget()
+    rows = QVBoxLayout(holder)
+    rows.setContentsMargins(0, 0, 0, 0)
+    v.addWidget(holder)
+    state = {"known": None}
+
+    def panel():
+        return (getattr(win, "pages", None) or {}).get("SDR")
+
+    def choose(index):
+        key = chosen.itemData(index)
+        page = panel()
+        if hasattr(page, "change_receiver"):
+            if not page.change_receiver(key):
+                win.say("The SDR is busy. Try again in a moment.")
+        else:
+            dongles.save_choice(key)
+        refresh()
+
+    def converter(key, index):
+        engine = getattr(panel(), "sdr", None)
+        name, mhz, bias_ok = CONVERTERS[index] if index < len(CONVERTERS) else (None, None, None)
+        if name is None:
+            return
+        if engine is not None and getattr(engine, "receiver_key", None) == key:
+            engine.set_upconverter(mhz, bias_ok=bias_ok)
+            panel().fill_bands(engine)
+            panel().sync_upconverter(engine)
+        else:
+            dongles.save_profile(key, upconverter_mhz=mhz, bias_ok=bias_ok)
+
+    def refresh():
+        known, choice = dongles.known(), dongles.load_choice()
+        if (known, choice) != state["known"]:
+            state["known"] = (known, choice)
+            chosen.blockSignals(True)
+            chosen.clear()
+            chosen.addItem("Automatic", None)
+            for key, name, here in known:
+                chosen.addItem(name if here else name + " (not found)", key)
+            chosen.setCurrentIndex(max(0, chosen.findData(choice)) if choice else 0)
+            chosen.blockSignals(False)
+            while rows.count():
+                rows.takeAt(0).widget().deleteLater()
+            state["boxes"] = {}
+            for key, name, _here in known:
+                box = QComboBox()
+                for text, _mhz, _bias in CONVERTERS:
+                    box.addItem(text)
+                box.activated.connect(lambda i, k=key: converter(k, i))
+                rows.addWidget(setting(v, name, "What is on its antenna lead.", box))
+                state["boxes"][key] = box
+        every = dongles.profiles()
+        from ops_agent import sdr
+        for key, box in state["boxes"].items():
+            mhz = dongles.upconverter(key)
+            mhz = sdr.saved_upconverter_mhz() if mhz is None else mhz
+            while box.count() > len(CONVERTERS):
+                box.removeItem(box.count() - 1)
+            if mhz not in (0.0, 125.0):
+                box.addItem(f"Custom +{mhz:g} MHz")
+            box.setCurrentIndex(0 if not mhz else len(CONVERTERS) if mhz != 125.0
+                                else 2 if every.get(key, {}).get("bias_ok") else 1)
+
+    chosen.activated.connect(choose)
+    refresh()
+    return refresh
+
+
 def build_sdr(win, page, card, onoff, setting, label):
     """The SDR settings: Decode RDS (#453) and the rigctl server with its port (#457)."""
     from PyQt6.QtWidgets import QSpinBox
@@ -609,6 +692,7 @@ def build_sdr(win, page, card, onoff, setting, label):
     edit = QPushButton("Edit band plan")
     edit.clicked.connect(edit_plan)
     setting(card("Waterfall", lay), "Band plan", "Edit the allocations shown under the waterfall in Hz.", edit)
+    refresh_receivers = build_receivers(win, card("Receivers", lay), setting, label)
     v = card("Decoding", lay)
 
     def changed(key):
@@ -653,6 +737,7 @@ def build_sdr(win, page, card, onoff, setting, label):
     lay.addStretch(1)
 
     def refresh():
+        refresh_receivers()
         rds_box.setChecked(win.flag("sdr_rds") is True)
         vor_box.setChecked(win.flag("sdr_vor") is True)
         fox_box.setChecked(win.flag("sdr_foxhunt") is True)

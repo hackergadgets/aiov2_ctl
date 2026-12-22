@@ -1172,11 +1172,13 @@ def rtlsdr_sysfs() -> str | None:
     except OSError:
         return None
 
-    for dev in devices:
-        if (read_sysfs(dev / "idVendor") == "0bda"
-                and read_sysfs(dev / "idProduct") in ("2832", "2838")):
+    found = [dev for dev in devices if read_sysfs(dev / "idVendor") == "0bda"
+             and read_sysfs(dev / "idProduct") in ("2832", "2838")]
+    # The board's own receiver names itself. An extra USB one must not be reset or judged in its place.
+    for dev in found:
+        if (read_sysfs(dev / "manufacturer") or "").lower() == "hackergadgets":
             return str(dev)
-    return None
+    return str(found[0]) if found else None
 
 
 def rtlsdr_high_speed() -> bool:

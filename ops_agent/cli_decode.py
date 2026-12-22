@@ -23,7 +23,7 @@ import importlib.util
 import json
 import math
 
-from . import cli_common
+from . import cli_common, dongles
 import os
 import select
 import shutil
@@ -283,6 +283,14 @@ def _hfdl_default_freqs(hfdl):
     return list(hfdl.PRESETS[0][1])
 
 
+def _for_receiver(argv):
+    """argv for the chosen receiver, with a plain one-line error when it is not there."""
+    try:
+        return dongles.with_device(argv)
+    except dongles.DongleError as exc:
+        raise DecodeError(str(exc)) from exc
+
+
 def drive_adsb(seconds, as_json):
     from . import aircraft, maplayer, sdr
     _require_tool("readsb", "install readsb")
@@ -292,8 +300,8 @@ def drive_adsb(seconds, as_json):
             path = os.path.join(directory, "aircraft.json")
             store = maplayer.TrackStore()
             proc = subprocess.Popen(
-                ["readsb", "--quiet", "--device-type", "rtlsdr",
-                 "--write-json", directory, "--write-json-every", "1"],
+                _for_receiver(["readsb", "--quiet", "--device-type", "rtlsdr",
+                               "--write-json", directory, "--write-json-every", "1"]),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 for _ in _collect_window(seconds, POLL_S):
@@ -340,7 +348,7 @@ def drive_subghz_survey(seconds, as_json):
         mhz = getattr(subghz_survey, "DEFAULT_MHZ", 433.92)
         def run(argv, timeout):
             try:
-                result = subprocess.run(argv, timeout=timeout, capture_output=True, text=True)
+                result = subprocess.run(dongles.with_device(argv), timeout=timeout, capture_output=True, text=True)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise DecodeError(str(exc)) from exc
             if result.returncode:
@@ -376,7 +384,7 @@ def drive_p25(seconds, as_json):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, timeout)
-                return subprocess.run(argv, timeout=min(timeout, remaining), capture_output=True, text=True)
+                return subprocess.run(_for_receiver(argv), timeout=min(timeout, remaining), capture_output=True, text=True)
 
             for span in police.power_spans(freqs):
                 if time.monotonic() >= deadline:
@@ -421,7 +429,7 @@ def _rtl_fm_capture(seconds, mode, freq_hz, rate, feed, helper_run=subprocess.ru
             argv += ["-g", "%g" % gain_db]
         argv += ["-"]
         try:
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(_for_receiver(argv), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
             raise DecodeError("rtl_fm not found (apt install rtl-sdr)", EXIT_MISSING_TOOL)
         except OSError as exc:
@@ -503,7 +511,7 @@ def _rtl_sdr_record(seconds, freq_hz, rate, suffix=".iq"):
         gain_mode, gain_db = sdr.load_rf_gain()
         if gain_mode != "auto":
             argv[1:1] = ["-g", "%g" % gain_db]
-        result = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        result = subprocess.run(_for_receiver(argv), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                 timeout=seconds + 10)
         if result.returncode:
             raise DecodeError("rtl_sdr capture failed")
