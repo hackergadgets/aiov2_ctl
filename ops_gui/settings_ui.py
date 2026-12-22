@@ -731,6 +731,16 @@ def build_settings(win, Bridge_signals):
         win, sub, reading_layouts, page, columns, card, onoff, setting, choices, extra=(tool_tabs,))
     sub.addTab(accessibility, "Accessibility")
 
+    from . import keyboard_fw
+
+    def open_keyboard_page(url):
+        if not open_link(QUrl(url)):
+            win.say("Could not open the page. Check your browser settings and try again.")
+
+    keyboard_page, refresh_keyboard = keyboard_fw.build_settings(
+        win, page, columns, card, label, button, open_keyboard_page)
+    sub.addTab(keyboard_page, "Keyboard")
+
     notifications, refresh_notifications = settings_sections.build_notifications(
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(notifications, "Notifications")
@@ -1827,6 +1837,7 @@ def build_settings(win, Bridge_signals):
         run_text("lora_owner", ["aiov2_ctl", "--lora-owner", "status"], settings_sections.lora_owner_shown)
         refresh_features()
         look_at_system()
+        refresh_keyboard()
 
     def refresh():
         sig = refresh_signature()

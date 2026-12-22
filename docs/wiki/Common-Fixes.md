@@ -47,8 +47,18 @@ The apply path shows its plan and asks before changing anything. A step that use
 ### Documented (never applied)
 
 - **Charge-current udev rule** to raise the USB charge current on some chargers.
-- **Keyboard firmware flashing** for key and backlight issues.
+- **Keyboard firmware flashing** for key and backlight issues. See [Keyboard firmware](#keyboard-firmware).
 - **Console rotation**, rotating the text console in `cmdline.txt`.
+
+## Keyboard firmware
+
+Settings, Keyboard in the Ops app shows which firmware the built-in keyboard has and lists its keys. It knows the stock ClockworkPi firmware and the QMK firmware, and `aiov2_ctl --doctor` prints the same answer. If it does not recognise the keyboard it says so.
+
+[j1n6's QMK firmware](https://github.com/j1n6/qmk-uconsole) adds a precision mode, a gamepad mode on `Fn + G` and scrolling in any direction. It is a separate project. I only link to it, and the app never writes firmware to your keyboard.
+
+If the keyboard is stuck in update mode, its keys and trackball do nothing. The app and the doctor then show the recovery steps. Use a USB keyboard or SSH, wait ten seconds, then restart the uConsole. If that does not help, the firmware has to be written again: follow the [recovery guide](https://github.com/j1n6/qmk-uconsole#-recovery-unbricking-your-keyboard), or [Lockranore's steps](https://forum.clockworkpi.com/t/new-qmk-firmware-trackball-guide-and-keyboard-diffuser/21521/19) using switch 2 on the back of the keyboard.
+
+Thanks to j1n6 (beams on the forum) for the firmware and its guide, and to Lockranore for the recovery steps.
 
 See also [Troubleshooting](Troubleshooting), [Health Check](Health-Check) and [CLI Usage](CLI-Usage).
 

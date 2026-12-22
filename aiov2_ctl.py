@@ -8112,6 +8112,12 @@ def _doctor_groups() -> list[DoctorFinding]:
     return check_groups(user, member_of, existing, session)
 
 
+def _doctor_keyboard() -> list[DoctorFinding]:
+    """Which firmware the built-in keyboard has, or how to recover one stuck in update mode (#550)."""
+    mod = _ops_gui_module("keyboard_fw")
+    return mod.doctor(mod.detect_settled()) if mod else []
+
+
 def check_makers(mk: ModuleType | None, path: str | Path | None = None) -> list[DoctorFinding]:
     """Doctor line for the network-card maker list: its date and block counts, or that it is missing."""
     if mk is None:
@@ -8711,6 +8717,7 @@ def doctor_command() -> int:
     results += _doctor_antennas()
     results += _doctor_wifi_monitor()
     results += _doctor_groups()
+    results += _doctor_keyboard()
     results += check_makers(_macmakers())
 
     guard = _usb_guard_module()
