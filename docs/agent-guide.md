@@ -26,7 +26,7 @@ Reading the guides and JSON reports does not require starting a second GUI or ta
 
 ## AI Console and SSH
 
-The Ops app offers an AI Console tab when Claude Code or Codex is installed on PATH. It runs the chosen CLI interactively in a pseudo-terminal using the desktop user account. The CLI manages its own session, permissions and authentication. External agents can use the existing SSH commands above for discovery and the controller's command-specific help for authorised headless operations. Settings > System exposes the OS SSH listener control.
+The Ops app has an AI Console tab, which can install Claude Code or Codex from the maker's own installer and start its sign-in. It runs the chosen CLI interactively in a pseudo-terminal using the desktop user account. The CLI manages its own session, permissions and authentication. External agents can use the existing SSH commands above for discovery and the controller's command-specific help for authorised headless operations. Settings > System exposes the OS SSH listener control.
 
 ## Standalone MCP adapter
 

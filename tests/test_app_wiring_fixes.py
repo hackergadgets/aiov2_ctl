@@ -135,11 +135,11 @@ class WindowWiring(unittest.TestCase):
             self.win.settings.clear()
             self.win.settings.update(saved)
 
-    def test_ai_console_is_available_only_with_an_assistant(self):
+    def test_ai_console_is_there_with_or_without_an_assistant(self):
         want = next(w for flag, w, _, _ in self.win.optional_tabs if flag == "ai_console_on")
         for assistants in ({}, {"codex": "/bin/codex"}):
             with mock.patch.object(ai_console, "available_assistants", return_value=assistants):
-                self.assertEqual(bool(want()), bool(assistants))
+                self.assertTrue(want())
 
     def test_apps_package_completion_rescans_decoders(self):
         with mock.patch.object(self.win.dec_widget, "rescan") as rescan:
@@ -283,18 +283,14 @@ class ThemeAndTabWiring(unittest.TestCase):
                 self.assertLess(corner.width(), 224)
                 self.assertEqual(corner.layout().spacing(), 12)
                 self.assertLessEqual(corner.layout().contentsMargins().left(), 2)
-                with mock.patch.object(ai_console, "available_assistants", return_value={}):
-                    win.read_optional_tabs()
-                win.rebuild_tabs()
-                self.assertNotIn(ai_console.TAB, win.names)
-                with mock.patch.object(ai_console, "available_assistants", return_value={"codex": "/bin/true"}):
-                    win.read_optional_tabs()
+                win.read_optional_tabs()
                 win.terminal_on = True
                 win.rebuild_tabs()
                 self.assertEqual(win.names.index(ai_console.TAB), win.names.index("Terminal") + 1)
                 self.assertNotIn(ai_console.TAB, win.pages)
-                win.tabs.setCurrentIndex(win.names.index(ai_console.TAB))
-                QApplication.processEvents()
+                with mock.patch.object(ai_console.assistants, "state", return_value="missing"):
+                    win.tabs.setCurrentIndex(win.names.index(ai_console.TAB))
+                    QApplication.processEvents()
                 self.assertIn(ai_console.TAB, win.pages)
                 win.set_flag("edge_glow", True)
                 glow = win.edge_overlay

@@ -495,7 +495,7 @@ def build_window(plugin_registry=None):
                 ("media_on", media.wanted, media.TAB, media.build),
                 ("terminal_on", terminal.wanted, terminal.TAB, terminal.build),
                 ("local_chat_on", local_chat.wanted, local_chat.TAB, local_chat.build),
-                ("ai_console_on", lambda: bool(ai_console.available_assistants()), ai_console.TAB, ai_console.build),
+                ("ai_console_on", ai_console.wanted, ai_console.TAB, ai_console.build),
                 ("together_on", together_panel.wanted, together_panel.TAB, together_panel.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
                 ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",

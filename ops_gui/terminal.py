@@ -20,7 +20,9 @@ Everything above build() is pure, so it can be tested without a screen and witho
 termios are imported lazily inside build(), exactly like the Media tab guards QtMultimedia, so importing this
 module and using its helpers works on a machine where they are not present (the test runners, for one).
 """
+from collections import namedtuple
 import os
+import re
 import struct
 import time
 
@@ -161,6 +163,71 @@ def typable(text):
     if not isinstance(text, str) or not text or not text.isprintable():
         return None
     return text.encode("utf-8")
+
+
+# ---- web links on the screen (pure) ------------------------------------------------------------------------------
+
+Link = namedtuple("Link", "url cells")
+_LINK = re.compile(r"(?<![A-Za-z0-9])https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.IGNORECASE)
+_LINK_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+WRAP_MARGIN = 4                      # how far from the right edge a program that wraps its own text may stop
+
+
+def _trimmed(url):
+    """The address without the full stop, quote or bracket that belongs to the sentence around it."""
+    while url:
+        if url[-1] in ".,;:!?'" or (url[-1] == ")" and url.count(")") > url.count("(")) or \
+                (url[-1] == "]" and url.count("]") > url.count("[")):
+            url = url[:-1]
+        else:
+            break
+    return url
+
+
+def links_in(rows, columns):
+    """Every http or https address in the screen's rows of text, top to bottom, each with the cells it covers.
+    pyte does not say which rows were wrapped, so an address that runs to the right edge carries on in the next
+    row. One that starts its own row and stops just short of the edge carries on only into a row holding a single
+    unbroken piece at the same indent, which is how full screen programs fold a long address."""
+    found, taken = [], set()
+    for top, text in enumerate(rows):
+        for match in _LINK.finditer(text):
+            if (top, match.start()) in taken:
+                continue
+            url, cells = match.group(), [(top, x) for x in range(match.start(), match.end())]
+            indent, end, row = match.start(), match.end(), top + 1
+            alone = not text[:indent].strip()
+            while row < len(rows):
+                after = rows[row]
+                if end >= columns:
+                    start = 0
+                elif alone and end >= columns - WRAP_MARGIN and not rows[row - 1][end:].strip() and \
+                        len(after) - len(after.lstrip()) == indent and len(after.split()) == 1:
+                    start = indent
+                else:
+                    break
+                more = _LINK_CHARS.match(after, start)
+                if not more or _LINK.match(after, start) or (start and after[more.end():].strip()):
+                    break
+                url += more.group()
+                cells += [(row, x) for x in range(start, more.end())]
+                end, row = more.end(), row + 1
+            keep = _trimmed(url)
+            cells = cells[:len(keep)]
+            if len(keep) > len("https://"):
+                taken.update(cells)
+                found.append(Link(keep, frozenset(cells)))
+    return found
+
+
+def screen_links(screen):
+    """links_in() for a pyte screen, one character to a cell whatever it holds."""
+    rows = ["".join((screen.buffer[y][x].data or " ")[0] for x in range(screen.columns)) for y in range(screen.lines)]
+    return links_in(rows, screen.columns)
+
+
+def link_at(links, row, col):
+    return next((link.url for link in links if (row, col) in link.cells), None)
 
 
 # ---- reaping a child shell cleanly (pure) ------------------------------------------------------------------------
@@ -396,6 +463,7 @@ def build(win):
             self.fd = None
             self.pid = None
             self.notifier = None
+            self.pressed_link = None
             self.waiting = b""                                 # typed for the person once the prompt is drawn
             self.enter_held = False                            # an Enter still down from the button that sent us here
             self.enter_after = 0.0
@@ -467,6 +535,32 @@ def build(win):
         def take_dictation(self, text):
             self.write_pty(text.encode("utf-8"))
 
+        # ---- web links: tap one, or Ctrl+Shift+O (and the link button) for those on the screen
+        def open_links(self):
+            from . import link_overlay
+            link_overlay.open_from(win, self.window(), [link.url for link in screen_links(self.screen)])
+
+        def paste(self):
+            from . import link_overlay
+            link_overlay.paste_line(self.window(), self.write_pty)
+
+        def link_under(self, event):
+            at = event.position()
+            return link_at(screen_links(self.screen), int(at.y() // self.cell_h), int(at.x() // self.cell_w))
+
+        def mousePressEvent(self, event):
+            self.pressed_link = self.link_under(event) if event.button() == Qt.MouseButton.LeftButton else None
+            if self.pressed_link is None:
+                super().mousePressEvent(event)
+
+        def mouseReleaseEvent(self, event):
+            url, self.pressed_link = self.pressed_link, None
+            if url is not None and url == self.link_under(event):
+                from . import link_overlay
+                link_overlay.open_link(win, self.window(), url)
+            else:
+                super().mouseReleaseEvent(event)
+
         def write_pty(self, data):
             if self.fd is None or not data:
                 return
@@ -513,6 +607,7 @@ def build(win):
             painter.fillRect(self.rect(), QColor(bg_default))
             painter.setFont(self.font())
             buffer = self.screen.buffer
+            linked = frozenset().union(*(link.cells for link in screen_links(self.screen)))
             display_cursor = not self.screen.cursor.hidden
             cy, cx = self.screen.cursor.y, self.screen.cursor.x
             for row in range(self.screen.lines):
@@ -536,6 +631,8 @@ def build(win):
                     if data != " ":
                         painter.setPen(QColor(fg))
                         painter.drawText(x, y + self.ascent, data)
+                    if (row, col) in linked:
+                        painter.fillRect(x, y + self.cell_h - 1, self.cell_w, 1, QColor(fg))
             painter.end()
 
         # ---- keys
@@ -555,6 +652,9 @@ def build(win):
                 return
             ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
             name = _KEY_NAMES.get(key)
+            if ctrl and mods & Qt.KeyboardModifier.ShiftModifier and key in (Qt.Key.Key_O, Qt.Key.Key_V):
+                self.open_links() if key == Qt.Key.Key_O else self.paste()
+                return
             if ctrl and text and len(text) == 1:
                 b = ctrl_byte(text)
                 if b is not None:
@@ -696,6 +796,11 @@ def build(win):
             book.close(book.current)
             refresh_tabs()
 
+    def open_links():
+        page = book.session_of(book.current)
+        if page is not None:
+            page.screen.open_links()
+
     tabs.currentChanged.connect(on_tab_changed)
 
     # The controls, in the corner of the tab strip: a clearly tappable New (+) and Close (x), sized for the
@@ -704,9 +809,11 @@ def build(win):
     ch = QHBoxLayout(controls)
     ch.setContentsMargins(6, 0, 2, 0)
     ch.setSpacing(4)
+    link_btn = QPushButton("Links")
     new_btn = QPushButton("+")
     close_btn = QPushButton("×")
-    for b, tip, slot in ((new_btn, "New terminal", open_terminal),
+    for b, tip, slot in ((link_btn, "Open a web link on the screen (Ctrl+Shift+O)", open_links),
+                         (new_btn, "New terminal", open_terminal),
                          (close_btn, "Close this terminal", close_current)):
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.setMinimumSize(40, 30)
