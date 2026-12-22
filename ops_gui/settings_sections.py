@@ -565,14 +565,14 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     for value, name in squelch_view.CHOICES:
         agent_box.addItem(name, value)
     agent_box.currentIndexChanged.connect(lambda _index: squelch_view.save(win, squelch_view.AGENT, agent_box.currentData()))
-    setting(v, "Assistant", "Simple requests always work offline. Automatic then tries the model on this device before "
-                            "Claude, which needs the internet. Codex cannot be used here yet.", agent_box)
+    setting(v, "Assistant", "Simple requests always work offline. Automatic then tries the model on this device, "
+                            "then Claude or Codex, whichever is signed in. Those two need the internet.", agent_box)
 
     def refresh_squelch():
         squelch_box.setChecked(bool(win.flag(squelch_view.ON)))
-        reply_box.setChecked(squelch_view.speaks(win.settings))
+        reply_box.setChecked(squelch_view.speaks(getattr(win, "settings", None)))
         with QSignalBlocker(agent_box):
-            agent_box.setCurrentIndex(agent_box.findData(squelch_view.saved_agent(win.settings)))
+            agent_box.setCurrentIndex(agent_box.findData(squelch_view.saved_agent(getattr(win, "settings", None))))
 
     refresh_squelch()
 

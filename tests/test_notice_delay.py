@@ -22,7 +22,8 @@ def editor(monkeypatch):
         win, root, [], lambda: (root, layout), lambda lay: (lay, lay), lambda title, col: col,
         lambda callback: QCheckBox(), lambda col, title, note, widget: col.addWidget(widget),
         lambda options, chosen: (QWidget(), {}))
-    yield win, root.findChild(QComboBox), refresh, save
+    yield win, next(
+        box for box in root.findChildren(QComboBox) if box.accessibleName() != "Assistant Squelch asks"), refresh, save
     root.close()
     root.deleteLater()
 

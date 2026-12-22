@@ -1,7 +1,8 @@
 """The guided kit test (#556): checks each part of the uConsole on a timer while showing the page it belongs to.
 
 It uses the tour's window, but moves on by itself. Results go to one private file that the debug report includes.
-Nobody has to do anything while it runs. Rails are only switched after the one question start() asks, and every rail
+Nobody has to do anything while it runs, unless they chose to be guided: then it says what to press, waits for it, and
+does it itself when asked or after HANDS_S. Rails are only switched after the one question start() asks, and every rail
 switched on here is put back however the test ends. Nothing transmits: the LoRa radio is powered without starting the
 mesh service, and is only asked who it is."""
 import hashlib
@@ -292,7 +293,8 @@ def report_text():
     try:
         with open(path(), encoding="utf-8") as handle:
             held = json.load(handle)
-        lines = [f"{WORDS[r['state']]}: {r['title']}: {r['detail']}" for r in held["results"]]
+        lines = [f"{WORDS[r['state']]}: {r['title']}: {r['detail']}" + (" (done by hand)" if r.get("hand") else "")
+                 for r in held["results"]]
         head = f"{held['when']}, {held['group']}: {tally(held['results'])}" + (", ended early" if held["ended_early"] else "")
     except (OSError, ValueError, KeyError, TypeError):
         return "(not run)"
@@ -303,6 +305,7 @@ def report_text():
 
 def make_overlay():
     from PyQt6.QtCore import QTimer
+    from PyQt6.QtGui import QRegion
     from PyQt6.QtWidgets import QApplication, QProgressBar
     from . import focusnav
     from .tour import Step, TourOverlay
@@ -311,7 +314,7 @@ def make_overlay():
         TICK_MS = 200
         follows_tabs = True
 
-        def __init__(self, win, group, clock=time.monotonic, voice=None):
+        def __init__(self, win, group, clock=time.monotonic, voice=None, hands=False):
             super().__init__(win, "kit test")
             self.voice, self.told = voice, False        # reads the test aloud; None is a silent test
             self.group, self.clock = GROUPS[group][0], clock
@@ -323,6 +326,9 @@ def make_overlay():
             self.presses = 0
             self.demo, self.doing = {}, ""              # the D-pad's own show, and what is happening right now
             self.phase = "test"                         # then "restore", then "done"
+            self.hands = hands                          # the person does the switching and the opening
+            self.hands_on = False                       # it is their turn, so keys and clicks go to the app
+            self.turn, self.turns, self.by_hand = "", [], False
             self.pool = ThreadPoolExecutor(max_workers=1)      # one at a time, so rails never cross
             self.job = None
             self.skip_button.hide()
@@ -337,8 +343,8 @@ def make_overlay():
             self.bar.setFixedHeight(8)
             self.bar.setRange(0, 1000)
             self.card.layout().insertWidget(2, self.bar)
-            if self.voice is not None:
-                self.face = kit_face.build(self.card, lambda: kit_face.TALKING if self.voice.busy() else kit_face.IDLE)
+            if self.voice is not None or (getattr(win, "settings", None) or {}).get("squelch_on"):
+                self.face = kit_face.build(self.card, self.mood)
                 self.card.layout().insertWidget(0, self.face)
             self.timer = QTimer(self)
             self.timer.setInterval(self.TICK_MS)
@@ -350,6 +356,96 @@ def make_overlay():
             self.begin()
             self.timer.start()
 
+        def mood(self):
+            if self.voice is not None and self.voice.busy():
+                return kit_face.TALKING
+            return kit_face.LISTENING if self.hands_on else kit_face.IDLE
+
+        # ---- the person's turn
+        def turns_for(self, check):
+            rails, names = (self.win.snap or {}).get("rails") or {}, self.win.names
+            turns = []
+            if check.rail and check.rail != "LORA" and rails.get(check.rail) == "off" and self.win.radio_rails().get(check.rail) != "on":
+                turns.append("on")                      # LoRa's own switch would start the mesh, which sends
+            if self.win.current_name() != check.tab and (check.tab in names or "on" in turns) and \
+                    (check.tab != "Home" or check is KEYS):
+                turns.append("tab")
+            return turns + (["keys"] if check is KEYS else [])
+
+        def say_turn(self):
+            check = self.checks[self.index]
+            rail = data.RAIL_LABEL.get(check.rail, check.rail)
+            return {"on": f"Your turn: switch {rail} on. Its switch is on the Home tab.",
+                    "off": f"Your turn: switch {rail} back off. Its switch is on the Home tab.",
+                    "tab": f"Your turn: open the {check.tab} tab.",
+                    "keys": "Your turn: move the highlight round the page with the D-pad."}[self.turn]
+
+        def start_turn(self, turn):
+            self.turn, self.turn_at, self.hands_on = turn, self.clock(), True
+            self.demo = {"moved": 0, "place": None} if turn == "keys" else {}
+            self.next_button.setText("Do it for me")
+            self.tell(self.say_turn())
+            self.draw()
+            self.win.setFocus()
+
+        def end_turn(self):
+            self.turn, self.hands_on = "", False
+            self.next_button.setText("Skip")
+            self.draw()
+
+        def turn_done(self):
+            check = self.checks[self.index]
+            if self.turn in ("on", "off"):
+                return not self.win.rail_busy and ((self.win.snap or {}).get("rails") or {}).get(check.rail) == self.turn
+            if self.turn == "tab":
+                return self.win.current_name() == check.tab
+            place = self.win.nav_ring_rect() if self.win.nav_on else None
+            if place is not None and place != self.demo["place"]:
+                self.demo.update(place=place, moved=self.demo["moved"] + 1)
+            return self.demo["moved"] >= HAND_MOVES
+
+        def wait_turn(self):
+            if QApplication.activeModalWidget() is not None:            # the app is asking them something
+                self.turn_at = self.clock()
+            elif self.turn_done():
+                self.did_turn()
+            elif self.clock() - self.turn_at >= HANDS_S:
+                self.do_it()
+            else:
+                self.bar.setValue(int(1000 * (self.clock() - self.turn_at) / HANDS_S))
+                self.describe()
+
+        def did_turn(self):
+            check, turn = self.checks[self.index], self.turn
+            self.by_hand = True
+            self.end_turn()
+            if turn == "on":
+                self.switched.append(check.rail)        # still put back at the end if they do not do it themselves
+            if turn == "off":
+                if check.rail in self.switched:
+                    self.switched.remove(check.rail)
+                self.settle(*self.verdict)
+            elif self.turns:
+                self.start_turn(self.turns.pop(0))
+            elif turn == "keys":
+                self.win.nav_drop()
+                self.demo, self.since = {}, self.clock()
+                self.verdict = ("pass", "you moved the highlight with the D-pad") if own_keys() else (
+                    "skip", "the highlight moved, but the uConsole's own keyboard was not found")
+                self.draw()
+            else:
+                self.launch(check)
+
+        def do_it(self):
+            """The app does the rest of this step."""
+            turn, self.turns = self.turn, []
+            self.end_turn()
+            if turn == "off":
+                self.settle(*self.verdict)              # it is on the list to put back at the end
+            else:
+                self.demo = {}
+                self.launch(self.checks[self.index])
+
         # ---- one check
         def begin(self):
             check = self.checks[self.index]
@@ -357,7 +453,7 @@ def make_overlay():
             if self.index == 0:
                 self.tell(f"Kit test. {self.group}. {len(self.checks)} check{'s' if len(self.checks) != 1 else ''}.")
             self.tell(f"{self.index + 1} of {len(self.checks)}. {check.title}. {check.text}")
-            self.demo, self.doing = {}, ""
+            self.demo, self.doing, self.by_hand, self.turns = {}, "", False, []
             rails = dict((self.win.snap or {}).get("rails") or {})
             from . import usb_guard
             ready = self.win.radio_rails().get("SDR") == "on"
@@ -369,7 +465,21 @@ def make_overlay():
                 why = together_check.OFF
             if why:
                 self.verdict = ("skip", why)
-            elif check.rail and rails.get(check.rail) == "off" and not (check.rail == "SDR" and ready):
+                self.job = None
+                self.draw()
+                return
+            self.turns = self.turns_for(check) if self.hands else []
+            if self.turns:
+                self.start_turn(self.turns.pop(0))
+            else:
+                self.launch(check)
+
+        def launch(self, check):
+            """The app's part of a check."""
+            self.since = self.clock()
+            rails = (self.win.snap or {}).get("rails") or {}
+            ready = self.win.radio_rails().get("SDR") == "on"
+            if check.rail and rails.get(check.rail) == "off" and not (check.rail == "SDR" and ready):
                 self.switched.append(check.rail)
                 self.doing = f"Switching the {data.RAIL_LABEL.get(check.rail, check.rail)} rail on."
                 self.job = self.pool.submit(self.power_then, check)
@@ -422,6 +532,9 @@ def make_overlay():
                 return
             if self.phase != "test":
                 return
+            if self.turn:
+                self.wait_turn()
+                return
             check, spent = self.checks[self.index], self.clock() - self.since
             self.open_tab(check)
             if self.verdict is None and self.job is not None and self.job.done():
@@ -444,11 +557,15 @@ def make_overlay():
                 self.tell(f"{WORDS[self.verdict[0]]}. {self.verdict[1]}")
             if self.verdict is not None and not self.talking(spent, whole) and \
                     spent >= (4 if self.verdict[0] == "skip" and check.rail not in self.switched else check.seconds):
-                self.settle(*self.verdict)
+                if self.by_hand and check.rail in self.switched:
+                    self.start_turn("off")
+                else:
+                    self.settle(*self.verdict)
 
         def settle(self, state, detail):
             check = self.checks[self.index]
-            self.results.append({"key": check.key, "title": check.title, "state": state, "detail": str(detail)[:200]})
+            self.results.append({"key": check.key, "title": check.title, "state": state, "detail": str(detail)[:200],
+                                 "hand": self.by_hand})
             if self.demo:
                 self.win.nav_drop()
             if self.index + 1 < len(self.checks):
@@ -461,6 +578,7 @@ def make_overlay():
         def end(self, early=True):
             if self.phase != "test":
                 return
+            self.turn, self.turns, self.hands_on = "", [], False
             if early:
                 self.results += [{"key": c.key, "title": c.title, "state": "skip", "detail": "The test was ended"}
                                  for c in self.checks[len(self.results):]]
@@ -538,7 +656,11 @@ def make_overlay():
             self.dismiss()
 
         def press_right(self):
-            if self.phase == "test":
+            if self.turn:
+                if self.voice is not None:
+                    self.voice.hush()
+                self.do_it()
+            elif self.phase == "test":
                 if self.voice is not None:
                     self.voice.hush()
                 self.tell("Skipped.")
@@ -578,7 +700,7 @@ def make_overlay():
             else:
                 check = self.checks[self.index]
                 title = f"{self.index + 1}/{len(self.checks)}  {check.title}"
-                now = (self.doing or "Checking...") if self.verdict is None else f"{WORDS[self.verdict[0]]}: {self.verdict[1].rstrip(chr(46))}."
+                now = self.say_turn() if self.turn else (self.doing or "Checking...") if self.verdict is None else f"{WORDS[self.verdict[0]]}: {self.verdict[1].rstrip(chr(46))}."
                 text = f"{check.text}\n{now}"
             if (title, text) != (self.title.text(), self.description.text()):
                 self.title.setText(title)
@@ -594,6 +716,10 @@ def make_overlay():
             self.description.setMinimumHeight(self.description.heightForWidth(wide))
             self.card.adjustSize()
             self.card.move(max(0, self.width() - self.card.width() - 16), max(0, self.height() - self.card.height() - 40))
+            if self.hands_on:
+                self.setMask(QRegion(self.card.geometry()))             # only the card is in the way of a click
+            else:
+                self.clearMask()
 
         def draw(self):
             busy = self.phase in ("leaving", "restore")
@@ -602,7 +728,7 @@ def make_overlay():
                 b.setEnabled(not busy)
             self.describe()
             self.refresh_geometry()
-            if not busy:
+            if not busy and not self.hands_on:
                 self.next_button.setFocus()
 
         def act(self, action):
@@ -613,6 +739,15 @@ def make_overlay():
             super().act(action)
 
     return KitTest
+
+
+def choose(win, group, ask):
+    """Who does the pressing: AUTO, GUIDE, or None for neither."""
+    from . import dialogs
+    text = (ask.removesuffix(" Start?") + "\n\n" if ask else "") + (
+        "Do it for me: watch while the app does every step.\nGuide me: it tells you what to press and waits for you. It can "
+        "take over any step.")
+    return dialogs.menu(win, [("Do it for me", AUTO), ("Guide me", GUIDE)], GROUPS[group][0], text)
 
 
 def question(group, rails):
@@ -626,6 +761,9 @@ def question(group, rails):
 
 
 REQUEST = "kit-test"
+HANDS_S = 90                                                # then the app does a guided step itself
+HAND_MOVES = 4
+AUTO, GUIDE = "auto", "guide"
 VOICE_WAIT = 25                                             # seconds a step may wait for its words
 SPEAK, QUIET = "speak", "quiet"
 OLD_APP = "The running app does not know this command. Restart it with: aiov2_ctl --app restart"
@@ -644,7 +782,7 @@ def request(win, message):
     if words[:1] != [REQUEST]:
         return None
     extra = words[2:]
-    if len(words) < 2 or words[1] not in GROUPS or len(set(extra)) != len(extra) or set(extra) - {"yes", SPEAK, QUIET} or \
+    if len(words) < 2 or words[1] not in GROUPS or len(set(extra)) != len(extra) or set(extra) - {"yes", SPEAK, QUIET, GUIDE} or \
             {SPEAK, QUIET} <= set(extra):
         return "no: unknown test"
     if win is None or getattr(win, "_closing", False):
@@ -655,7 +793,8 @@ def request(win, message):
     speak = True if SPEAK in extra else False if QUIET in extra else None
     if speak and not narrate.tool():
         return "no: " + narrate.MISSING
-    QTimer.singleShot(0, lambda: start(win, words[1], agreed="yes" in extra, speak=speak))
+    QTimer.singleShot(0, lambda: start(win, words[1], agreed="yes" in extra, speak=speak,
+                                       hands=True if GUIDE in extra else None))
     return "ok"
 
 
@@ -693,12 +832,12 @@ def _stamp():
 
 
 def command(args, say=print, ask=send, sleep=time.sleep, limit=600):
-    """`aiov2_ctl --kit-test [GROUP] [--yes] [--speak|--quiet]`: 0 nothing failed, 1 something did, 2 it did not run."""
+    """`aiov2_ctl --kit-test [GROUP] [--yes] [--guide] [--speak|--quiet]`: 0 nothing failed, 1 something did, 2 it did not run."""
     names = {key.lower(): key for key in GROUPS}
-    flags = [word for word in ("yes", SPEAK, QUIET) if "--" + word in args]
-    rest = [a for a in args if a not in ("--yes", "--" + SPEAK, "--" + QUIET)]
+    flags = [word for word in ("yes", SPEAK, QUIET, GUIDE) if "--" + word in args]
+    rest = [a for a in args if a not in ("--yes", "--" + SPEAK, "--" + QUIET, "--" + GUIDE)]
     if len(rest) > 1 or (rest and rest[0].lower() not in names) or {SPEAK, QUIET} <= set(flags):
-        say(f"Usage: aiov2_ctl --kit-test [{'|'.join(names)}] [--yes] [--speak|--quiet]")
+        say(f"Usage: aiov2_ctl --kit-test [{'|'.join(names)}] [--yes] [--guide] [--speak|--quiet]")
         return 2
     group = names[rest[0].lower()] if rest else "quick"
     before = _stamp()
@@ -717,14 +856,22 @@ def command(args, say=print, ask=send, sleep=time.sleep, limit=600):
     return 2
 
 
-def start(win, group, agreed=False, speak=None):
+def start(win, group, agreed=False, speak=None, hands=None):
     """Run a group from its button. False when it cannot start or the question was answered no. `speak` reads this test
-    aloud or keeps it quiet, whatever the setting says; None follows the setting. `agreed` is for
+    aloud or keeps it quiet, whatever the setting says; None follows the setting. `hands` is True to be guided through
+    the pressing, False to watch, and None to ask. `agreed` is for
     `--kit-test --yes`, where the owner said yes on the command line."""
     if in_the_way(win) or getattr(win, "_closing", False) or win.rail_busy:
         return False
     ask = question(group, (win.snap or {}).get("rails") or {})
-    if ask and not agreed and not win.ask(ask):
+    if agreed:
+        hands = bool(hands)
+    elif hands is None:
+        who = choose(win, group, ask)
+        if who not in (AUTO, GUIDE):
+            return False
+        hands = who == GUIDE
+    elif ask and not win.ask(ask):
         return False
     if in_the_way(win) or win.rail_busy:                    # the question runs a nested event loop
         return False
@@ -734,7 +881,8 @@ def start(win, group, agreed=False, speak=None):
     if speak is None:
         speak = bool((getattr(win, "settings", None) or {}).get("narration"))
     voice = narrate.Narrator() if speak else None
-    win.tour_overlay = make_overlay()(win, group, voice=voice if voice is not None and voice.ready else None)
+    win.tour_overlay = make_overlay()(win, group, voice=voice if voice is not None and voice.ready else None,
+                                      hands=hands)
     win.tour_overlay.start()
     from PyQt6.QtCore import QTimer
     QTimer.singleShot(600, lambda: come_forward(win))       # after the ordinary request has had its chance

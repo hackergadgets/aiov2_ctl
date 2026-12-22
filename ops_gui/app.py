@@ -1837,11 +1837,16 @@ def build_window(plugin_registry=None):
                 w = w.parentWidget() if hasattr(w, "parentWidget") else None
             return False
 
+        def guide_has_keys(self):
+            """A guide takes every key and click, except while it waits for the person to do something in the app."""
+            overlay = getattr(self, "tour_overlay", None)
+            return overlay is not None and not getattr(overlay, "hands_on", False)
+
         def shortcuts_live(self):
             """Whether the app should act on its shortcuts and the uConsole buttons right now
             (controls.shortcuts_live). False while a launched app is in front: the app is then not the active
             window, or is minimised, so every shortcut and button is left for that app."""
-            if getattr(self, "tour_overlay", None) is not None:
+            if self.guide_has_keys():
                 return False
             return controls.shortcuts_live(
                 QApplication.activeWindow() is self,
@@ -2408,7 +2413,7 @@ def build_window(plugin_registry=None):
                 return
             if self.pad_to_dialog(action):
                 return
-            if getattr(self, "tour_overlay", None) is not None and QApplication.activeWindow() is self:
+            if self.guide_has_keys() and QApplication.activeWindow() is self:
                 self.tour_overlay.act(action)
                 return
             if self.squelch_open() is not None and QApplication.activeWindow() is self:
@@ -2528,7 +2533,12 @@ def build_window(plugin_registry=None):
                 return False
             kind = event.type()
             overlay = getattr(self, "tour_overlay", None)
-            if overlay is not None and obj.isWidgetType() and obj.window() is self:
+            if overlay is not None and getattr(overlay, "hands_on", False):
+                if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and obj.isWidgetType() and \
+                        obj.window() is self:
+                    overlay.act("b")                        # Escape always ends the test
+                    return True
+            elif overlay is not None and obj.isWidgetType() and obj.window() is self:
                 if kind == QEvent.Type.ShortcutOverride:
                     event.accept()
                     return True

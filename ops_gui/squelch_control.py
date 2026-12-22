@@ -18,7 +18,7 @@ TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder
         "Decoders", "Satellites", "Occupancy", "Favourites", "Files", "Tool index", "Flipper", "Map", "Offline maps",
         "Apps", "Windows", "Tools", "Comms plan", "Everything", "Credits", "Help", "Wiki", "Library", "Ghost hunt",
         "IGA", "Media", "Together", "Local chat")
-BROWSER = "https://all.api.radio-browser.info/json/stations/search"      # public domain, by its community
+BROWSER = "https://all.api.radio-browser.info"              # public domain, kept by its community
 TAB_RAIL = {"GPS": "GPS", "LoRa": "LORA", "SDR": "SDR", "Radio": "SDR"}
 TAB_PORT = {"GPS": "gps", "LoRa": "lora", "SDR": "sdr", "Radio": "sdr", "Wi-Fi": "wifi", "Bluetooth": "bt",
             "Media": "audio"}
@@ -243,16 +243,17 @@ def matches(found, wanted):
     return sorted(out, key=lambda row: (row["name"].casefold() != want, not row["name"].casefold().startswith(want)))
 
 
-def radio_browser(client, query):
+def radio_browser(query):
     """Stations by name from Radio Browser, which also has the many that give no place. Worker thread."""
     from urllib.parse import urlencode
 
     from ops_agent import together
-    status, _, raw = client.request("GET", BROWSER + "?" + urlencode(
-        {"name": together.words(query, 60), "hidebroken": "true", "order": "votes", "reverse": "true", "limit": 50}))
+    ask = urlencode({"name": together.words(query, 60), "hidebroken": "true", "order": "votes", "reverse": "true", "limit": 50})
     try:
+        status, _, raw = together.fetch("GET", f"{BROWSER}/json/stations/search?{ask}",
+                                        {"User-Agent": together.AGENT, "Accept": "application/json"}, site=BROWSER)
         data = json.loads(raw) if status == 200 and len(raw) <= together.MAX_BYTES else None
-    except (ValueError, RecursionError):
+    except Exception:                                       # no answer, or not one this app can read
         data = None
     out = []
     for item in data if isinstance(data, list) else ():
@@ -289,7 +290,7 @@ def look_up(client, query):
             continue
         found, credit, note = ask(name, place["lat"], place["lon"])
     if not found:
-        more = radio_browser(client, query)
+        more = radio_browser(query)
         if more:
             return more, "Radio Browser", ""
     return found, credit, note

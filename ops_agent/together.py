@@ -123,11 +123,11 @@ class _Stay(urllib.request.HTTPRedirectHandler):
         return None                                         # the answer comes from this site or not at all
 
 
-def fetch(method, url, headers, body=None):
+def fetch(method, url, headers, body=None, site=SITE):
     """(status, headers in lower case, bytes) of one request. Raises OSError when there is no answer. One byte past
     MAX_BYTES is read, which is how a caller knows an answer was too large."""
-    if not url.startswith(SITE + "/"):
-        raise OSError("not Together")
+    if not url.startswith(site + "/"):
+        raise OSError("not the site it is for")
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         answer = urllib.request.build_opener(_Stay).open(request, timeout=TIMEOUT)

@@ -352,9 +352,6 @@ ROWS = [["a", "BBC Radio Sheffield", 53.4, -1.5, "GB", "United Kingdom", "AAC", 
 
 
 class Client:
-    def request(self, _method, _url, _headers=None, _body=None):
-        return None, {}, b""
-
     def __init__(self, everywhere=ROWS, near=(), note=""):
         self.everywhere, self.around, self.note, self.asked = everywhere, near, note, []
 
@@ -519,17 +516,25 @@ def test_an_action_from_outside_shows_its_card_and_uncovers_the_tab(monkeypatch)
     sq.show_off(win, "tune", {"kind": "sdr"})                   # a card that fails never loses the answer
 
 
-def test_a_station_with_no_place_is_found_in_radio_browser():
-    import json
+@pytest.fixture(autouse=True)
+def no_radio_browser(monkeypatch):
+    monkeypatch.setattr(together, "fetch", lambda *_a, **_k: (404, {}, b""))
+
+
+def test_a_station_with_no_place_is_found_in_radio_browser(monkeypatch):
     asked = []
 
-    class Wide(Client):
-        def request(self, method, url, headers=None, body=None):
-            asked.append(url)
-            return 200, {}, json.dumps([
-                {"name": "BBC Radio Sheffield", "url_resolved": "https://example.org/a.m3u8", "country": "UK"},
-                {"name": "Radio Leeds", "url_resolved": "https://example.org/b"}, {"name": "Bad", "url": "file:///x"}, 3]).encode()
-    found, credit, note = sq.look_up(Wide(everywhere=(), near=()), "bbc radio sheffield")
+    def fetch(method, url, headers, body=None, site=None):
+        asked.append((url, site))
+        return 200, {}, json.dumps([
+            {"name": "BBC Radio Sheffield", "url_resolved": "https://example.org/a.m3u8", "country": "UK"},
+            {"name": "Radio Leeds", "url_resolved": "https://example.org/b"}, {"name": "Bad", "url": "file:///x"}, 3]).encode()
+    nothing = Client(everywhere=(), near=())
+    assert sq.look_up(nothing, "nothing here")[0] == []
+    monkeypatch.setattr(together, "fetch", fetch)
+    found, credit, note = sq.look_up(nothing, "bbc radio sheffield")
     assert [r["name"] for r in found] == ["BBC Radio Sheffield"] and credit == "Radio Browser" and not note
-    assert len(asked) == 1 and asked[0].startswith("https://all.api.radio-browser.info/")
-    assert sq.look_up(Client(everywhere=(), near=()), "nothing here")[0] == []
+    assert len(asked) == 1 and asked[0][0].startswith(asked[0][1] + "/") and asked[0][1] == sq.BROWSER
+    monkeypatch.undo()
+    with pytest.raises(OSError):                            # each address is fetched for its own site only
+        together.fetch("GET", sq.BROWSER + "/x", {})

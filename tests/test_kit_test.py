@@ -183,8 +183,10 @@ def test_a_check_that_breaks_or_hangs_is_a_failure_and_the_test_goes_on(window, 
 
 
 def test_no_means_nothing_happens(window, monkeypatch):
-    monkeypatch.setattr(window.win, "ask", lambda text: False)
+    monkeypatch.setattr(kt, "choose", lambda *_a: None)
     assert kt.start(window.win, "all") is False
+    monkeypatch.setattr(window.win, "ask", lambda text: False)
+    assert kt.start(window.win, "all", hands=False) is False
     assert window.moves == [] and window.win.tour_overlay is None
 
 
@@ -265,7 +267,7 @@ def test_a_request_over_the_socket_starts_the_test_and_agrees_only_when_told(win
     from ops_gui import single_instance
     win = window.win
     started = []
-    monkeypatch.setattr(kt, "start", lambda w, group, agreed=False, speak=None: started.append((group, agreed)))
+    monkeypatch.setattr(kt, "start", lambda w, group, agreed=False, speak=None, hands=None: started.append((group, agreed)))
     assert kt.request(win, "raise") is None
     assert kt.request(win, "kit-test nonsense").startswith("no")
     assert kt.request(win, "kit-test all maybe").startswith("no")
@@ -449,3 +451,84 @@ def test_the_choice_for_one_test_beats_the_setting(window, monkeypatch, setting,
         assert overlay.index == 2                                                    # a stuck voice does not hold it
     overlay.end()
     assert not heard or voice.hushed == 1
+
+
+def test_guide_me_waits_for_each_press_and_hears_the_switch_go_back(window, monkeypatch):
+    win, rails = window.win, window.win.snap["rails"]
+    monkeypatch.setattr(kt, "choose", lambda *_a: kt.GUIDE)
+    assert kt.start(win, "GPS")
+    overlay = win.tour_overlay
+    overlay.timer.stop()
+    overlay.clock = lambda: window.clock.now
+    overlay.turn_at = window.clock.now
+    assert overlay.hands and overlay.hands_on and overlay.turn == "on" and not win.guide_has_keys()
+    assert "switch GPS on" in overlay.description.text() and overlay.next_button.text() == "Do it for me"
+    assert not overlay.mask().isEmpty() and overlay.mask().boundingRect() == overlay.card.geometry()
+    for _ in range(20):
+        window.clock.now += 1
+        overlay.tick()
+    assert overlay.turn == "on" and window.moves == []      # it waits, and switches nothing itself
+    rails["GPS"] = "on"
+    win.rebuild_tabs()
+    overlay.tick()
+    assert overlay.turn == "tab" or win.current_name() == "GPS"
+    win.goto(win.names.index("GPS"))
+    window.until(lambda: overlay.turn == "off")
+    assert overlay.verdict[0] == "pass"
+    rails["GPS"] = "off"
+    window.until(lambda: overlay.phase == "done")
+    assert window.moves == [] and overlay.results[0]["hand"] and win.guide_has_keys() and overlay.mask().isEmpty()
+    assert "(done by hand)" in kt.report_text()
+
+
+def test_a_guided_step_can_be_handed_over_and_never_sticks(window):
+    kits = kt.make_overlay()
+    for hand_over in (lambda o: o.press_right(), lambda o: None):               # the key, then simply waiting
+        window.moves.clear()
+        window.win.tour_overlay = overlay = kits(window.win, "GPS", clock=lambda: window.clock.now, hands=True)
+        overlay.show()
+        overlay.begin()
+        assert overlay.turn == "on"
+        hand_over(overlay)
+        window.until(lambda o=overlay: o.phase == "done")
+        assert window.moves == [("GPS", True), ("GPS", False)] and overlay.results[0]["state"] == "pass"
+        overlay.dismiss()
+
+
+def test_guided_lora_is_never_the_persons_switch(window):
+    overlay = kt.make_overlay()(window.win, "LORA", clock=lambda: 0.0, hands=True)
+    assert "on" not in overlay.turns_for(kt.LORA)           # that switch starts the mesh
+    overlay.pool.shutdown()
+
+
+def test_guided_dpad_and_ending_during_a_turn(window, monkeypatch):
+    monkeypatch.setitem(kt.GROUPS, "quick", ("Quick check", "", (kt.KEYS,)))
+    monkeypatch.setattr(kt, "own_keys", lambda: True)
+    win = window.win
+    win.tour_overlay = overlay = kt.make_overlay()(win, "quick", clock=lambda: window.clock.now, hands=True)
+    overlay.show()
+    overlay.begin()
+    assert overlay.turn == "keys"
+    target = win.nav_into_page(win.nav_widgets())
+    win.nav_to(target)
+    for way in ("down", "down", "right", "left", "up", "down"):
+        overlay.tick()
+        win.nav(way)
+    window.until(lambda: overlay.phase == "done")
+    assert overlay.results[0]["state"] == "pass" and overlay.results[0]["hand"]
+    overlay.dismiss()
+    win.tour_overlay = overlay = kt.make_overlay()(win, "GPS", clock=lambda: window.clock.now, hands=True)
+    overlay.show()
+    overlay.begin()
+    overlay.act("b")
+    assert not overlay.hands_on and win.guide_has_keys()
+    window.until(lambda: overlay.phase == "done")
+    assert window.moves == []
+
+
+def test_the_choice_is_asked_once_and_no_starts_nothing(window, monkeypatch):
+    from ops_gui import dialogs
+    seen = []
+    monkeypatch.setattr(dialogs, "menu", lambda parent, options, title, text: seen.append((options, text)))
+    assert not kt.start(window.win, "GPS") and window.win.tour_overlay is None
+    assert [o[0] for o in seen[0][0]] == ["Do it for me", "Guide me"] and "GPS" in seen[0][1]

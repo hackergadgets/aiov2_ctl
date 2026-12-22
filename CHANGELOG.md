@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- Kit tests now ask who does the pressing. **Do it for me** runs every step while you watch. **Guide me** says what to press, waits for you and can take over any step (#556).
+
 - I've added **Squelch**, a small pixel face you can talk to. Turn it on in **Settings > Accessibility**, then press the face at the top right. It can open tabs, play internet radio, and tune the SDR or a CB channel, and a small card slides out from that radio's glow. Common requests work offline. Anything else can go to a local model or Claude, and it says so before anything leaves the uConsole. It asks before switching a rail and it cannot transmit.
 
 - I've made Claude Code and Codex easy to add. The **AI Console** tab installs them, signs you in and starts them, and web links in both terminals can be opened from the app.

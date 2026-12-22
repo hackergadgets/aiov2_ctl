@@ -22,7 +22,14 @@ The next time the app starts it shows a notice with two buttons:
 
 ## Test the kit
 
-**Settings > Debug > Test the kit** runs a guided test on a timer. Press Start and watch: there is nothing to do while it runs. Each step opens the page it is about, says what it is checking and moves on by itself. **Skip** goes to the next step and **End** stops the test.
+**Settings > Debug > Test the kit** runs a guided test. Press Start, then choose who does the pressing:
+
+- **Do it for me** runs every step while you watch. It opens each page, switches what it needs, says what it is checking and moves on by itself.
+- **Guide me** tells you what to press, such as switching GPS on or opening a tab, and waits until you have done it. **Do it for me** on the card takes over that step, and so does waiting 90 seconds. LoRa is always switched for you, because its own switch starts the mesh.
+
+**Skip** goes to the next step and **End** stops the test.
+
+The checks:
 
 - **Quick check** looks at the battery, shows the D-pad moving round Home, and checks the speed of the processor and storage, the decoders and Wi-Fi. It switches nothing.
 - **GPS**, **Software radio** and **Internal USB** switch their rail on if it is off, look for the device, and switch it back off. I ask once before any of that.
@@ -30,7 +37,7 @@ The next time the app starts it shows a notice with two buttons:
 - **Together** opens each part of the [Together](Together) tab and checks that it answers. It looks up London and Sheffield, never your own place or position. It plays nothing and sends no signal, and puts back the place you had open. With no network, the online steps are skipped.
 - **Everything** runs the lot, with Together only when its tab is on.
 
-`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results.
+`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results. Add `--yes` to run it without a question, or `--guide` to be guided.
 
 The test itself never transmits. It leaves the rails alone when the battery is low, and leaves the USB rail alone on a unit marked as affected by the brown-out. A step that could not run is shown as skipped, not passed.
 

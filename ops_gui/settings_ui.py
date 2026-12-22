@@ -1545,8 +1545,8 @@ def build_settings(win, Bridge_signals):
 
     from . import kit_test
     v = card("Test the kit", right)
-    v.addWidget(label("Press Start and watch. It opens each page, says what it is checking and moves on by itself. Skip "
-                      "a step or end it whenever you like. The results go in the report you prepare here. It never "
+    v.addWidget(label("Press Start, then choose. Do it for me runs every step while you watch. Guide me tells you "
+                      "what to press and waits for you. Skip a step or end it whenever you like. The results go in the report you prepare here. It never "
                       "transmits.", True))
     aloud = onoff(lambda _on: None)
     aloud.setAccessibleName("Read the next test aloud")
