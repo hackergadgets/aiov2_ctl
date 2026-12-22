@@ -14,6 +14,7 @@ Each one is drawn dark, in the app's pixel style and the feature colour, whateve
   rain        falling code
   clock       the time and date, drifting so nothing stays in one place
   signals     what the radios the app is already listening to can hear, as a level meter per radio
+  reef        a fish, an anemone, a crab and a jellyfish drawn in text characters (see reef.py)
 
 Everything above build() is plain Python and is tested without a screen."""
 import colorsys
@@ -26,17 +27,20 @@ import os
 import time
 from decimal import Decimal, getcontext
 
+from . import reef
 from .radio_snapshot import dbm_of, wifi_heard
 
 getcontext().prec = 60     # plenty of digits to hold a deep centre, so a pan far below the float floor still tells
 
 KINDS = (("mandelbrot", "Mandelbrot"), ("system", "System"), ("stars", "Starfield"), ("rain", "Falling code"),
-         ("clock", "Clock"), ("signals", "Signals"), ("liquid", "Liquid blobs"))
+         ("clock", "Clock"), ("signals", "Signals"), ("liquid", "Liquid blobs"),
+         ("reef", "ASCII reef"))
 MINUTES = (1, 2, 5, 10, 30)
 DEFAULT_KIND, DEFAULT_MINUTES = "mandelbrot", 5
 # How often each saver draws, in milliseconds. Mandelbrot is 30 frames a second: on a uConsole CM5 that measured
 # about 17% of one core against 13% at 20 frames a second, and it held the rate with room to spare.
-TICK_MS = {"mandelbrot": 33, "stars": 66, "rain": 100, "liquid": 83, "signals": 500}
+TICK_MS = {"mandelbrot": 33, "stars": 66, "rain": 100, "liquid": 83, "signals": 500, "reef": 50}
+PACED = ("mandelbrot", "reef")       # these watch their own frames and slow down on a smaller computer
 
 # ---- Mandelbrot sets its own pace ------------------------------------------------------------------------------
 # 30 frames a second suits a CM5 and is too much to ask of a small Pi. So the rate is a ladder: it starts on a
@@ -85,8 +89,9 @@ def next_interval(current, gap_ms, work_ms, steps=RATE_STEPS):
 class Pacer:
     """Counts frames and says when the rate should change. Pure: it is told the times, it reads no clock."""
 
-    def __init__(self, interval=None):
-        self.interval = interval if interval in RATE_STEPS else RATE_STEPS[0]
+    def __init__(self, interval=None, fastest=RATE_STEPS[0]):
+        self.steps = tuple(rung for rung in RATE_STEPS if rung >= fastest)
+        self.interval = interval if interval in self.steps else self.steps[0]
         self.gaps, self.work, self.hold = [], [], 0
 
     def frame(self, gap_ms, work_ms):
@@ -100,7 +105,7 @@ class Pacer:
         gap = sorted(self.gaps)[len(self.gaps) // 2]
         work = sorted(self.work)[len(self.work) // 2]
         self.gaps, self.work = [], []
-        wanted = next_interval(self.interval, gap, work)
+        wanted = next_interval(self.interval, gap, work, self.steps)
         if wanted < self.interval and self.hold > 0:
             self.hold -= 1
             return None
@@ -997,7 +1002,10 @@ def build(win):
             self.running = False
             self.presentation_suspended = win.isMinimized() or not win.isVisible()
             self.kind = kind_of(kind)
-            self.pacer = Pacer(starting_interval(os.cpu_count(), memory_mb())) if self.kind == "mandelbrot" else None
+            self.pacer = None
+            if self.kind in PACED:               # never faster than the kind asks for
+                self.pacer = Pacer(max(TICK_MS[self.kind], starting_interval(os.cpu_count(), memory_mb())),
+                                   TICK_MS[self.kind])
             self.pal = pixel.palette("dark")                # dark whatever the theme; high contrast when that is on
             self.setGeometry(win.rect())
             self.shown_at, self.pointer = time.monotonic(), None
@@ -1075,6 +1083,9 @@ def build(win):
                 s["work"] = self.new_picture(0, start[0], start[1])   # the first picture is the whole set
             elif self.kind == "liquid":
                 s["phase"] = 0.0
+            elif self.kind == "reef":
+                cols, rows, s["px"] = reef.grid_size(w, h)
+                s["reef"], s["view"] = reef.new_reef(cols, rows, self.rng.random()), {}
             elif self.kind == "stars":
                 s["stars"] = [new_star(self.rng) for _ in range(240)]
             elif self.kind == "rain":
@@ -1394,12 +1405,10 @@ def build(win):
             s = self.state
             if self.kind == "mandelbrot":
                 self.dive(now, dt)
-                if self.pacer is not None:
-                    changed = self.pacer.frame(gap * 1000, (time.monotonic() - now) * 1000 + self.paint_ms)
-                    if changed:
-                        self.timer.setInterval(changed)
             elif self.kind == "liquid":
                 s["phase"] += dt
+            elif self.kind == "reef":
+                reef.step(s["reef"], dt)
             elif self.kind == "stars":
                 for star in s["stars"]:
                     star_step(star, dt, self.rng)
@@ -1409,6 +1418,10 @@ def build(win):
                 self.read_system()
             elif self.kind == "signals":
                 s["bands"] = signal_bands(self.heard())
+            if self.pacer is not None:
+                changed = self.pacer.frame(gap * 1000, (time.monotonic() - now) * 1000 + self.paint_ms)
+                if changed:
+                    self.timer.setInterval(changed)
             self.update()
 
         # ---- drawing
@@ -1471,6 +1484,8 @@ def build(win):
                 self.words(p, 16, h - 34, "MANDELBROT  " + zoom_text(s["zoom"]), 16, pal["dim"])
             elif self.kind == "liquid":
                 self.draw_liquid(p, w, h)
+            elif self.kind == "reef":
+                reef.paint(p, s["reef"], s["view"], pal, mix, style.pixel_font(s["px"]), s["px"])
             elif self.kind == "stars":
                 for i, star in enumerate(s.get("stars", ())):
                     at = star_at(star, w, h)

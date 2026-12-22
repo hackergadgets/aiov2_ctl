@@ -721,6 +721,8 @@ In **Settings → Accessibility**, **Reduce motion** opens the activity drawer a
 
 ## Screensavers
 
+**ASCII reef** is a scene made entirely of text characters in your theme's colours: a fish that lives in an anemone, a crab that raises its claws when the fish comes close, a jellyfish drifting over, weed and bubbles. It is worked out as it goes, so it never plays the same way twice, and it draws less often on a smaller computer that cannot keep up. There is no sound. It follows the look and behaviour of [ASCII Reef](https://github.com/a0s/ascii-reef) by a0s, a macOS screen saver under the MIT licence.
+
 **Liquid blobs** is a slow moving pixel saver. Choose it under **Settings → General → Screensaver** or use **Try** to preview it. On compatible Wayland desktops with swayidle, the timeout follows desktop input even after you close AIO. The first supported run registers a per-user autostart entry for later logins. AIO falls back to its window idle timer when swayidle is unavailable. The Signals saver always uses the in-app timer because it reads the app’s current radio data.
 
 The selector also lists standalone screensavers registered by installed applications with the Screensaver desktop category. Choose **Desktop lock timeout** to add a swaylock deadline measured from the same desktop idle start. It is off by default. An earlier or equal lock takes priority over the saver. Changing the setting replaces the AIO deadlines without changing separate lock services or display power management.

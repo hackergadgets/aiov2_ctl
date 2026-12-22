@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- I've added an ASCII reef to the screensavers: a fish that lives in an anemone, a crab, a jellyfish, weed and bubbles, all drawn in text characters in the theme's colours. It follows the look of ASCII Reef by a0s (#540).
+
 - I've stopped the console using expired GPS fixes for distance and bearing or saving them in telemetry exports. A 2D fix no longer supplies a height to the export (#245).
 
 - I've stopped invalid GPS coordinates enabling position actions. The panel now drops malformed readings without losing a usable fix and distinguishes a broken satellite list from a report of zero satellites (#245).
