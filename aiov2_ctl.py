@@ -2014,6 +2014,349 @@ def usb_rail_mark_command() -> int:
     return 0 if ok else 1
 
 
+# aio_controller/sdr_owner.py
+# ==============================
+# Which program has the SDR dongle
+# ==============================
+# One dongle, and several programs that want it (#549). Nothing is saved here: the owner is whatever is running. A
+# change stops and starts things once, when asked, and never again by itself.
+SDR_OWNERS = ("app", "adsb", "ais", "sdrpp")
+SDR_OWNER_TITLES = {"app": "the app", "adsb": "ADS-B (readsb)", "ais": "AIS-catcher", "sdrpp": "SDR++"}
+SDR_OWNER_UNITS = {"adsb": "readsb.service", "ais": "ais-catcher.service"}
+SDR_OWNER_PROGRAMS = {"readsb": "adsb", "AIS-catcher": "ais", "sdrpp": "sdrpp"}
+# What else opens the dongle, as the app's own busy checks list it. Named on screen before it is ever stopped.
+SDR_OTHER_PROGRAMS = ("dump1090-fa", "dump1090", "rtl_tcp", "rtl_fm", "rtl_sdr", "rtl_433", "cubic_sdr", "gqrx",
+                      "satdump", "acarsdec", "dumpvdl2", "dumphfdl", "welle-cli")
+SDR_WINDOW_PROGRAMS = ("sdrpp", "gqrx", "cubic_sdr")     # opened from the app's launcher, but never its own receiver
+
+
+def sdr_unit_state(unit: str) -> tuple[bool, str] | None:
+    """(installed, ActiveState) for a service, or None when systemd did not answer."""
+    out = GpioController.run(["systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState"])
+    found = dict(line.split("=", 1) for line in (out or "").splitlines() if "=" in line)
+    if "LoadState" not in found or "ActiveState" not in found:
+        return None
+    return found["LoadState"] == "loaded", found["ActiveState"]
+
+
+def sdr_process_list(proc: str | Path = "/proc") -> list[dict]:
+    """Every process as {pid, ppid, name, args}. Arguments stay here: they are never printed."""
+    out = []
+    for folder in Path(proc).iterdir():
+        if not folder.name.isdecimal():
+            continue
+        try:
+            stat = (folder / "stat").read_text(errors="replace")
+            args = (folder / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:                          # it finished while we were looking
+            continue
+        name, _, rest = stat.partition("(")[2].rpartition(")")
+        fields = rest.split()
+        if len(fields) > 1 and fields[0] != "Z":
+            out.append({"pid": int(folder.name), "ppid": int(fields[1]), "name": name, "args": args})
+    return out
+
+
+def _sdr_app_started(process: dict, by_pid: dict[int, dict]) -> bool:
+    """Whether the Ops app or an aiov2_ctl command started this process."""
+    seen = set()
+    parent = by_pid.get(process["ppid"])
+    while parent is not None and parent["pid"] not in seen:
+        seen.add(parent["pid"])
+        if any(arg in ("ops_gui", "ops_agent") or arg.startswith(("ops_gui.", "ops_agent."))
+               or os.path.basename(arg) in ("aiov2_ctl", "aiov2_ctl.py", "ops.py")
+               or os.path.basename(os.path.dirname(arg)) in ("ops_gui", "ops_agent") for arg in parent["args"][:4]):
+            return True
+        parent = by_pid.get(parent["ppid"])
+    return False
+
+
+def sdr_holders(units: dict[str, tuple[bool, str] | None], processes: list[dict]) -> list[dict]:
+    """Who has the dongle, or is waiting to take it: [{id, owner, title, kind}]. Pure.
+
+    kind is 'service', 'program' or 'app' (a receiver the app itself started, which only the app may stop)."""
+    by_pid = {p["pid"]: p for p in processes}
+    out = []
+    in_service = set()
+    for owner, unit in SDR_OWNER_UNITS.items():
+        state = units.get(unit)
+        # A service that keeps failing on a busy dongle sits in "activating" and would grab it once it is free.
+        if state is None or state[1] not in ("active", "activating", "reloading"):
+            continue
+        program = "readsb" if owner == "adsb" else "AIS-catcher"
+        running = [p for p in processes if p["name"] == program and not _sdr_app_started(p, by_pid)]
+        # the service's own process is a child of systemd, not of somebody's terminal
+        in_service.update(p["pid"] for p in running if p["ppid"] == 1)
+        if owner == "adsb" and running and not any(readsb_uses_rtlsdr(p["args"]) for p in running):
+            continue                             # fed over the network, so the dongle is not its business
+        out.append({"id": unit, "owner": owner, "title": unit, "kind": "service"})
+    for p in processes:
+        name = p["name"]
+        if p["pid"] in in_service or name not in (*SDR_OWNER_PROGRAMS, *SDR_OTHER_PROGRAMS):
+            continue
+        if name == "readsb" and not readsb_uses_rtlsdr(p["args"]):
+            continue
+        title = "SDR++" if name == "sdrpp" else name
+        if name not in SDR_WINDOW_PROGRAMS and _sdr_app_started(p, by_pid):
+            out.append({"id": f"{name}:{p['pid']}", "owner": "app", "title": title, "kind": "app"})
+        else:
+            out.append({"id": f"{name}:{p['pid']}", "owner": SDR_OWNER_PROGRAMS.get(name, ""),
+                        "title": f"{title} (process {p['pid']})", "kind": "program"})
+    return out
+
+
+def sdr_owner_state() -> dict:
+    """Everything a change is decided from. Read only."""
+    units = {unit: sdr_unit_state(unit) for unit in SDR_OWNER_UNITS.values()}
+    built = Path.home() / ".local/share/aiov2_ctl/ais/current/bin/AIS-catcher"      # the app's own build
+    pin = GPIO_MAP.get("SDR")
+    try:
+        processes = sdr_process_list()
+    except OSError:
+        processes = None
+    return {
+        "readable": processes is not None and None not in units.values(),
+        "holders": sdr_holders(units, processes or []),
+        "units": units,
+        "sdrpp": bool(shutil.which("sdrpp")),
+        "ais": bool(shutil.which("AIS-catcher")) or os.access(built, os.X_OK),
+        "rail": "unknown" if pin is None else GpioController.rail_state(pin),
+        "display": bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")),
+        "root": os.geteuid() == 0,
+    }
+
+
+def sdr_owner_plan(owner: str, state: dict) -> dict:
+    """What giving the dongle to `owner` would do. Pure.
+
+    {stops: holders to stop, app: the app's own receivers in the way, rail: switch it on, start: 'service',
+    'program' or '', after: what is left for the app to start, problem: why it cannot be done}"""
+    unit = SDR_OWNER_UNITS.get(owner)
+    installed, active = (state["units"].get(unit) or (False, "")) if unit else (False, "")
+    plan = {"owner": owner, "stops": [], "app": [], "rail": state["rail"] == "off", "start": "", "after": "",
+            "problem": ""}
+    if not state["readable"]:
+        plan["problem"] = "Could not read what is running, so nothing can be changed safely."
+    elif owner == "adsb" and not installed:
+        plan["problem"] = "readsb is not installed as a service. Add the aircraft receiver in the installer first."
+    elif owner == "ais" and not (installed or state["ais"]):
+        plan["problem"] = "AIS-catcher is not installed. Set it up from the AIS card on the Decoders tab first."
+    elif owner == "sdrpp" and not state["sdrpp"]:
+        plan["problem"] = "SDR++ is not installed. Add it with: sudo aiov2_ctl --add-apps"
+    has_it = [h for h in state["holders"] if h["owner"] == owner]
+    if owner == "ais" and any(h["kind"] == "app" and h["title"] == "AIS-catcher" for h in state["holders"]):
+        # the app's own AIS decoder is AIS-catcher too
+        has_it = [h for h in state["holders"] if h["kind"] == "app" and h["title"] == "AIS-catcher"]
+    for h in state["holders"]:
+        if h not in has_it:
+            plan["app" if h["kind"] == "app" else "stops"].append(h)
+    if owner == "app":
+        plan["after"] = "app"
+    elif unit and installed:
+        if active != "active" and not has_it:
+            plan["start"] = "service"
+    elif owner == "ais":
+        plan["after"] = "" if has_it else "ais"
+    elif owner == "sdrpp" and not has_it:
+        plan["start"] = "program"
+        if state["root"] and not plan["problem"]:
+            plan["problem"] = "SDR++ has to be started by your own user. Run this again without sudo."
+        elif not state["display"] and not plan["problem"]:
+            plan["problem"] = "SDR++ needs the desktop. Run this from a terminal on the uConsole's own screen."
+    return plan
+
+
+def sdr_plan_lines(plan: dict) -> list[str]:
+    """The plan in words, everything it would stop by name."""
+    owner = plan["owner"]
+    out = [f"Stops {h['title']}." for h in plan["stops"]]
+    if plan["rail"]:
+        out.append("Switches the SDR rail on.")
+    if plan["start"] == "service":
+        out.append(f"Starts {SDR_OWNER_UNITS[owner]}.")
+    elif plan["start"] == "program":
+        out.append("Opens SDR++.")
+    return out
+
+
+def sdr_sound_note(info=None, config: Path | None = None) -> str:
+    """What SDR++ needs on Debian 13 before it makes a sound, or "" when it is set up or does not apply."""
+    info = read_os_release() if info is None else info
+    if info.get("ID") not in ("debian", "raspbian") or info.get("VERSION_ID") != "13":
+        return ""
+    config = config or Path.home() / ".config/sdrpp/config.json"
+    try:
+        if "linux_pulseaudio_sink" in config.read_text(encoding="utf-8", errors="replace"):
+            return ""
+    except OSError:
+        pass
+    return ("SDR++ is silent on Debian 13 until you add its PulseAudio sink. In SDR++ open Module Manager, add "
+            "linux_pulseaudio_sink, then pick your output under Sinks. It is remembered after that.")
+
+
+def print_sdr_owner_status() -> int:
+    state = sdr_owner_state()
+    if not state["readable"]:
+        print("Could not read what is running.", file=sys.stderr)
+        return 1
+    holders = state["holders"]
+    names = [("the app or an aiov2_ctl command (" + h["title"] + ")") if h["kind"] == "app" else h["title"]
+             for h in holders]
+    print("SDR dongle: " + (" and ".join(names) if names else "free, no radio program is running"))
+    if len(holders) > 1:
+        print("Only one program can use the dongle at a time.")
+    print(f"SDR rail:   {state['rail']}")
+    print("Change it with: aiov2_ctl --sdr-owner app|adsb|ais|sdrpp")
+    return 0
+
+
+def _sdr_stop(holder: dict) -> bool:
+    if holder["kind"] == "service":
+        return GpioController._run_service("stop", holder["id"]) == 0
+    import signal
+    name, _, pid = holder["id"].rpartition(":")
+    # Ask again right before the signal: a process number can be used again by something else.
+    if not any(p["pid"] == int(pid) and p["name"] == name for p in sdr_process_list()):
+        return True
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _sdr_rail_on() -> bool:
+    if GpioController.set_feature("SDR", True) == 0:
+        return True
+    if os.geteuid() == 0:
+        return False
+    try:
+        return subprocess.run(["sudo", "-n", INSTALLED_PATH, "SDR", "on"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, check=False, timeout=40).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _sdr_start(plan: dict) -> str:
+    """Start the new owner. "" when it is running a moment later, or what went wrong."""
+    if plan["start"] == "service":
+        unit = SDR_OWNER_UNITS[plan["owner"]]
+        if GpioController._run_service("start", unit) != 0:
+            return f"Could not start {unit}. Try: sudo systemctl start {unit}"
+        time.sleep(2)
+        if (sdr_unit_state(unit) or (False, ""))[1] != "active":
+            return f"{unit} started but did not stay up. See: systemctl status {unit}"
+        return ""
+    try:
+        opened = subprocess.Popen(["sdrpp"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return f"Could not open SDR++: {exc.strerror or exc}"
+    time.sleep(2)
+    return "" if opened.poll() is None else "SDR++ closed again straight away. Run sdrpp in a terminal to see why."
+
+
+def _sdr_wait(owner: str, blocked, tries: int = 12) -> dict:
+    """Read the plan again until `blocked(plan)` is empty, for up to six seconds."""
+    for attempt in range(tries):
+        plan = sdr_owner_plan(owner, sdr_owner_state())
+        if plan["problem"] or not blocked(plan):
+            break
+        if attempt < tries - 1:
+            time.sleep(0.5)
+    return plan
+
+
+def sdr_owner_apply(owner: str, expected: list[str] | None = None) -> int:
+    """Make the change, naming each thing before it is stopped. Whatever fails, nothing is put back by itself."""
+    plan = _sdr_wait(owner, lambda p: p["app"])           # the app may still be letting go
+    if plan["problem"]:
+        print(plan["problem"], file=sys.stderr)
+        return 1
+    if plan["app"]:
+        names = ", ".join(sorted({h["title"] for h in plan["app"]}))
+        print(f"The app or an aiov2_ctl command is using the dongle ({names}). Stop it there first. "
+              "Nothing was changed.", file=sys.stderr)
+        return 1
+    if expected is not None:
+        extra = [h["title"] for h in plan["stops"] if h["id"] not in expected]
+        if extra:
+            print(f"{' and '.join(extra)} started using the dongle since you were asked. Nothing was changed. "
+                  "Choose again.", file=sys.stderr)
+            return 1
+    for holder in plan["stops"]:
+        print(f"Stopping {holder['title']}.")
+        if not _sdr_stop(holder):
+            way = f" Stop it yourself: sudo systemctl stop {holder['id']}" if holder["kind"] == "service" else \
+                " It may belong to another user."
+            print(f"Could not stop {holder['title']}.{way} Nothing was started.", file=sys.stderr)
+            return 1
+    if plan["stops"]:
+        left = _sdr_wait(owner, lambda p: p["stops"] + p["app"])
+        still = left["stops"] + left["app"]
+        if left["problem"] or still:
+            why = left["problem"] or (" and ".join(h["title"] for h in still) + " still has the dongle.")
+            print(f"{why} Nothing was started.", file=sys.stderr)
+            return 1
+    if plan["rail"]:
+        print("Switching the SDR rail on.")
+        if not _sdr_rail_on():
+            print("Could not switch the SDR rail on. Nothing was started.", file=sys.stderr)
+            return 1
+        time.sleep(2)                                       # the dongle takes a moment to appear on USB
+    if plan["start"]:
+        wrong = _sdr_start(plan)
+        if wrong:
+            print(wrong, file=sys.stderr)
+            return 1
+    if plan["after"] == "app":
+        print("The dongle is free for the app. Open the SDR tab to use it.")
+    elif plan["after"] == "ais":
+        print("The dongle is free for AIS-catcher. Start it from the AIS card on the Decoders tab.")
+    else:
+        print(f"The dongle now belongs to {SDR_OWNER_TITLES[owner]}.")
+    if owner == "sdrpp":
+        note = sdr_sound_note()
+        if note:
+            print(note)
+    return 0
+
+
+def sdr_owner_command(state: str, yes: bool = False, as_json: bool = False, expected: str | None = None) -> int:
+    """--sdr-owner: show who has the dongle, or hand it over. Without --yes it only says what would happen."""
+    if state == "status":
+        return print_sdr_owner_status()
+    if yes:
+        return sdr_owner_apply(state, None if expected is None else [e for e in expected.split(",") if e])
+    plan = sdr_owner_plan(state, sdr_owner_state())
+    lines = sdr_plan_lines(plan)
+    if as_json:
+        print(json.dumps({"stops": [h["id"] for h in plan["stops"]], "app": bool(plan["app"]), "lines": lines,
+                          "after": plan["after"], "problem": plan["problem"],
+                          "note": sdr_sound_note() if state == "sdrpp" else ""}))
+        return 0
+    if plan["problem"]:
+        print(plan["problem"], file=sys.stderr)
+        return 1
+    print(f"Giving the SDR dongle to {SDR_OWNER_TITLES[state]}:")
+    if plan["app"]:
+        names = ", ".join(sorted({h["title"] for h in plan["app"]}))
+        print(f"  The app or an aiov2_ctl command is using it ({names}). Stop it there first.")
+    for line in lines:
+        print(f"  {line}")
+    if plan["after"] == "ais":
+        print("  AIS-catcher is then started from the AIS card on the Decoders tab.")
+    if not (lines or plan["app"] or plan["after"] == "ais"):
+        print("  Nothing to do.")
+        return 0
+    if state == "sdrpp" and sdr_sound_note():
+        print(f"  {sdr_sound_note()}")
+    print(f"Nothing has been changed. To do it: aiov2_ctl --sdr-owner {state} --yes")
+    return 0
+
+
 # aio_controller/devices.py
 # ==============================
 # Status (snapshot)
@@ -21953,7 +22296,7 @@ APP_HEADER = f"""{BANNER}
 aiov2_ctl: HackerGadgets uConsole AIOv2 control + telemetry tool
 """
 
-BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local cur prev opts features\n\n    COMPREPLY=()\n    cur="${COMP_WORDS[COMP_CWORD]}"\n    prev="${COMP_WORDS[COMP_CWORD-1]}"\n\n    opts="\n        --help\n        --status\n        --power\n        --watch\n        --crash\n        --report\n        --home\n        --battery\n        --app\n        --mode\n        --power-report\n        --power-profile\n        --power-auto\n        --benchmark\n        --gui\n        --measure\n        --install\n        --installer\n        --apply\n        --features\n        --system-updates\n        --repair\n        --uninstall\n        --update\n        --channel\n        --check-update\n        --autostart\n        --no-autostart\n        --mesh-on-boot\n        --mesh-off-boot\n        --boot-rail\n        --boot-rails-status\n        --sync-firmware-gpio\n        --firmware-gpio\n        --boot-device\n        --add-apps\n        --remove-apps\n        --setup-sudoers\n        --companions\n        --doctor\n        --fixes\n        --marauder\n        --wifi\n        --assess\n        --fix-sdr\n        --sdr-biastee\n        --wifi-monitor\n        --sync-rtc\n    "\n\n    features="GPS LORA SDR USB"\n\n    if [[ ${COMP_CWORD} -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W "${opts} ${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" =~ ^(GPS|LORA|SDR|USB)$ ]] && [[ "${COMP_WORDS[1]}" != "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -eq 3 ]] && [[ "${COMP_WORDS[1]}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then\n        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then\n        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--fixes" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "apply --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--only --yes --on-battery" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--repair" ]]; then\n        COMPREPLY=( $(compgen -W "--dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--install" ]]; then\n        COMPREPLY=( $(compgen -W "--pick --all --only --without --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--iface" ]]; then\n        COMPREPLY=( $(compgen -W "wlan0 wlan1" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mode" ]]; then\n        COMPREPLY=( $(compgen -W "list aircraft mesh-only walk-survey low-power off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--app" ]]; then\n        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then\n        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then\n        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-device" ]]; then\n        COMPREPLY=( $(compgen -W "status sd nvme toggle" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "--seconds --interval --settle" -- "${cur}") )\n        return 0\n    fi\n}\n\ncomplete -F _aiov2_ctl aiov2_ctl\n'
+BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local cur prev opts features\n\n    COMPREPLY=()\n    cur="${COMP_WORDS[COMP_CWORD]}"\n    prev="${COMP_WORDS[COMP_CWORD-1]}"\n\n    opts="\n        --help\n        --status\n        --power\n        --watch\n        --crash\n        --report\n        --home\n        --battery\n        --app\n        --mode\n        --power-report\n        --power-profile\n        --power-auto\n        --benchmark\n        --gui\n        --measure\n        --install\n        --installer\n        --apply\n        --features\n        --system-updates\n        --repair\n        --uninstall\n        --update\n        --channel\n        --check-update\n        --autostart\n        --no-autostart\n        --mesh-on-boot\n        --mesh-off-boot\n        --boot-rail\n        --boot-rails-status\n        --sync-firmware-gpio\n        --firmware-gpio\n        --boot-device\n        --add-apps\n        --remove-apps\n        --setup-sudoers\n        --companions\n        --doctor\n        --fixes\n        --marauder\n        --wifi\n        --assess\n        --fix-sdr\n        --sdr-biastee\n        --sdr-owner\n        --wifi-monitor\n        --sync-rtc\n    "\n\n    features="GPS LORA SDR USB"\n\n    if [[ ${COMP_CWORD} -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W "${opts} ${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" =~ ^(GPS|LORA|SDR|USB)$ ]] && [[ "${COMP_WORDS[1]}" != "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -eq 3 ]] && [[ "${COMP_WORDS[1]}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--sdr-owner" ]]; then\n        COMPREPLY=( $(compgen -W "status app adsb ais sdrpp --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then\n        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then\n        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--fixes" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "apply --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--only --yes --on-battery" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--repair" ]]; then\n        COMPREPLY=( $(compgen -W "--dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--install" ]]; then\n        COMPREPLY=( $(compgen -W "--pick --all --only --without --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--iface" ]]; then\n        COMPREPLY=( $(compgen -W "wlan0 wlan1" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mode" ]]; then\n        COMPREPLY=( $(compgen -W "list aircraft mesh-only walk-survey low-power off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--app" ]]; then\n        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then\n        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then\n        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-device" ]]; then\n        COMPREPLY=( $(compgen -W "status sd nvme toggle" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "--seconds --interval --settle" -- "${cur}") )\n        return 0\n    fi\n}\n\ncomplete -F _aiov2_ctl aiov2_ctl\n'
 
 
 
@@ -22063,6 +22406,7 @@ USAGE:
     aiov2_ctl --mesh-on-boot [on|off|status]
     aiov2_ctl --gps-systems [status|glonass|beidou|default]
     aiov2_ctl --lora-owner [status|meshtastic|meshcore|reticulum|none]
+    aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
@@ -22165,6 +22509,7 @@ COMMANDS:
         --mesh-on-boot     Enable meshtasticd autostart (or status)
         --gps-systems      Which satellites the GPS uses with GPS itself, kept after power off
         --lora-owner       Show or set which mesh program owns the LoRa radio
+        --sdr-owner        Show who has the SDR dongle, or hand it over. Says what would stop; --yes does it
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
@@ -22273,6 +22618,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--mesh-on-boot": ("on", "off", "status"),
         "--gps-systems": ("status", "glonass", "beidou", "default"),
         "--lora-owner": ("status", "meshtastic", "meshcore", "reticulum", "none"),
+        "--sdr-owner": ("status", "app", "adsb", "ais", "sdrpp"),
         "--wifi-monitor": ("on", "off", "status"),
         "--sdr-biastee": ("on", "off", "status"),
         "--sdr-recovery": ("prestart", "poststop", "check"),
@@ -22319,7 +22665,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = command_parser(arg or "")
     if arg in state_commands:
         choices = state_commands[arg]
-        optional = arg in ("--mesh-on-boot", "--boot-device", "--lora-owner", "--gps-systems")
+        optional = arg in ("--mesh-on-boot", "--boot-device", "--lora-owner", "--gps-systems", "--sdr-owner")
         display = "|".join(choices)
         if optional:
             display = f"[{display}]"
@@ -22327,6 +22673,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         options = {"nargs": "?", "default": choices[0]} if optional else {}
         parser.add_argument("state", choices=choices,
                             type=str if arg == "--sdr-recovery" else str.lower, **options)
+        if arg == "--sdr-owner":
+            parser.usage += " [--yes]"
+            parser.add_argument("--yes", action="store_true")
+            parser.add_argument("--json", action="store_true")
+            parser.add_argument("--expected", metavar="NAMES")
     elif arg == "--boot-rail":
         parser.usage = "Usage: aiov2_ctl --boot-rail <FEATURE> on|off|status"
         parser.add_argument("feature", type=str.upper, choices=GPIO_MAP)
@@ -22405,6 +22756,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(gps_systems_command(parsed.state))
     elif arg == "--lora-owner":
         sys.exit(lora_owner_command(parsed.state))
+    elif arg == "--sdr-owner":
+        sys.exit(sdr_owner_command(parsed.state, parsed.yes, parsed.json, parsed.expected))
     elif arg == "--mesh-off-boot":
         sys.exit(0 if apply_mesh_on_boot(False) else 1)
     elif arg == "--boot-rail":

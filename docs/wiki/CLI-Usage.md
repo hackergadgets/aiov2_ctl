@@ -537,6 +537,12 @@ sudo aiov2_ctl --fix-sdr
 
 Frees the RTL-SDR from the kernel's DVB television driver when radio programs cannot open it. See [SDR](SDR).
 
+```bash
+aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
+```
+
+Shows which program has the dongle, or hands it to another. Without `--yes` it only says what it would stop and start. See [SDR](SDR#one-program-at-a-time).
+
 ## Apps, services and the clock
 
 ```bash

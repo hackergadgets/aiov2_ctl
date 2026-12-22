@@ -754,7 +754,8 @@ def build_settings(win, Bridge_signals):
     watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, onoff, setting, label, button)
     sub.addTab(watch_settings, "Watch list")
 
-    sdr_settings, refresh_sdr = settings_sections.build_sdr(win, page, card, onoff, setting, label)
+    sdr_settings, refresh_sdr = settings_sections.build_sdr(
+        win, page, card, onoff, setting, label, texts, choices, lambda: show_sdr_owner())
     sub.addTab(sdr_settings, "SDR")
 
     transmit_settings, refresh_transmit = settings_sections.build_transmit(win, page, card, onoff, setting, label)
@@ -1765,6 +1766,10 @@ def build_settings(win, Bridge_signals):
                 pass
         threading.Thread(target=work, daemon=True).start()
 
+    def show_sdr_owner():
+        from . import sdr_owner
+        run_text("sdr_owner", ["aiov2_ctl", "--sdr-owner", "status"], sdr_owner.shown)
+
     def on_text(key, value):
         if key in texts:
             set_text(texts[key], value)
@@ -1825,6 +1830,7 @@ def build_settings(win, Bridge_signals):
         run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
         run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
         run_text("lora_owner", ["aiov2_ctl", "--lora-owner", "status"], settings_sections.lora_owner_shown)
+        show_sdr_owner()
         refresh_features()
         look_at_system()
 

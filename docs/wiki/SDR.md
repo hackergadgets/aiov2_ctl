@@ -40,7 +40,20 @@ Only one receiver is used at a time. SatDump and dablin cannot be told which rec
 
 ## One program at a time
 
-The dongle has a single owner. The SDR engine and the decoder runners take a shared per-device lock, including when used from the CLI. The Ops app's SDR tab, the Ops console, SDR++, `readsb` and tar1090 cannot use it at the same moment. If a program says the device is busy, close the other one.
+The dongle has a single owner. The SDR engine and the decoder runners take a shared per-device lock, including when used from the CLI. The Ops app's SDR tab, the Ops console, SDR++, `readsb` and tar1090 cannot use it at the same moment. If a program says the device is busy, close the other one, or hand the dongle over:
+
+```bash
+aiov2_ctl --sdr-owner              # who has the dongle now (read only)
+aiov2_ctl --sdr-owner sdrpp        # what giving it to SDR++ would stop and start, changing nothing
+aiov2_ctl --sdr-owner sdrpp --yes  # do it
+```
+
+The choices are `app`, `adsb` (`readsb`), `ais` (AIS-catcher) and `sdrpp`. The same four are in the Ops app under **Settings, SDR, Who has the dongle**, and behind **CHOOSE** on the SDR tab when the dongle is busy. The app names everything it would stop and asks first. The SDR rail is switched on if it is off.
+
+- Nothing is saved and nothing starts again by itself. A service that was stopped stays stopped until you start it, choose it again or restart the uConsole with it enabled.
+- The command does not stop a receiver the app itself is running. Stop it in the app, or make the choice there.
+- AIS-catcher starts as `ais-catcher.service` if you have that. Otherwise the app's own AIS decoder starts, and from a terminal the dongle is left free for it.
+- A program that will not close is reported and nothing new is started. It is never forced.
 
 ## In the Ops app
 
