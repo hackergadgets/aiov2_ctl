@@ -51,7 +51,7 @@ def test_an_unavailable_package_is_reported_and_the_rest_still_goes_in(key, gone
     plan = [s for s in ctl.install_plan([key], FACTS, st) if s["feature"] == key]
     assert [s["kind"] for s in plan] == ["apt", "note"]
     assert gone in plan[1]["detail"] and "skipped" in plan[1]["detail"] and not plan[1].get("blocks")
-    monkeypatch.setattr(ctl, "package_preview", lambda commands, unavailable, dirs: {
+    monkeypatch.setattr(ctl, "package_preview", lambda commands, unavailable, dirs, **_: {
         "commands": commands, "unavailable": unavailable, "notes": [], "errors": []})
     preview = ctl.plan_package_preview(plan, st)
     assert preview["commands"] == [ctl.apt_install_argv([p for p in GROUPS[key] if p != gone])]
@@ -117,7 +117,7 @@ def test_a_broken_network_tab_program_is_repaired_even_with_a_package_skipped(mo
     monkeypatch.setattr(ctl, "package_available", lambda p: p != "masscan")
     monkeypatch.setattr(ctl, "_missing_decoder_tools", lambda k: list(broken))
     monkeypatch.setattr(ctl, "install_call", install)
-    monkeypatch.setattr(ctl, "package_preview", lambda commands, unavailable, dirs: {
+    monkeypatch.setattr(ctl, "package_preview", lambda commands, unavailable, dirs, **_: {
         "commands": commands, "notes": [], "errors": []})
     st = state(here, {"masscan"}, CORE | TAB_TOOLS - {"nettools-nmap"})
     plan = ctl.install_plan(["nettools"], FACTS, st)

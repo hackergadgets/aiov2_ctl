@@ -14706,6 +14706,12 @@ def refused_downloads(items: Iterable[BigDownload], allowed: _planner.Collection
     return refused
 
 
+def update_download(key: str, preview: Mapping[str, Any]) -> list[BigDownload]:
+    """The same question for updating one feature's packages: one item when it is big, else none."""
+    size = sum((preview.get("downloads") or {}).values())
+    return [{"key": key, "title": f"Updating {feature_row(key)['title']}", "bytes": size}] if size >= BIG_DOWNLOAD else []
+
+
 def without_downloads(plan: _planner.Sequence[PlanStep], refused: _planner.Collection[str]) -> list[PlanStep]:
     """The plan with a refused feature's work replaced by one line that says so. Whatever needs it is left out too."""
     out, said = [], set()
@@ -15442,6 +15448,8 @@ def features_command(args: Iterable[str] | None = ()) -> int:
             required = required_unavailable(key, report["unavailable"])
             if key in RADIO_TOOLS and required:
                 report["errors"].append("Required decoder packages unavailable: " + ", ".join(required))
+            report["big_downloads"] = [{"key": item["key"], "question": big_download_question(item)}
+                                       for item in update_download(key, report)]
         print(json.dumps(report))
         return int(bool(report["errors"]))
     if args and args[0] in ("packages", "update", "refresh"):
@@ -15778,8 +15786,7 @@ def package_preview(
                 notes.append(f"{kind.capitalize()} {name}" + (f" {old} →" if old else "") + (f" {new}" if new else ""))
     space_errors, budget = package_space(transactions, run, each)
     for key, size in zip(whose, each):
-        if key:
-            downloads[key] = downloads.get(key, 0) + size
+        downloads[key] = downloads.get(key, 0) + size       # "" when nobody said whose it is
     errors.extend(space_errors)
     notes.extend(budget)
     unavailable = sorted(unavailable)
@@ -16052,6 +16059,11 @@ def packages_command(
         report = update_package_preview(plan, run)
         if not approve_preview(report, token, interactive, ask, say):
             return 1
+        if not yes:
+            for item in update_download(key, report):
+                if not _confirm(ask, big_download_question(item) + "\nDownload it? [y/N]: "):
+                    say("Nothing was changed.")
+                    return 0
         if not yes and not _confirm(ask, "Go ahead? [y/N]: "):
             say("Nothing was changed.")
             return 0

@@ -84,6 +84,12 @@ def test_packages_count_towards_the_size():
     assert a.big_downloads(plan, {"downloads": {"hamradio": 10 ** 8}})[0]["key"] == "hamradio"
 
 
+def test_updating_a_feature_asks_about_a_big_download_too():
+    assert a.update_download("hamradio", {"downloads": {"": 99 * 10 ** 6}}) == []
+    item, = a.update_download("hamradio", {"downloads": {"": 25 * 10 ** 7}})
+    assert "250 MB" in a.big_download_question(item) and "Updating" in item["title"]
+
+
 def test_apply_settles_the_download_before_it_removes_anything(monkeypatch):
     calls = []
     monkeypatch.setattr(a.os, "geteuid", lambda: 0)
