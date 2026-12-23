@@ -27,6 +27,7 @@ class SnapshotFallbackTests(unittest.TestCase):
         self.build = mock.Mock(return_value=self.new)
         self.before_child = None
         for patcher in (mock.patch.object(data, "status_cache_path", return_value=self.cache),
+                        mock.patch.object(data.quick_ctl, "argv", side_effect=lambda *args: ["aiov2_ctl", *args]),
                         mock.patch.object(data, "rails_stamp_path", return_value=self.mark),
                         mock.patch("time.time", side_effect=lambda: self.now)):
             patcher.start()

@@ -13,6 +13,7 @@ import time
 from collections import namedtuple
 from contextlib import contextmanager
 
+from ops_agent import quick_ctl
 from ops_agent.persistence import regular_file_opener
 from . import usb_guard
 from ops_agent.persistence import atomic_write_bytes, atomic_write_text, ensure_directory, file_matches_text, sync_directory
@@ -93,7 +94,7 @@ def fetch_snapshot(max_age=STATUS_SHARE_SECONDS):
     try:
         status = shared_snapshot(max_age=max_age) if max_age > 0 else None
         if status is None:
-            result = subprocess.run(["aiov2_ctl", "--status", "--json", "--max-age", str(max_age)],
+            result = subprocess.run(quick_ctl.argv("--status", "--json", "--max-age", str(max_age)),
                                     text=True, capture_output=True, timeout=TIMEOUT_SECONDS)
             if result.returncode:
                 detail = " ".join((result.stderr or "").split())[:160]
@@ -188,7 +189,7 @@ def companion_lines(snapshot):
 def run_json(args, timeout=TIMEOUT_SECONDS):
     """Run aiov2_ctl with args and parse its JSON. {} on any failure."""
     try:
-        out = subprocess.run(["aiov2_ctl"] + list(args), text=True,
+        out = subprocess.run(quick_ctl.argv(*args), text=True,
                              capture_output=True, timeout=timeout).stdout
         result = json.loads(out)
     except Exception:

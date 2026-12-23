@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- The Ops app uses less of the processor while it sits there. It asks `aiov2_ctl` for a status every few seconds, and Python read the whole program afresh each time. The app now keeps a compiled copy in your own cache.
+
 - Power > Readings fills in again on a CM5. The RP1 chip temperature had no row on the page, so every reading after it stayed blank and an error was logged. (#546)
 
 - The doctor, `--fixes`, `--report` and the Updates page answer much sooner with many system updates waiting. Asking `apt` what it would do takes half a minute each time, so the answer is kept until the package lists, the installed packages or its settings change. Anything that installs still asks afresh.
