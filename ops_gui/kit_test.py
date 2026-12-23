@@ -761,6 +761,7 @@ AUTO, GUIDE = "auto", "guide"
 VOICE_WAIT = 25                                             # seconds a step may wait for its words
 SPEAK, QUIET = "speak", "quiet"
 OLD_APP = "The running app does not know this command. Restart it with: aiov2_ctl --app restart"
+BUSY_APP = "no: The Ops app is too busy to answer. Look at its screen, then try again in a moment."
 CLOSED_APP = "The Ops app is not running. Open it first, then try again."
 
 
@@ -792,8 +793,8 @@ def request(win, message):
     return "ok"
 
 
-def send(message, name=None, wait_s=4, most=400):
-    """Ask the running app. Its reply, '' when it gave none, or None when it is not running. A plain socket and not
+def send(message, name=None, wait_s=20, most=400):
+    """Ask the running app. Its reply, '' when it gave none, BUSY_APP when it was too slow, or None when it is not running. A plain socket and not
     Qt's: the python3 first on a person's PATH may be another environment's, with no Qt in it."""
     import socket
     from . import single_instance
@@ -814,6 +815,8 @@ def send(message, name=None, wait_s=4, most=400):
                     break
                 got += part
             return got.decode("utf-8", "replace").strip()
+        except TimeoutError:                                # it has only just opened, say
+            return BUSY_APP
         except OSError:
             return ""
 

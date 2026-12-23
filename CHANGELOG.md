@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- `aiov2_ctl --kit-test` waits longer for an app that has only just opened, and says when it is busy. It used to say the app was out of date.
+
 - Squelch: you can give Claude and Codex an MCP server of your own, by web address or command, in **Settings > Accessibility**. None is added for you. Tools that only read are used freely, and anything else asks on the screen first. (#218)
 - Squelch: the words on every key are the same size with the raised buttons. Send, and the keys under him in the full view, were larger.
 

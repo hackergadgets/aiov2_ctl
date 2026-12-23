@@ -532,3 +532,18 @@ def test_the_choice_is_asked_once_and_no_starts_nothing(window, monkeypatch):
     monkeypatch.setattr(dialogs, "menu", lambda parent, options, title, text: seen.append((options, text)))
     assert not kt.start(window.win, "GPS") and window.win.tour_overlay is None
     assert [o[0] for o in seen[0][0]] == ["Do it for me", "Guide me"] and "GPS" in seen[0][1]
+
+
+def test_a_slow_app_is_not_called_an_old_one(tmp_path, monkeypatch):
+    import socket
+    from ops_gui import kit_test
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    said = []
+    assert kit_test.send("kit-test quick", "gone", .2) is None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(tmp_path / "slow"))
+        server.listen(1)                                    # it takes the call and never answers
+        assert kit_test.send("kit-test quick", "slow", .2) == kit_test.BUSY_APP
+    assert kit_test.command(["quick"], say=said.append, ask=lambda _m: kit_test.BUSY_APP) == 2
+    assert kit_test.command(["quick"], say=said.append, ask=lambda _m: "") == 2
+    assert said[0].startswith("The Ops app is too busy") and said[1] == kit_test.OLD_APP
