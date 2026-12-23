@@ -352,7 +352,16 @@ def measurement_time(value: str, *, allow_zero: bool = False) -> float:
     return seconds
 
 
+def add_system_folders() -> None:
+    """Let this program and what it starts find rfkill, iw and the like. A normal Debian user's PATH leaves out
+    the sbin folders. They go last, so nothing already on the PATH changes."""
+    places = [p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if p]
+    places += [p for p in ("/usr/local/sbin", "/usr/sbin", "/sbin") if p not in places]
+    os.environ["PATH"] = os.pathsep.join(places)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
+    add_system_folders()
     args = list(sys.argv[1:] if argv is None else argv)
     # Each delegated command owns its argument grammar. Keep its exact argv,
     # including option order, so existing scripts and sudo rules still work.

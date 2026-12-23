@@ -13,6 +13,9 @@ Open the uConsole Ops window (the same as: python3 -m ops_gui).
 
 def main(argv=None):
     """The window, or one of the small jobs above. Also the uconsole-ops command a pip install makes."""
+    from ops_agent.system_path import add_system_folders
+
+    add_system_folders()
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] in (["--help"], ["-h"]):
         print(USAGE, end="")

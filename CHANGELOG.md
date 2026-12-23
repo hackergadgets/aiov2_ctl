@@ -2,6 +2,22 @@
 
 ## Unreleased on fork beta
 
+- `--decode adsb`, scheduled ADS-B decodes and the ADS-B card work on Debian 13, whose `readsb` cannot read the dongle. No service or `sudo` is needed. When `readsb.service` already has the dongle, a timed decode reads its aircraft and says so. (#513)
+
+- Radio silence, Wi-Fi and Bluetooth checks work from a plain Debian login. Its path leaves out the folder that holds `rfkill` and `iw`, so radio silence said it could not read them. (#470)
+
+- With MeshCore on the radio, Home and the other pages show the mesh again, and the Radar page's alerts and ring buttons work.
+
+- If the LoRaWAN listener is killed outright, Meshtastic is started again by itself, unless radio silence is on, the LoRa rail is off or another program has the radio. (#478)
+
+- Web access no longer holds up the window while it makes its certificate, looks for adapters or draws the QR code. (#479)
+
+- Clear measurements in Settings > Power no longer ends in an error, and the old figures go at once.
+
+- `--wardrive` listens to Wi-Fi unless you ask for Bluetooth, as its help says, and `--flock` gives its reasons in plain text.
+
+- The console's bandwidth keys change the sound straight away, and the width is remembered for each mode.
+
 - `aiov2_ctl --record`, `--fm` and `--calibrate` work. They stopped with an error before they reached the receiver. `--fm` also gives the station's name, what it is playing and the signal, and `--calibrate` no longer leaves its working capture in your recordings. (#512)
 
 - The LoRa tab has a **LoRaWAN** page, and there is `aiov2_ctl --lorawan`. It lists the LoRaWAN frames heard nearby: device address, network, counter, port, flags, size and signal. It only receives, and what the frames carry stays encrypted. (#478)
