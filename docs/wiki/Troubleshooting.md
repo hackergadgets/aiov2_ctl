@@ -29,7 +29,16 @@ On Debian Trixie, SDR++ does **not** automatically create an audio output sink.
 
 This is expected behaviour and **not a fault in SDR++**.
 
-**Fix:**
+**Fix it for me:** open SDR++ once so it has its settings, close it, then run:
+
+```bash
+aiov2_ctl --sdrpp-sound          # shows the change, changing nothing
+aiov2_ctl --sdrpp-sound --yes    # makes it, keeping a copy of your settings
+```
+
+Then pick **PulseAudio** under **Sinks** in SDR++. The app offers the same when you hand the dongle to SDR++. It will not touch the settings while SDR++ is running, or if your SDR++ does not have the module.
+
+**Or by hand:**
 
 1. Open **SDR++**
 2. Open the **left sidebar**

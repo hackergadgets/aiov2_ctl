@@ -35,7 +35,7 @@ from .install import (
 from .light_sleep import light_sleep_command
 from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
-from .sdr_owner import sdr_owner_command
+from .sdr_owner import sdr_owner_command, sdrpp_sound_command
 from .service import apply_mesh_on_boot, gps_help_gpsd, gps_systems_after_power_on, gps_systems_command, lora_owner_command, print_mesh_on_boot_status
 from .status import (
     _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, rtc_from_gps_command, rtc_status_command, home_command,
@@ -169,6 +169,7 @@ USAGE:
     aiov2_ctl --gps-systems [status|glonass|beidou|default]
     aiov2_ctl --lora-owner [status|meshtastic|meshcore|reticulum|none]
     aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
+    aiov2_ctl --sdrpp-sound [--yes]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
@@ -276,6 +277,7 @@ COMMANDS:
         --gps-systems      Which satellites the GPS uses with GPS itself, kept after power off
         --lora-owner       Show or set which mesh program owns the LoRa radio
         --sdr-owner        Show who has the SDR dongle, or hand it over. Says what would stop; --yes does it
+        --sdrpp-sound      Give SDR++ the sound output it lacks on Debian 13. Shows the change; --yes makes it
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
@@ -348,7 +350,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
         "--crash": crash_command, "--report": report_command, "--home": home_command,
         "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
-        "--ethernet-port": ethernet_port_command,
+        "--ethernet-port": ethernet_port_command, "--sdrpp-sound": sdrpp_sound_command,
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,

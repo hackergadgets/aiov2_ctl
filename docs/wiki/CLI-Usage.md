@@ -559,6 +559,12 @@ aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
 
 Shows which program has the dongle, or hands it to another. Without `--yes` it only says what it would stop and start. See [SDR](SDR#one-program-at-a-time).
 
+```bash
+aiov2_ctl --sdrpp-sound [--yes]
+```
+
+Adds the PulseAudio sink SDR++ lacks on Debian 13 to your own SDR++ settings, keeping a copy. Without `--yes` it only shows the change. Run it without `sudo`, with SDR++ closed.
+
 ## Apps, services and the clock
 
 ```bash

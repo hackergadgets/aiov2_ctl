@@ -30,6 +30,21 @@ def ask_controller(args, timeout=20, run=subprocess.run):
     return r.returncode == 0, ((r.stdout if r.returncode == 0 else r.stderr or r.stdout) or "").strip()
 
 
+SOUND = ("SDR++ is silent on Debian 13 until it has its PulseAudio sink. Add that to your SDR++ settings first?\n\n"
+         "One module is added and a copy of your settings is kept beside them. Afterwards, pick PulseAudio under Sinks in "
+         "SDR++. No leaves your settings alone and still opens it.")
+
+
+def add_sound(run=subprocess.run):
+    """"" once SDR++ has its sink, or what went wrong."""
+    try:
+        r = run(["aiov2_ctl", "--sdrpp-sound", "--yes"], text=True, capture_output=True, timeout=30)
+    except Exception as e:
+        return f"SDR++ was not changed: {e}"
+    words = (r.stderr or r.stdout or "").strip().splitlines()
+    return "" if r.returncode == 0 else words[-1] if words else "SDR++ was not changed."
+
+
 def read_plan(answer):
     """The controller's plan, or None when it is not one (an older controller)."""
     ok, text = answer
@@ -55,7 +70,7 @@ def question(owner, plan, ours):
     return f"Give the SDR dongle to {NAMES[owner]}?\n\n" + "\n".join(lines) + note
 
 
-def choose(win, owner, done=None, ask_with=ask_controller, background=None):
+def choose(win, owner, done=None, ask_with=ask_controller, background=None, sound_with=add_sound):
     """Hand the dongle to `owner`: read what is running, ask, then do it. done() runs at the end, whatever happened."""
     from . import controls
     if background is None:
@@ -83,27 +98,36 @@ def choose(win, owner, done=None, ask_with=ask_controller, background=None):
         if plan["problem"]:
             return finish(plan["problem"])
         ours = plan["app"] or radio_on(win, owner)
-        text = question(owner, plan, ours)
+        text = question(owner, dict(plan, note="") if plan.get("sound") is True else plan, ours)
         if text and not win.ask(text):
             return finish()
         if not text and owner != "app":
             return finish(f"{NAMES[owner]} already has the dongle.")
+        sound = plan.get("sound") is True and bool(win.ask(SOUND))
         if ours and owner != "app":
             controls.stop_radio(win)
         if owner != "app" and getattr(win, "auto_rails", None):
             win.auto_rails.discard("SDR")          # leaving a tab must not cut the power under the new owner
 
+        def change():
+            # SDR++ reads its settings as it opens, so the sink goes in first.
+            wrong.append(sound_with() if sound else "")
+            return ask_with([owner, "--yes", "--expected", ",".join(plan["stops"])], 90)
+
+        wrong = []
+
         def changed(result):
             ok, words = result if isinstance(result, tuple) else (False, str(result))
             if ok:
-                finish("" if plan["after"] else f"{NAMES[owner]} has the dongle now.")
+                more = wrong[0] or ("Pick PulseAudio under Sinks." if sound else "")
+                finish("" if plan["after"] else f"{NAMES[owner]} has the dongle now. {more}".rstrip())
             else:
                 finish(words.splitlines()[-1] if words else OLD)
             if ok:
                 start_ours(win, plan["after"])
 
         # Only what the question named may be stopped, however long it was left open.
-        background(lambda: ask_with([owner, "--yes", "--expected", ",".join(plan["stops"])], 90), changed)
+        background(change, changed)
 
     background(lambda: ask_with([owner, "--json"]), planned)
 

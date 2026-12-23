@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -174,15 +175,115 @@ def sdr_plan_lines(plan: dict) -> list[str]:
     return out
 
 
+SDRPP_SINK = "linux_pulseaudio_sink"
+SDRPP_SINK_NAME = "PulseAudio Sink"
+
+
+def sdrpp_config() -> Path | None:
+    """The person's own SDR++ settings, or None before its first run. SDR++ Brown, which the installer adds, keeps them
+    in sdrpp-brown and the original in sdrpp. With both there, the one written last is the one in use."""
+    found = []
+    for folder in ("sdrpp-brown", "sdrpp"):
+        path = Path.home() / ".config" / folder / "config.json"
+        try:
+            found.append((path.stat().st_mtime, path))
+        except OSError:
+            pass
+    return max(found)[1] if found else None
+
+
+def sdrpp_sound_text(text: str) -> tuple[str, Path]:
+    """(the settings with the PulseAudio sink added, the module file it needs). Raises ValueError with the reason. The
+    layout is SDR++'s own: moduleInstances holds {name: {"module", "enabled"}} and modulesDirectory its modules."""
+    try:
+        conf = json.loads(text)
+        made, folder = conf["moduleInstances"], conf["modulesDirectory"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("its settings could not be understood") from None
+    if not isinstance(made, dict) or not isinstance(folder, str) or not folder.startswith("/"):
+        raise ValueError("its settings could not be understood")
+    if SDRPP_SINK_NAME in made:
+        raise ValueError(f"it already has something called {SDRPP_SINK_NAME}")
+    made[SDRPP_SINK_NAME] = {"enabled": True, "module": SDRPP_SINK}
+    return json.dumps(conf, indent=4, ensure_ascii=False), Path(folder) / f"{SDRPP_SINK}.so"
+
+
+def sdrpp_sound_problem(config: Path | None, processes: list[dict]) -> str:
+    """Why the sink cannot be added just now, or ""."""
+    if any(p["name"] == "sdrpp" for p in processes):
+        return "SDR++ is running and would write over the change. Close it first."
+    if config is None:
+        return "SDR++ has no settings yet. Open it once, close it, then try again."
+    try:
+        _, module = sdrpp_sound_text(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"The sink could not be added to SDR++: {exc}."
+    if not module.is_file():
+        return f"This SDR++ does not have the module it needs ({module})."
+    return ""
+
+
+def sdrpp_sound_offer() -> bool:
+    """Whether adding the sink would help and can be done now."""
+    if not sdr_sound_note() or os.geteuid() == 0:
+        return False
+    try:
+        return not sdrpp_sound_problem(sdrpp_config(), sdr_process_list())
+    except OSError:
+        return False
+
+
+def sdrpp_sound_command(args: list[str]) -> int:
+    """--sdrpp-sound [--yes]: add SDR++'s PulseAudio sink to your own settings. Shows the change, and makes it with
+    --yes, keeping a copy."""
+    from .install import _atomic_write
+    if args not in ([], ["--yes"]):
+        print("Usage: aiov2_ctl --sdrpp-sound [--yes]", file=sys.stderr)
+        return 2
+    if os.geteuid() == 0:
+        print("These are your own SDR++ settings. Run this again without sudo.", file=sys.stderr)
+        return 1
+    if not sdr_sound_note():
+        print("Nothing to do. SDR++ already has the sink, or this system does not need it.")
+        return 0
+    config = sdrpp_config()
+    try:
+        problem = sdrpp_sound_problem(config, sdr_process_list())
+        if problem:
+            print(f"{problem} Nothing was changed.", file=sys.stderr)
+            return 1
+        config = config.resolve()
+        print(f"This adds one module to {config}:")
+        print(f'  "{SDRPP_SINK_NAME}": {{"enabled": true, "module": "{SDRPP_SINK}"}}')
+        if not args:
+            print("Nothing has been changed. To do it: aiov2_ctl --sdrpp-sound --yes")
+            return 0
+        original = config.read_bytes()
+        updated, _ = sdrpp_sound_text(original.decode("utf-8"))
+        mode = stat.S_IMODE(config.stat().st_mode)
+        backup = config.with_name(f"{config.name}.aio-backup-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
+        _atomic_write(backup, original, mode=mode, binary=True)
+        if any(p["name"] == "sdrpp" for p in sdr_process_list()):
+            print("SDR++ has just been opened. Close it and try again. Nothing was changed.", file=sys.stderr)
+            return 1
+        _atomic_write(config, updated.encode("utf-8"), mode=mode, binary=True, expected_original=original)
+    except (OSError, ValueError) as exc:
+        print(f"SDR++ was not changed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Added. Your settings from before are in {backup}")
+    print("In SDR++, pick PulseAudio under Sinks. It is remembered after that.")
+    return 0
+
+
 def sdr_sound_note(info=None, config: Path | None = None) -> str:
     """What SDR++ needs on Debian 13 before it makes a sound, or "" when it is set up or does not apply."""
     from .install import read_os_release
     info = read_os_release() if info is None else info
     if info.get("ID") not in ("debian", "raspbian") or info.get("VERSION_ID") != "13":
         return ""
-    config = config or Path.home() / ".config/sdrpp/config.json"
+    config = config or sdrpp_config()
     try:
-        if "linux_pulseaudio_sink" in config.read_text(encoding="utf-8", errors="replace"):
+        if config and SDRPP_SINK in config.read_text(encoding="utf-8", errors="replace"):
             return ""
     except OSError:
         pass
@@ -331,7 +432,8 @@ def sdr_owner_command(state: str, yes: bool = False, as_json: bool = False, expe
     if as_json:
         print(json.dumps({"stops": [h["id"] for h in plan["stops"]], "app": bool(plan["app"]), "lines": lines,
                           "after": plan["after"], "problem": plan["problem"],
-                          "note": sdr_sound_note() if state == "sdrpp" else ""}))
+                          "note": sdr_sound_note() if state == "sdrpp" else "",
+                          "sound": state == "sdrpp" and sdrpp_sound_offer()}))
         return 0
     if plan["problem"]:
         print(plan["problem"], file=sys.stderr)
@@ -349,5 +451,7 @@ def sdr_owner_command(state: str, yes: bool = False, as_json: bool = False, expe
         return 0
     if state == "sdrpp" and sdr_sound_note():
         print(f"  {sdr_sound_note()}")
+        if sdrpp_sound_offer():
+            print("  This adds it for you, best done first: aiov2_ctl --sdrpp-sound")
     print(f"Nothing has been changed. To do it: aiov2_ctl --sdr-owner {state} --yes")
     return 0
