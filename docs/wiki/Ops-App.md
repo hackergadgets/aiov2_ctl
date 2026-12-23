@@ -258,6 +258,7 @@ The Bluetooth Low Energy devices advertising around you, heard passively on the 
 - It remembers fixed addresses heard on other days, and you can mark addresses as your own. Addresses that change are never stored.
 - **Log with position** keeps a log with where the uConsole was. It needs the GPS rail on and a fix.
 - Item trackers are named in the Says it is column from markers in their advertisement: Apple Find My accessories such as AirTags, Samsung SmartTag, Tile, Chipolo and Google Find My Device trackers. The tooltip says which marker matched. The label only names the kind of device the advertisement says it is. It says nothing about whose it is, where it is or whether it is following anyone, and hearing a tracker nearby is normal.
+- **Trackers** swaps the table for the item trackers near you, whether each says it is away from its owner, how long it has stayed and what to do about it. See [Trackers near me](Wi-Fi-and-Bluetooth#trackers-near-me).
 - Item trackers heard at several places: while a scan runs with a GPS fix, the app notes where the uConsole itself was each time an address named as a tracker is heard. If the same address is heard for 30 minutes or more at 3 places at least 100 m apart (the rule Kismet documents), its row's Known column says so, for example "3 places in 47 min", and its tooltip gives the facts. It may belong to someone travelling the same way. It says nothing about where the tracker is or whose it is. Trackers change their address, some every 15 minutes or so, and different addresses are never joined up, so a tracker that changes its address is not noticed and seeing no note means little. These notes are kept in memory only, never on disk, are forgotten after 48 hours without hearing the address, and go with Clear local data. A notification for it can be switched on in Settings; it is off to begin with.
 
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).
@@ -584,6 +585,22 @@ Saves map tiles for an area to disk so the Map tab can draw it with no signal. T
 ### Web access
 
 An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to change motion, edge glow, glow colours, contrast and depth controls during the current HTTPS session. See [Web Access](Web-Access).
+
+### Room check
+
+**Tools > Room check** walks you through checking a room, a step at a time. Every step only listens. It points out things **worth a look** and says why. It never says it found a bug, and it cannot show that a room is clear.
+
+1. **Wi-Fi.** The survey listens for a minute. Addresses registered to a camera maker are listed. The makers are matched by their IEEE names: Hikvision, Dahua, EZVIZ, Uniview, Tiandy, Axis, Reolink, Vivotek, Hanwha Vision, Mobotix, Verkada, Arlo, Amcrest, Swann, Lorex, Ring, Blink, Wyze and GoPro. The maker is not proof of a camera. Plenty of cheap cameras use an ordinary Wi-Fi module or a private address, and those are missed.
+2. **Bluetooth walk.** Carry the uConsole. Listen in the room, walk out, then come back, a minute each. A device that fades by 10 dB or more outside and returns with you is listed. Televisions, speakers and lights do the same.
+3. **Trackers.** Uses the same walk to list trackers that say they are away from their owner. See [Trackers near me](Wi-Fi-and-Bluetooth#trackers-near-me).
+4. **Radio carriers.** The SDR sweeps the FM, PMR446, 433 MHz and 868 MHz bands. A carrier is listed only when it is steady and at least 10 dB stronger than in another look, so press **Look in another room first**, or compare with one kept from before. The last five looks are kept on the uConsole. Fox hunt on the SDR tab helps you walk towards one.
+5. **Network.** Reads the devices the uConsole already knows on its network and lists camera makers. Nothing is sent. Join the room's network first.
+
+The one minute, 10 dB and half-of-the-passes figures are my own working figures, not a standard.
+
+The usual question comes first when a rail is off. A step without its hardware is skipped, and the report says so. **Save report** writes a private text file to Files > notes. It never holds an address. What a device calls itself goes in only if you tick it. **Clear local data** removes the kept looks. Saved reports stay until you delete them.
+
+It misses anything that is switched off, wired, recording to a card or sending only now and then, and anything above the SDR's range, such as mobile data or 2.4 and 5.8 GHz video.
 
 ### Security tools
 

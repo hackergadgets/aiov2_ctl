@@ -49,7 +49,8 @@ def test_settings_is_the_last_tab_and_tools_sits_before_everything(win):
 
 def test_the_tools_are_on_the_tools_tab_only(win):
     tools, settings = win.pages["Tools"], win.pages["Settings"]
-    assert [tools.tabText(i) for i in range(tools.count())] == [tools_panel.UTILITIES, tools_panel.CHECKS]
+    assert [tools.tabText(i) for i in range(tools.count())] == [tools_panel.UTILITIES, tools_panel.CHECKS,
+                                                                    tools_panel.ROOM]
     for text in TOOL_BUTTONS:
         assert len([b for b in tools.findChildren(QPushButton) if b.text() == text]) == 1, text
         assert not [b for b in settings.findChildren(QPushButton) if b.text() == text], text
@@ -72,7 +73,7 @@ def test_inner_tabs_are_the_larger_size_with_room_for_their_words(win, name):
             assert metrics.height() <= rect.height() - 4, bar.tabText(i)
 
 
-@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("index", [0, 1, 2])
 def test_tools_text_and_controls_fit_the_short_screen(win, index):
     page = _show(win, "Tools", index)
     area = page.widget(index)
@@ -95,7 +96,7 @@ def test_tools_text_and_controls_fit_the_short_screen(win, index):
 
 
 @pytest.mark.parametrize("key, group", [("tools-selfcheck", tools_panel.CHECKS), ("pack-utils", tools_panel.UTILITIES),
-                                        ("tools-models", tools_panel.CHECKS)])
+                                        ("tools-models", tools_panel.CHECKS), ("tools-room", tools_panel.ROOM)])
 def test_go_in_the_tool_index_opens_the_tool_in_its_group(win, key, group):
     qt = QApplication.instance()
     panel = win.pages["Tool index"]
@@ -110,6 +111,33 @@ def test_go_in_the_tool_index_opens_the_tool_in_its_group(win, key, group):
     tools = win.pages["Tools"]
     assert win.current_name() == "Tools"
     assert tools.tabText(tools.currentIndex()) == group
+
+
+def test_the_dpad_walks_the_room_check(win):
+    from PyQt6.QtTest import QTest
+    page = _show(win, "Tools", 2)
+    win.resize(1280, 720)
+    room = page.widget(2).widget().layout().itemAt(0).widget()
+    room.pick("radio")
+    QApplication.instance().processEvents()
+    try:
+        walked = {room.go, room.other, room.pass_by, room.against, room.show_b, room.save_b, room.again,
+                  *room.steps.values()}
+        assert walked <= set(win.nav_widgets())
+        win.nav_to(room.steps["wifi"])
+        reached = {room.steps["wifi"]}
+        for direction in ("down",) * 5 + ("right",) * 2 + ("up", "right", "right", "up"):
+            win.nav(direction)
+            reached.add(QApplication.focusWidget())
+        assert {room.go, room.show_b, room.save_b, room.again, room.against} & reached and len(reached) > 6
+        room.show_b.click()
+        QTest.qWait(150)
+        assert QApplication.focusWidget() is room.paper
+        view = page.widget(2).viewport()
+        assert room.paper.mapTo(view, room.paper.rect().bottomLeft()).y() <= view.height()
+        room.show_b.click()
+    finally:
+        room.pick("wifi")
 
 
 def test_the_tool_index_sends_each_moved_tool_to_the_tools_tab():

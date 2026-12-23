@@ -683,6 +683,7 @@ def build_page(win, sense_network=None):
         def __init__(self):
             super().__init__()
             self.feed, self.log, self.last_alert, self.saved_at = None, WigleLog(), {}, 0.0
+            self.last_snap = None                      # the latest whole snapshot, for the Room check (Tools)
             self._reg_told = {}                        # (kind, bssid) -> last notify time, to dedupe registry events
             self._saved_walk = None
             self.checkpointed_at = 0.0                 # last rolling recovery checkpoint while logging a walk
@@ -1021,7 +1022,7 @@ def build_page(win, sense_network=None):
                 for event in events:                                # a toast, if that kind is switched on in Settings
                     if registry_recently_told(self._reg_told, event, now_reg):
                         win.notifier.add(*registry.describe(event))
-            snap = snaps[-1]
+            snap = self.last_snap = snaps[-1]
             now = snap["t"]
             self.ap_list = ap_rows(snap, now)
             self.aps.blockSignals(True)        # a refill is not the user picking something else

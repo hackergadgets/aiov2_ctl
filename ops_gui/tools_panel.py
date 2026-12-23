@@ -7,7 +7,7 @@ import threading
 from . import settings_sections
 
 TAB = "Tools"
-UTILITIES, CHECKS = "Utilities", "Checks"
+UTILITIES, CHECKS, ROOM = "Utilities", "Checks", "Room check"
 
 
 def build(win, signals, tabs, page, columns, card, onoff, setting, label, button):
@@ -56,4 +56,10 @@ def build(win, signals, tabs, page, columns, card, onoff, setting, label, button
     right.addStretch(1)
     lay.addStretch(1)
     tabs.addTab(checks, CHECKS)
-    return {UTILITIES: utilities, CHECKS: checks}
+
+    from . import room_sweep_page
+    room, lay = page()
+    lay.setContentsMargins(4, 4, 4, 4)
+    lay.addWidget(room_sweep_page.build(win))
+    tabs.addTab(room, ROOM)
+    return {UTILITIES: utilities, CHECKS: checks, ROOM: room}

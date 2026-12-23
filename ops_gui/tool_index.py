@@ -185,7 +185,8 @@ _CURATED = (
        "The identity broadcasts drones send, heard passively by the ESP32 Marauder board. Headless, "
        "aiov2_ctl --remote-id does the same from the command line."),
     _e("trackers", "Tracker watch", "airtag find my tile smarttag tracker following stalker", "inside",
-       "Bluetooth", "listening", "Trackers near you, and whether one seems to be following you."),
+       "Bluetooth", "listening", "Press Trackers on the Bluetooth page: item trackers near you, whether they say they are "
+       "away from their owner, how long each has stayed, and what to do. It never says for certain."),
     _e("flock", "Flock watch", "flock alpr anpr camera lpr", "inside", "Bluetooth", "listening",
        "Known licence-plate camera hardware, spotted by its radio signature."),
     _e("wardrive", "Survey walk", "wardrive wardriving wigle survey map walk", "inside", "Wi-Fi", "listening",
@@ -224,6 +225,10 @@ _CURATED = (
     _e("tools-models", "Local model check", "offline models transcription whisper chat gguf requirements",
        "inside", "Tools", "",
        "Check local models in Tools > Checks. Nothing is loaded or downloaded."),
+    _e("tools-room", "Room check", "sweep room bug hidden camera counter surveillance tscm listening device airbnb hotel",
+       "inside", "Tools", "",
+       "Tools > Room check walks you through a room: camera makers on Wi-Fi, Bluetooth that stays put, trackers, steady "
+       "carriers and the network. It lists things worth a look and why. It cannot show that a room is clear."),
     _e("pack-sd", "SD card and firmware tools", "sd over usb wipe sd flash utility hackrf mode", "pack", "", "",
        "Housekeeping for the PortaPack's own SD card and firmware."),
 )

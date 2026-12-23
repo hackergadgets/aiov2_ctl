@@ -27,6 +27,7 @@ SERVICE_TRACKERS = {
     0xFEED: ("tile", "Tile tracker"),
     0xFEEC: ("tile", "Tile tracker"),
     0xFE33: ("chipolo", "Chipolo tracker"),
+    0xFCB2: ("dult", "Tracker (shared Apple and Google format)"),
 }
 
 

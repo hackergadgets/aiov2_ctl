@@ -78,6 +78,24 @@ Lists the Bluetooth Low Energy devices advertising nearby: name, address, maker 
 - It uses the internal card's Bluetooth radio, so it needs the USB rail on.
 - It cannot tell you where a device is, how far away it is or who it belongs to. Phones, watches and earbuds change their address every few minutes, so one device can appear several times.
 
+### Trackers near me
+
+Press **Trackers** on the Bluetooth page while the scan runs. It lists the item trackers heard here, whether each says it is away from its owner, and how long it has stayed near while saying so. Eight minutes or more is marked **Stayed near**. That figure is my own, chosen so one ten minute scan can reach it. The list is kept in memory only and leaves out anything you marked as yours.
+
+What it reads from the passive scan, and where the values come from:
+
+| Tracker | How it says it is away | Source |
+|---|---|---|
+| Shared Apple and Google format (DULT) | Service data `FCB2`, near-owner bit is 0 | [IETF draft-ietf-dult-accessory-protocol](https://datatracker.ietf.org/doc/draft-ietf-dult-accessory-protocol/), sections 3.6 to 3.9 |
+| Apple Find My (AirTag and others) | Company `004C`, type `12`, length `19` | [AirGuard's code](https://github.com/seemoo-lab/AirGuard) |
+| Google Find Hub | Service data `FEAA`, frame `41` | [Google's accessory specification](https://developers.google.com/nearby/fast-pair/specifications/extensions/fmdn) |
+| Samsung SmartTag | Service data `FD5A`, state 2 or 3 | [AirGuard's code](https://github.com/seemoo-lab/AirGuard) |
+| Tile | It does not say. Listed as **Does not say** | Bluetooth SIG member number `FEED` |
+
+This is not certain. Trackers change their address: the draft allows once every 24 hours away from the owner, and every 15 minutes near them. When that happens the time starts again, because two addresses are never joined up by guesswork. A neighbour's lost keys look the same as a planted tracker, and an empty list is not an all clear.
+
+If one stays, walk somewhere else and look again. Then check bags, pockets and the car while you watch the signal. The DULT draft (section 3.13.4.1) gives a finder who is not the owner a `Sound_Start` control, which works only while the tracker is away from its owner. It needs a connection and a write, so this app does not do it. The unwanted tracker alerts on an iPhone or a recent Android phone, or the AirGuard app, can. If you feel unsafe, go somewhere public and call the police before you remove it.
+
 ### Ring my tracker
 
 I added **Ring my tracker…** to the Bluetooth page for a tracker you own. Select a named tracker with a fixed address and mark it as yours. The button appears when the first and latest sightings are at least 30 minutes apart and the latest was within the last minute. The scan itself stays passive.

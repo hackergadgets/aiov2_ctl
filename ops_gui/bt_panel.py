@@ -21,9 +21,9 @@ import subprocess
 import threading
 import time
 
-from ops_agent import bleadv, wardrive16
+from ops_agent import bleadv, trackers, wardrive16
 
-from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey, tracker_ring
+from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey, tracker_ring, trackers_view
 
 ADAPTER = "hci1"                         # the internal USB card's Bluetooth radio
 SECONDS = 600
@@ -433,7 +433,12 @@ def build_page(win):
             self.drones_btn.setCheckable(True)
             self.drones_btn.setToolTip("Drones broadcasting Remote ID, heard by this scan")
             self.drones_btn.toggled.connect(self.show_drones)
-            for w in (self.drive, self.export, self.drones_btn):
+            self.near = trackers.Watch()                             # trackers heard here, in memory only (#474)
+            self.trackers_btn = QPushButton("Trackers")
+            self.trackers_btn.setCheckable(True)
+            self.trackers_btn.setToolTip("Item trackers near you, and whether they say they are away from their owner")
+            self.trackers_btn.toggled.connect(self.show_trackers)
+            for w in (self.drive, self.export, self.drones_btn, self.trackers_btn):
                 w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.drive.toggled.connect(lambda _=False: self.sync_context())
             self.export.clicked.connect(self.save_log)
@@ -441,6 +446,7 @@ def build_page(win):
             row.addWidget(self.drive)
             row.addWidget(self.export)
             row.addWidget(self.drones_btn)
+            row.addWidget(self.trackers_btn)
             row.addWidget(self.go)
             hl.addLayout(row)
             self.detail = QLabel(
@@ -502,6 +508,8 @@ def build_page(win):
             self.stack.addWidget(self.table)
             self.drones_page = drones_view.build_view(win, self.drones)
             self.stack.addWidget(self.drones_page)
+            self.trackers_page = trackers_view.build_view()
+            self.stack.addWidget(self.trackers_page)
             root.addWidget(self.stack, 1)
             self.auracast = build_auracast_list()
             root.addWidget(self.auracast)
@@ -516,6 +524,8 @@ def build_page(win):
 
         def show_drones(self, on):
             """Swap the device table for the Drones list and back; the scan carries on either way."""
+            if on:
+                self.trackers_btn.setChecked(False)
             self.stack.setCurrentWidget(self.drones_page if on else self.table)
             self.tracker_note.setVisible(not on)
             self.show_pick()
@@ -529,6 +539,21 @@ def build_page(win):
             else:
                 self.drones.clear()
                 self.drones_page.refresh()
+
+        def show_trackers(self, on):
+            """Swap the device table for the Trackers list and back; the scan carries on either way."""
+            if on:
+                self.drones_btn.setChecked(False)
+            self.stack.setCurrentWidget(self.trackers_page if on else self.table)
+            self.tracker_note.setVisible(not on)
+            self.trackers_btn.setText("Devices" if on else "Trackers")
+            if on:
+                self.fill_trackers()
+                self.trackers_page.table.setFocus()
+
+        def fill_trackers(self):
+            if self.trackers_btn.isChecked() and self.last_snap:
+                self.trackers_page.show_rows(self.near.rows(time.time(), self.memory.is_mine))
 
         def use_memory(self, loaded):
             """The file has been read. Anything heard in the moment before it arrived is kept."""
@@ -545,6 +570,8 @@ def build_page(win):
                 self.drones.clear()
                 self.drones_page.refresh()
                 self.travel.clear()
+                self.near.clear()
+                self.fill_trackers()
                 self.session_start = time.time()
 
         def save_memory(self, wait=False):
@@ -673,6 +700,7 @@ def build_page(win):
             self.check_cleared()
             self.ring.setVisible(bool(self.ring_candidate()))
             self.show_places(rail_on, tpv)
+            self.fill_trackers()                                    # one that has gone quiet stops counting as near
             return logging, tpv
 
         def save_log(self):
@@ -806,6 +834,8 @@ def build_page(win):
             self.check_cleared()
             self.last_snap = snap
             self.memory.see_snapshot(snap)
+            self.near.feed(snap)
+            self.fill_trackers()
             if self.memory.due(time.time()):
                 self.save_memory()
             logging, tpv = self.sync_context()
