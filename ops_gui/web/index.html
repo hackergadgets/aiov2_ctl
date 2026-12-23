@@ -32,10 +32,26 @@
   </div>
   <div id="requested" role="status"></div>
 </section>
+<section id="rail-control" class="card" hidden>
+  <h2>Switch rails</h2>
+  <p>LoRa can only be switched on the kit, because switching it on starts Meshtastic, which transmits.</p>
+  <div class="pref" role="group" aria-label="GPS rail">GPS
+    <button id="rail-gps-on">On</button><button id="rail-gps-off">Off</button>
+  </div>
+  <div class="pref" role="group" aria-label="SDR rail">SDR
+    <button id="rail-sdr-on">On</button><button id="rail-sdr-off">Off</button>
+  </div>
+  <div class="pref" role="group" aria-label="USB rail">USB
+    <button id="rail-usb-on">On</button><button id="rail-usb-off">Off</button>
+  </div>
+  <div id="rail-requested" role="status"></div>
+</section>
 <div class="card" id="charge" tabindex="-1"><h2>Battery</h2><div id="battery" class="muted">Loading.</div></div>
 <div class="card" id="power" tabindex="-1"><h2>Battery protection</h2>
 <div id="guard" class="muted">Loading.</div></div>
 <div class="card"><h2>Power rails</h2><div id="rails" class="muted">Loading.</div></div>
+<div class="card" id="kit" tabindex="-1"><h2>Temperature and services</h2>
+<div id="kit-values" class="muted">Loading.</div></div>
 <section class="card" id="health" tabindex="-1" hidden>
   <h2>System health</h2>
   <div id="health-values"></div>

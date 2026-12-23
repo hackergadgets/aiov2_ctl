@@ -65,9 +65,13 @@ function render(s) {
     kv('Low voltage since boot', flag(supply.undervoltage_since_boot))
   ]);
   fill('rails', Object.entries(s.rails || {}).map(([k, v]) => kv(k, v ? 'on' : 'off', v ? 'on' : 'off')), 'No rail reading.');
+  const services = Object.entries(s.services || {});
+  fill('kit-values', [kv('Processor', Number.isFinite(s.temperature_c) ? s.temperature_c.toFixed(1) + ' °C' : '-'),
+    ...services.map(([k, v]) => kv(k, v ? 'running' : 'not running', v ? 'on' : 'off'))], '');
   const g = s.gps || {};
   fill('gps', g.fix ? [kv('Latitude', dash(g.lat)), kv('Longitude', dash(g.lon)), kv('Altitude', g.alt == null ? '-' : g.alt + ' m'),
-    kv('Satellites', dash(g.sats)), kv('Speed', g.speed == null ? '-' : g.speed + ' m/s')] : [], 'No position shared.');
+    kv('Satellites', dash(g.sats)), kv('Speed', g.speed == null ? '-' : g.speed + ' m/s')] :
+    [kv('Fix', flag(s.gps_fix)), kv('Position', 'not shared')], '');
   fill('events', (s.events || []).map(e => {
     const d = document.createElement('div'); d.className = 'ev';
     const k = document.createElement('b'); k.textContent = e.kind + ' ';
@@ -105,7 +109,7 @@ function displayAccess(grant, state = {}) {
   if (grant !== displayGrant) $('requested').textContent = '';
   displayGrant = grant;
   $('display').hidden = !grant;
-  $('access-mode').textContent = grant ? 'Kit display enabled' : 'Read only';
+  showMode();
 }
 async function changeDisplay(path, value) {
   const grant = displayGrant;
@@ -127,11 +131,56 @@ for (const [id, , name] of displayOptions) {
   $(id + '-on').onclick = () => changeDisplay('/api/display/' + name, true);
   $(id + '-off').onclick = () => changeDisplay('/api/display/' + name, false);
 }
+let railGrant = '', railState = {};
+const railNames = ['GPS', 'SDR', 'USB'];
+function showMode() {
+  const allowed = [displayGrant && 'display', railGrant && 'rails'].filter(Boolean);
+  $('access-mode').textContent = allowed.length ? 'Can change ' + allowed.join(' and ') : 'Read only';
+}
+function railAccess(grant, state = {}) {
+  if (grant !== railGrant) $('rail-requested').textContent = '';
+  railGrant = grant;
+  railState = state;
+  for (const name of railNames) {
+    const now = state[name];
+    for (const option of ['on', 'off']) {
+      const button = $('rail-' + name.toLowerCase() + '-' + option);
+      button.disabled = !now;
+      if (now) button.setAttribute('aria-pressed', String(now.on === (option === 'on')));
+      else button.removeAttribute('aria-pressed');
+    }
+  }
+  $('rail-control').hidden = !grant;
+  showMode();
+}
+async function changeRail(name, on) {
+  const grant = railGrant, now = railState[name];
+  if (!grant || !now || now.on === on || !countdown()) return;
+  if (now.warning && !confirm(now.warning + ' Continue?')) return;
+  if (grant !== railGrant || !countdown()) return;
+  $('rail-requested').textContent = 'Sending request…';
+  try {
+    const r = await fetch('/api/rail/' + name.toLowerCase(), {method: 'POST', cache: 'no-store', redirect: 'error',
+      headers: {'Content-Type': 'application/json', 'X-Ops-Rail': grant}, body: JSON.stringify({on, warning: now.warning})});
+    const said = (await r.json()).msg;
+    if (grant !== railGrant || !countdown()) return;
+    $('rail-requested').textContent = r.status === 202 ? 'Requested. The tick moves when the rail has switched.' :
+      said || 'Not switched. Check permission on the kit.';
+  } catch (e) {
+    if (grant === railGrant) $('rail-requested').textContent = 'Request not confirmed. Check the kit.';
+  }
+}
+for (const name of railNames) {
+  for (const on of [true, false]) {
+    $('rail-' + name.toLowerCase() + (on ? '-on' : '-off')).onclick = () => changeRail(name, on);
+  }
+}
 function clearStatus(message) {
   statusTimer = null;
   showHealth();
   displayAccess('');
-  for (const id of ['battery', 'guard', 'rails', 'gps', 'events']) fill(id, [], 'Unavailable');
+  railAccess('');
+  for (const id of ['battery', 'guard', 'rails', 'kit-values', 'gps', 'events']) fill(id, [], 'Unavailable');
   $('left').textContent = message;
 }
 function countdown() {
@@ -163,6 +212,7 @@ async function tick() {
     if (!countdown()) return;
     render(s);
     displayAccess(s.display_grant || '', s.display_state || {});
+    railAccess(s.rail_grant || '', s.rail_state || {});
     $('msg').textContent = '';
   } catch (e) {
     clearStatus('Disconnected');

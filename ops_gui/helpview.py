@@ -217,7 +217,7 @@ TAB_PURPOSE = {
     "Comms plan": "Keep your PACE plan, check-ins, contacts and repeaters private on this device, and listen to useful channels.",
     "Windows": "See the open windows and what they cost, and switch to or close one.",
     "Offline maps": "Save map tiles for an area so the Map works without a signal.",
-    "Web access": "Open a paired phone status page. Display changes need separate permission on the kit.",
+    "Web access": "Open a paired phone status page. Display changes and rail switching each need separate permission on the kit.",
     "Tool index": "A searchable index of every tool and tab with its one-line purpose, so you can find any feature by name or by a name another gadget uses.",
 }
 
