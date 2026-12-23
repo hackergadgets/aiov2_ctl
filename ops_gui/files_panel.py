@@ -18,6 +18,7 @@ behind the win.flag("files_notes_on") Settings toggle and defaults off, so leavi
 See build_panel's docstring and the module-level WIRING note for exactly how the app registers this.
 """
 import os
+import threading
 import time
 
 from ops_agent import wardrive16
@@ -232,6 +233,11 @@ def move_to_vault(vault, store, key, name):
     return (True, "Moved %s into the vault.%s" % (result["name"], tail))
 
 
+def is_survey_log(key, row):
+    """Whether a listed file is a saved wardrive or Bluetooth log, which has positions in it."""
+    return key == SURVEY_KEY and not row.get("dir") and row["name"].endswith(".wigle.csv")
+
+
 def is_picture(name):
     return os.path.splitext(str(name or ""))[1].lower() in IMAGE_EXT
 
@@ -318,11 +324,11 @@ def build_panel(win, Switch=None):
     reads the folder and starts the timer, deactivate() stops it (idempotent). Qt is imported here so the
     pure helpers above load without a screen.
     """
-    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtCore import Qt, QTimer, pyqtSignal
     from PyQt6.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                                  QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
-    from . import style
+    from . import coverage, style
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -331,8 +337,13 @@ def build_panel(win, Switch=None):
         return style.TOKENS[theme()]
 
     class Files(QWidget):
+        started = pyqtSignal(object, object)       # a survey log's identity, and the position it starts at or None
+
         def __init__(self):
             super().__init__()
+            self._start = (None, None)             # the last log read for its first position, and that position
+            self._reading = None
+            self.started.connect(self._got_start)
             self.store = FilesStore(store_roots())
             self.vault = Vault()
             self._folders = []
@@ -366,6 +377,11 @@ def build_panel(win, Switch=None):
             self.view.setReadOnly(True)
             self.view.setPlaceholderText("Open a text file to read it here.")
             root.addWidget(self.view, 1)
+
+            self.near = QLabel("")                  # where the chosen survey log starts, while Together is on (#557)
+            self.near.setWordWrap(True)
+            self.near.hide()
+            root.addWidget(self.near)
 
             self.note = QLabel("")
             self.note.setWordWrap(True)
@@ -453,7 +469,41 @@ def build_panel(win, Switch=None):
             self.note.setStyleSheet("color: %s;" % t["muted"])   # keep the notification in step with the skin
             self._vault_paint()
 
+        def _name_start(self):
+            """The nearest place to the start of the chosen wardrive log, from the lists on the uConsole."""
+            from .together_views import beside
+            row, key, near = self._current_row(), self._current_key(), ""
+            if row is not None and is_survey_log(key, row) and getattr(win, "together_on", False):
+                which = row["name"], row["bytes"], row["mtime"]
+                if self._start[0] == which:
+                    near = beside(win, *self._start[1], self._name_start) if self._start[1] else ""
+                elif self._reading is None:
+                    self._read_start(which)
+            self.near.setText(f"Started near {near}." if near else "")
+            self.near.setVisible(bool(near))
+
+        def _read_start(self, which):
+            try:
+                path = self.store.safe_path(SURVEY_KEY, which[0])
+            except Denied:
+                return
+            self._reading = which
+
+            def work():
+                start = coverage.log_start(path)
+                try:
+                    self.started.emit(which, start)
+                except RuntimeError:               # the app has closed since
+                    pass
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _got_start(self, which, start):
+            self._reading, self._start = None, (which, start)
+            self._name_start()
+
         def _preview(self):
+            self._name_start()
             row = self._current_row()
             if row is None or not openable(row):
                 self.view.clear()

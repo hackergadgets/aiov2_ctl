@@ -263,3 +263,64 @@ def test_confirmed_delete_refuses_changed_capture(store, monkeypatch):
     finally:
         stop()
         panel.close()
+
+
+LOG = ("WigleWifi-1.6,appRelease=x\n"
+       "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,"
+       "AccuracyMeters,RCOIs,MfgrId,Type\n"
+       "AA,later,[ESS],2026-12-22 10:05:00,6,2437,-50,51.500000,-0.120000,,,,,WIFI\n"
+       "BB,first,[ESS],2026-12-22 10:00:00,6,2437,-50,53.400000,-1.470000,,,,,WIFI\n")
+
+
+@pytest.mark.parametrize("on", (True, False))
+def test_a_wardrive_log_shows_the_nearest_place_to_its_start(on, tmp_path, monkeypatch):
+    qt = pytest.importorskip("PyQt6.QtWidgets")
+    from types import SimpleNamespace
+
+    from PyQt6.QtTest import QTest
+
+    from ops_gui import coverage
+    assert qt.QApplication.instance() or qt.QApplication([])
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    (folder / "wardrive-1.wigle.csv").write_text(LOG)
+    monkeypatch.setattr(files_panel, "store_roots",
+                        lambda roots=None: {files_panel.SURVEY_KEY: (str(folder), "Survey logs", False)})
+    asked, reads = [], []
+    places = SimpleNamespace(ready=True, error="", nearest=lambda lat, lon: asked.append((lat, lon)) or {
+        "name": "Sheffield", "region": "England", "country": "United Kingdom", "distance": 1200.0, "bearing": 180.0})
+    real = coverage.log_start
+    monkeypatch.setattr(coverage, "log_start", lambda path: reads.append(path) or real(path))
+    win = SimpleNamespace(theme="dark", together_on=on, together_places=places)
+    panel, _activate, deactivate = files_panel.build_panel(win)
+    try:
+        panel.refresh()
+        for _ in range(100):
+            if asked:
+                break
+            QTest.qWait(10)
+        panel.refresh()
+        assert panel.near.isHidden() is not on
+        assert panel.near.text() == ("Started near Sheffield, England, United Kingdom, 1.2 km S." if on else "")
+        assert set(asked) == ({(53.4, -1.47)} if on else set()) and len(reads) == (1 if on else 0)
+        if on:
+            (folder / "wardrive-1.wigle.csv").write_text("no positions here\n")
+            for _ in range(100):
+                panel.refresh()
+                if panel.near.isHidden() and len(reads) == 2:
+                    break
+                QTest.qWait(10)
+            assert panel.near.isHidden()
+    finally:
+        deactivate()
+        QTest.qWait(20)
+        panel.deleteLater()
+
+
+def test_a_log_with_no_place_or_no_file_has_no_start(tmp_path):
+    from ops_gui import coverage
+    assert coverage.log_start(str(tmp_path / "gone")) is None
+    (tmp_path / "x").write_text("MAC,CurrentLatitude\nAA,1\n")
+    assert coverage.log_start(str(tmp_path / "x")) is None
+    assert not files_panel.is_survey_log("notes", {"name": "a.wigle.csv"})
+    assert not files_panel.is_survey_log(files_panel.SURVEY_KEY, {"name": "survey-1.pcap"})
