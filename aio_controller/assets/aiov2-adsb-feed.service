@@ -1,0 +1,28 @@
+# Installed by aiov2_ctl, only while readsb is a build without RTL-SDR
+# support (Debian 13's is). It reads the dongle and passes the messages to
+# readsb.service, and starts and stops with it.
+[Unit]
+Description=AIO v2 read the RTL-SDR for readsb (ADS-B)
+After=aiov2-rails-boot.service readsb.service
+BindsTo=readsb.service
+PartOf=readsb.service
+StartLimitIntervalSec=0
+
+[Service]
+User=readsb
+SupplementaryGroups=plugdev
+EnvironmentFile=-/etc/default/readsb
+# Tells the recovery hooks which service they are looking at.
+Environment=AIOV2_ADSB_FEED=1
+ExecStartPre=+/usr/bin/python3 /usr/local/bin/aiov2_ctl --sdr-recovery prestart
+ExecStart=/usr/bin/python3 /usr/local/bin/aiov2_ctl --adsb-feed
+ExecStopPost=+/usr/bin/python3 /usr/local/bin/aiov2_ctl --sdr-recovery poststop
+TimeoutStartSec=60
+KillMode=mixed
+Restart=on-failure
+RestartSec=15
+# 2 is a bad option or a missing program: trying again cannot help.
+RestartPreventExitStatus=2
+Nice=-5
+NoNewPrivileges=true
+SyslogIdentifier=aiov2-adsb-feed

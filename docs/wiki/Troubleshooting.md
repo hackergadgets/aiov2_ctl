@@ -58,6 +58,17 @@ The AIO app setup handles this by:
 
 If SDR++ reports the device as *busy* or *unavailable*, ensure tar1090 / readsb is not running. `aiov2_ctl --sdr-owner` shows what has it and can [hand it over](SDR#one-program-at-a-time).
 
+### ADS-B will not start: "SDR type not recognized"
+
+If `journalctl -u readsb -n 20` shows `SDR type ... not recognized; supported SDR types are:` with no `rtlsdr` in the list, the dongle is not at fault. That `readsb` was built without RTL-SDR support, as Debian 13's is. Set up the feed that reads the dongle for it:
+
+```bash
+sudo aiov2_ctl --install --only sdr
+aiov2_ctl --sdr-owner adsb --yes
+```
+
+If `readsb` runs but no aircraft appear, look at `systemctl status aiov2-adsb-feed`. A setting it cannot use in `/etc/default/readsb` stops it, and the log names the setting. The SDR rail is only power cycled when the dongle itself is lost. More in [Aircraft (ADS-B)](SDR#aircraft-ads-b).
+
 ---
 
 ## Power & Telemetry

@@ -20,6 +20,10 @@ import time
 from collections.abc import Mapping, MutableMapping
 from typing import Any, Callable, Collection, Iterable, Literal, NotRequired, Sequence, TYPE_CHECKING, TypedDict
 from . import CONTROLLER_PATH, asset
+from .adsb_feed import (
+    ADSB_FEED_SERVICE, FEED_BAD_OPTION, FEED_FAILED, FEED_NO_DONGLE, READSB_DEFAULTS_PATH,
+    adsb_feed_present, adsb_feed_wanted, biastee_dropin_path, readsb_reads_rtlsdr, remove_adsb_feed, sync_adsb_feed
+)
 from .common import (
     _directory_exists, checked_command, checked_output, command_status,
     call_command, compare_link, get_git_branch, get_git_root, install_call, is_trusted_file,
@@ -796,6 +800,11 @@ def ensure_adsb_decoder() -> dict[str, str] | None:
             return None
 
     ensure_rtlsdr_ready()
+    if adsb_feed_wanted() and not shutil.which("rtl_sdr"):
+        apt_install(["rtl-sdr"])
+    status, words = sync_adsb_feed()
+    if words:
+        print(f"ADS-B: {words}.")
 
     call_command(["systemctl", "start", "readsb"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -808,12 +817,14 @@ def ensure_adsb_decoder() -> dict[str, str] | None:
     # A readsb that dies mid-stream can leave the tuner wedged: it drops
     # off the bus and re-enumerates at full speed with failing descriptor
     # reads. Stop the restart loop, power cycle the rail, and retry once.
-    print("readsb did not come up; recovering the tuner…")
+    # A readsb that cannot read the dongle at all did not fail because of it.
+    direct = not adsb_feed_present() and readsb_reads_rtlsdr()
+    print("readsb did not come up; recovering the tuner…" if direct else "readsb did not come up.")
     call_command(["systemctl", "stop", "readsb"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2)
 
-    if ensure_rtlsdr_ready():
+    if direct and ensure_rtlsdr_ready():
         call_command(["systemctl", "start", "readsb"],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(10):
@@ -1008,6 +1019,10 @@ def add_apps() -> int:
             failed += apt_install(["tar1090"])
         finally:
             stop_temp_decoder(decoder)
+        # tar1090's installer can replace readsb with a build that reads the dongle itself.
+        status, words = sync_adsb_feed()
+        if status == "failed":
+            failed.append(f"ADS-B feed: {words}")
     finally:
         if not sdr_original_state:
             print("Restoring SDR original status...")
@@ -1097,6 +1112,7 @@ def remove_apps() -> int:
         print("\nSkipping apt autoremove (not interactive). Run it yourself if wanted.")
 
     print("=== Starting readsb Cleanup Process ===")
+    remove_adsb_feed(restart=False)
     print("Removing binary programs, logs, and configuration directories...")
     for path in [
         "/lib/systemd/system/readsb.service",
@@ -1269,6 +1285,26 @@ def measured_sdr_state() -> bool | None:
     return state if source in ("pinctrl", "gpiod") else None
 
 
+# What readsb says when its options, not the dongle, are the reason it stopped.
+READSB_OPTION_FAULTS = re.compile(r"not recognized; supported SDR types|Unknown device type|unrecognized option|"
+                                  r"invalid option|requires an argument|Too many arguments|Address already in use")
+
+
+def sdr_run_lost_the_dongle() -> bool:
+    """Whether the run systemd has just ended failed because of the dongle. Only that is worth a power cycle."""
+    status = os.environ.get("EXIT_STATUS", "")
+    if os.environ.get("AIOV2_ADSB_FEED") == "1":
+        # The feed says so itself. Before it starts, a tuner that is not there (the bias tee hook fails) says it.
+        return status == str(FEED_NO_DONGLE) or (
+            status not in (str(FEED_BAD_OPTION), str(FEED_FAILED)) and not rtlsdr_high_speed())
+    if status == "64" or not readsb_reads_rtlsdr():         # 64: readsb could not read its options
+        return False
+    run = os.environ.get("INVOCATION_ID")
+    log = GpioController.run(["journalctl", "-b", f"_SYSTEMD_INVOCATION_ID={run}", "-n", "200", "-o", "cat", "-q",
+                              "--no-pager"]) if run else ""
+    return not READSB_OPTION_FAULTS.search(log or "")
+
+
 def sdr_recovery(stage: str) -> int:
     """
     Hooks behind SDR_RECOVERY_DROPIN and the SDR watchdog timer. Always
@@ -1299,6 +1335,9 @@ def sdr_recovery(stage: str) -> int:
         # Set by systemd; "success" covers a plain `systemctl stop`.
         if os.environ.get("SERVICE_RESULT", "success") == "success":
             return 0
+        if not sdr_run_lost_the_dongle():
+            print("The dongle was not the reason, so the SDR rail is left alone.")
+            return 0
         if rtlsdr_in_use():
             print("RTL-SDR is held by another program; not power cycling.")
             return 0
@@ -1327,7 +1366,7 @@ def sdr_recovery(stage: str) -> int:
 
 def sdr_biastee(state: str) -> int:
     """Power the SDR antenna input (bias tee) whenever readsb runs."""
-    dropin = Path(SDR_BIASTEE_DROPIN_PATH)
+    dropin = Path(biastee_dropin_path())
     if state == "status":
         try:
             dropin.stat()
@@ -1408,6 +1447,8 @@ def sdr_biastee(state: str) -> int:
     print(f"SDR bias tee for readsb set to {state.upper()}")
     if state == "on" and not readsb_active:
         print("It switches on the next time readsb starts.")
+    elif state == "on" and adsb_feed_present():
+        print("It switches on when the ADS-B feed opens the dongle, a few seconds after readsb starts.")
     return 0
 
 
@@ -1789,6 +1830,9 @@ AIO_BOARD_PACKAGE_DOC = "/usr/share/doc/hackergadgets-uconsole-aio-board"
 # the other checks once a minute whether a running readsb has lost its tuner. Neither switches on a rail that
 # was off.
 OWN_BOOT_UNITS = (RAILS_BOOT_SERVICE, SDR_WATCHDOG_TIMER)
+ADSB_FEED_PLAN = (f"If this readsb cannot read the dongle itself (Debian 13's cannot), write {ADSB_FEED_SERVICE}, which "
+                  f"reads it for readsb and runs only while readsb does. Your {READSB_DEFAULTS_PATH} is not changed and "
+                  f"a stopped readsb stays stopped. It is taken away once readsb no longer needs it.")
 
 FEATURES = (
     {"key": "core", "title": "Controller and command line",
@@ -2562,6 +2606,8 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         present.add("gps-speed")
     if stat.S_ISREG(_optional_app_mode(Path(SDR_RECOVERY_DROPIN_PATH))):
         present.add("sdr-recovery")
+    if adsb_feed_present():
+        present.add("adsb-feed")
     source = app_source(source_repo())
     old_checkout = False
     if who:
@@ -3527,9 +3573,11 @@ def install_plan(
                               f"Write the readsb recovery ({SDR_RECOVERY_DROPIN_PATH}) and the once-a-minute "
                               f"check ({SDR_WATCHDOG_TIMER}), kept enabled as install always has. It acts only "
                               f"while the SDR rail is on and readsb is running without a tuner; it never "
-                              f"switches on a rail that is off.", True,
+                              f"switches on a rail that is off. {ADSB_FEED_PLAN}", True,
                               f"sudo systemctl disable --now {SDR_WATCHDOG_TIMER}; remove "
                               f"{SDR_RECOVERY_DROPIN_PATH}", enables=(SDR_WATCHDOG_TIMER,)))
+        elif key == "adsb":
+            plan.append(_step(key, "feed", "systemd", ADSB_FEED_PLAN, True, "sudo aiov2_ctl --uninstall --only sdr"))
         elif key == "gpsspeed":
             plan.append(_step(key, "speed", "gps-speed",
                               f"Write {GPS_SPEED_DROPIN_PATH} so gpsd stays at the receiver's speed, and restart gpsd "
@@ -5566,7 +5614,12 @@ def _act_sdr_recovery(step: InstallStep, ctx: InstallContext) -> tuple[InstallSt
     ok, detail = enable_unit(SDR_WATCHDOG_TIMER, now=True)
     if not ok:
         return "failed", detail
-    return ("done" if changed else "already"), ""
+    status, words = sync_adsb_feed()
+    return ("done" if changed and status == "already" else status), words
+
+
+def _act_adsb_feed(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
+    return sync_adsb_feed()
 
 
 def _act_old_folder(step: InstallStep, ctx: InstallContext, run: InstallerRun = _run_text,
@@ -5815,6 +5868,7 @@ INSTALL_ACTIONS = {
     "flipper.udev": _act_flipper_udev,
     "gpsspeed.speed": _act_gps_speed,
     "sdr.recovery": _act_sdr_recovery,
+    "adsb.feed": _act_adsb_feed,
     "autostart.entry": _act_autostart,
 }
 INSTALL_ACTIONS_BY_KIND = {
@@ -7683,6 +7737,10 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     f"Rewrite {SUDOERS_PATH} without the listening rules: --wifi-listen, "
                                     f"--wifi-survey and --bt-scan will ask for a password again.", True))
         elif key == "sdr":
+            if "adsb-feed" in state.get("present", ()):
+                plan.append(_unstep(key, "adsb-feed", "adsb-feed",
+                                    f"Stop and remove {ADSB_FEED_SERVICE}, which reads the dongle for readsb. This "
+                                    f"readsb cannot read it itself, so aircraft reception ends.", True))
             plan.append(_unstep(key, "recovery", "units",
                                 f"Switch off the once-a-minute SDR check ({SDR_WATCHDOG_TIMER}) and remove it "
                                 f"and the readsb recovery. The SDR rail and readsb are left as they are.", True,
@@ -8044,6 +8102,10 @@ def _un_udev(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]
     return "done", ""
 
 
+def _un_adsb_feed(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
+    return ("done" if remove_adsb_feed(restart=False) else "already"), ""
+
+
 def _un_gps_speed(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     if not _uninstall_entry_exists(GPS_SPEED_DROPIN_PATH):
         return "already", ""
@@ -8215,6 +8277,7 @@ UNINSTALL_ACTIONS = {
     "units": _un_units,
     "udev": _un_udev,
     "gps-speed": _un_gps_speed,
+    "adsb-feed": _un_adsb_feed,
     "sudoers-quiet": _un_sudoers_quiet,
     "wifi-active-sudoers-off": _un_wifi_active_sudoers,
     "firmware-gpio": _un_firmware_gpio,

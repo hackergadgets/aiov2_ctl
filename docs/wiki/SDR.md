@@ -149,6 +149,25 @@ This powers the antenna input each time `readsb` starts. It stays on until the S
 - In the Ops app, the Everything tab shows how many aircraft `readsb` hears, as a count and nothing else, and only when `readsb` is already running. It never starts it.
 - `readsb` is in Debian 13 but not Debian 12. On a system without it the installer says so and installs the rest.
 
+### Debian 13: a `readsb` that cannot read the dongle
+
+Debian 13 builds `readsb` without RTL-SDR support. On its own it stops at once with `SDR type ... not recognized`, whatever the dongle is doing. The installer checks for this and, only when it is so, sets up `aiov2-adsb-feed.service`:
+
+- `rtl_sdr` reads the dongle, a second `readsb` decodes it, and the messages go to `readsb.service` on this machine. tar1090, the map and the aircraft count work as usual.
+- It starts and stops with `readsb.service`, so there is nothing new to start. Whatever stops `readsb` also frees the dongle, and `--sdr-owner` shows both as ADS-B (`readsb`).
+- Your `/etc/default/readsb` is not changed. The gain, ppm and device you set there are used. A second file, `/etc/default/aiov2-adsb-feed`, tells `readsb` itself to leave the dongle alone.
+- `--net-ri-port` in `NET_OPTIONS` has to stay on (30001 is the stock setting).
+- The bias tee setting above follows whichever service opens the dongle.
+- If a later `readsb` can read the dongle itself, the next install or update takes the feed away.
+
+To set it up on a system that already has `readsb`:
+
+```bash
+sudo aiov2_ctl --install --only sdr
+```
+
+`aiov2_ctl --doctor` and `aiov2_ctl --rail-check` say when it is missing. For its log: `journalctl -u aiov2-adsb-feed -n 30`
+
 ## If the dongle is not found
 
 ```bash

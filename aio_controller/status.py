@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from . import CONTROLLER_PATH
+from .adsb_feed import check_adsb_feed
 from .common import rerun_with_sudo
 from .config import (
     CONFIG_PATH, GPIO_MAP, RAILS_BOOT_SERVICE, USER_CONFIG_PATH, _atomic_write_json,
@@ -1156,6 +1157,9 @@ def rail_check_command() -> int:
     for name in GPIO_MAP:
         if rails.get(name) != "on":
             print(f"SKIP  {name}: rail {rails.get(name) or 'unknown'}, so there is nothing to look for.")
+    for level, msg in check_adsb_feed():
+        if level == "warn":
+            print(f"WARN  {msg}")
     print("--------------------------------")
     failed = sum(1 for level, _ in results if level == "warn")
     if not results:
@@ -1403,6 +1407,7 @@ def doctor_command() -> int:
     from .power import read_rails
     rails = read_rails() or {}
     results += gather_rail_devices({k: v for k, v in rails.items() if k != "LORA"})
+    results += check_adsb_feed()
     results += _doctor_ethernet()
     results += _doctor_usb_speeds()
     results += _doctor_antennas()

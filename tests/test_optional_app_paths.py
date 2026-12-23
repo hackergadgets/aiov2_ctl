@@ -37,6 +37,7 @@ def test_readsb_restore_keeps_string_handle(tmp_path, monkeypatch):
     monkeypatch.setattr(ctl, "readsb_service_running", lambda: False)
     monkeypatch.setattr(ctl.shutil, "which", lambda name: name)
     monkeypatch.setattr(ctl, "ensure_rtlsdr_ready", lambda: False)
+    monkeypatch.setattr(ctl, "readsb_reads_rtlsdr", lambda: True)
     monkeypatch.setattr(ctl.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(ctl, "call_command", Mock())
     monkeypatch.setattr(ctl.subprocess, "run", Mock(return_value=Mock(returncode=1)))

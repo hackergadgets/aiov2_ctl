@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import time
+from .adsb_feed import ADSB_FEED_SERVICE, adsb_problem
 from .config import GPIO_MAP, INSTALLED_PATH
 from .gpio import GpioController
 
@@ -73,6 +74,10 @@ def sdr_holders(units: dict[str, tuple[bool, str] | None], processes: list[dict]
     by_pid = {p["pid"]: p for p in processes}
     out = []
     in_service = set()
+    # A readsb that cannot read the dongle has it read by its own feed service, which starts and stops with it.
+    feed = units.get(ADSB_FEED_SERVICE)
+    fed = feed is not None and feed[1] in ("active", "activating", "reloading")
+    feeders = {p["pid"] for p in processes if "--adsb-feed" in p["args"][:4]}
     for owner, unit in SDR_OWNER_UNITS.items():
         state = units.get(unit)
         # A service that keeps failing on a busy dongle sits in "activating" and would grab it once it is free.
@@ -82,7 +87,9 @@ def sdr_holders(units: dict[str, tuple[bool, str] | None], processes: list[dict]
         running = [p for p in processes if p["name"] == program and not _sdr_app_started(p, by_pid)]
         # the service's own process is a child of systemd, not of somebody's terminal
         in_service.update(p["pid"] for p in running if p["ppid"] == 1)
-        if owner == "adsb" and running and not any(readsb_uses_rtlsdr(p["args"]) for p in running):
+        if owner == "adsb" and fed:
+            in_service.update(p["pid"] for p in processes if p["ppid"] in feeders)
+        elif owner == "adsb" and running and not any(readsb_uses_rtlsdr(p["args"]) for p in running):
             continue                             # fed over the network, so the dongle is not its business
         out.append({"id": unit, "owner": owner, "title": unit, "kind": "service"})
     for p in processes:
@@ -102,7 +109,7 @@ def sdr_holders(units: dict[str, tuple[bool, str] | None], processes: list[dict]
 
 def sdr_owner_state() -> dict:
     """Everything a change is decided from. Read only."""
-    units = {unit: sdr_unit_state(unit) for unit in SDR_OWNER_UNITS.values()}
+    units = {unit: sdr_unit_state(unit) for unit in (*SDR_OWNER_UNITS.values(), ADSB_FEED_SERVICE)}
     built = Path.home() / ".local/share/aiov2_ctl/ais/current/bin/AIS-catcher"      # the app's own build
     pin = GPIO_MAP.get("SDR")
     try:
@@ -139,6 +146,8 @@ def sdr_owner_plan(owner: str, state: dict) -> dict:
     elif owner == "sdrpp" and not state["sdrpp"]:
         plan["problem"] = "SDR++ is not installed. Add it with: sudo aiov2_ctl --add-apps"
     has_it = [h for h in state["holders"] if h["owner"] == owner]
+    if owner == "adsb" and not has_it and (state["units"].get(ADSB_FEED_SERVICE) or (False, ""))[0]:
+        active = ""                              # running with nothing to hear: starting it brings its feed back
     if owner == "ais" and any(h["kind"] == "app" and h["title"] == "AIS-catcher" for h in state["holders"]):
         # the app's own AIS decoder is AIS-catcher too
         has_it = [h for h in state["holders"] if h["kind"] == "app" and h["title"] == "AIS-catcher"]
@@ -235,12 +244,34 @@ def _sdr_rail_on() -> bool:
         return False
 
 
+def _sdr_adsb_wait(tries: int = 30) -> str:
+    """"" once readsb, and the feed when it has one, is up and aircraft.json has been written, or what is wrong."""
+    from .install import readsb_json_present
+    settled = 0
+    unit = SDR_OWNER_UNITS["adsb"]
+    for _ in range(tries):
+        time.sleep(1)
+        up = (sdr_unit_state(unit) or (False, ""))[1] == "active"
+        feed = sdr_unit_state(ADSB_FEED_SERVICE)
+        fed = feed is None or not feed[0] or feed[1] == "active"
+        settled = settled + 1 if up and fed and readsb_json_present() else 0
+        if settled == 2:                         # a service that keeps failing is up for a moment too
+            return ""
+    if not up:
+        return f"{unit} started but did not stay up. See: systemctl status {unit}"
+    if not fed:
+        return f"readsb is up but the feed that reads the dongle for it is not. See: systemctl status {ADSB_FEED_SERVICE}"
+    return f"{unit} is up but has not written aircraft.json. See: systemctl status {unit}"
+
+
 def _sdr_start(plan: dict) -> str:
     """Start the new owner. "" when it is running a moment later, or what went wrong."""
     if plan["start"] == "service":
         unit = SDR_OWNER_UNITS[plan["owner"]]
         if GpioController._run_service("start", unit) != 0:
             return f"Could not start {unit}. Try: sudo systemctl start {unit}"
+        if plan["owner"] == "adsb":
+            return _sdr_adsb_wait()
         time.sleep(2)
         if (sdr_unit_state(unit) or (False, ""))[1] != "active":
             return f"{unit} started but did not stay up. See: systemctl status {unit}"
@@ -268,6 +299,8 @@ def _sdr_wait(owner: str, blocked, tries: int = 12) -> dict:
 def sdr_owner_apply(owner: str, expected: list[str] | None = None) -> int:
     """Make the change, naming each thing before it is stopped. Whatever fails, nothing is put back by itself."""
     plan = _sdr_wait(owner, lambda p: p["app"])           # the app may still be letting go
+    if owner == "adsb":
+        plan["problem"] = plan["problem"] or adsb_problem()
     if plan["problem"]:
         print(plan["problem"], file=sys.stderr)
         return 1
@@ -327,6 +360,8 @@ def sdr_owner_command(state: str, yes: bool = False, as_json: bool = False, expe
     if yes:
         return sdr_owner_apply(state, None if expected is None else [e for e in expected.split(",") if e])
     plan = sdr_owner_plan(state, sdr_owner_state())
+    if state == "adsb":
+        plan["problem"] = plan["problem"] or adsb_problem()
     lines = sdr_plan_lines(plan)
     if as_json:
         print(json.dumps({"stops": [h["id"] for h in plan["stops"]], "app": bool(plan["app"]), "lines": lines,
