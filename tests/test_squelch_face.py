@@ -627,6 +627,16 @@ def test_the_brain_stays_dim_lights_now_and_then_and_never_meets_his_eyes(monkey
     assert head.REST < head.FLASH <= .6
 
 
+def test_the_hollow_only_ever_gets_darker_with_no_edge_round_it(monkeypatch):
+    for theme in ("dark", "light"):
+        monkeypatch.setattr(style, "_MODE", theme)
+        view, _ = face_view(him.Look())
+        image, case, u = view.grab().toImage(), view.case(), view.unit()
+        page = image.pixelColor(case.left() + 2, case.bottom() - 2).lightness()
+        column = [image.pixelColor(x, y).lightness() for x in (case.left() + 15 * u, case.left() + 83 * u) for y in range(case.top() + 4 * u, case.top() + 33 * u)]
+        assert max(column) <= page + 1 and min(column) < page
+
+
 def test_reduce_motion_holds_the_whole_face_still():
     for state in him.WORDS:
         view, _ = face_view(him.Look(state, 0, "mid", 0, True), "Radio", ())

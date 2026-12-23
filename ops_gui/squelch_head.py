@@ -360,19 +360,15 @@ class Head(stage.Stage):
                 p.fillRect(case.left() + (MOUTH_X - half) * u, case.top() + round((HIGH / 2 + 1 + row) * u), 2 * half * u, u, veil)
 
     def hollow(self, p):
-        """Steps going down behind his face, each darker than the last, with one rim. They dim whatever is under them."""
+        """Steps going down behind his face, each a little darker than the last, with no edge drawn round them. They dim
+        whatever is under them."""
         u, case, (x, y, wide, high) = self.unit(), self.case(), HOLLOW
-        for scale, part in ((1, .4), (.88, .5), (.76, .6)):
-            veil, rows = QColor(self.dark()), oval(round(wide * scale), round(high * scale / 2) * 2)
-            veil.setAlphaF(part if style.theme() == "dark" else part * .6)
-            edge = QColor(him.mix(self.dark(), style.TOKENS[style.theme()]["text"], .16))
-            for at, (row, half) in enumerate(rows):
-                top, left = case.top() + round((y + row) * u), case.left() + (x - half) * u
-                p.fillRect(left, top, 2 * half * u, u, veil)
-                beyond = rows[at + 1][1] if row > 0 and at + 1 < len(rows) else half - 1 if row > 0 else half
-                if beyond < half and scale == 1:            # the light catches the lower lip only
-                    for start in (left, left + (half + beyond) * u):
-                        p.fillRect(start, top + u - 2, (half - beyond) * u, 2, edge)
+        veil = QColor(self.dark())
+        for step in range(6):
+            scale = 1 - step * .055
+            veil.setAlphaF(.27 if style.theme() == "dark" else .16)
+            for row, half in oval(round(wide * scale), round(high * scale / 2) * 2):
+                p.fillRect(case.left() + (x - half) * u, case.top() + round((y + row) * u), 2 * half * u, u, veil)
 
     def build(self):
         u, face, t = self.unit(), self.case(), style.TOKENS[style.theme()]
