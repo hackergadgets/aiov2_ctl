@@ -17,7 +17,7 @@ from .install import (
     RPI_EEPROM_UNAVAILABLE, apt_install_argv, apt_quiet_env, charger_on_battery, hardware_facts,
     parse_sim_upgrade, read_sysfs, rpi_eeprom_available
 )
-from .status import DOCTOR_CONFIG_PATH, KERNEL_PACKAGES, _config_lines, _doctor_cmd
+from .status import DOCTOR_CONFIG_PATH, KERNEL_PACKAGES, _config_lines, _doctor_cmd, remembered_apt_answer
 
 
 # ================================================================================================================
@@ -368,6 +368,12 @@ def fixes_needed_count(report: Iterable[Fix], cls: str = 'safe') -> int:
     return sum(1 for f in report if f.state == "needed" and f.cls == cls)
 
 
+def _full_upgrade_answer(doctor_cmd: Callable[..., str | None]) -> str | None:
+    def ask() -> str | None:
+        return doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=120)
+    return remembered_apt_answer("full-upgrade", ask) if doctor_cmd is _doctor_cmd else ask()
+
+
 def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
                      read_file: Callable[[str], str | None] | None = None,
                      facts_fn: Callable[[], Mapping[str, Any]] = hardware_facts,
@@ -394,7 +400,7 @@ def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
         "installed": pkgs,
         "backlight_installed": "clockworkpi-backlight" in pkgs,
         "qt6_wayland_installed": "qt6-wayland" in pkgs,
-        "sim_full": doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=120),
+        "sim_full": _full_upgrade_answer(doctor_cmd),
         "wifi_powersave_conf": read_file(WIFI_POWERSAVE_CONF_PATH),
         "eeprom_config_text": doctor_cmd(["rpi-eeprom-config"]),
         "desktop": facts.get("desktop", False),

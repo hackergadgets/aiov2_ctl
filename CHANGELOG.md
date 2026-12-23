@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- The doctor, `--fixes`, `--report` and the Updates page answer much sooner with many system updates waiting. Asking `apt` what it would do takes half a minute each time, so the answer is kept until the package lists, the installed packages or its settings change. Anything that installs still asks afresh.
+
+- `aiov2_ctl --meshcore engine status` works, as its help says.
+
 - The amateur radio programs include QSSTV, which turns slow scan television sound into pictures.
 
 - The Tool index lists the LoRaWAN page, and FT8 and SSTV now say how to get them. Nothing in it is marked as not built any more.

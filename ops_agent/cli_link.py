@@ -167,6 +167,8 @@ def parse_meshcore(argv):
     if action == "engine":
         if name is None:
             raise CliError("say which engine: meshtastic, meshcore or off", EXIT_USAGE)
+        if name == "status":                            # the help shows it here as well
+            return {"action": "status", "name": None, "json": as_json}
         if name not in ("meshtastic", "meshcore", "off"):
             raise CliError("unknown engine %r; use meshtastic, meshcore or off" % name, EXIT_USAGE)
     return {"action": action, "name": name, "json": as_json}

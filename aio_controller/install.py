@@ -48,7 +48,7 @@ from .release_check import (
     save_release_check
 )
 from .service import print_mesh_on_boot_status_hint, report_and_disable_mesh_autostart_if_default
-from .status import KERNEL_PACKAGES
+from .status import KERNEL_PACKAGES, remembered_apt_answer
 from .telemetry import Telemetry
 
 
@@ -4649,10 +4649,18 @@ def _simulate(full: bool, run: PlannerRun = _run_text) -> str | None:
 
 def read_system_updates(
         run: PlannerRun = _run_text, lists: AptLists | None = None,
-        exists: Callable[[str], bool] = _installer_target_exists, on_battery: bool | None = None) -> SystemUpdatesReport:
+        exists: Callable[[str], bool] = _installer_target_exists, on_battery: bool | None = None,
+        fresh: bool = False) -> SystemUpdatesReport:
     lists = lists_info() if lists is None else lists
-    sim = _simulate(False, run)
-    return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
+    if run is _run_text and not fresh:                  # two half minute questions, asked together and remembered
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            sim, full = pool.map(lambda whole: remembered_apt_answer("full-upgrade" if whole else "upgrade",
+                                                                     lambda: _simulate(whole)), (False, True))
+    else:
+        sim = _simulate(False, run)
+        full = _simulate(True, run) if sim is not None else None
+    return system_updates_report(sim, full if sim is not None else None, lists,
                                  exists(REBOOT_REQUIRED_PATH), on_battery)
 
 
@@ -4691,7 +4699,7 @@ def system_updates_command(
     if not yes and not interactive:
         say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
         return 1
-    rep = read_system_updates(run, lists, exists, on_battery)
+    rep = read_system_updates(run, lists, exists, on_battery, fresh=True)
     if not rep["available"]:
         say(rep["error"])
         return 1

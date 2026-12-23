@@ -9319,6 +9319,59 @@ def _doctor_cmd(args: Sequence[str], timeout: float = 10) -> str | None:
         return None
 
 
+APT_ANSWER_PLACES = ("/var/lib/dpkg/status", "/var/lib/apt/extended_states", "/var/lib/apt/lists", "/etc/apt",
+                     "/etc/apt/sources.list.d", "/etc/apt/preferences.d", "/etc/apt/apt.conf.d")
+APT_ANSWER_HOURS = 12
+
+
+def _apt_answer_stamp(places: Sequence[str] = APT_ANSWER_PLACES) -> list[list[Any]] | None:
+    """What apt's answer depends on: the lists, the installed packages and its settings. None if unreadable."""
+    seen: list[list[Any]] = []
+    try:
+        for place in places:
+            paths = [place]
+            if os.path.isdir(place):
+                paths += [os.path.join(place, name) for name in sorted(os.listdir(place)) if name not in ("lock", "partial")]
+            for path in paths:
+                try:
+                    st = os.stat(path)
+                except FileNotFoundError:
+                    seen.append([path, None])
+                    continue
+                seen.append([path, st.st_mtime_ns, st.st_size])
+    except OSError:
+        return None
+    return seen
+
+
+def remembered_apt_answer(kind: str, ask: Callable[[], str | None]) -> str | None:
+    """A read-only apt simulation takes half a minute with hundreds of updates waiting, so keep its answer until
+    something it depends on changes. Root never uses this: a file a user can write must not guide a change."""
+    if os.geteuid() == 0:
+        return ask()
+    path = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "aiov2_ctl", f"apt-{kind}.json")
+    before = _apt_answer_stamp()
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept = json.load(f)
+        if (before is not None and kept["stamp"] == before and isinstance(kept["text"], str)
+                and 0 <= time.time() - kept["t"] < APT_ANSWER_HOURS * 3600):
+            return kept["text"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    text = ask()
+    if text and before is not None and before == _apt_answer_stamp():
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            part = f"{path}.{os.getpid()}.{threading.get_ident()}"
+            with open(part, "w", encoding="utf-8") as f:
+                json.dump({"t": time.time(), "stamp": before, "text": text}, f)
+            os.replace(part, path)
+        except OSError:
+            pass
+    return text
+
+
 def _config_lines(text: str | None) -> list[str]:
     return [l.strip() for l in (text or "").splitlines()
             if l.strip() and not l.strip().startswith("#")]
@@ -10528,7 +10581,7 @@ def doctor_command() -> int:
     except OSError:
         pass
     pkgs = _doctor_cmd(["dpkg-query", "-W", "-f=${Package}\\n", *KERNEL_PACKAGES]) or ""
-    sim = _doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=60)
+    sim = remembered_apt_answer("full-upgrade", lambda: _doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=120))
     alsa = (_doctor_cmd(["dpkg-query", "-W", "-f=${Version}", "alsa-utils"]) or "").strip()
     throttled = None
     m = re.search(r"0x([0-9a-fA-F]+)", _doctor_cmd(["vcgencmd", "get_throttled"]) or "")
@@ -18069,10 +18122,18 @@ def _simulate(full: bool, run: PlannerRun = _run_text) -> str | None:
 
 def read_system_updates(
         run: PlannerRun = _run_text, lists: AptLists | None = None,
-        exists: Callable[[str], bool] = _installer_target_exists, on_battery: bool | None = None) -> SystemUpdatesReport:
+        exists: Callable[[str], bool] = _installer_target_exists, on_battery: bool | None = None,
+        fresh: bool = False) -> SystemUpdatesReport:
     lists = lists_info() if lists is None else lists
-    sim = _simulate(False, run)
-    return system_updates_report(sim, _simulate(True, run) if sim is not None else None, lists,
+    if run is _run_text and not fresh:                  # two half minute questions, asked together and remembered
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            sim, full = pool.map(lambda whole: remembered_apt_answer("full-upgrade" if whole else "upgrade",
+                                                                     lambda: _simulate(whole)), (False, True))
+    else:
+        sim = _simulate(False, run)
+        full = _simulate(True, run) if sim is not None else None
+    return system_updates_report(sim, full if sim is not None else None, lists,
                                  exists(REBOOT_REQUIRED_PATH), on_battery)
 
 
@@ -18111,7 +18172,7 @@ def system_updates_command(
     if not yes and not interactive:
         say("Not a terminal, so there is nobody to ask. Run it again with --yes.")
         return 1
-    rep = read_system_updates(run, lists, exists, on_battery)
+    rep = read_system_updates(run, lists, exists, on_battery, fresh=True)
     if not rep["available"]:
         say(rep["error"])
         return 1
@@ -25173,6 +25234,12 @@ def fixes_needed_count(report: Iterable[Fix], cls: str = 'safe') -> int:
     return sum(1 for f in report if f.state == "needed" and f.cls == cls)
 
 
+def _full_upgrade_answer(doctor_cmd: Callable[..., str | None]) -> str | None:
+    def ask() -> str | None:
+        return doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=120)
+    return remembered_apt_answer("full-upgrade", ask) if doctor_cmd is _doctor_cmd else ask()
+
+
 def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
                      read_file: Callable[[str], str | None] | None = None,
                      facts_fn: Callable[[], Mapping[str, Any]] = hardware_facts,
@@ -25199,7 +25266,7 @@ def gather_fixes_env(doctor_cmd: Callable[..., str | None] = _doctor_cmd,
         "installed": pkgs,
         "backlight_installed": "clockworkpi-backlight" in pkgs,
         "qt6_wayland_installed": "qt6-wayland" in pkgs,
-        "sim_full": doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=120),
+        "sim_full": _full_upgrade_answer(doctor_cmd),
         "wifi_powersave_conf": read_file(WIFI_POWERSAVE_CONF_PATH),
         "eeprom_config_text": doctor_cmd(["rpi-eeprom-config"]),
         "desktop": facts.get("desktop", False),

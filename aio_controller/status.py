@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from . import CONTROLLER_PATH
 from .adsb_feed import check_adsb_feed
@@ -145,6 +146,59 @@ def _doctor_cmd(args: Sequence[str], timeout: float = 10) -> str | None:
         return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+APT_ANSWER_PLACES = ("/var/lib/dpkg/status", "/var/lib/apt/extended_states", "/var/lib/apt/lists", "/etc/apt",
+                     "/etc/apt/sources.list.d", "/etc/apt/preferences.d", "/etc/apt/apt.conf.d")
+APT_ANSWER_HOURS = 12
+
+
+def _apt_answer_stamp(places: Sequence[str] = APT_ANSWER_PLACES) -> list[list[Any]] | None:
+    """What apt's answer depends on: the lists, the installed packages and its settings. None if unreadable."""
+    seen: list[list[Any]] = []
+    try:
+        for place in places:
+            paths = [place]
+            if os.path.isdir(place):
+                paths += [os.path.join(place, name) for name in sorted(os.listdir(place)) if name not in ("lock", "partial")]
+            for path in paths:
+                try:
+                    st = os.stat(path)
+                except FileNotFoundError:
+                    seen.append([path, None])
+                    continue
+                seen.append([path, st.st_mtime_ns, st.st_size])
+    except OSError:
+        return None
+    return seen
+
+
+def remembered_apt_answer(kind: str, ask: Callable[[], str | None]) -> str | None:
+    """A read-only apt simulation takes half a minute with hundreds of updates waiting, so keep its answer until
+    something it depends on changes. Root never uses this: a file a user can write must not guide a change."""
+    if os.geteuid() == 0:
+        return ask()
+    path = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "aiov2_ctl", f"apt-{kind}.json")
+    before = _apt_answer_stamp()
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept = json.load(f)
+        if (before is not None and kept["stamp"] == before and isinstance(kept["text"], str)
+                and 0 <= time.time() - kept["t"] < APT_ANSWER_HOURS * 3600):
+            return kept["text"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    text = ask()
+    if text and before is not None and before == _apt_answer_stamp():
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            part = f"{path}.{os.getpid()}.{threading.get_ident()}"
+            with open(part, "w", encoding="utf-8") as f:
+                json.dump({"t": time.time(), "stamp": before, "text": text}, f)
+            os.replace(part, path)
+        except OSError:
+            pass
+    return text
 
 
 def _config_lines(text: str | None) -> list[str]:
@@ -1366,7 +1420,7 @@ def doctor_command() -> int:
     except OSError:
         pass
     pkgs = _doctor_cmd(["dpkg-query", "-W", "-f=${Package}\\n", *KERNEL_PACKAGES]) or ""
-    sim = _doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=60)
+    sim = remembered_apt_answer("full-upgrade", lambda: _doctor_cmd(["apt-get", "-s", "full-upgrade"], timeout=120))
     alsa = (_doctor_cmd(["dpkg-query", "-W", "-f=${Version}", "alsa-utils"]) or "").strip()
     throttled = None
     m = re.search(r"0x([0-9a-fA-F]+)", _doctor_cmd(["vcgencmd", "get_throttled"]) or "")
