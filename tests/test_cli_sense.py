@@ -165,6 +165,8 @@ def test_sightings_from_wifi_and_bt():
                     {"bssid": "no", "ssid": "x", "rssi": None}]}
     out = cs.sightings_from_wifi(wifi)
     assert out == [{"a": "aa:bb", "k": "wifi", "r": -50, "n": "Net", "ch": 6, "security": "WPA2"}]
+    [passpoint] = cs.sightings_from_wifi({"aps": [dict(wifi["aps"][0], rcoi=["5A03BA0000"])]})
+    assert passpoint["rcoi"] == ["5A03BA0000"]
     bt = {"devices": [{"addr": "cc:dd", "rssi": -70, "name": "Watch", "kind": "random",
                        "mfr_data": {"004c": "01"}}]}
     assert cs.sightings_from_bt(bt) == [{"a": "cc:dd", "k": "ble", "r": -70, "n": "Watch",

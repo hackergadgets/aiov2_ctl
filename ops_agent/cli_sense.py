@@ -448,19 +448,13 @@ def format_remote_id(opts, records):
 
 def sightings_from_bt(snapshot):
     """A --bt-scan snapshot -> wardrive16 sightings (one per device)."""
+    from . import wardrive16
     out = []
     for dev in devices_from(snapshot):
         if dev.get("rssi") is None:
             continue
-        mfgr = None
-        for cid in (dev.get("mfr_data") or {}):
-            try:
-                mfgr = cid if isinstance(cid, int) else int(str(cid), 16)
-            except ValueError:
-                mfgr = None
-            break
         out.append({"a": dev.get("addr"), "k": "ble", "r": dev.get("rssi"),
-                    "n": dev.get("name") or "", "t": dev.get("kind"), "mfgr": mfgr})
+                    "n": dev.get("name") or "", "t": dev.get("kind"), "mfgr": wardrive16.mfgr_of(dev)})
     return out
 
 
@@ -473,7 +467,8 @@ def sightings_from_wifi(snapshot):
         if ap.get("rssi") is None:
             continue
         out.append({"a": ap.get("bssid"), "k": "wifi", "r": ap.get("rssi"), "n": ap.get("ssid") or "",
-                    "ch": ap.get("channel"), "security": ap.get("security")})
+                    "ch": ap.get("channel"), "security": ap.get("security"),
+                    **({"rcoi": ap["rcoi"]} if ap.get("rcoi") else {})})
     return out
 
 

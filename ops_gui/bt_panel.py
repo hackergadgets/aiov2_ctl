@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 
-from ops_agent import bleadv
+from ops_agent import bleadv, wardrive16
 
 from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey, tracker_ring
 
@@ -281,9 +281,11 @@ class BtLog(survey.WigleLog):
             known = self.nets.get(addr)
             if known is None:
                 new += 1
-            if known is None or rssi > known["rssi"]:
-                self.nets[addr] = dict(survey.net_fields(d.get("name") or "", "[LE]", 0, rssi, tpv, now,
-                                                         first=known["first"] if known else now, type="BLE"))
+            best = known is None or rssi > known["rssi"]
+            survey.keep_heard(self.nets, addr, known, survey.heard_extras(mfgr=wardrive16.mfgr_of(d)),
+                              survey.net_fields(d.get("name") or "", "[LE]", 0, rssi, tpv, now,
+                                                first=known["first"] if known else now, type="BLE")
+                              if best else None)
         return new
 
 

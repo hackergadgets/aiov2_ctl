@@ -5238,6 +5238,18 @@ def _ies(buf):
     return out
 
 
+def roaming_consortiums(body):
+    """The organisation identifiers in a Roaming Consortium element (ID 111), as upper case hex: a count of the
+    ones only ANQP lists, the lengths of the first two in one byte, then up to three identifiers. Laid out as
+    hostapd writes it (hostapd_eid_roaming_consortium). Ones that are not 3 or 5 bytes long are left out."""
+    if len(body) < 2:
+        return []
+    one, two, rest = body[1] & 15, body[1] >> 4, body[2:]
+    if one + two > len(rest):
+        return []
+    return [oi.hex().upper() for oi in (rest[:one], rest[one:one + two], rest[one + two:]) if len(oi) in (3, 5)]
+
+
 # Drone Remote ID over Wi-Fi, from the Open Drone ID reference receiver (opendroneid-core-c, libopendroneid/wifi.c
 # and odid_wifi.h): a vendor element in a beacon, or a NAN service discovery action frame.
 _RID_ELEMENT = b"\xfa\x0b\xbc\x0d"
@@ -5337,8 +5349,9 @@ def parse_dot11(raw, off):
             ssid = ies.get(0, b"")
             ssid = "" if ssid and not any(ssid) else ssid.decode("utf-8", "replace")
             ch = ies.get(3)[0] if ies.get(3) else (ies.get(61)[0] if ies.get(61) else None)
+            rcoi = roaming_consortiums(ies.get(111, b""))
             return {"kind": kind, "bssid": _mac(a3), "ssid": ssid, "channel": ch, "security": security_of(cap, ies),
-                    "wps": bool(ies.get("wps")), "tx": _mac(a2)}
+                    "wps": bool(ies.get("wps")), "tx": _mac(a2), **({"rcoi": rcoi} if rcoi else {})}
         if kind == "probereq":
             if a2[0] & 1:
                 return None
@@ -5441,6 +5454,8 @@ class Survey:
             ap["channel"] = info["channel"] or ch or ap.get("channel")
             if info["ssid"]:
                 ap["ssid"] = info["ssid"]
+            if info.get("rcoi"):
+                ap["rcoi"] = info["rcoi"]
             if kind == "beacon":
                 ap["beacons"] += 1
         elif kind == "data":
@@ -5479,7 +5494,7 @@ class Survey:
             "t": round(now, 2), "channel": channel,
             "aps": [{"bssid": b, "ssid": a["ssid"], "channel": a.get("channel"), "security": a.get("security", ""),
                      "rssi": round(a["rssi"], 1), "beacons": a["beacons"], "first": round(a["first"], 1),
-                     "last": round(a["last"], 1)} for b, a in aps],
+                     "last": round(a["last"], 1), **({"rcoi": a["rcoi"]} if a.get("rcoi") else {})} for b, a in aps],
             "stations": [{"mac": m, "bssid": s["bssid"],
                           "rssi": None if s["rssi"] is None else round(s["rssi"], 1), "frames": s["frames"],
                           "last": round(s["last"], 1)} for m, s in stas],

@@ -553,6 +553,21 @@ def nan_frame(pack, counter=5, service="8869199d9209", control=0x10, a1="516f9a0
     return mgmt(13, bytes.fromhex(a1), AP, bytes.fromhex("506f9a0100ff"), bytes.fromhex("0409506f9a13") + attrs)
 
 
+class RoamingConsortiumTests(unittest.TestCase):
+    def test_identifiers_are_read_as_heard(self):
+        element = ie(111, bytes([0, 0x35]) + bytes.fromhex("5a03ba0000" "001bc5" "f4f5e8"))     # 5, then 3, the rest
+        s = a.Survey()
+        s.see(radiotap() + beacon() + element, 1.0)
+        s.see(radiotap() + beacon(), 2.0)                                                       # it stays known
+        self.assertEqual(s.snapshot(2.0)["aps"][0]["rcoi"], ["5A03BA0000", "001BC5", "F4F5E8"])
+
+    def test_none_or_damaged_adds_nothing(self):
+        for body in (b"", b"\x00", b"\x00\x55\x01\x02", b"\x00\x04\x01\x02\x03\x04", b"\x00\x00"):
+            s = a.Survey()
+            s.see(radiotap() + beacon() + ie(111, body), 1.0)
+            self.assertNotIn("rcoi", s.snapshot(1.0)["aps"][0])
+
+
 class RemoteIdTests(unittest.TestCase):
     """Drone Remote ID heard by the survey reaches the parser in ops_agent.remoteid."""
 

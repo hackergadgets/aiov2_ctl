@@ -289,6 +289,26 @@ def net_fields(ssid, auth, channel, rssi, tpv, now, first, type="WIFI"):
             "alt": fix_altitude(tpv), "acc": fix_accuracy(tpv)}
 
 
+def heard_extras(rcoi=None, mfgr=None):
+    """The two WiGLE 1.6 columns only some senders fill, holding just what was really heard: a Passpoint network's
+    roaming consortium identifiers, or the company number in a Bluetooth advertisement."""
+    out = {}
+    if wardrive16.rcoi_text(rcoi):
+        out["rcoi"] = wardrive16.rcoi_text(rcoi)
+    if type(mfgr) is int and 0 <= mfgr <= 0xFFFF:
+        out["mfgr"] = mfgr
+    return out
+
+
+def keep_heard(nets, addr, known, extras, stored):
+    """Store one sighting: `stored` when it is the strongest yet (None otherwise), with whatever extras were heard
+    now or before, as a weaker frame can be the one that carried them."""
+    if stored is not None:
+        nets[addr] = {**stored, **heard_extras((known or {}).get("rcoi"), (known or {}).get("mfgr")), **extras}
+    else:
+        known.update(extras)
+
+
 def wigle_row(addr, n):
     """One WiGLE CSV row for a stored network. FirstSeen carries the strongest-observation time, the one that
     goes with the stored (strongest) position, not the earlier first-heard time. An unknown altitude or accuracy
@@ -315,7 +335,7 @@ def _shared_survey(nets):
                "f": int(freq) if freq else None, "r": float(n["rssi"]), "first": n.get("first"),
                "last": when, "rows": 1, "best": (round(n["lat"], 6), round(n["lon"], 6)),
                "best_r": float(n["rssi"]), "at": (n["lat"], n["lon"]), "auth": n.get("auth") or "",
-               "rcoi": "", "mfgr": None}
+               "rcoi": n.get("rcoi") or "", "mfgr": n.get("mfgr")}
         survey.devs[key] = dev
         fix = {"lat": n["lat"], "lon": n["lon"], "alt": n.get("alt"), "acc": n.get("acc")}
         survey.rows.append(wardrive16.row(dev, fix, when))
@@ -356,6 +376,8 @@ class WigleLog:
             v = dict(v)
             if not _num(v.get("best")):            # an older checkpoint, before the strongest time was stored
                 v["best"] = v["first"]
+            extras = heard_extras(v.pop("rcoi", None), v.pop("mfgr", None))
+            v.update(extras)
             good[k] = v
         if not good:
             return None
@@ -426,10 +448,10 @@ class WigleLog:
             known = self.nets.get(bssid)
             if known is None:
                 new += 1
-            if known is None or rssi > known["rssi"]:
-                self.nets[bssid] = dict(net_fields(a.get("ssid", ""), wigle_auth(a.get("security", "")),
-                                                   a.get("channel") or "", rssi, tpv, now,
-                                                   first=known["first"] if known else now))
+            best = known is None or rssi > known["rssi"]
+            keep_heard(self.nets, bssid, known, heard_extras(rcoi=a.get("rcoi")), net_fields(
+                a.get("ssid", ""), wigle_auth(a.get("security", "")), a.get("channel") or "", rssi, tpv, now,
+                first=known["first"] if known else now) if best else None)
         return new
 
     def csv_text(self):

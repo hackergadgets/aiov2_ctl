@@ -129,7 +129,7 @@ With **Button and toggle sounds** enabled in Settings > Platform, the visible Se
 
 ### Survey and Bluetooth
 
-I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
+I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Files are in the WigleWifi-1.6 format. A Passpoint network's roaming consortium identifiers go in RCOIs and a Bluetooth device's company number in MfgrId, when they were heard. Otherwise those columns stay blank. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
 
 <!-- image: wifi-sense.png - the integrated Sense page -->
 <!-- image: wifi-survey.png - Survey with wardrive logging -->

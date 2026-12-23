@@ -21,6 +21,7 @@ import io
 import json
 import math
 import os
+import re
 import time
 
 from ops_agent.persistence import atomic_write_text
@@ -157,6 +158,22 @@ BLE_WORD = {"find-my": "Find My", "apple": "Apple", "beacon": "Beacon", "ble": "
 def ble_auth(kind, classic=False):
     """AuthMode for a Bluetooth row, in the published 'Misc [LE]' shape."""
     return "%s [%s]" % (BLE_WORD.get(kind, "Misc"), "BT" if classic else "LE")
+
+
+def mfgr_of(dev):
+    """The Bluetooth company number a --bt-scan device sent first, or None. The file wants it in decimal."""
+    cid = next(iter(dev.get("mfr_data") or {}), None)
+    try:
+        n = cid if type(cid) is int else int(str(cid), 16)
+    except ValueError:
+        return None
+    return n if 0 <= n <= 0xFFFF else None
+
+
+def rcoi_text(value):
+    """Passpoint roaming consortium identifiers as the file wants them: hex, separated by spaces. "" for none."""
+    words = value.split() if isinstance(value, str) else value if isinstance(value, (list, tuple)) else ()
+    return " ".join(w.upper() for w in words if isinstance(w, str) and re.fullmatch(r"(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{10})", w))
 
 
 def metres(lat1, lon1, lat2, lon2):
@@ -302,8 +319,7 @@ class Survey:
                 d["auth"] = auth_from_security(o.get("security"))
             elif not d["auth"]:
                 d["auth"] = "[ESS]"
-            if o.get("rcoi"):
-                d["rcoi"] = " ".join(o["rcoi"]) if isinstance(o["rcoi"], (list, tuple)) else str(o["rcoi"])
+            d["rcoi"] = rcoi_text(o.get("rcoi")) or d["rcoi"]
         else:
             if not d["auth"]:
                 d["auth"] = ble_auth(o.get("t"), kind == "bt")
