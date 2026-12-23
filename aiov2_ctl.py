@@ -573,7 +573,7 @@ def compile_ethernet_overlay() -> bytes:
     """The overlay as the firmware reads it, made by the device tree compiler. Raises ValueError with the reason."""
     try:
         made = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", "-", "-"], input=ETHERNET_DTS.encode(),
-                              capture_output=True, timeout=20)
+                              capture_output=True, check=False, timeout=20)
     except FileNotFoundError:
         raise ValueError("the device tree compiler is not installed. "
                          "Add it with: sudo apt install device-tree-compiler") from None
