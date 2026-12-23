@@ -146,3 +146,24 @@ def test_managed_is_read_from_the_radio_itself(monkeypatch):
     assert ctl._wifi_active_managed("wlan1") is False
     monkeypatch.setattr(ctl.os.path, "isdir", lambda path: False)
     assert ctl._wifi_active_managed("wlan1") is None
+
+
+def test_a_page_that_goes_while_a_tool_runs_is_not_called_back(monkeypatch):
+    """Beta 236's first build crashed here: Qt ended the tool with its page and told a page that was half gone."""
+    import gc
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(wa, "STOP_CMD", ["sleep", "30"])
+    for way in ("later", "now"):
+        page, before = wa.build(SimpleNamespace()), set(wa.LIVE)
+        next(b for b in page.findChildren(QPushButton) if b.text().startswith("HARD KILL")).click()
+        (proc,) = wa.LIVE - before
+        assert proc.waitForStarted(5000)
+        if way == "later":
+            page.deleteLater()
+            app.sendPostedEvents(page, 52)              # QEvent.DeferredDelete
+        else:
+            from PyQt6 import sip
+            sip.delete(page)
+        del page, proc
+        gc.collect()
+        assert wait(lambda: wa.LIVE <= before), way
