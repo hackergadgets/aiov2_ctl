@@ -217,6 +217,23 @@ class Kit:
         return 0
 
 
+@pytest.fixture(autouse=True)
+def watcher(monkeypatch):
+    """No real systemd unit. `starts` False is a system without a user manager."""
+    class Fake:
+        starts, did = True, []
+
+        def start(self, owner):
+            self.did.append(("start", owner))
+            return self.starts
+
+        def stop(self):
+            self.did.append("stop")
+    Fake.did.clear()
+    monkeypatch.setattr(cl, "Watcher", Fake)
+    return Fake
+
+
 def go(kit, chip=None, args=("--yes",), during=None, lock=None):
     """Run a short listen. Returns (what was said, events, reset line commands, the lock)."""
     said, events, pins, t = [], [], [], [0.0]
@@ -511,3 +528,77 @@ def test_the_listener_reads_a_real_process_and_ends_once(tmp_path):
     while len(got) < 2 and time.time() < end:
         time.sleep(0.02)
     assert [e["event"] for e in got] == ["error", "ended"]
+
+
+# ---- a listener that is killed outright
+
+def test_the_watcher_is_there_while_the_mesh_is_paused_and_goes_after(watcher):
+    kit, order = Kit(), watcher.did
+    kit.did = order
+    go(kit)
+    assert order == [("start", "meshtastic"), "stop", "start", "stop"]         # before the pause, and after the return
+    order.clear()
+    go(Kit(mesh=False))
+    go(Kit(rail="off"))
+    assert ("start", "meshtastic") not in order                 # nothing was paused, or it is not to be started
+
+
+def test_no_watcher_is_said_and_does_not_stop_the_listening(watcher, monkeypatch):
+    monkeypatch.setattr(watcher, "starts", False)
+    kit = Kit()
+    go(kit)
+    assert kit.did == ["stop", "start"] and "sudo systemctl start meshtasticd" in go.said[0]
+    assert watcher.did == [("start", "meshtastic")]
+
+
+@pytest.mark.parametrize("facts, owner, did", [
+    ({}, "meshtastic", ["start"]), ({}, "none", []), ({"owner": "none"}, "none", ["start"]),
+    ({"silent": True}, "meshtastic", []), ({"rail": "off"}, "meshtastic", []), ({"rail": "unknown"}, "meshtastic", []),
+    ({"others": ("meshcore",)}, "meshtastic", []), ({"others": ("reticulum",)}, "meshtastic", []),
+    ({"owner": "meshcore"}, "meshtastic", []), ({"owner": "meshcore"}, "meshcore", []),
+    ({"mesh": True}, "meshtastic", []), ({"mesh": None}, "meshtastic", [])])
+def test_what_the_watcher_does_once_the_listener_has_gone(facts, owner, did):
+    kit = Kit(mesh=False)
+    for name, value in facts.items():
+        setattr(kit, name, value)
+    lock, seen = mock.Mock(take=mock.Mock(return_value=True)), ["7", "7", None]
+    assert cl.watch(5, "7", owner, kit, lock, lambda s: None, lambda pid: seen.pop(0)) == 0
+    assert kit.did == did and seen == []
+
+
+def test_the_watcher_leaves_a_taken_radio_alone_and_says_a_failed_start(capsys):
+    kit = Kit(mesh=False)
+    assert cl.watch(5, "7", "meshtastic", kit, mock.Mock(take=lambda: False), lambda s: None, lambda pid: None) == 0
+    assert kit.did == []
+    monkey = Kit(mesh=False)
+    monkey._run_service = lambda *_: 1
+    lock = mock.Mock(take=mock.Mock(return_value=True))
+    assert cl.watch(5, "7", "meshtastic", monkey, lock, lambda s: None, lambda pid: None) == 1
+    assert "sudo systemctl start" in capsys.readouterr().out and lock.drop.called
+
+
+def test_a_process_is_known_by_when_it_began():
+    import subprocess
+    child = subprocess.Popen(["sleep", "60"])
+    began = cl.started_at(child.pid)
+    assert began and began == cl.started_at(child.pid)
+    child.kill()
+    child.wait()
+    assert cl.started_at(child.pid) is None
+
+
+def test_the_unit_runs_the_watch_command():
+    calls = []
+    real = REAL_WATCHER(lambda argv, **_: calls.append(argv) or SimpleNamespace(returncode=0))
+    assert real.start("meshtastic") and real.stop()
+    made, ended = calls
+    assert made[:2] == ("systemd-run", "--user") and made[-4:] == ("watch", str(os.getpid()), cl.started_at(os.getpid()),
+                                                                   "meshtastic")
+    assert ended == ("systemctl", "--user", "stop", f"aiov2-lorawan-watch-{os.getpid()}.service")
+
+    def none(*_, **__):
+        raise FileNotFoundError
+    assert not REAL_WATCHER(none).start("meshtastic")
+
+
+REAL_WATCHER = cl.Watcher
