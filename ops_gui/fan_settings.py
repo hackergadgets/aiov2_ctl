@@ -31,7 +31,7 @@ def question(change):
     """What is asked: the controller's own account of the change, the settings two to a line so they fit."""
     lines, settings = [], []
     for line in change.split(NOT_YET)[0].strip().splitlines():
-        if re.match(r"Curve:|Fan:\s+found$", line):         # the card already says so
+        if re.match(r"Curve:|Fan:", line):         # the card says both, and the question has to fit
             continue
         if line.startswith("  dtparam="):
             settings.append(line.strip())
