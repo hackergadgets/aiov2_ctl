@@ -6,9 +6,9 @@ if sys.version_info < (3, 11):
 from collections.abc import Callable
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Callable, Sequence
-from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Mapping
 from collections.abc import Mapping, MutableMapping
 from collections.abc import Sequence
@@ -8447,7 +8447,8 @@ def measure_feature(feature: str, seconds: float = 3.0, settle: float = 1.0, int
 # aio_controller/flipper_tools.py
 """Flipper and Marauder commands built on the serial clients in devices.py.
 
-What the Flipper has saved, its Marauder logs, apps checked against its firmware, and Marauder results as JSON. Nothing here transmits, emulates or writes to a card."""
+What the Flipper has saved, its Marauder logs, its charging, apps checked against its firmware, starting the
+USB-UART Bridge, and Marauder results as JSON. Nothing here transmits, emulates or writes to a card."""
 
 
 
@@ -8594,6 +8595,36 @@ def flipper_logs_command(cli: FlipperCli, pull: bool, as_json: bool) -> int:
     return 1 if done["failed"] else 0
 
 
+# ---- Charging ----
+# `info power` is the only charging information the Flipper's command line gives, and it has no command to
+# stop charging (power_cli.c), so this reads and says what can be done instead.
+
+def _number(text: str | None) -> int | None:
+    return int(text) if re.fullmatch(r"-?[0-9]{1,6}", text or "") else None
+
+
+def flipper_power(cli: FlipperCli) -> dict[str, Any]:
+    power = parse_flipper_kv(cli.run("info power"))
+    state = power.get("charge.state", "")
+    if state not in ("charging", "charged", "discharging"):
+        raise FlipperError("The Flipper did not say whether it is charging.")
+    return {"state": state, "level": _number(power.get("charge.level")),
+            "battery_ma": _number(power.get("battery.current")), "uconsole_on_charger": Telemetry.ac_online()}
+
+
+def flipper_power_text(power: Mapping[str, Any]) -> str:
+    level = "" if power["level"] is None else f" at {power['level']}%"
+    current = power["battery_ma"]
+    flow = "" if not current else f", {abs(current)} mA {'into' if power['state'] == 'charging' else 'at'} its battery"
+    source = {True: "The uConsole is on its charger.", False: "The uConsole is on its own battery."}.get(
+        power["uconsole_on_charger"], "The uConsole's own power source is not known.")
+    text = f"The Flipper is {power['state']}{level}{flow}. {source}"
+    if power["state"] == "charging" and power["uconsole_on_charger"] is False:
+        text += (" It is draining the uConsole. The Flipper has no command to stop charging, so unplug it, or "
+                 "switch the USB rail off if nothing else needs it.")
+    return text
+
+
 # ---- Apps: checksum and firmware API ----
 # A .fap states what it was built for in its .fapmeta section (application_manifest.h: magic, manifest
 # version, API minor, API major, hardware target). The Flipper's loader compares the API major and the target.
@@ -8605,10 +8636,6 @@ FLIPPER_CATALOGUE = {
     "uart_terminal": ("GPIO", "A terminal for a serial device on the header."),
     "air_mouse": ("GPIO", "A motion mouse. Needs a BMI160 module on the header."),
 }
-
-
-def _number(text: str | None) -> int | None:
-    return int(text) if re.fullmatch(r"-?[0-9]{1,6}", text or "") else None
 
 
 def flipper_fap_built_for(data: bytes) -> tuple[int, int, int]:
@@ -8740,10 +8767,79 @@ def flipper_catalogue_command(port: str | None, alias: str | None, pin: str | No
         flipper_install_checked(port, local, entry["category"], pin, force)
 
 
+# ---- Starting the USB-UART Bridge ----
+# The bridge is an entry in the GPIO app, which takes no argument (gpio_app.c). It is the entry already chosen
+# when that app opens (gpio_scene_start.c, the same in official 0.82.3 to 1.4.3 and Unleashed unlshd-070 to
+# unlshd-095), so one OK press starts it. `loader open` and `input send` are the firmware's own commands. On
+# any other firmware the app is opened and the press is left to the person. No other entry acts on OK alone.
+FLIPPER_BRIDGE_ORIGINS = ("Official", "Unleashed")
+FLIPPER_BRIDGE_PRESS = b"input send ok press\rinput send ok short\rinput send ok release\r"
+FLIPPER_BRIDGE_WAIT = 10.0
+
+
+def _bridge_open(cli: FlipperCli) -> None:
+    device = parse_flipper_kv(cli.run("device_info"))
+    if "No application is running" not in cli.run("loader info"):
+        raise FlipperError("Close the app on the Flipper (go to its home screen) before starting the bridge.")
+    said = cli.run("loader open GPIO").strip()
+    time.sleep(1.0)                         # its menu has to be on screen before the press
+    if 'Application "GPIO" is running' not in cli.run("loader info"):
+        raise FlipperError("The Flipper did not open its GPIO app." + (f" It said: {said[:120]}" if said else ""))
+    if device.get("firmware_origin_fork") not in FLIPPER_BRIDGE_ORIGINS:
+        raise FlipperError("I opened the GPIO app, but I do not know this firmware's menu. Choose USB-UART Bridge "
+                           "on the Flipper yourself.")
+    # Sent together: the command line goes away as soon as the bridge has the port.
+    os.write(cli.fd, FLIPPER_BRIDGE_PRESS)
+    time.sleep(0.5)
+
+
+def _bridge_has_port(port: str | None) -> str:
+    """The port, once the Flipper has come back on it without a command line."""
+    deadline = time.monotonic() + FLIPPER_BRIDGE_WAIT
+    while True:
+        time.sleep(1.0)
+        try:
+            path = _flipper_port(port)
+            with FlipperCli(path):
+                pass
+        except FlipperError as exc:
+            if "No CLI prompt" in str(exc):
+                return path
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            raise FlipperError("The bridge did not start. The GPIO app is open on the Flipper: choose USB-UART "
+                               "Bridge there.")
+
+
+def flipper_bridge(port: str | None) -> None:
+    pressed = False
+    try:
+        with FlipperCli(_flipper_port(port)) as cli:
+            _bridge_open(cli)
+            pressed = True
+    except FlipperError as exc:
+        if "No CLI prompt" not in str(exc):
+            raise
+    except OSError:
+        if not pressed:                     # the port going away afterwards is the bridge starting
+            raise
+    path = _bridge_has_port(port) if pressed else _flipper_port(port)
+    board = probe_wifi_board(path) == "present"
+    if not pressed and not board:
+        raise FlipperError("The Flipper's command line does not answer and neither does a Wi-Fi board. The bridge may "
+                           "already be running with no board, or something else is using the Flipper.")
+    print("The USB-UART Bridge is running." if pressed else "The USB-UART Bridge was already running.")
+    print("The Wi-Fi board answered." if board else "No Wi-Fi board answered through it.")
+    print("Press Back on the Flipper to end it.")
+
+
 FLIPPER_TOOLS_USAGE = (
     "More:\n"
     "  saved [nfc|rfid|infrared|subghz] [--json]   how many of each are saved; name one to list its files\n"
     "  logs [pull] [--json]  count the Marauder app's logs, or copy new ones to ~/aiov2-captures/flipper/marauder/\n"
+    "  power [--json]        whether the Flipper is charging, and from what\n"
+    "  bridge --yes          open GPIO on the Flipper and press OK once, to start its USB-UART Bridge\n"
     "  catalogue [APP] [--json]      look up an app in Flipper's own catalogue for this firmware\n"
     "  catalogue APP --sha256 HASH [--force]   install exactly that build\n"
     "  install also takes --sha256 HASH, and always checks the firmware API"
@@ -8753,12 +8849,14 @@ FLIPPER_TOOLS_USAGE = (
 def _tool_parser(sub: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"aiov2_ctl --flipper {sub}", add_help=False, allow_abbrev=False)
     parser.add_argument("--port")
-    if sub != "install":
+    if sub not in ("bridge", "install"):
         parser.add_argument("--json", action="store_true")
     if sub == "saved":
         parser.add_argument("kind", nargs="?", choices=FLIPPER_SAVED)
     elif sub == "logs":
         parser.add_argument("pull", nargs="?", choices=("pull",))
+    elif sub == "bridge":
+        parser.add_argument("--yes", action="store_true")
     elif sub in ("install", "catalogue"):
         parser.add_argument("app", nargs=None if sub == "install" else "?")
         parser.add_argument("--sha256")
@@ -8768,7 +8866,7 @@ def _tool_parser(sub: str) -> argparse.ArgumentParser:
     return parser
 
 
-FLIPPER_TOOLS = ("saved", "logs", "catalogue", "install")
+FLIPPER_TOOLS = ("saved", "logs", "power", "bridge", "catalogue", "install")
 
 
 def _subcommand(args: Sequence[str]) -> str:
@@ -8795,20 +8893,52 @@ def flipper_tools_command(args: Iterable[str]) -> int:
             flipper_install_checked(given.port, given.app, given.category, given.sha256, given.force)
         elif sub == "catalogue":
             flipper_catalogue_command(given.port, given.app, given.sha256, given.force, given.json)
+        elif sub == "bridge":
+            if not given.yes:
+                raise FlipperError("This opens GPIO on the Flipper and presses OK once. Add --yes to do it.")
+            flipper_bridge(given.port)
         else:
             with FlipperCli(_flipper_port(given.port)) as cli:
                 if sub == "saved":
                     flipper_saved_command(cli, given.kind, given.json)
-                else:
+                elif sub == "logs":
                     return flipper_logs_command(cli, bool(given.pull), given.json)
+                else:
+                    power = flipper_power(cli)
+                    print(json.dumps(power, indent=2) if given.json else flipper_power_text(power))
     except (FlipperError, OSError) as exc:
         print(f"Error: {exc}")
         return 1
     return 0
 
 
-# ---- Marauder: results as JSON ----
+# ---- Marauder: results as JSON, and recon ----
+# `recon wifi` is Marauder's longer listen (ReconMission.cpp: it runs the same access point and station scan as
+# scanall and keeps its own log on a board with a card). `recon ble` is left out: I have not confirmed that its
+# Bluetooth scan only listens. stopscan ends recon as well.
 _STATION_RE = re.compile(r"^\[\d+\]\s*((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\b")
+
+
+def marauder_recon(ser: MarauderSerial, seconds: float, log: MarauderLog, say: Callable[[str], object]) -> None:
+    answer = [line.split()[-1].lower() for line in ser.collect("recon status", idle=1.0, limit=4.0)]
+    if not {"active", "stopped"} & set(answer):
+        raise MarauderError("This board's firmware has no recon. Use scan instead.")
+    log.write(f"# recon wifi for {seconds:g}s")
+    end = time.monotonic() + seconds
+    try:
+        ser.send("recon wifi")
+        while (left := end - time.monotonic()) > 0:
+            for line in ser.read_lines(min(0.5, left)):
+                say(line)
+                log.write(line)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            ser.send("stopscan")
+        except (OSError, MarauderError):
+            pass
+        time.sleep(0.3)
 
 
 def marauder_results(lists: Mapping[str, Sequence[str]]) -> dict[str, Any]:
@@ -8821,54 +8951,69 @@ def marauder_results(lists: Mapping[str, Sequence[str]]) -> dict[str, Any]:
             "ssids": [m[1] for line in plain["ssids"] if (m := re.match(r"^\[\d+\]\s+(.+)$", line))]}
 
 
-def marauder_scan_json(port: str | None, mode: str, seconds: float) -> int:
+def marauder_listen(port: str | None, mode: str, seconds: float, as_json: bool) -> int:
     heard: list[str] = []
+    say = heard.append if as_json else print
     try:
-        path, _note = _marauder_port(port)
+        path, note = _marauder_port(port)
+        if note and not as_json:
+            print(note)
         with MarauderSerial(path) as ser:
             log = MarauderLog()
             try:
-                marauder_scan(ser, mode, seconds, log, say=heard.append)
+                if mode == "recon":
+                    marauder_recon(ser, seconds, log, say)
+                else:
+                    marauder_scan(ser, mode, seconds, log, say=say)
                 lists = {}
                 for name, command in MARAUDER_LISTS.items():
                     log.write(f"# {command}")
                     lists[name] = ser.collect(command)
                     for line in lists[name]:
                         log.write(line)
+                        if not as_json:
+                            print(line)
             finally:
                 log.close()
     except (MarauderError, OSError) as exc:
-        print(json.dumps({"error": str(exc)}))
+        print(json.dumps({"error": str(exc)}) if as_json else f"Error: {exc}")
         return 1
-    print(json.dumps({"mode": mode, "seconds": seconds, "saved": log.path, "lines": heard,
-                      **marauder_results(lists)}, indent=2))
+    if as_json:
+        print(json.dumps({"mode": mode, "seconds": seconds, "saved": log.path, "lines": heard,
+                          **marauder_results(lists)}, indent=2))
+    else:
+        print(f"\nSaved to {log.path} (private, mode 600).")
     return 0
 
 
 def marauder_tools_command(args: Iterable[str]) -> int:
     args = list(args)
     sub = _subcommand(args)
-    if sub != "scan" or "--json" not in args:
-        code = marauder_command(args)
-        if not sub:
-            print("  scan also takes --json")
-        return code
-    parser = argparse.ArgumentParser(prog="aiov2_ctl --marauder scan", add_help=False, allow_abbrev=False)
-    parser.add_argument("--port")
-    parser.add_argument("--seconds", type=float, default=30.0)
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("mode", nargs="?", default="all")
-    args.remove(sub)
-    try:
-        given = parser.parse_args(args)
-    except SystemExit:
-        return 1
-    if given.mode not in MARAUDER_SCAN_MODES:
-        return marauder_command(["scan", given.mode])         # it says why, and opens nothing
-    if not 1 <= given.seconds <= 3600:
-        print("--seconds needs a number between 1 and 3600.")
-        return 1
-    return marauder_scan_json(given.port, given.mode, given.seconds)
+    recon = sub == "recon"
+    if recon or (sub == "scan" and "--json" in args):
+        parser = argparse.ArgumentParser(prog=f"aiov2_ctl --marauder {sub}", add_help=False, allow_abbrev=False)
+        parser.add_argument("--port")
+        parser.add_argument("--seconds", type=float, default=60.0 if recon else 30.0)
+        parser.add_argument("--json", action="store_true")
+        if not recon:
+            parser.add_argument("mode", nargs="?", default="all")
+        args.remove(sub)
+        try:
+            given = parser.parse_args(args)
+        except SystemExit:
+            return 1
+        mode = "recon" if recon else given.mode
+        if not recon and mode not in MARAUDER_SCAN_MODES:
+            return marauder_command(["scan", mode])         # it says why, and opens nothing
+        if not 1 <= given.seconds <= 3600:
+            print("--seconds needs a number between 1 and 3600.")
+            return 1
+        return marauder_listen(given.port, mode, given.seconds, given.json)
+    code = marauder_command(args)
+    if not sub:
+        print("  recon [--seconds N] [--json]   a longer listen, on firmware that has it (default 60 seconds)\n"
+              "  scan also takes --json")
+    return code
 
 
 # aio_controller/status.py

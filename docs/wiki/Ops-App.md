@@ -323,10 +323,11 @@ The **Tools** row at the top right has the everyday jobs as plain buttons:
 | **Listen for 10 s** | Listens on the chosen sub-GHz frequency (433.92, 868.35, 315 or 915 MHz) with the Flipper's own radio and says how many packets the Flipper decoded and which protocols it named. Receive only: the one command sent is the Flipper's `subghz rx`, followed by Ctrl+C. Keys, serials and button codes are not shown. The Flipper must be on its home screen with no app open. |
 | **What is saved on it** | Counts the NFC, RFID, infrared and sub-GHz files on the SD card. **Show names** lists the file names of one kind. No file is opened, so no key, card or code is shown. |
 | **Copy Marauder logs** | Copies the logs and captures the Flipper's Marauder app has saved to your private captures folder. Ones you already have are skipped, and nothing on the Flipper changes. |
+| **Start the bridge** | Starts the Flipper's USB-UART Bridge, after one question, so the Marauder tab can reach a Wi-Fi board. It opens GPIO on the Flipper and presses OK once. Press Back on the Flipper to end it. |
 
 Under **Get apps**, pick an app and press **Look it up**. The app asks Flipper's own catalogue for the build that fits this Flipper's firmware, and shows its version and checksum before it installs anything.
 
-A tool the plugged-in Flipper cannot use now is left out of the row and not shown greyed: in USB-UART Bridge mode only the Wi-Fi board check is there, and with no SD card there is no sending or browsing. Nothing in the row transmits, pairs or switches power.
+A tool the plugged-in Flipper cannot use now is left out of the row and not shown greyed: in USB-UART Bridge mode only the Wi-Fi board check is there, and with no SD card there is no sending or browsing. Nothing in the row transmits, pairs or switches power. **Device report** also says whether the Flipper is charging.
 
 The live display is fed by one stream from the Flipper and draws each changed frame as it arrives. It used to ask for one picture a second, and each of those started a new program and a new session with the Flipper. The stream has been checked against a simulated Flipper only, and still needs a check on a real one. While the tab runs another command (a listing, a transfer, a listen) the display pauses and gives up the port, then carries on. While the display is on, the Status card is read again about once a minute, not at every refresh, because each read has to pause the display; Refresh and the tools read it straight away.
 

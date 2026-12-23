@@ -447,7 +447,8 @@ _PACKETS_RE = re.compile(r"Packets received\s*:?\s*(\d+)", re.IGNORECASE)
 _PROTOCOL_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 _+/\-]{0,30}?) (\d{1,3}) ?bit$")
 _LISTENED_RE = re.compile(r"^Listened on (\d+) Hz for ([0-9.]+) s")
 WIFI_HOW = ("A Flipper Zero has no Wi-Fi of its own, and it cannot say what is plugged into its header. To check "
-            "for a Wi-Fi dev board: on the Flipper open GPIO > USB-UART Bridge, then press Wi-Fi board check again.")
+            "for a Wi-Fi dev board: press Start the bridge, or on the Flipper open GPIO > USB-UART Bridge, then press "
+            "Wi-Fi board check again.")
 
 
 def status_args():
@@ -488,6 +489,8 @@ def info_rows(record, status):
     level = _battery_level(status.get("battery"))
     if level is not None:
         rows.append(("Battery", f"{level}%"))
+    if charging_text(status.get("battery")):
+        rows.append(("Charging", charging_text(status["battery"])))
     sd = {"present": "present", "missing": "none found"}.get(status.get("sd_card"))
     if sd:
         rows.append(("SD card", sd))
@@ -603,3 +606,26 @@ def catalogue_question(entry):
     return (f"Install {entry['name']} {entry['version']} on the Flipper? {entry['about']}\n\n"
             f"From {entry['source']}, built for firmware API {entry['api']}.\nSHA-256 {entry['sha256']}\n\n"
             "Only this exact build is installed. An app that is already there is not replaced.")
+
+
+# ---- 8. Charging, and starting the USB-UART Bridge from here ---------------------------------------------
+
+BRIDGE_QUESTION = ("Start the USB-UART Bridge on the Flipper? I open its GPIO app and press OK once, so it must be on its "
+                   "home screen. While the bridge runs the Flipper's screen, files and apps are not available here. Press "
+                   "Back on the Flipper to end it.")
+
+
+def bridge_args():
+    return ["aiov2_ctl", "--flipper", "bridge", "--yes"]
+
+
+def charging_text(battery):
+    """'charging, 870 mA into its battery' from the status, or '' when the Flipper did not say."""
+    battery = battery if isinstance(battery, dict) else {}
+    state = battery.get("charge.state")
+    if state not in ("charging", "charged", "discharging"):
+        return ""
+    current = re.fullmatch(r"-?([0-9]{1,6})", str(battery.get("battery.current", "")))
+    if state != "charging" or not current or not int(current[1]):
+        return state
+    return f"charging, {int(current[1])} mA into its battery"

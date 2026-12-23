@@ -397,7 +397,8 @@ def build_panel(win, Switch):
             srow = QHBoxLayout()
             self.saved_b = button("What is saved on it", self.show_saved)
             self.logs_b = button("Copy Marauder logs", self.copy_logs)
-            for w in (self.saved_b, self.logs_b):
+            self.bridge_b = button("Start the bridge", self.start_bridge)
+            for w in (self.saved_b, self.logs_b, self.bridge_b):
                 srow.addWidget(w)
             srow.addStretch(1)
             tl.addLayout(srow)
@@ -593,7 +594,7 @@ def build_panel(win, Switch):
             shown = tools_shown(self.ok, self.caps)
             for key, widgets in (("send", (self.send_tool_b, self.drop_l, self.logs_b)),
                                  ("browse", (self.browse_tool_b, self.saved_b)),
-                                 ("report", (self.report_tool_b,)), ("wifi", (self.wifi_tool_b,)),
+                                 ("report", (self.report_tool_b, self.bridge_b)), ("wifi", (self.wifi_tool_b,)),
                                  ("listen", (self.listen_l, self.freq, self.listen_b))):
                 for widget in widgets:
                     widget.setVisible(shown[key])
@@ -716,6 +717,11 @@ def build_panel(win, Switch):
         def copy_logs(self):
             self.say("Copying Marauder logs from the Flipper...")
             self.run("logs", fs.logs_args(), timeout=900)
+
+        def start_bridge(self):
+            if win.ask(fs.BRIDGE_QUESTION):
+                self.say("Starting the USB-UART Bridge...")
+                self.run("bridge", fs.bridge_args(), timeout=90)
 
         def catalog_app(self):
             row = self.catalog.currentRow()
@@ -890,6 +896,9 @@ def build_panel(win, Switch):
                 self.say(why or fs.saved_html(fs.parse_status(text)) or "No answer from the Flipper.", rich=not why)
             elif tag == "logs":
                 self.say(why or fs.logs_text(fs.parse_status(text)))
+            elif tag == "bridge":
+                self.say(why or " ".join(text.split()) or "No answer from the Flipper.")
+                win.refresh()                             # the tab follows the mode it is in now
             elif tag == "look":
                 entry = fs.parse_status(text)
                 if why or not entry.get("sha256"):
