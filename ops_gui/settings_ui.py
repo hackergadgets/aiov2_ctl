@@ -1787,7 +1787,7 @@ def build_settings(win, Bridge_signals):
     def run_text(key, args, fmt=lambda s: s, timeout=20):
         def work():
             try:
-                r = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+                r = subprocess.run(args() if callable(args) else args, text=True, capture_output=True, timeout=timeout)
                 out = (r.stdout or r.stderr).strip()
             except Exception as e:
                 out = f"(could not run: {e})"
@@ -1863,6 +1863,10 @@ def build_settings(win, Bridge_signals):
         run_text("boot", ["aiov2_ctl", "--boot-rails-status"])
         run_text("mesh", ["aiov2_ctl", "--mesh-on-boot", "status"])
         run_text("light_sleep", settings_sections.light_sleep_args("status"), settings_sections.light_sleep_shown)
+        run_text("battery_size", settings_sections.battery_args("--battery-size", "status"),
+                 settings_sections.battery_shown)
+        run_text("battery_calibrate", settings_sections.battery_args("--battery-calibrate", "status"),
+                 settings_sections.battery_calibrate_shown)
         run_text("lora_owner", ["aiov2_ctl", "--lora-owner", "status"], settings_sections.lora_owner_shown)
         show_sdr_owner()
         refresh_features()

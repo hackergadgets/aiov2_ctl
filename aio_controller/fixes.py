@@ -298,20 +298,21 @@ def fix_eeprom_poweroff(eeprom_config_text: str | None, available: bool | None =
 
 
 def fix_battery_capacity(config_lines: Collection[str]) -> Fix:
-    present = any(l.startswith("dtparam=battery") or "max17040" in l or "battery_capacity" in l for l in config_lines)
+    present = any(l.startswith("dtparam=battery") or "max17040" in l or "battery_capacity" in l
+                  or l.startswith("dtoverlay=clockworkpi-custom-battery") for l in config_lines)
     state = "applied" if present else "needed"
     return Fix("battery-capacity", "Battery-capacity overlay", "consent", state,
                "needs your cell's mAh, so it cannot be applied automatically",
-               command="add the fuel-gauge overlay for your cell size to config.txt",
+               command="aiov2_ctl --battery-size 3500 x2 (with your own cells' mAh and how many)",
                detail="The fuel gauge needs the design capacity of your actual cell. Reported only: supply the "
-                      "mAh yourself. Follow the battery section of the Common Fixes wiki page.")
+                      "mAh yourself, and see the exact line before anything is written.")
 
 
 def fix_fuel_gauge() -> Fix:
     return Fix("fuel-gauge", "Fuel-gauge calibration guide", "consent", "info",
                "hands-on calibration, not a one-shot command",
-               command="see the Common Fixes wiki page",
-               detail="Calibrating the fuel gauge means a full charge then a measured discharge. It is a guide, "
+               command="aiov2_ctl --battery-calibrate",
+               detail="Calibrating the fuel gauge means a full charge then a discharge under load. It is a guide, "
                       "not something applied for you.")
 
 

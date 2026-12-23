@@ -40,8 +40,8 @@ The apply path shows its plan and asks before changing anything. A step that use
 ### Consent only (named, with a backup and a warning)
 
 - **EEPROM POWER_OFF_ON_HALT** so the PMIC cuts power on halt instead of draining the cells.
-- **Battery-capacity overlay**, which needs the design capacity of your actual cell, so you supply the mAh.
-- **Fuel-gauge calibration**, a guide to a full charge and a measured discharge.
+- **Battery-capacity overlay**, which needs the design capacity of your actual cell, so you supply the mAh. See [Battery size](Power-Tools#battery-size-and-calibration).
+- **Fuel-gauge calibration**, a guide to a full charge and a discharge under load. See [Battery size and calibration](Power-Tools#battery-size-and-calibration).
 - **dtparam=ant2**, which selects the second antenna port and is only correct for specific antenna wiring.
 
 ### Documented (never applied)
