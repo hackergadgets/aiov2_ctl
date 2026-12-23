@@ -76,8 +76,16 @@ class ZimBook:
             paths = list(found.getResults(0, limit))
         except Exception as exc:
             raise BookError("The search did not work in this book.") from exc
+        if not full_text:                                   # libzim leaves out a title that is also its address
+            for title in dict.fromkeys((words, words[:1].upper() + words[1:], words.lower(), words.title())):
+                try:
+                    path = self.zim.get_entry_by_title(title).path
+                except Exception:
+                    continue
+                paths = [path] + [other for other in paths if other != path]
+                break
         rows = []
-        for path in paths:
+        for path in paths[:limit]:
             try:
                 title = self.zim.get_entry_by_path(path).title
             except Exception:

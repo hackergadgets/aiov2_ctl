@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- The installer has an **Open windows** group. It adds wlrctl, the small program the Windows tab needs on the uConsole's desktop. (#539)
+
+- Library: searching a Kiwix book now finds an article whose title is a single word, such as Dipole. The search library left those out. (#537)
+
 - You can now tell the battery gauge how big your cells are. Enter the capacity of one cell and how many there are in **Settings > Power > Battery size**, or run `aiov2_ctl --battery-size 3500 x2`. It shows the exact line for `config.txt`, keeps a backup, and writes it only when you say yes. It can take it out again. Charging and the cut-off voltage are never changed. (#545)
 
 - I've added a guided calibration for the battery gauge, in the same place and as `aiov2_ctl --battery-calibrate`. It runs the battery down while the uConsole is working, because leaving it idle has failed for people. You can stop it at any time. (#545)

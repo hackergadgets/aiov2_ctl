@@ -22,7 +22,7 @@ If the desktop does not allow windows to be listed, the page says why instead of
 | Wayland with labwc or another wlroots desktop | `wlrctl` | `sudo apt install wlrctl` |
 | X11 | `wmctrl` | `sudo apt install wmctrl` |
 
-Debian 13 (trixie) has wlrctl 0.2.2. A search of Debian's packages found no wlrctl for Debian 12 (bookworm). Neither program is installed for you.
+Debian 13 (trixie) has wlrctl 0.2.2. A search of Debian's packages found no wlrctl for Debian 12 (bookworm). Tick **Open windows** in the installer to add wlrctl. wmctrl is not in the installer.
 
 ## What is possible on Wayland
 

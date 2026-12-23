@@ -13742,6 +13742,10 @@ FEATURES = (
                 "comes on instead of sometimes staying lost. It applies to every GPS gpsd reads, so leave it off if "
                 "you also use a serial GPS at another speed.",
      "required": False, "default": False, "apt": (), "hardware": "aio_board", "needs": ("gps",)},
+    {"key": "windows", "title": "Open windows",
+     "summary": "wlrctl, a very small program that lets the Ops app list, switch and close windows on a Wayland desktop. "
+                "Turn the tab on in Settings > Platform.",
+     "required": False, "default": False, "apt": ("wlrctl",), "hardware": "desktop", "needs": ("app",)},
     {"key": "voice", "title": "Spoken voice",
      "summary": "espeak-ng, a small robotic voice that works offline. The Ops app uses it to read kit tests aloud, once "
                 "you turn that on in Settings > Accessibility.",

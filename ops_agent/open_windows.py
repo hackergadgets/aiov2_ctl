@@ -27,7 +27,7 @@ RUNNERS = ("env", "sh", "bash", "dash", "zsh", "python", "python3", "perl", "nod
 
 NO_SESSION = "There is no desktop session here, so there are no windows to show."
 NO_WLRCTL = ("Listing windows on this Wayland desktop needs the small program wlrctl. "
-             "Debian 13 and later have it: sudo apt install wlrctl")
+             "Tick Open windows in the installer to add it (Debian 13 and later have it).")
 NO_WMCTRL = "Listing windows on this X11 desktop needs the small program wmctrl: sudo apt install wmctrl"
 HALF_WAYLAND = ("This is a Wayland desktop, but the app was not told which one (WAYLAND_DISPLAY is not set), "
                 "so it cannot ask for the windows.")

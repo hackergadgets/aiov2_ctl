@@ -307,6 +307,9 @@ def fake_libzim(full=True):
         def get_entry_by_path(self, path):
             return Entry(path)
 
+        def get_entry_by_title(self, title):
+            return next(Entry(path) for path, a in ARTICLES.items() if a[0] == title)
+
     class Query:
         def set_query(self, words):
             self.words = words
@@ -319,6 +322,17 @@ def fake_libzim(full=True):
         Archive=Archive, Query=Query,
         Searcher=lambda zim: SimpleNamespace(search=lambda q: results(lambda a: q.words.lower() in a[2].lower())),
         SuggestionSearcher=lambda zim: SimpleNamespace(suggest=lambda w: results(lambda a: w.lower() in a[0].lower())))
+
+
+def test_a_title_libzim_leaves_out_is_still_found():
+    """The real libzim does not suggest a title that is the same as its address, such as Dipole."""
+    lib = fake_libzim()
+    lib.SuggestionSearcher = lambda zim: SimpleNamespace(suggest=lambda w: SimpleNamespace(getResults=lambda a, b: ["home"]))
+    book = library_zim.ZimBook("/a.zim", load=lambda: lib)
+    assert [path for path, _ in book.search("nothing like it")] == ["home"]
+    assert [path for path, _ in book.search("knots and ropes")] == ["Knots", "home"]
+    assert [path for path, _ in book.search("Knots and ropes")] == ["Knots", "home"]
+    assert [path for path, _ in book.search("Knots and ropes", limit=1)] == ["Knots"]
 
 
 def test_zim_titles_full_text_and_articles():
