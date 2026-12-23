@@ -54,7 +54,7 @@ def test_nothing_plugged_in_is_said_once(monkeypatch):
     monkeypatch.setattr(dc, "routes_of", lambda kind, root="/sys": [])
     assert dc.on_usb("flipper")() == ("skip", "no Flipper is plugged in")
     monkeypatch.setattr(dc, "is_there", lambda win, group: True)
-    assert len(kt.checks_for(SimpleNamespace(names=()), "FLIPPER")) == 6
+    assert len(kt.checks_for(SimpleNamespace(names=()), "FLIPPER")) == 9
 
 
 def test_the_flipper_says_how_it_is_and_never_its_name(monkeypatch):

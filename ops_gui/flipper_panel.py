@@ -115,15 +115,20 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_+() \-][A-Za-z0-9_.+() \-]{0,60}$")
 CATALOG = (
     ("ESP32 Wi-Fi Marauder", "The Flipper side of the Marauder board: scans from the Flipper's own menu.",
      "Needs the Wi-Fi dev board on the GPIO header."),
-    ("Air Mouse", "Turns the Flipper into a motion mouse over USB or Bluetooth.",
-     "Needs an IMU module (such as an MPU6050 board) on the GPIO header."),
+    ("Air Mouse", "Turns the Flipper into a motion mouse.",
+     "Needs a BMI160 IMU module on the GPIO header."),
     ("GPS NMEA viewer", "Shows satellites and position from a GPS module on the header.",
      "Needs a UART GPS module. The uConsole already has its own GPS."),
+    ("UART Terminal", "Talks to a serial device on the header from the Flipper's own screen.",
+     "Needs something with a UART on the GPIO header."),
     ("USB-UART Bridge", "Already in the firmware (GPIO > USB-UART Bridge). The Marauder tab uses it.",
      "Nothing to install."),
 )
-CATALOG_HINT = ("Get a .fap from the official Flipper app catalogue (lab.flipper.net/apps) or the app's own "
-                "release page, check it is the build for your firmware, then use Install a .fap below.")
+CATALOG_APPS = {"ESP32 Wi-Fi Marauder": "esp32_wifi_marauder", "Air Mouse": "air_mouse",      # names aiov2_ctl takes
+                "GPS NMEA viewer": "gps_nmea", "UART Terminal": "uart_terminal"}
+CATALOG_HINT = ("Pick an app and look it up in Flipper's own catalogue (lab.flipper.net/apps). I show its version and "
+                "checksum before anything is installed, and only take a build that fits this Flipper's firmware. "
+                "For any other app, use Install a .fap under Apps.")
 
 
 def valid_name(text):
@@ -389,6 +394,14 @@ def build_panel(win, Switch):
                 lrow.addWidget(w)
             lrow.addStretch(1)
             tl.addLayout(lrow)
+            srow = QHBoxLayout()
+            self.saved_b = button("What is saved on it", self.show_saved)
+            self.logs_b = button("Copy Marauder logs", self.copy_logs)
+            self.bridge_b = button("Start the bridge", self.start_bridge)
+            for w in (self.saved_b, self.logs_b, self.bridge_b):
+                srow.addWidget(w)
+            srow.addStretch(1)
+            tl.addLayout(srow)
             self.drop_l = QLabel(DROP_HINT)
             self.drop_l.setWordWrap(True)
             self.drop_l.setStyleSheet("font-size: 11pt; color: #9e9e9e;")
@@ -397,6 +410,7 @@ def build_panel(win, Switch):
             self.tool_out.setTextFormat(Qt.TextFormat.RichText)
             self.tool_out.setWordWrap(True)
             self.tool_out.setStyleSheet("font-size: 11pt;")
+            self.tool_out.linkActivated.connect(lambda kind: self.run("saved", fs.saved_args(kind)))
             self.tool_out.hide()
             tl.addWidget(self.tool_out)
             side.addWidget(tools)
@@ -470,10 +484,12 @@ def build_panel(win, Switch):
             hint.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
             cl.addWidget(hint)
             self.catalog = QListWidget()
-            self.catalog.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            self.catalog.itemSelectionChanged.connect(self.sync)
             for name, what, needs in CATALOG:
                 self.catalog.addItem(f"{name}\n    {what}\n    {needs}")
             cl.addWidget(self.catalog, 1)
+            self.look_b = button("Look it up", self.look_up)
+            cl.addWidget(self.look_b)
             self.subs.addTab(cat, "Get apps")
             pins = QWidget()
             pl = QVBoxLayout(pins)
@@ -559,6 +575,7 @@ def build_panel(win, Switch):
             self.send_b.setEnabled(idle and can("send"))
             self.folder_b.setEnabled(idle and can("send"))
             self.install_b.setEnabled(idle and can("send"))
+            self.look_b.setEnabled(idle and can("send") and bool(self.catalog_app()))
             pin_row = self.pin_table.currentRow() >= 0
             self.read_b.setEnabled(idle and can("pins") and pin_row)
             self.read_all_b.setEnabled(idle and can("pins"))
@@ -575,8 +592,9 @@ def build_panel(win, Switch):
                                     (self.read_all_b, "pins"), (self.clock_b, "clock")):
                 widget.setToolTip(self.caps.get(feature, (True, ""))[1])
             shown = tools_shown(self.ok, self.caps)
-            for key, widgets in (("send", (self.send_tool_b, self.drop_l)), ("browse", (self.browse_tool_b,)),
-                                 ("report", (self.report_tool_b,)), ("wifi", (self.wifi_tool_b,)),
+            for key, widgets in (("send", (self.send_tool_b, self.drop_l, self.logs_b)),
+                                 ("browse", (self.browse_tool_b, self.saved_b)),
+                                 ("report", (self.report_tool_b, self.bridge_b)), ("wifi", (self.wifi_tool_b,)),
                                  ("listen", (self.listen_l, self.freq, self.listen_b))):
                 for widget in widgets:
                     widget.setVisible(shown[key])
@@ -691,6 +709,28 @@ def build_panel(win, Switch):
             label, hz = self.freq.currentText(), self.freq.currentData()
             self.say(f"Listening on {label} for {fs.LISTEN_SECONDS} s. Receive only: nothing is sent.")
             self.run("listen", fs.listen_args(hz), timeout=fs.LISTEN_SECONDS + 30)
+
+        def show_saved(self):
+            self.say("Counting what is saved...")
+            self.run("saved", fs.saved_args())
+
+        def copy_logs(self):
+            self.say("Copying Marauder logs from the Flipper...")
+            self.run("logs", fs.logs_args(), timeout=900)
+
+        def start_bridge(self):
+            if win.ask(fs.BRIDGE_QUESTION):
+                self.say("Starting the USB-UART Bridge...")
+                self.run("bridge", fs.bridge_args(), timeout=90)
+
+        def catalog_app(self):
+            row = self.catalog.currentRow()
+            return CATALOG_APPS.get(CATALOG[row][0], "") if 0 <= row < len(CATALOG) else ""
+
+        def look_up(self):
+            if self.catalog_app():
+                self.note.setText("Asking Flipper's app catalogue...")
+                self.run("look", fs.catalogue_args(self.catalog_app()), timeout=90)
 
         def new_folder(self):
             name, ok = QInputDialog.getText(self, "New folder", f"Folder name inside {self.path}:")
@@ -852,6 +892,23 @@ def build_panel(win, Switch):
                     else:
                         rows = fs.info_rows(fs.parse_device_info(status.get("device")), status)
                         self.say(data.facts_html(rows), rich=True)
+            elif tag == "saved":
+                self.say(why or fs.saved_html(fs.parse_status(text)) or "No answer from the Flipper.", rich=not why)
+            elif tag == "logs":
+                self.say(why or fs.logs_text(fs.parse_status(text)))
+            elif tag == "bridge":
+                self.say(why or " ".join(text.split()) or "No answer from the Flipper.")
+                win.refresh()                             # the tab follows the mode it is in now
+            elif tag == "look":
+                entry = fs.parse_status(text)
+                if why or not entry.get("sha256"):
+                    self.note.setText(why or "No answer from the app catalogue.")
+                elif win.ask(fs.catalogue_question(entry)):
+                    self.note.setText("Installing...")
+                    self.run("install", fs.catalogue_args(entry["app"], entry["sha256"]), timeout=300)
+                    return
+                else:
+                    self.note.setText("Nothing was installed.")
             elif tag == "listen":
                 self.say(why or fs.listen_summary(text))
             elif tag == "put":

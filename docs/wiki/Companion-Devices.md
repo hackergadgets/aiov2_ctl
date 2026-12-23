@@ -61,6 +61,58 @@ aiov2_ctl --flipper mkdir /ext/mine
 
 In the Ops app, a Flipper tab appears while a Flipper is plugged in, and the `I` key shows the Flipper's display (read only). See [Ops App](Ops-App) for what the tab shows.
 
+### What is saved on it
+
+```bash
+aiov2_ctl --flipper saved [--json]
+aiov2_ctl --flipper saved nfc|rfid|infrared|subghz [--json]
+```
+
+Counts the NFC cards, 125 kHz RFID tags, infrared remotes and sub-GHz files on the SD card. Name one kind to list its file names. The files themselves are never opened, so no key, card or code is read or shown. The firmware's own `assets` folders are left out.
+
+### Marauder logs
+
+```bash
+aiov2_ctl --flipper logs [--json]
+aiov2_ctl --flipper logs pull [--json]
+```
+
+The Marauder app on the Flipper saves to `logs`, `pcaps` and `dumps` in `/ext/apps_data/marauder`. The first command counts them. `logs pull` copies the ones you do not have to `~/aiov2-captures/flipper/marauder/` (folders 700, files 600) and checks each one's checksum. Nothing on the Flipper is changed. The Marauder app uses its file names again, so a different file with the same name is saved with a number. These files can hold other people's network names and addresses, so treat them as private.
+
+### Apps
+
+```bash
+aiov2_ctl --flipper catalogue
+aiov2_ctl --flipper catalogue gps_nmea
+aiov2_ctl --flipper catalogue gps_nmea --sha256 HASH [--force]
+aiov2_ctl --flipper install ./app.fap [--category GPIO] [--sha256 HASH] [--force]
+```
+
+`catalogue` lists a short set of apps. With an app's name it asks Flipper's own [app catalogue](https://catalog.flipperzero.one/docs) for the build that fits the firmware on your Flipper, and shows its version, firmware API and SHA-256 checksum. Nothing is installed until you give that checksum back. If the catalogue has a different build by then, or the download does not match, nothing is installed.
+
+The checksum comes from the same catalogue as the app. It proves you got the build you were shown, not that the app is safe. The catalogue is sent the app's name, the firmware API and the hardware target, and nothing else about you or your Flipper.
+
+Every install, from the catalogue or from a file, reads which firmware API and hardware the app was built for. An app for a different API major version or a different Flipper is refused, as the Flipper would refuse to run it. A fork such as Unleashed has its own minor version, so an app with a newer minor version is installed with a note.
+
+### Starting the bridge from the uConsole
+
+```bash
+aiov2_ctl --flipper bridge --yes
+```
+
+The USB-UART Bridge is an entry in the Flipper's GPIO app, and the Flipper has no command that starts it. This opens the GPIO app with the Flipper's `loader open` command and presses OK once with its `input send` command, as the bridge is the entry already chosen when that app opens. Then it checks that the Flipper's command line has gone and asks the Wi-Fi board for its `info`.
+
+- The Flipper must be on its home screen. If an app is open, nothing is pressed.
+- The press is only sent on official and Unleashed firmware, where I checked the menu. On anything else the GPIO app is opened and you choose the bridge yourself.
+- Press Back on the Flipper to end it. That cannot be done from here, because the bridge has the Flipper's only port.
+- This has been checked against a simulated Flipper only, and still needs a check on a real one.
+
+### Charging
+
+`aiov2_ctl --flipper power [--json]` says whether the Flipper is charging, the current at its battery, and whether the uConsole is on its charger. A Flipper with a low battery has taken about 870 mA from the uConsole's USB.
+
+The Flipper's command line has no way to stop it charging, so there is no setting for it here. To stop it, unplug the Flipper, or switch the USB rail off if nothing else needs it.
+
 ### An optional add-on
 
 A Flipper Zero is not needed for anything else here. It is an add-on: plug one into a USB port (with the USB rail on) and you get the commands above, the Flipper tab (status, live display, a row of tools for sending files, a device report, a Wi-Fi board check and receive-only sub-GHz listening, the SD card's files, its apps, the header pins and a clock check) and, through its USB-UART Bridge app, a way to reach an ESP32 Marauder board.
@@ -80,7 +132,8 @@ The Flipper does not report which of its own apps is open, so the block does not
 
 ```bash
 aiov2_ctl --marauder info
-aiov2_ctl --marauder scan [all|beacon] [--seconds N]
+aiov2_ctl --marauder scan [MODE] [--seconds N] [--json]
+aiov2_ctl --marauder recon [--seconds N] [--json]
 aiov2_ctl --marauder list [aps|stations]
 aiov2_ctl --marauder channel [N]
 aiov2_ctl --marauder stop
@@ -90,6 +143,8 @@ Drives the Marauder firmware's serial command line (115200 baud) on an ESP32 boa
 
 - Only a short list of passive commands is built in. There is no way to send attack, spoofing or portal commands from here.
 - `scan` streams what the board hears, saves it to `~/aiov2-captures` (folder 700, files 600), and always sends `stopscan` afterwards, including after Ctrl+C.
+- `scan --json` prints nothing until the scan ends, then one object: `networks`, `stations` and `ssids` as rows, every line the board sent in `lines`, and where the log was saved. If it fails, it prints `{"error": ...}`.
+- `recon` is a longer listen, 60 seconds by default, on Marauder firmware that has `recon wifi`. It asks the board first, and says so if it is too old. It hears the same access points and stations as `scan`; a board with its own SD card also keeps a log there. Marauder's Bluetooth recon is not offered.
 - Scans need time: 10 seconds may hear nothing; the default of 30 seconds finds far more.
 - While the Flipper's bridge app is running, the Flipper's own command line is not available, so `--flipper` commands do not work until you leave the app.
 
@@ -97,4 +152,4 @@ The logs contain the names and MAC addresses of nearby networks, so treat them a
 
 ## Power
 
-A Flipper charging from a uConsole port draws from the battery. The USB rail powers the ports: `aiov2_ctl USB on`.
+A Flipper charging from a uConsole port draws from the battery. See [Charging](#charging). The USB rail powers the ports: `aiov2_ctl USB on`.

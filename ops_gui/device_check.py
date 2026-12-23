@@ -1,8 +1,8 @@
 """The kit test's steps for what a person plugs in: a Flipper, an iPhone, an Android phone, and anything else on the
 USB sockets. Also the one-time offer to run them when a kind of device is seen for the first time.
 
-Everything here reads. Nothing is paired, mounted, written to or switched, and nothing transmits: the Flipper's listen
-step only receives. Details hold kinds, sizes and speeds, never a name, serial number or address, because they go into
+Nothing is paired, mounted or written to, and nothing transmits: the Flipper's listen step only receives. All of it
+reads, except that a Flipper with a Marauder board has its USB-UART Bridge started to ask the board. Details hold kinds, sizes and speeds, never a name, serial number or address, because they go into
 a report. What was offered is remembered by kind ("flipper"), so one person's phone is never told from another's."""
 import os
 import re
@@ -139,9 +139,56 @@ def flipper_listen():
     return "pass", fs.listen_summary(text).split(". ")[0]
 
 
+def flipper_json(*args):
+    from . import flipper_session as fs
+    code, text = run(["aiov2_ctl", "--flipper", *args, "--json"], 60)
+    return {} if code else fs.parse_status(text)
+
+
+def flipper_saved():
+    """How many, never the names: this goes into a report."""
+    found = flipper_json("saved")
+    if not found:
+        return "fail", "its saved files could not be counted"
+    return "pass", ", ".join(f"{row['label']}: {row['count']}" for row in found.values())
+
+
+def flipper_logs():
+    found = flipper_json("logs")
+    if not found:
+        return "fail", "its Marauder folder could not be read"
+    count = sum(found.values())
+    return ("pass", f"{count} Marauder files are there to copy") if count else ("skip", "no Marauder logs are on it")
+
+
+def flipper_charge():
+    """What it does on this port, with the uConsole's own power beside it: try it with the charger in and out."""
+    power = flipper_json("power")
+    if not power:
+        return "fail", "it did not say whether it is charging"
+    level, current = power.get("level"), power.get("battery_ma")
+    said = [power["state"] + (f" at {level}%" if level is not None else ""),
+            f"{abs(current)} mA at its battery" if current else "",
+            {True: "the uConsole is on its charger", False: "the uConsole is on battery"}.get(
+                power.get("uconsole_on_charger"), "the uConsole's own power is not known")]
+    return "pass", ", ".join(part for part in said if part)
+
+
 def flipper_board():
+    from . import flipper_session as fs
     from ops_agent import flipper
-    state = flipper.get_status().get("wifi_board")
+    status = flipper.get_status()
+    state = status.get("wifi_board")
+    fitted = "wifi-devboard" in (status.get("declared_modules") or []) or any(
+        "marauder" in str(name).lower() for name in status.get("apps") or [])
+    if state == "unchecked" and fitted:
+        code, text = run(fs.bridge_args(), 60)
+        if code:
+            why = next((line[7:] for line in text.splitlines() if line.startswith("Error: ")), "it gave no reason")
+            return "fail", f"the bridge could not be started: {why}".rstrip(".")
+        end = ". Press Back on the Flipper to end the bridge"
+        return ("pass", "the bridge started from here and the Wi-Fi board answered" + end) if "board answered." in text \
+            and "No Wi-Fi board" not in text else ("skip", "the bridge started from here, but no Wi-Fi board answered" + end)
     if state == "present":
         return "pass", "the Wi-Fi board answered"
     return "skip", ("no Wi-Fi board answered" if state == "not-detected" else
@@ -384,13 +431,20 @@ def groups(Check):
             step("flipper", "usb", "On USB", "The Flipper shows as a small picture beside its socket.", on_usb("flipper")),
             step("flipper", "talk", "Talk to it", "Asks the Flipper for its firmware, battery and SD card.", flipper_talk,
                  tab="Flipper", limit=40),
+            step("flipper", "charge", "Charging", "Whether it is charging from the uConsole, and what the uConsole runs on. "
+                 "Run this again with the uConsole's charger out to compare.", flipper_charge, tab="Flipper", limit=70),
             step("flipper", "clock", "Clock", "Reads its clock beside this one. Nothing is set.", flipper_clock, tab="Flipper", limit=40),
             step("flipper", "screen", "Screen", "The Flipper tab can show the Flipper's own screen here.", flipper_screen,
                  tab="Flipper", limit=40),
             step("flipper", "listen", "Listen", "It listens on 433.92 MHz for five seconds. It only receives.", flipper_listen,
                  tab="Flipper", limit=50),
-            step("flipper", "board", "Wi-Fi board", "An ESP32 board on its header adds the Marauder tab.", flipper_board,
-                 tab="Flipper", limit=40),
+            step("flipper", "saved", "What is saved", "Counts its NFC, RFID, infrared and sub-GHz files. None is opened.",
+                 flipper_saved, tab="Flipper", limit=70),
+            step("flipper", "logs", "Marauder logs", "Counts the logs its Marauder app has saved. The Flipper tab can copy "
+                 "them here.", flipper_logs, tab="Flipper", limit=70),
+            step("flipper", "board", "Wi-Fi board", "An ESP32 board on its header adds the Marauder tab. If its "
+                 "Marauder app is installed, I open GPIO on the Flipper and press OK once to start the bridge, then ask the "
+                 "board. Press Back on the Flipper afterwards.", flipper_board, tab="Flipper", limit=90),
         )),
         "IPHONE": ("iPhone or iPad", "Checks charging, Personal Hotspot over USB and the Bluetooth link.", (
             step("iphone", "usb", "On USB", "The phone shows as a small picture beside its socket. If it asks, unlock it and "

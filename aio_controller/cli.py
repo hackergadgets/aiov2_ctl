@@ -17,10 +17,11 @@ from .common import rerun_with_sudo
 from .config import GPIO_MAP, print_rails_on_boot_status, set_feature_on_boot
 from .desktop import shared_status
 from .devices import (
-    bt_command, flipper_command, marauder_command, monitor_command, net_command, show_companions,
+    bt_command, monitor_command, net_command, show_companions,
     survey_command, wifi_command
 )
 from .fixes import fixes_command
+from .flipper_tools import flipper_tools_command, marauder_tools_command
 from .gpio import (
     GpioController, apply_rails_on_boot, usb_rail_check_command, usb_rail_clear_command,
     usb_rail_mark_command, usb_rail_on_guarded
@@ -370,7 +371,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--wifi": wifi_command, "--net": net_command, "--modem": modem_command, "--assess": assess_command,
         "--wifi-survey": survey_command, "--wifi-listen": monitor_command,
         "--wifi-active": wifi_active_command, "--bt-scan": bt_command,
-        "--marauder": marauder_command, "--flipper": flipper_command,
+        "--marauder": marauder_tools_command, "--flipper": flipper_tools_command,
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
         "--fixes": fixes_command,
         "--update-status": update_status_command, "--finish-update": finish_update_command,
