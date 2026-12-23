@@ -103,6 +103,38 @@ aiov2_ctl --net ports HOST [--ports 22,80,443] --yes [--json]
 - `sweep` sends one ARP request to each address on your own subnet and lists who answers. `ports` opens ordinary TCP connections to one host. Both send traffic, so they need `--yes` and only work on private addresses of a network this machine is on.
 - Nothing here attacks, spoofs or guesses passwords. Only sweep or check a network you own or have permission to look at.
 
+## 4G modem
+
+```bash
+aiov2_ctl --modem
+aiov2_ctl --modem setup APN [--auto] [--yes]
+aiov2_ctl --modem up
+aiov2_ctl --modem down
+aiov2_ctl --modem forget
+```
+
+This gets the uConsole online over a USB 4G modem. I do not own one, so it has only been tested against made-up answers. If you try it, please tell me how it goes on [issue 548](https://github.com/AceMedia/aiov2_ctl/issues/548).
+
+1. Plug the modem in and wait half a minute. `aiov2_ctl --modem` shows it, with its network and signal. If ModemManager is missing, it tells you which package to add.
+2. Run `setup` with the APN from your mobile provider. It shows what it will save and asks first.
+3. Run `up` to connect and `down` to stop. The **4G modem** card on the Network page has the same two buttons.
+
+- Nothing connects by itself unless you add `--auto`. With `--auto` it stays connected alongside Wi-Fi and uses some data of its own.
+- Wi-Fi and Ethernet stay first. The modem takes over when they are gone. `aiov2_ctl --modem` shows the order in use now.
+- IPv4 and IPv6 each have their own order. If your Wi-Fi has no IPv6 and the modem does, IPv6 traffic uses the modem while both are up. The command tells you when that happens.
+- Networks that only give IPv6 are fine for websites. A program that needs a plain IPv4 address may not work.
+- If your provider needs a user name, add it with `nmcli connection modify aiov2-modem gsm.username NAME`, then connect with `nmcli --ask connection up aiov2-modem`.
+- I never ask for a SIM PIN or keep one. For a locked SIM, `nmcli --ask connection up aiov2-modem` asks you for it and does not save it.
+- The phone number, IMEI and SIM numbers are never shown or logged.
+- Some USB sticks act as a small router and appear as a wired port, not as a modem. They need no setup, but they go ahead of Wi-Fi. To put one behind it, find its name with `nmcli connection`, then run `nmcli connection modify "NAME" ipv4.route-metric 700 ipv6.route-metric 700`.
+- Radio silence does not switch a modem off. Run `aiov2_ctl --modem down` or unplug it. `up` will not connect while radio silence is on.
+
+### Do not switch on the ClockworkPi 4G card with an AIO v2 fitted
+
+The ClockworkPi 4G card is powered on through pins that the AIO v2 uses for its LoRa radio. Running its `uconsole-4g` steps with an AIO fitted drives those pins against the radio and could damage it. This program never switches that card on, and `aiov2_ctl --modem power-on` refuses and says why. Use a USB modem.
+
+The steps for a uConsole with no AIO are on the [ClockworkPi wiki](https://github.com/clockworkpi/uConsole/wiki/How-to-use-the-4G-extension). Asking for IPv4 and IPv6 together and keeping the modem behind Wi-Fi follow [uconsole-cloud](https://github.com/mikevitelli/uconsole-cloud) by mikevitelli (MIT).
+
 ## Monitor mode with your own tools, without losing the internet
 
 ```bash
@@ -115,7 +147,7 @@ aiov2_ctl --wifi-monitor status
 
 ## In the Ops app
 
-The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App). For a read-only, defensive check of your own network, see [Network Assessment](Network-Assessment).
+The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port or a 4G modem. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App). For a read-only, defensive check of your own network, see [Network Assessment](Network-Assessment).
 
 ### Wi-Fi > Sense
 

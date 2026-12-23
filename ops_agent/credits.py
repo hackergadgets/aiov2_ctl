@@ -119,6 +119,10 @@ CREDITS = [
     {"role": "Covered ground idea", "names": ["Baph0Mau5"],
      "detail": "Rune, where showing the streets already covered was first seen",
      "features": ("app",)},
+    {"role": "4G modem", "names": ["ClockworkPi", "mikevitelli"],
+     "detail": "The uConsole wiki's 4G steps, and uconsole-cloud (github.com/mikevitelli/uconsole-cloud, MIT licence) "
+               "for asking for IPv4 and IPv6 together and keeping the modem behind Wi-Fi",
+     "features": ()},
     {"role": "Together", "names": ["Shane Rounce"],
      "detail": "Places, weather and world moments from to.gether.earth. Every answer shows its own credits in the "
                "tab, and the full list is at to.gether.earth/sources",

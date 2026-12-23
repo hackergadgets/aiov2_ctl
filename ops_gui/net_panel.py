@@ -18,6 +18,7 @@ LISTEN_ARGS = ["sudo", "-n", "aiov2_ctl", "--net", "listen", "--seconds", "30", 
 SWEEP_ARGS = ["sudo", "-n", "aiov2_ctl", "--net", "sweep", "--yes", "--json"]
 STATUS_ARGS = ["aiov2_ctl", "--net", "status", "--json"]
 NEIGH_ARGS = ["aiov2_ctl", "--net", "neighbors", "--json"]
+MODEM_LOOK_S = 30                        # a 4G modem is looked for this often while the page shows
 
 
 def ports_args(host):
@@ -34,6 +35,27 @@ def link_summary(info):
     speed = f"{info['speed_mbps']} Mbit/s" if info.get("speed_mbps") else "link up"
     addrs = ", ".join(info.get("addresses") or []) or "waiting for an address (DHCP)"
     return f"{name.upper()}  {speed}", addrs, "good"
+
+
+def modem_card(st):
+    """(headline, detail, action) for the 4G card from `--modem status --json`, or None when there is no modem and
+    no connection was set up. The action is what its button does: 'up', 'down' or '' for nothing."""
+    st = st if isinstance(st, dict) else {}
+    modems, link = st.get("modems") or [], st.get("connection") or {}
+    if not modems and not link.get("set_up"):
+        return None
+    if not modems:
+        return "NO MODEM", "Plug the modem in. It can take half a minute to appear.", ""
+    best = max(modems, key=lambda m: (m["state"] == "connected", m["state"] == "registered"))
+    words = {"registered": "READY"}.get(best["state"], best["state"].upper())
+    if link.get("active"):
+        action = "down"
+    else:
+        action = "up" if link.get("set_up") and best["state"] not in ("locked", "failed") else ""
+    lines = [best["summary"] + ".", *(st.get("notes") or [])]
+    if not link.get("set_up"):
+        lines.append("To use it, run aiov2_ctl --modem setup with the APN from your mobile provider.")
+    return f"{words}  {best['network']}".strip(), "\n".join(lines), action
 
 
 def can_probe(info):
@@ -379,6 +401,7 @@ def build_panel(win, Switch=None):
         scan_progress = pyqtSignal(dict)
         scan_done = pyqtSignal(dict)
         speed_done = pyqtSignal(object)
+        modem = pyqtSignal(str, str)
 
     class Page(QWidget):
         def __init__(self):
@@ -389,6 +412,8 @@ def build_panel(win, Switch=None):
             self.signals.scan_progress.connect(self.on_scan_progress)
             self.signals.scan_done.connect(self.on_scan_done)
             self.signals.speed_done.connect(self.on_speed_done)
+            self.signals.modem.connect(self.on_modem)
+            self.modem_busy, self.modem_action, self.modem_looked = "", "", None
             self.runner, self.speeding = None, False
             self.speed_source = self.speed_link = self.speed_reading = None
             self.timer = QTimer(self)
@@ -466,6 +491,30 @@ def build_panel(win, Switch=None):
             hl.addWidget(self.progress)
             hl.addWidget(self.bar)
             root.addWidget(head)
+            self.modem_box = QFrame()                         # shown by on_modem, for a modem or a saved connection
+            self.modem_box.setObjectName("card")
+            ml = QVBoxLayout(self.modem_box)
+            modem_tag = keep_height(QLabel("4G MODEM"))
+            modem_tag.setObjectName("tag")
+            modem_row = QHBoxLayout()
+            modem_row.addWidget(modem_tag)
+            modem_row.addStretch(1)
+            ml.addLayout(modem_row)
+            self.modem_title = keep_height(QLabel(""))
+            self.modem_title.setStyleSheet("font-size: 16pt; font-weight: bold;")
+            self.modem_detail = keep_height(QLabel(""))
+            self.modem_detail.setWordWrap(True)
+            self.modem_detail.setStyleSheet("font-size: 12pt; color: #9e9e9e;")
+            for lab in (self.modem_title, self.modem_detail):
+                lab.setTextFormat(Qt.TextFormat.PlainText)
+                ml.addWidget(lab)
+            self.modem_b = button("Connect", self.switch_modem)
+            modem_row = QHBoxLayout()
+            modem_row.addWidget(self.modem_b)
+            modem_row.addStretch(1)
+            ml.addLayout(modem_row)
+            self.modem_box.hide()
+            root.addWidget(self.modem_box)
             box = QFrame()
             box.setObjectName("card")
             bl = QVBoxLayout(box)
@@ -894,6 +943,59 @@ def build_panel(win, Switch=None):
 
         def refresh(self):
             self.run("status", STATUS_ARGS, 10)
+            if self.modem_looked is None or time.monotonic() - self.modem_looked >= MODEM_LOOK_S:
+                self.look_for_modem()
+
+        # ---- the 4G modem, through `aiov2_ctl --modem`. It has its own thread: connecting can take over a minute
+        def look_for_modem(self):
+            self.modem_looked = time.monotonic()
+            if not self.modem_busy and shutil.which("mmcli") and shutil.which("nmcli"):
+                self.run_modem("status")
+
+        def switch_modem(self):
+            if self.modem_action and self.modem_busy in ("", "status"):    # a look under way is dropped by on_modem
+                self.modem_title.setText("Connecting..." if self.modem_action == "up" else "Disconnecting...")
+                self.modem_b.setEnabled(False)
+                self.run_modem(self.modem_action)
+
+        def run_modem(self, what):
+            self.modem_busy = what
+
+            def work():
+                try:
+                    out = subprocess.run(["aiov2_ctl", "--modem", what, "--json"], text=True, capture_output=True,
+                                         timeout=60 if what == "status" else 200)
+                    text = out.stdout or out.stderr
+                except Exception as e:
+                    text = f"Error: {e}"
+                self.signals.modem.emit(what, text)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def on_modem(self, what, text):
+            if what != self.modem_busy:
+                return
+            self.modem_busy, self.modem_looked = "", time.monotonic()
+            why = error_line(text)
+            if why and what != "status":                      # keep the card, and say what went wrong on it
+                self.modem_title.setText("NOT CONNECTED" if what == "up" else "STILL CONNECTED")
+                self.modem_detail.setText(why)
+                self.modem_b.setEnabled(True)
+                return
+            try:
+                card = modem_card(json.loads(text))
+            except (ValueError, TypeError, KeyError, AttributeError):
+                return                                        # an older controller, or no answer: leave it be
+            self.modem_box.setVisible(card is not None)
+            if card is None:
+                return
+            head, detail, self.modem_action = card
+            self.modem_title.setText(head)
+            self.modem_detail.setText(detail)
+            self.modem_b.setText("Disconnect" if self.modem_action == "down" else "Connect")
+            self.modem_b.setEnabled(bool(self.modem_action))
+            if what != "status":
+                win.activity.add("4G modem " + ("connected" if what == "up" else "disconnected"))
 
         def listen(self):
             self.note.setText("Listening for 30 seconds. Nothing is sent.")

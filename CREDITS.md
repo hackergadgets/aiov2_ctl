@@ -119,6 +119,11 @@ Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.m
 - **Rune** by Baph0Mau5 is where I first saw the idea of showing covered streets.
   Covered ground on the Map tab (`ops_gui/coverage.py`) is written fresh, with no
   code from it.
+- **4G modem** (`aio_controller/modem.py`): the order of the steps follows the ClockworkPi
+  [uConsole wiki](https://github.com/clockworkpi/uConsole/wiki/How-to-use-the-4G-extension). Asking for IPv4 and
+  IPv6 together, so IPv6-only networks work, and the route metric that keeps Wi-Fi first follow
+  [uconsole-cloud](https://github.com/mikevitelli/uconsole-cloud) by mikevitelli (MIT). It is written fresh, with
+  no code from either.
 - **ASCII Reef** by a0s (github.com/a0s/ascii-reef), a macOS screen saver, which I
   found through Stephen Paul's GitHub. The ASCII reef screensaver (`ops_gui/reef.py`) is a
   fresh version in Python that follows its look and behaviour. The outline of the

@@ -33,6 +33,7 @@ from .install import (
     update_self, wifi_monitor, wiki_pictures_command
 )
 from .light_sleep import light_sleep_command
+from .modem import modem_command
 from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
 from .sdr_owner import sdr_owner_command
@@ -174,6 +175,7 @@ USAGE:
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
     aiov2_ctl --fan [status|normal|cool] [--yes]
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
+    aiov2_ctl --modem [status|setup APN|up|down|forget] [--json]   (4G modem, kept behind Wi-Fi)
     aiov2_ctl --assess posture|devices|link|explain                (defensive self-assessment of your own network, read-only)
     aiov2_ctl --wifi-listen [--channel 6]                (passive Wi-Fi signal listening for Sense, needs root)
     aiov2_ctl --wifi-survey [--band all] [--pcap]        (passive survey: access points, stations, probes, deauth floods; needs root)
@@ -295,6 +297,8 @@ COMMANDS:
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
   --marauder      Passive ESP32 Marauder scanning and logging (see: aiov2_ctl --marauder)
   --wifi          Wi-Fi radios and a passive scan: radios, scan [--iface wlan0|wlan1] [--json] [--save]
+  --modem         4G through a USB modem: status, setup APN [--auto] [--yes], up, down, forget. Off until set up,
+                  and Wi-Fi stays first. power-on explains why the ClockworkPi 4G card is refused
   --assess        Defensive Wi-Fi self-assessment of your own network, read-only: posture (encryption, WPS,
                   evil-twin, channels), devices (inventory and exposed services, --yes for the confirmed
                   sweep/ports), link --bssid B (signal, roaming, drop-outs). Never transmits.
@@ -350,7 +354,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,
         "--light-sleep": light_sleep_command,
-        "--wifi": wifi_command, "--net": net_command, "--assess": assess_command,
+        "--wifi": wifi_command, "--net": net_command, "--modem": modem_command, "--assess": assess_command,
         "--wifi-survey": survey_command, "--wifi-listen": monitor_command,
         "--wifi-active": wifi_active_command, "--bt-scan": bt_command,
         "--marauder": marauder_command, "--flipper": flipper_command,

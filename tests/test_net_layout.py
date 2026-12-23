@@ -72,7 +72,7 @@ def test_wired_link_card_has_no_overlaps_or_clipping(win, depth):
         assert c.parentWidget().rect().contains(c.geometry()), c
         assert c.height() >= c.minimumSizeHint().height(), c
     from PyQt6.QtWidgets import QLabel
-    tags = [t for t in page.findChildren(QLabel) if t.objectName() == "tag"]
+    tags = [t for t in page.findChildren(QLabel) if t.objectName() == "tag" and t.isVisibleTo(page)]
     assert len(tags) == 3
     for lab in tags + [page.title, page.traffic_note, page.mqtt_note]:
         assert lab.height() >= lab.minimumSizeHint().height() or lab.height() >= lab.heightForWidth(lab.width())
@@ -144,3 +144,25 @@ def test_passive_traffic_shows_conversations(win, monkeypatch, depth):
         assert note.isHidden() and not note.text()
     finally:
         page.stop_traffic()
+
+
+@pytest.mark.parametrize("depth", [False, True])
+def test_the_modem_card_fits_and_its_button_is_reachable(win, depth):
+    import json
+    page = show(win, "Network", depth)
+    page.modem_busy = "status"
+    page.on_modem("status", json.dumps({
+        "modems": [{"state": "registered", "network": "Example Mobile", "summary": "Example LTE Stick: ready to connect"}],
+        "connection": {"set_up": True, "active": False}, "notes": ["A long note about the order of routes. " * 6]}))
+    try:
+        from tests._settle import settle
+        settle(win, win=win)
+        assert page.modem_box.isVisibleTo(page) and page.modem_b.text() == "Connect"
+        for w in (page.modem_title, page.modem_detail, page.modem_b):
+            assert w.parentWidget().rect().contains(w.geometry()), w
+        assert page.modem_detail.height() >= page.modem_detail.heightForWidth(page.modem_detail.width())
+        assert not page.modem_detail.geometry().intersects(page.modem_b.geometry())
+        mine, missed = reachable(win, page)
+        assert page.modem_b in mine and not missed, missed
+    finally:
+        page.modem_box.hide()

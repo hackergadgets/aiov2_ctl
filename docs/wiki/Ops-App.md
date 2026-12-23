@@ -63,7 +63,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Home | unless you turn it off in Settings > General |
 | Shortcuts | unless you turn it off in Settings > General |
 | Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
-| Network | when the uConsole has a wired network port |
+| Network | when the uConsole has a wired network port or a 4G modem |
 | GPS, LoRa, SDR | while that rail is on |
 | Flipper | while a Flipper Zero is plugged in |
 | Marauder | while an ESP32 Marauder board answers |
@@ -278,6 +278,8 @@ The MAC addresses are covered in this picture.
 Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
 
 **Scan** runs nmap, a **Speed test** against your own server runs iperf3 and the traffic monitor runs tcpdump. They come with the optional **Network tools** feature and are not installed by default. When one is missing, the tab names it, its control says so in place of starting, and **Set up network tools** opens that feature in Settings > Features. Nothing is installed until you review and approve the packages there. The download speed test and the rest of the tab work without them.
+
+A **4G modem** card appears when a USB modem is plugged in or a connection has been set up. It shows the state, the network and the signal, with **Connect** and **Disconnect**. See [4G modem](Wi-Fi-and-Bluetooth#4g-modem).
 
 ### MQTT and Home Assistant
 
