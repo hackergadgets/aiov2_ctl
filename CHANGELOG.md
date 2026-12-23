@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- ADS-B works with Debian 13's own `readsb`. Debian builds it without RTL-SDR support, so it could never open the dongle and stopped at once. A small service now reads the dongle for it, and starts and stops with it. It is only set up where it is needed, and your `/etc/default/readsb` is not changed. (#549)
+
+- The SDR rail is no longer power cycled when `readsb` stops for a reason that is not the dongle, such as a bad option. (#549)
+
+- `aiov2_ctl --sdr-owner adsb --yes` waits until aircraft data is being written before it says ADS-B has the dongle, and says what is wrong if it is not. `--doctor` and `--rail-check` say when `readsb` cannot read the dongle, with the command that fixes it. (#549)
+
 - Drones that broadcast Remote ID over Wi-Fi now show too, in a new **Drones** list in Wi-Fi Survey, beside the Bluetooth ones and on the map. `aiov2_ctl --remote-id --wifi` does the same in a terminal. It only listens. (#452)
 
 - Wardrive logs fill in the RCOIs and MfgrId columns when a Passpoint network or a Bluetooth device really sent them. (#500)

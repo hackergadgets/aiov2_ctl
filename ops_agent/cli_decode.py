@@ -308,7 +308,8 @@ def drive_adsb(seconds, as_json):
             try:
                 for _ in _collect_window(seconds, POLL_S):
                     if proc.poll() is not None:
-                        raise DecodeError("readsb exited before the capture finished")
+                        raise DecodeError("readsb exited before the capture finished. Debian 13's cannot read the "
+                                          "dongle itself: use aiov2_ctl --sdr-owner adsb --yes instead")
                     aircraft.read_file(store, path)
             finally:
                 sdr.terminate_process(proc)

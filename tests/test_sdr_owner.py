@@ -109,6 +109,7 @@ class Board:
         monkeypatch.setattr(a.subprocess, "Popen", self.popen)
         monkeypatch.setattr(a.time, "sleep", lambda s: None)
         monkeypatch.setattr(a, "sdr_sound_note", lambda: "")
+        monkeypatch.setattr(a, "readsb_json_present", lambda: True)
 
     def service(self, action, unit):
         self.did.append(f"{action} {unit}")

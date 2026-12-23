@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 from . import asset
+from .adsb_feed import adsb_feed_command
 from .common import rerun_with_sudo
 from .config import GPIO_MAP, print_rails_on_boot_status, set_feature_on_boot
 from .desktop import shared_status
@@ -378,6 +379,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--rail-check": rail_check_command, "--rtc": rtc_status_command,
         "--usb-rail-clear": usb_rail_clear_command, "--usb-rail-mark": usb_rail_mark_command,
         "--remove-apps": remove_apps, "--fix-sdr": fix_sdr, "--sync-rtc": sync_rtc,
+        "--adsb-feed": adsb_feed_command,
     }
     agent_commands = {
         "--decode": "cli_decode", "--transmit": "cli_tx",
