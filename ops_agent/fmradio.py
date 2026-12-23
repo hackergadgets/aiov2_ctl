@@ -295,7 +295,10 @@ class FmRadio:
         return self._rds().get("stereo")
 
     def signal_db(self):
-        return getattr(self._sdr, "signal_db", None)
+        reading = getattr(self._sdr, "signal_db", None)
+        if reading is None and callable(getattr(self._sdr, "snr_db", None)):        # the receiver's own name for it
+            reading = self._sdr.snr_db()
+        return reading
 
     def signal_fraction(self, full_db=SIGNAL_FULL_DB):
         return signal_fraction(self.signal_db(), full_db=full_db)

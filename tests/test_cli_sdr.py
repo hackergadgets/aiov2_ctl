@@ -286,3 +286,21 @@ def test_cli_and_engine_agree_on_device_key(monkeypatch):
     assert cli_sdr._ppm_serial(engine) == engine.ppm_device_key() == "00000042"
     monkeypatch.delenv("RTLSDR_DEVICE")
     assert cli_sdr._ppm_serial(engine) == engine.ppm_device_key() == "1"
+
+
+def test_the_commands_fit_the_real_receiver():
+    """Every other test here uses a stand-in, which hid that the real class was named differently."""
+    from ops_agent import fmradio
+    from ops_agent.sdr import SDR
+    engine = cli_sdr._make_engine()
+    assert type(engine) is SDR and engine.rds_enabled is False
+    for name in ("start_scan", "set_modulation", "start_audio", "start_audio_recording", "stop_audio_recording",
+                 "start_iq_recording", "stop_iq_recording", "read_panadapter", "shutdown"):
+        assert callable(getattr(engine, name)), name
+    for name in ("active", "audio_enabled", "audio_error", "recording_error", "panadapter_proc", "last_error",
+                 "sample_rate", "freq_correction_ppm"):
+        assert hasattr(engine, name), name
+    radio = fmradio.FmRadio(engine)
+    assert radio.signal_db() is None
+    engine.spectrum, engine.s_meter_db = [0.0] * 10, 21.0
+    assert radio.signal_db() == 21.0
