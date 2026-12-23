@@ -2,6 +2,17 @@
 
 ## Unreleased on fork beta
 
+- The Bluetooth scan waits and starts again when the internal card resets itself on the first command after a rest, instead of stopping with "Broken pipe".
+
+- Flipper Zero, from the uConsole:
+  - Start the USB-UART Bridge for the Wi-Fi board, copy Marauder logs and captures to your private folder, and see whether the Flipper is charging. (#22, #37)
+  - Count the NFC, RFID, infrared and sub-GHz files saved on it, and list the names of one kind when you ask. No file is opened. (#37)
+  - Look up a short list of apps in Flipper's own catalogue and install exactly the build you were shown, by checksum. Every install now checks that the app fits your firmware and hardware. (#37)
+  - `--marauder scan --json`, and `--marauder recon` for a longer listen on firmware that has it. (#22, #37)
+  - The kit test covers charging, saved files and Marauder logs, and can start the bridge to check a Wi-Fi board.
+
+- Every controller function now states its types, with a test to keep it that way, and more file paths use pathlib. Nothing changes in use. (#18)
+
 - **Tools > Room check** walks you through a room: Wi-Fi, Bluetooth, trackers, radio carriers and the network. It ends with a private report of what is worth a look, and why. (#475)
 
 - Bluetooth has a **Trackers** list: item trackers near you, whether each one says it is away from its owner, how long it has stayed, and what to do. It only listens, and it is not proof. (#474)

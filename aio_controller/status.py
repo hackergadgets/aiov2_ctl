@@ -673,7 +673,7 @@ def radio_silence_command(args: Sequence[str]) -> int:
         # A desktop kit mode cannot create root's marker lock on first use.
         # Serialise both operations on the existing directory as well.
         import fcntl
-        directory = os.open(os.path.dirname(RADIO_SILENCE_PATH), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory = os.open(Path(RADIO_SILENCE_PATH).parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -1285,7 +1285,7 @@ def check_antennas(iface: str, station_dump: str | None) -> list[DoctorFinding]:
                      "you move, check that antenna's connector is pushed home.")]
 
 
-def _tree_text(path: str) -> str | None:
+def _tree_text(path: str | Path) -> str | None:
     try:
         return Path(path).read_bytes().replace(b"\0", b"").decode("utf-8", "replace").strip()
     except OSError:
@@ -1294,18 +1294,18 @@ def _tree_text(path: str) -> str | None:
 
 def ethernet_facts(root: str = "/") -> tuple[str | None, str | None, list[str]]:
     """(model, the device tree's word for the CM5's Ethernet port or None, the interfaces its driver has made)."""
-    base = os.path.join(root, "proc/device-tree")
-    alias = _tree_text(os.path.join(base, "aliases/ethernet0"))
-    node = os.path.join(base, alias.lstrip("/")) if alias else None
+    base = Path(root) / "proc/device-tree"
+    alias = _tree_text(base / "aliases/ethernet0")
+    node = base / alias.lstrip("/") if alias else None
     # a node with no status at all is on: that is the device tree's own rule
-    status = None if not node or not os.path.isdir(node) else (_tree_text(os.path.join(node, "status")) or "okay")
-    net = os.path.join(root, "sys/class/net")
+    status = None if not node or not os.path.isdir(node) else (_tree_text(node / "status") or "okay")
+    net = Path(root) / "sys/class/net"
     try:
         names = os.listdir(net)
     except OSError:
         names = []
-    wired = [n for n in names if os.path.basename(os.path.realpath(os.path.join(net, n, "device/driver"))) == "macb"]
-    return _tree_text(os.path.join(base, "model")), status, wired
+    wired = [n for n in names if os.path.basename(os.path.realpath(net / n / "device/driver")) == "macb"]
+    return _tree_text(base / "model"), status, wired
 
 
 def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
@@ -1319,17 +1319,17 @@ def _doctor_usb_speeds(root: str = "/sys/bus/usb/devices") -> list[DoctorFinding
     except OSError:
         return []
     for port in ports:
-        folder = os.path.join(root, port)
+        folder = Path(root) / port
         try:
-            bos = Path(folder, "bos_descriptors").read_bytes()
-            speed = float(_tree_text(os.path.join(folder, "speed")) or 0)
+            bos = (folder / "bos_descriptors").read_bytes()
+            speed = float(_tree_text(folder / "speed") or 0)
         except (OSError, ValueError):
             continue                    # interfaces, older kernels, and devices with nothing to declare
-        if tuple(_tree_text(os.path.join(folder, name)) for name in ("idVendor", "idProduct")) == ("0e8d", "7961"):
+        if tuple(_tree_text(folder / name) for name in ("idVendor", "idProduct")) == ("0e8d", "7961"):
             continue                    # the AIO's own Wi-Fi and Bluetooth card: its internal rail is USB 2 only
         # the USB 2 half of a USB 3 hub is meant to be slow, so hubs say nothing useful here
-        if speed and _tree_text(os.path.join(folder, "bDeviceClass")) != "09":
-            found.append((_tree_text(os.path.join(folder, "product")) or f"the device on {port}", speed,
+        if speed and _tree_text(folder / "bDeviceClass") != "09":
+            found.append((_tree_text(folder / "product") or f"the device on {port}", speed,
                           usb3_capable(bos)))
     return check_usb_speeds(found)
 

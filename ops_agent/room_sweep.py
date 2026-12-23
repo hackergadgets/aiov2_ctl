@@ -47,6 +47,7 @@ MIN_READINGS = 3            # in each of the two times in the room
 SWEEP_BANDS = ("fm", "pmr446", "ism433", "ism868")
 SWEEP_PASSES = 4
 STANDS_OUT_DB = 10.0        # stronger than in the other look by this much
+STANDS_OUT_FM_DB = 20.0     # broadcast stations fade: one moved by 11 dB in a minute on a uConsole that had not moved
 KEEP_LOOKS = 5
 
 LIMITS = ("This check cannot show that a room is clear. It misses anything switched off, wired, recording to a card, "
@@ -208,9 +209,10 @@ def carriers(look, other):
         if not ref or (ref["lo"], ref["hi"], len(ref["levels"])) != (band["lo"], band["hi"], len(here)):
             continue
         hits = []
+        enough = STANDS_OUT_FM_DB if key == "fm" else STANDS_OUT_DB
         for c, level in enumerate(here):
             near = [v for v in ref["levels"][max(0, c - 1):c + 2] if v is not None]
-            if level and near and level - max(near) >= STANDS_OUT_DB:
+            if level and near and level - max(near) >= enough:
                 hits.append((c, level, max(near)))
         group = []
         for hit in hits + [None]:

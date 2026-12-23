@@ -319,3 +319,10 @@ def test_the_report_is_saved_privately(tmp_path):
     assert path.read_text() == "hello\n" and stat.S_IMODE(path.stat().st_mode) == 0o600
     with pytest.raises(Denied):
         rp.save_report("again", 0, store)
+
+
+def test_a_fading_broadcast_station_does_not_stand_out():
+    def look(key, level):
+        return {"t": 1, "where": "x", "bands": {key: {"lo": 100.0, "hi": 104.0, "levels": [0.0, level, 0.0, 0.0]}}}
+    assert rs.carriers(look("ism433", 11.0), look("ism433", 0.0))
+    assert not rs.carriers(look("fm", 11.0), look("fm", 0.0)) and rs.carriers(look("fm", 25.0), look("fm", 0.0))
