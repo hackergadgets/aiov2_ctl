@@ -1,7 +1,10 @@
 """Just Squelch's face, as big as the screen allows, with every port on the case wired into his brain.
 
-It is the same face and the same wires as the full view (squelch_stage), without the body. While a radio is playing his
-mouth holds the frequency or the station, and the receiver's own waterfall runs behind him in the theme's colours."""
+The face fills the screen. His mouth is a waveform between two lips: it takes the shape of his own words, the radio's
+sound or the room's. The brain lies dim in a hollow behind his eyes, where the wires end, and a fold of it lights now and
+then. While a radio plays, the station is on a small plate over his eyes and the receiver's waterfall runs behind him."""
+import math
+
 try:
     import numpy as np
 except ImportError:                                         # everything but the waterfall works without it
@@ -11,8 +14,14 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 
 from . import squelch_body as him, squelch_stage as stage, style
 
-WIDE, HIGH, BROW = 98, 50, 21                               # the face, and how far below the top of the brain it starts
-MOUTH = (74, 13, 32)                                        # the radio mouth: columns, rows, and its first row in the face
+WIDE, HIGH = 98, 50                                         # the face
+EYE_AT, CHEEKS = ((29, 22), (69, 22)), ((12, 34), (79, 34))  # the middle of each eye, and the corner of each cheek
+MOUTH_X, MOUTH_Y, BARS = 49, 40, 23                         # the middle of his mouth, and the bars across it
+HOLLOW = (49, 20, 82, 34)                                   # its middle, width and height
+REST, FLASH = .26, .55                                      # how far the brain is from the dark of the hollow to its colour
+# Each mouth while he talks: columns, rows, rows of teeth, rows of tongue.
+MOUTHS = {"closed": (25, 3, 0, 0), "teeth": (31, 7, 2, 0), "narrow": (35, 7, 1, 0), "mid": (37, 9, 1, 0), "open": (41, 13, 2, 2),
+          "round": (17, 13, 0, 1), "small": (11, 9, 0, 0), "tongue": (37, 11, 1, 3)}
 BRAIN = ("......######....######......",
          "....##########.##########....",
          "..#####..#####.#####..#####..",
@@ -93,34 +102,152 @@ def into_brain(ports, size, brain, face, unit):
     return found
 
 
-class Head(stage.Stage):
-    """`signal()` gives what a radio is playing in a few words, or "". `spectrum()` gives the receiver's latest line, or None."""
+def oval(wide, high):
+    """[(row, half its width)] of a stepped oval round its own middle, in units."""
+    out = []
+    for row in range(high):
+        up = (row + .5 - high / 2) / (high / 2)
+        out.append((row - high / 2, round(wide / 2 * math.sqrt(max(0.0, 1 - up * up)))))
+    return out
 
-    def __init__(self, parent, look_of, overlay=lambda: None, backdrop=None, signal=lambda: "", spectrum=lambda: None, **more):
+
+def line_mouth(pen, heights, lift, ink):
+    """A mouth as one joined line with a bar at every other column. `lift(i)` is how far up column i sits."""
+    many = len(heights)
+    left = MOUTH_X - many + 1
+    spots = [(left + 2 * i, MOUTH_Y - lift(i), high) for i, high in enumerate(heights)]
+    for grow, colour in ((1, "screen"), (0, ink)):          # a dark edge first, so that it stands out from the waterfall
+        for i, (x, y, high) in enumerate(spots):
+            wide = 2 if i < many - 1 else 1
+            pen.box(x - grow, y - grow, wide + 2 * grow, 2 + 2 * grow, colour)
+            if high:
+                pen.box(x - grow, y - high - grow, 1 + 2 * grow, 2 * high + 2 + 2 * grow, colour)
+
+
+def lip_mouth(pen, shape, beat):
+    """An open mouth: two lips, the dark between them, teeth and tongue, and his voice as bars inside."""
+    wide, high, teeth, tongue = MOUTHS.get(shape, MOUTHS["mid"])
+    rows = [(MOUTH_Y + row + .5, half) for row, half in oval(wide, high)]
+    for y, half in rows:
+        pen.box(MOUTH_X - half - 1, y - 1, 2 * half + 3, 3, "screen")
+    for y, half in rows:
+        pen.box(MOUTH_X - half, y, 2 * half + 1, 1, "accent")
+    if high <= 3:
+        return
+    dark = him.mix(pen.inks["screen"], pen.inks["accent"], .22)
+    inner = [(MOUTH_Y + row + .5, half) for row, half in oval(wide - 2, high - 2)]
+    for y, half in inner:
+        pen.box(MOUTH_X - half, y, 2 * half + 1, 1, dark)
+    reach = max(half for _, half in inner)
+    for i in range(-reach + 2, reach - 1, 2):               # the bars never touch the lips, so it still reads as a mouth
+        room = max((y for y, half in inner if half > abs(i) + 1), default=MOUTH_Y) - MOUTH_Y
+        up = round(min(2, max(0, room - 1)) * (.35 + .65 * abs(math.sin(i * .9 + beat * .8) * math.cos(i * .35 - beat * .5))))
+        pen.box(MOUTH_X + i, MOUTH_Y - up + .5, 1, 2 * up + 1, "accent")
+    for y, half in inner[:teeth]:
+        pen.box(MOUTH_X - half + 1, y, 2 * half - 1, 1, max(pen.inks["text"], pen.inks["screen"], key=lambda ink: ink.lightness()))
+    for y, half in inner[len(inner) - tongue:]:
+        pen.box(MOUTH_X - round(half * .6), y, 2 * round(half * .6) + 1, 1, "accent2")
+
+
+def mouth(pen, look, beat, playing=False, wave=()):
+    """His mouth for this moment. `beat` counts frames, `wave` is the shape of the radio's sound, loudest first in the middle."""
+    s, beat, middle = look.state, 0 if look.still else beat, BARS // 2
+
+    def smile(i, deep=3):
+        return round(deep * ((i - middle) / middle) ** 2)
+
+    def taper(i, half=middle):
+        return math.sqrt(max(0.0, 1 - ((i - half) / (half + 1)) ** 2))
+    if s == him.TALKING:
+        if look.mouth != "rest" or look.still:
+            lip_mouth(pen, "mid" if look.still else look.mouth, beat // 2)
+        else:
+            line_mouth(pen, [0] * BARS, smile, "accent")
+    elif s == him.HEARD:
+        lip_mouth(pen, "teeth", 0)
+    elif s == him.LISTENING:
+        line_mouth(pen, [round(taper(i) * (1 + look.level * 4 * abs(math.sin(i * .8 + beat * .35)))) if look.level else 0
+                         for i in range(BARS)], lambda i: smile(i, 2), "good")
+    elif s == him.THINKING:
+        at = beat // 2 % (BARS + 8) - 4
+        line_mouth(pen, [max(0, 2 - abs(i - at)) if not look.still else 0 for i in range(BARS)], lambda i: round(i / BARS * 2), "info")
+    elif s == him.ERROR:
+        line_mouth(pen, [0] * BARS, lambda i: 3 - smile(i, 4), "accent")
+    elif s == him.STOPPED:
+        line_mouth(pen, [0] * 13, lambda i: 0, "accent")
+    elif playing:                                           # the radio sings through him
+        def loud(i):
+            if wave:
+                return wave[min(len(wave) - 1, abs(i - middle))]
+            return .25 if look.still else .3 + .3 * math.sin(i * .7 - beat * .22) * math.sin(beat * .09 + 1)
+        line_mouth(pen, [round(taper(i) * 5 * loud(i)) for i in range(BARS)], lambda i: smile(i, 2), "accent")
+    elif s == him.ASLEEP:
+        many = 9 if look.still or look.tick // 12 % 2 else 11
+        line_mouth(pen, [0] * many, lambda i: 0, "muted")
+    else:                                                   # at rest a small ripple crosses the smile now and then
+        at = beat // 2 % 130
+        line_mouth(pen, [max(0, 2 - abs(i - at)) if not look.still else 0 for i in range(BARS)], smile, "accent")
+
+
+class Head(stage.Stage):
+    """`signal()` gives what a radio is playing in a few words, or "". `spectrum()` gives the receiver's latest line, or
+    None. `wave()` gives the shape of its sound, or ()."""
+
+    def __init__(self, parent, look_of, overlay=lambda: None, backdrop=None, signal=lambda: "", spectrum=lambda: None,
+                 wave=lambda: (), **more):
         super().__init__(parent, look_of, overlay, backdrop, **more)
-        self.signal, self.spectrum = signal, spectrum
+        self.signal, self.spectrum, self.wave = signal, spectrum, wave
         self.words, self.fall, self.latest, self.fed, self.shade = "", None, None, 0.0, (None, None)
 
     # ---- where things go
 
     def unit(self):
-        return max(2, min(8, (self.height() - 190) // (BROW + HIGH), (self.width() - 300) // WIDE))
+        below = 220 if self.height() >= 600 else 130        # his words and the keys, and the plate over his eyes
+        return max(2, min(16, (self.height() - below) // HIGH, (self.width() - 300) // WIDE))
 
     def case(self):
         """The face. It has no edges of its own: this is the room it takes."""
         u = self.unit()
-        room = self.height() - 150 - (BROW + HIGH) * u
-        return QRect((self.width() - WIDE * u) // 2, max(44, 24 + room // 2) + BROW * u, WIDE * u, HIGH * u)
+        return QRect((self.width() - WIDE * u) // 2, 44 if self.height() >= 600 else 24, WIDE * u, HIGH * u)
+
+    def eyes(self):
+        """The room each eye takes when it looks straight ahead."""
+        u, face, big = self.unit(), self.case(), self.eye_unit()
+        return [QRect(face.left() + x * u - him.EYE_W * big // 2, face.top() + y * u - him.EYE_H * big // 2, him.EYE_W * big, him.EYE_H * big)
+                for x, y in EYE_AT]
+
+    def eye_unit(self):
+        return round(self.unit() * 1.5)
+
+    def mouth_rect(self):
+        u, face = self.unit(), self.case()
+        return QRect(face.left() + (MOUTH_X - BARS - 2) * u, face.top() + (MOUTH_Y - 8) * u, (2 * BARS + 5) * u, 16 * u)
 
     def brain(self):
         u, face = self.unit(), self.case()
-        size = max(1, round(u * 1.25))
-        return QRect(self.width() // 2 - LOBE_W * size // 2, face.top() - BROW * u, LOBE_W * size, LOBE_H * size)
+        size = max(1, round(u * 1.8))
+        return QRect(self.width() // 2 - LOBE_W * size // 2, face.top() + HOLLOW[1] * u - LOBE_H * size // 2, LOBE_W * size, LOBE_H * size)
+
+    def roots(self):
+        """Where the wires end: the brain, and the outer side of each eye."""
+        brain, (one, other) = self.brain(), self.eyes()
+        left = min(brain.left(), one.left() - self.unit())
+        return QRect(left, brain.top(), max(brain.right(), other.right() + self.unit()) - left + 1, brain.height())
+
+    def plate_rect(self):
+        """Where the station is shown: over his eyes, where a radio has its dial."""
+        tall = self.height() >= 600
+        return QRect(self.width() // 2 - 124, 16 if tall else 6, 248, 34 if tall else 24)
 
     def caption_rect(self):
-        case = self.case()
-        wide, top = min(self.width() - 80, max(case.width(), 520)), case.bottom() + 10
+        case, u = self.case(), self.unit()
+        wide, top = min(self.width() - 80, max(case.width(), 520)), case.top() + (MOUTH_Y + 8) * u
         return QRect((self.width() - wide) // 2, top, wide, max(28, self.height() - top - 88))
+
+    def areas(self):
+        """{part: the room it is drawn in}"""
+        case, u = self.case(), self.unit()
+        return {"brain": self.brain(), "eyes": QRect(case.left(), 0, case.width(), case.top() + (MOUTH_Y - 2) * u), "mouth": self.mouth_rect()}
 
     # ---- moving
 
@@ -159,7 +286,7 @@ class Head(stage.Stage):
             self.setAccessibleName("Squelch: " + him.WORDS[look.state] + (", playing " + words if words else ""))
         dirty, old = QRegion(), self.dots
         fresh = self.parts(look)
-        for part, area in (("brain", self.brain()), ("face", self.case())):
+        for part, area in self.areas().items():
             if fresh[part] != self.squares.get(part):
                 dirty += area
         self.look, self.squares, self.dots = look, fresh, self.find_dots(look)
@@ -173,33 +300,82 @@ class Head(stage.Stage):
 
     # ---- drawing
 
-    def on_air(self, look):
-        """Whether his mouth holds what is playing. His own words come first."""
-        return bool(self.words) and look.state in (him.READY, him.ASLEEP)
-
     def parts(self, look):
-        """{"brain": squares, "face": squares}"""
+        """{"brain": squares, "eyes": squares, "mouth": squares}"""
         u, case, box = self.unit(), self.case(), self.brain()
-        face = him.List(case.left(), case.top(), u, self.ink)
-        him.face(face, look, mouthed=not self.on_air(look))
+        eyes, lips = (him.List(case.left(), case.top(), u, self.ink) for _ in range(2))
+        for eye in self.eyes():                             # clear of the brain, so nothing behind an eye can take from it
+            eyes.cut((eye.left() - case.left()) / u - 2, (eye.top() - case.top()) / u - 2, eye.width() / u + 4, eye.height() / u + 4, 2, self.dark())
+        him.face(eyes, look, mouthed=False, big=(self.eye_unit(), EYE_AT, CHEEKS))
+        mouth(lips, look, self.steps, bool(self.words) and look.state in (him.READY, him.ASLEEP), self.wave() if self.words else ())
         brain = him.List(box.left(), box.top(), box.width() // LOBE_W, self.ink)
-        t = 0 if look.still else look.tick
         hue = {him.THINKING: "info", him.LISTENING: "good", him.HEARD: "good", him.ERROR: "warn", him.ASLEEP: "muted"}.get(look.state, "accent")
-        base = him.mix(self.ink["screen"], self.ink[hue], .45 if look.state == him.ASLEEP else .7)
+        base = him.mix(self.dark(), self.ink[hue], REST)
         for y, row in enumerate(BRAIN):
             for long, x in him.runs(row):
                 brain.box(x, y, long, 1, base)
-        if look.state != him.ASLEEP:                        # what he is taking in, as cells that light in turn
-            busy = look.state == him.THINKING or any(self.flow(name) for name in self.wires)
-            for i in range(14 if look.state == him.THINKING else 6 if busy else 2):
-                at = (i * 53 + (t // 2 if busy else 0) * 31) % (LOBE_W * LOBE_H)
-                x, y = at % LOBE_W, at // LOBE_W
-                if BRAIN[y][x] == "#":
-                    brain.box(x, y, 1, 1, "text")
-        return {"brain": brain.kept, "face": face.kept}
+        for fold, part in self.flashes(look):
+            ink = him.mix(self.dark(), self.ink[hue], REST + (FLASH - REST) * part)
+            for y in range(fold // 3 * 7, fold // 3 * 7 + 7):
+                for long, x in him.runs(BRAIN[y][fold % 3 * 10:fold % 3 * 10 + 10]):
+                    brain.box(x + fold % 3 * 10, y, long, 1, ink)
+        return {"brain": brain.kept, "eyes": eyes.kept, "mouth": lips.kept}
+
+    def flashes(self, look):
+        """[(which sixth of the brain, how bright from 0 to 1)] that is lit now: one every seven seconds or so, and more often
+        while he thinks or takes something in. Never with Reduce motion on."""
+        if look.still or look.state == him.ASLEEP:
+            return []
+        busy = look.state == him.THINKING or any(self.flow(name) for name in self.wires)
+        every, out = (45 if look.state == him.THINKING else 80) if busy else 175, []
+        turn, at = divmod(self.steps, every)
+        at -= turn * 67 % (every - 14)                      # not on a beat that can be counted
+        if 0 <= at < 12:
+            out.append((turn * 5 % 6 if turn % 2 else turn * 2 % 6, 1.0 if at < 6 else .5))
+        return out
+
+    def dot_unit(self):
+        return max(2, round(self.unit() * .6))              # his eyes are what to look at, not the wires
+
+    def dark(self):
+        """The bottom of the hollow."""
+        return him.mix(style.TOKENS[style.theme()]["bg"], "#000000", .4 if style.theme() == "dark" else .1)
+
+    def find_dots(self, look):
+        """The pixels on the wires, which fade as they go down into the hollow."""
+        u, case, dark, out = self.unit(), self.case(), self.dark(), []
+        mx, my, wide, high = case.left() + HOLLOW[0] * u, case.top() + HOLLOW[1] * u, HOLLOW[2] * u / 2, HOLLOW[3] * u / 2
+        for x, y, size, ink in super().find_dots(look):
+            far = ((x - mx) / wide) ** 2 + ((y - my) / high) ** 2
+            out.append((x, y, size, him.mix(QColor.fromRgba(ink), dark, min(.75, 1.1 - far)).rgba() if far < 1 else ink))
+        return out
+
+    def clearing(self, p):
+        """The waterfall fades out behind his face, so that no band of it cuts through him."""
+        u, case = self.unit(), self.case()
+        veil = QColor(style.TOKENS[style.theme()]["bg"])
+        veil.setAlphaF(.42)
+        for grow in (6, 3, 0, -3):
+            for row, half in oval(WIDE + 2 * grow, HIGH + 2 * grow):
+                p.fillRect(case.left() + (MOUTH_X - half) * u, case.top() + round((HIGH / 2 + 1 + row) * u), 2 * half * u, u, veil)
+
+    def hollow(self, p):
+        """Steps going down behind his face, each darker than the last, with one rim. They dim whatever is under them."""
+        u, case, (x, y, wide, high) = self.unit(), self.case(), HOLLOW
+        for scale, part in ((1, .4), (.88, .5), (.76, .6)):
+            veil, rows = QColor(self.dark()), oval(round(wide * scale), round(high * scale / 2) * 2)
+            veil.setAlphaF(part if style.theme() == "dark" else part * .6)
+            edge = QColor(him.mix(self.dark(), style.TOKENS[style.theme()]["text"], .16))
+            for at, (row, half) in enumerate(rows):
+                top, left = case.top() + round((y + row) * u), case.left() + (x - half) * u
+                p.fillRect(left, top, 2 * half * u, u, veil)
+                beyond = rows[at + 1][1] if row > 0 and at + 1 < len(rows) else half - 1 if row > 0 else half
+                if beyond < half and scale == 1:            # the light catches the lower lip only
+                    for start in (left, left + (half + beyond) * u):
+                        p.fillRect(start, top + u - 2, (half - beyond) * u, 2, edge)
 
     def build(self):
-        u, face, box, t = self.unit(), self.case(), self.brain(), style.TOKENS[style.theme()]
+        u, face, t = self.unit(), self.case(), style.TOKENS[style.theme()]
         self.key, self.wires = self.wanted(), {}
         ratio = self.devicePixelRatioF()
         self.pixmap = QPixmap(self.size() * ratio)          # the page behind, and over it the wires on their own
@@ -214,8 +390,9 @@ class Head(stage.Stage):
         self.looms.setDevicePixelRatio(ratio)
         self.looms.fill(QColor(0, 0, 0, 0))
         p, ports = QPainter(self.looms), self.ports()
-        lines = into_brain([port[:3] for port in ports], (self.width(), self.height()), box, face, u)
-        thick = max(2, min(4, u - 2))
+        lines = into_brain([port[:3] for port in ports], (self.width(), self.height()), self.roots(), face, u)
+        thick = max(2, min(4, u - 3))
+        self.clearing(p)
         for name, _edge, _middle, colour, joined in ports:
             points = lines[name]
             self.wires[name] = (*stage.along(points), colour, joined)
@@ -226,6 +403,7 @@ class Head(stage.Stage):
             for (x, y), pad in ((points[-1], thick + 6), (points[0], thick + 6)):
                 p.fillRect(x - pad // 2, y - pad // 2, pad, pad, QColor(t["border"]))
                 p.fillRect(x - pad // 2 + 2, y - pad // 2 + 2, pad - 4, pad - 4, QColor(colour) if joined else QColor(t["bg"]))
+        self.hollow(p)
         p.end()
         self.ink = self.inks()
         self.dots, self.squares = self.find_dots(self.look), self.parts(self.look)
@@ -242,7 +420,7 @@ class Head(stage.Stage):
     def paintEvent(self, event):
         if self.pixmap is None or self.key is None or self.key[:2] != (self.width(), self.height()):
             self.build()
-        p, t, u, region = QPainter(self), style.TOKENS[style.theme()], self.unit(), event.region()
+        p, t, region = QPainter(self), style.TOKENS[style.theme()], event.region()
         if self.fall is None:
             p.drawPixmap(0, 0, self.pixmap)
         else:
@@ -250,28 +428,25 @@ class Head(stage.Stage):
         p.drawPixmap(0, 0, self.looms)
         for x, y, size, ink in self.dots:
             p.fillRect(x, y, size, size, QColor.fromRgba(ink))
-        for part, area in (("brain", self.brain()), ("face", self.case())):
+        for part, area in self.areas().items():
             if region.intersects(area):
                 for x, y, w, h, ink in self.squares[part]:
                     p.fillRect(x, y, w, h, QColor.fromRgba(ink))
-        if self.on_air(self.look) and region.intersects(self.case()):
-            self.radio_mouth(p, u, t)
+        if self.words and region.intersects(self.plate_rect()):
+            self.plate(p, t)
         if self.caption and region.intersects(self.caption_rect()):
             stage.caption(p, self.caption, self.caption_rect(), t)
         p.end()
 
-    def radio_mouth(self, p, u, t):
-        """His mouth open round the frequency, or the station's name."""
-        case, (columns, rows, top) = self.case(), MOUTH
-        pen = him.Pen(p, case.left(), case.top(), u, self.ink)
-        left = him.MOUTH_X - columns // 2
-        pen.cut(left, top, columns, rows, 3, "accent")
-        pen.cut(left + 1, top + 1, columns - 2, rows - 2, 2, "screen")
-        box = QRect(case.left() + (left + 3) * u, case.top() + (top + 1) * u, (columns - 6) * u, (rows - 2) * u)
-        for size in (64, 48, 32, 24, 16):                   # as large as fits between his lips
-            p.setFont(style.pixel_font(size))
-            metrics = p.fontMetrics()
-            if metrics.height() <= box.height() + 4 and metrics.horizontalAdvance(self.words) <= box.width():
-                break
+    def plate(self, p, t):
+        """What is playing, on a small plate like a radio's dial, with a light that says it is live."""
+        box = self.plate_rect()
+        p.setFont(style.pixel_font(24 if box.height() > 28 else 16))
+        words = p.fontMetrics().elidedText(self.words, Qt.TextElideMode.ElideRight, box.width() - 38)
+        wide = p.fontMetrics().horizontalAdvance(words) + 38
+        box = QRect(box.center().x() - wide // 2, box.top(), wide, box.height())
+        p.fillRect(box, QColor(t["border"]))
+        p.fillRect(box.adjusted(2, 2, -2, -2), QColor(t["panel"]))
+        p.fillRect(box.left() + 10, box.center().y() - 3, 8, 8, QColor(t["toast_info"]))
         p.setPen(QColor(t["text"]))
-        p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), metrics.elidedText(self.words, Qt.TextElideMode.ElideRight, box.width()))
+        p.drawText(box.adjusted(26, 0, -10, 0), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), words)

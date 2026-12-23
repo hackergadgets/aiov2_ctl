@@ -78,7 +78,7 @@ def speaks(settings):
 
 
 def on_air(win):
-    """What a radio is playing now, in a few words for his mouth: a frequency or a station's name, else ""."""
+    """What a radio is playing now, in a few words for the plate over his eyes: a frequency or a station's name, else ""."""
     from . import squelch_control as control
     engine = getattr(control, "sdr_engine", lambda _win: None)(win)
     if engine is not None and getattr(engine, "audio_enabled", False):
@@ -92,6 +92,13 @@ def spectrum(win):
     from . import squelch_control as control
     engine = getattr(control, "sdr_engine", lambda _win: None)(win)
     return getattr(engine, "spectrum", None) or None
+
+
+def wave(win):
+    """The shape of the radio's sound for his mouth, or () when there is none to be had."""
+    from . import squelch_control as control
+    engine = getattr(control, "sdr_engine", lambda _win: None)(win)
+    return getattr(engine, "heard_wave", tuple)() or ()
 
 
 def save(win, key, value):
@@ -305,7 +312,8 @@ class View(QWidget):
         # Just him, with the wires from the ports.
         glow = lambda: getattr(win, "edge_overlay", None)   # noqa: E731
         self.whole = squelch_stage.Stage(self, self.look, glow, self.backdrop)
-        self.head = squelch_head.Head(self, self.look, glow, self.backdrop, lambda: on_air(win), lambda: spectrum(win))
+        self.head = squelch_head.Head(self, self.look, glow, self.backdrop, lambda: on_air(win), lambda: spectrum(win),
+                                      lambda: wave(win))
         self.whole.hide()
         self.head.hide()
         self.stage = self.head if win.settings.get(HEAD) else self.whole

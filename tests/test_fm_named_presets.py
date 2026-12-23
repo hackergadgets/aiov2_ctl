@@ -100,3 +100,11 @@ def test_tune_to_preset_only_names_true_stations(stores):
     e.freq_mhz = 92.0
     assert e.tune_to_preset(1) == ("96 MHz", 96.0)
     assert e.preset_name is None
+
+
+def test_a_second_quick_press_goes_on_from_the_first(stores):
+    e = engine()
+    e.active, e.fm_scan_found, e.freq_mhz = True, [92.0, 96.0, 99.0], 92.0
+    e.set_modulation = lambda *a, **k: None
+    e.request_tune = lambda mhz, recenter=True: setattr(e, "pending_freq", mhz)
+    assert [e.tune_to_preset(1)[1] for _ in range(2)] == [96.0, 99.0] and e.tune_to_preset(-1)[1] == 96.0

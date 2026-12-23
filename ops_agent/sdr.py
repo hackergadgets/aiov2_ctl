@@ -871,6 +871,7 @@ AUDIO_LIMIT_THRESH = 0.7              # soft limiter: linear below this...
 AUDIO_LIMIT_CEIL = 0.95              # ...tanh knee compressing up to this ceiling
 SQUELCH_FADE_S = 0.007               # 5-10 ms fade in/out so squelch does not click
 
+WAVE_BARS = 12                              # how many levels the shape of the sound is given in
 HEARD_SNR_DB = 8.0                   # over the noise, before it counts as a station and not hiss
 
 
@@ -1056,6 +1057,7 @@ class SDR:
         self.audio_channel_snr = None
         self.duck = 1.0                  # Squelch turns the sound down while somebody is talking to him
         self._ducked = 1.0
+        self._wave = ()
         self._heard = (0.0, 0.0)         # (when, how loud) of the last real signal
         self._capture_signature = None   # hardware config the running rtl_sdr was started with
         self.active = False
@@ -1802,10 +1804,9 @@ class SDR:
         if not self.active or not self.FM_PRESETS:
             return None
 
-        current = self.current_preset()
-        if current is None:
-            return None
-
+        waiting = getattr(self, "pending_freq", None)
+        at = self.freq_mhz if waiting is None else waiting  # a second quick press goes on from the first
+        current = min(self.FM_PRESETS, key=lambda item: abs(item[1] - at))
         current_index = self.FM_PRESETS.index(current)
         next_index = (current_index + step) % len(self.FM_PRESETS)
         preset_name, freq_mhz = self.FM_PRESETS[next_index]
@@ -3501,11 +3502,18 @@ class SDR:
         level = float(np.sqrt(np.mean(np.square(pcm16[::4], dtype=np.float32)))) / 32767.0
         if level > 0.003:
             self._heard = (time.monotonic(), min(1.0, (level * 5) ** 0.6))
+            parts = np.array_split(np.abs(pcm16[::4].astype(np.float32)), WAVE_BARS)
+            peaks = np.array([part.max() if len(part) else 0.0 for part in parts])
+            self._wave = tuple((peaks / max(1.0, peaks.max()) * self._heard[1]).tolist())
 
     def heard_level(self, now=None):
         """0 when no station is coming in now, otherwise how loud it is up to 1."""
         when, level = self._heard
         return level if self.audio_enabled and (time.monotonic() if now is None else now) - when < 0.6 else 0.0
+
+    def heard_wave(self):
+        """The shape of the newest piece of a real signal, as WAVE_BARS levels from 0 to 1, or () when there is none."""
+        return self._wave if self.heard_level() else ()
 
     def _turned_down(self, pcm16):
         """The sound as it goes to the speaker, which slides to a new level so that it never clicks. Recordings are not touched."""

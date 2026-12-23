@@ -237,9 +237,12 @@ class Stage(QWidget):
         if not dirty.isEmpty():
             self.update(dirty)
 
+    def dot_unit(self):
+        return self.unit()
+
     def find_dots(self, look):
         """[(x, y, size, colour)] of every pixel on a wire now."""
-        u, now, out, t = self.unit(), self.clock(), [], style.TOKENS[style.theme()]
+        u, now, out, t = self.dot_unit(), self.clock(), [], style.TOKENS[style.theme()]
         if look.state != him.THINKING and not any(self.flow(name) for name in self.wires):
             return out
         shades = {}

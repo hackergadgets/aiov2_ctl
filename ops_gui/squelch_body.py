@@ -185,8 +185,10 @@ def head(pen, look):
     face(pen.inside(sx, sy), look)
 
 
-def face(face, look, mouthed=True):
-    """Only the eyes, cheeks and mouth. Without `mouthed` the mouth is left for something else to draw."""
+def face(face, look, mouthed=True, big=None):
+    """Only the eyes, cheeks and mouth. Without `mouthed` the mouth is left for something else to draw. `big` is
+    (the eyes' own unit, the middle of each eye, the corner of each cheek), for a face with more room."""
+    page, cheeks = face, ((17, 29), (74, 29)) if big is None else big[2]
     s, t = look.state, 0 if look.still else look.tick
     nod = (0, 2, 2, 1)[t] if s == HEARD and t < 4 else 0
     dx, dy, tall, drop = 0, nod, EYE_H, 0
@@ -200,6 +202,12 @@ def face(face, look, mouthed=True):
     elif s == ERROR:
         dy = 1
     for side, left in enumerate(EYES):
+        if big is not None:
+            x, y = big[1][side]
+            face = copy.copy(page)
+            face.u = big[0]
+            face.x = page.x + round(x * page.u) - round((left + EYE_W / 2) * big[0])
+            face.y = page.y + round(y * page.u) - round((EYE_Y + EYE_H / 2) * big[0])
         shut = blinking(look) and not (side and look.tick % 141 > 94)     # now and then a wink
         if s == ASLEEP or shut:
             face.box(left, EYE_Y + 7 + dy, EYE_W, 2, ink)
@@ -218,15 +226,19 @@ def face(face, look, mouthed=True):
         if brow:
             if s == TALKING and t // 9 % 4 == 0:
                 brow = (2, 2)
-            y = 8 - brow[side] + nod
+            y, wide, hair = 8 - brow[side] + nod, EYE_W + 2, "muted"
+            if big is not None:                             # shorter, nearer and in the colour of his mood
+                y, wide = y + 1.4, EYE_W - 1
+                hair = {THINKING: "info", LISTENING: "good", ERROR: "warn", STOPPED: "accent2"}.get(s, "accent")
             if s == ERROR:                                  # worried: the inside ends up
                 for i in range(4):
-                    face.box(left - 1 + i * 2, y + (3 - i if side == 0 else i), 3, 1.5, "muted")
+                    face.box(left - 1 + i * 2, y + (3 - i if side == 0 else i), 3, 1.5, hair)
             else:
-                face.box(left - 1 + dx, y, EYE_W + 2, 1.5, "muted")
+                face.box(left + (EYE_W - wide) / 2 + dx, y, wide, 1.5, hair)
+    face = page
     if s in (READY, TALKING, HEARD):                        # a little colour in his cheeks
-        for left in (17, 74):
-            face.dither(left, 29 + nod, 7, 3, mix(face.inks["screen"], face.inks["accent"], .75))
+        for left, top in cheeks:
+            face.dither(left, top + nod, 7, 3, mix(face.inks["screen"], face.inks["accent"], .75))
     if mouthed:
         mouth(face, look, nod, drop)
     if s == ASLEEP:

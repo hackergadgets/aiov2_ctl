@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- Squelch's face view: the face fills the screen. His mouth is a waveform between two lips that follows the radio's own sound, the room, or his words. The station is on a plate over his eyes. The brain is dim in a hollow behind them, where the wires end, and lights up now and then.
+- Stepping through FM presets: a second quick press goes on from the first instead of landing on the same station.
 - The kit test ends with its results in the middle of the window, failures first. One button is filled, the one to press: Close when nothing failed, Prepare report when something did.
 - The guided tour and the kit test use depth buttons only when Depth controls is on.
 - Squelch: a lone "stop" heard as "it's top" now stops the sound straight away.

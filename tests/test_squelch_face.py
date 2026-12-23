@@ -552,19 +552,90 @@ def test_the_swap_between_his_face_and_all_of_him_is_kept(win):  # noqa: F811
 
 
 @pytest.mark.parametrize("size", [(1280, 720), (1280, 480), (1024, 600)])
-def test_wires_into_his_brain_never_cross_or_touch_his_face(size):
+def test_wires_into_his_brain_never_cross_or_reach_his_eyes_or_mouth(size):
     from ops_gui import squelch_head as head
     view = head.Head(None, lambda: him.Look())
     view.resize(*size)
     ports = [(name, edge, round(at * (size[1] / 720 if edge in ("left", "right") else size[0] / 1280))) for name, edge, at in UCONSOLE]
-    lines = head.into_brain(ports, size, view.brain(), view.case(), view.unit())
+    lines = head.into_brain(ports, size, view.roots(), view.case(), view.unit())
     crossed, drawn = crossings(lines)
-    assert len(lines) == len(ports) and not crossed and view.rect().contains(view.case()) and view.rect().contains(view.brain())
+    kept = [*view.eyes(), view.mouth_rect()]
+    assert len(lines) == len(ports) and not crossed and all(view.rect().contains(part) for part in (view.case(), view.brain(), *kept))
+    assert view.unit() * head.HIGH > size[1] * .55 and view.caption_rect().top() >= kept[0].bottom() and view.caption_rect().bottom() < size[1] - 84
+    assert not any(part.intersects(view.plate_rect()) for part in kept) and not kept[2].intersects(view.caption_rect())
     for name, cells in drawn.items():
-        assert not any(view.case().contains(x * 2, y * 2) for x, y in cells), name
+        assert not any(part.contains(x * 2, y * 2) for x, y in cells for part in kept), name
 
 
-def test_his_mouth_and_the_waterfall_follow_the_radio():
+def face_view(look, words="", wave=()):
+    from ops_gui import squelch_head as head
+    now = [look, words, wave]
+    view = head.Head(None, lambda: now[0], signal=lambda: now[1], wave=lambda: now[2])
+    view.resize(1280, 720)
+    view.words = words
+    view.look = look
+    view.build()
+    return view, now
+
+
+def test_the_station_is_on_a_plate_and_his_mouth_still_moves():
+    quiet, _ = face_view(him.Look())
+    view, _now = face_view(him.Look(), "98.8 MHz WFM", (1.0, .5) * 6)
+    loud = view.squares["mouth"]
+    assert loud != quiet.squares["mouth"]
+    before, after = quiet.grab().toImage(), view.grab().toImage()
+    box = view.plate_rect()
+    assert before.copy(box) != after.copy(box)
+    view.wave = lambda: (.1,) * 12
+    assert view.parts(view.look)["mouth"] != loud           # it follows the sound itself
+    view.wave = lambda: ()                                  # a station whose sound is out of reach: a gentle roll
+    rolled = set()
+    for view.steps in range(0, 60, 6):
+        rolled.add(tuple(view.parts(view.look)["mouth"]))
+    assert len(rolled) > 4
+
+
+def test_every_lip_shape_is_its_own_with_or_without_a_radio():
+    from ops_gui import squelch_head as head
+    seen = set()
+    for name in (*him.MOUTHS, "never heard of"):
+        view, _ = face_view(him.Look(him.TALKING, 5, name), "98.8 MHz WFM", (1.0,) * 12)
+        seen.add(tuple(view.squares["mouth"]))
+        area = view.mouth_rect()
+        assert all(area.contains(QRect(*square[:4])) for square in view.squares["mouth"]), name
+    assert len(seen) == len(him.MOUTHS) and set(head.MOUTHS) | {"rest"} == set(him.MOUTHS)
+
+
+def test_the_brain_stays_dim_lights_now_and_then_and_never_meets_his_eyes(monkeypatch):
+    from PyQt6.QtGui import QColor
+    from ops_gui import squelch_head as head
+    view, _ = face_view(him.Look())
+    lit = []
+    for view.steps in range(1750):
+        lit += view.flashes(view.look)[:1]
+    assert 60 <= len(lit) <= 150 and len({fold for fold, _ in lit}) >= 4      # about ten short ones in 70 seconds
+    assert view.flashes(him.Look(still=True)) == [] == view.flashes(him.Look(him.ASLEEP))
+    for theme in ("dark", "light"):
+        monkeypatch.setattr(style, "_MODE", theme)
+        for state in (him.READY, him.THINKING, him.LISTENING, him.ERROR):
+            view.flashes = lambda look: [(n, 1.0) for n in range(6)]
+            eye = style.TOKENS[theme]["text"]
+            view.ink = him.colours(style.TOKENS[theme], style.MUTED[theme])
+            for *_square, ink in view.parts(him.Look(state))["brain"]:
+                assert abs(QColor(eye).lightness() - QColor.fromRgba(ink).lightness()) > 90
+            view.ink = view.inks()
+    assert head.REST < head.FLASH <= .6
+
+
+def test_reduce_motion_holds_the_whole_face_still():
+    for state in him.WORDS:
+        view, _ = face_view(him.Look(state, 0, "mid", 0, True), "Radio", ())
+        first = view.parts(view.look)
+        view.steps += 77
+        assert view.parts(view.look) == first, state
+
+
+def test_the_waterfall_follows_the_radio():
     from ops_gui import squelch_head as head
     air, now = ["", None], [0.0]
     view = head.Head(None, lambda: him.Look(), signal=lambda: air[0], spectrum=lambda: air[1])

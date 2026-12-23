@@ -37,7 +37,7 @@ Squelch **cannot transmit**. It never sends a mesh message or keys a radio, howe
 
 In a conversation the SDR and the Media player turn down so that he can hear you, and dip further while you speak. They come back up when you end it. Ask him to tune while the SDR rail is off and he offers to switch it on. He never turns the LoRa rail on, because its service starts sending by itself.
 
-**Voice on** turns his voice on and off. In the full view, **Just face** shows only his face with every port wired into his brain. While a radio plays, his mouth shows the frequency and the SDR's waterfall runs behind him.
+**Voice on** turns his voice on and off. In the full view, **Just face** fills the screen with his face. His mouth is a waveform: it follows the radio's sound, the room while he listens, and his own words. Every port is wired into his brain, which is dim behind his eyes and lights up now and then. While a radio plays, the station is on a plate over his eyes and the SDR's waterfall runs behind him.
 
 ### Who answers
 
