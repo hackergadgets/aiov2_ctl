@@ -228,6 +228,21 @@ sudo aiov2_ctl --fan cool --yes
 
 Shows the CM5 fan curve, shows a change without making it, and makes it. See [Power tools](Power-Tools.md#fan-curve-on-a-cm5).
 
+## Ethernet on a CM5
+
+```bash
+aiov2_ctl --ethernet-port
+aiov2_ctl --ethernet-port on
+sudo aiov2_ctl --ethernet-port on --yes
+sudo aiov2_ctl --ethernet-port off --yes
+```
+
+Some images switch the CM5's own Ethernet port off, so the socket on an AIO board does nothing. The first command says whether that has happened. Try reinstalling the kernel package first, as newer ones have it put right: `sudo apt install --reinstall clockworkpi-kernel`, then restart.
+
+If the port is still missing, `on` shows the small overlay that switches it back on and the lines it would add to `config.txt`, and changes nothing. With `sudo` and `--yes` it makes the change, keeps a backup of `config.txt` beside it, and needs a restart. `off` takes both out again. It refuses if the port is already there, on a CM4, if you have an Ethernet overlay of your own, or without `device-tree-compiler`.
+
+LOCOSP [worked out the cause and the overlay](https://forum.clockworkpi.com/t/20800/72), and Rex found the mistake in the image. The port has always worked on mine, so I have only tested this against made up files. If you need it, please tell me how it goes on [issue 542](https://github.com/AceMedia/aiov2_ctl/issues/542).
+
 ## GPS satellites
 
 ```bash

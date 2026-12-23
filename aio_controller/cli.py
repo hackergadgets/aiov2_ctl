@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from typing import NoReturn
-from .config import BOARD_PROFILE, CONFIG_PATH, __version__, fan_command, sync_firmware_gpio_command
+from .config import BOARD_PROFILE, CONFIG_PATH, __version__, ethernet_port_command, fan_command, sync_firmware_gpio_command
 from .fixes import firmware_gpio_command
 from .install import file_stamp, _COMMIT_RE
 from . import CONTROLLER_PATH
@@ -173,6 +173,7 @@ USAGE:
     aiov2_ctl --boot-rails-status
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
     aiov2_ctl --fan [status|normal|cool] [--yes]
+    aiov2_ctl --ethernet-port [status|on|off] [--yes]
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
     aiov2_ctl --assess posture|devices|link|explain                (defensive self-assessment of your own network, read-only)
     aiov2_ctl --wifi-listen [--channel 6]                (passive Wi-Fi signal listening for Sense, needs root)
@@ -279,6 +280,7 @@ COMMANDS:
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
       --fan        The CM5's own fan curve. Shows the change; add sudo and --yes to make it
+      --ethernet-port  Switch the CM5's Ethernet back on where an image has it off. Shows the change first
       --sync-firmware-gpio  Copy saved boot rails to config.txt (or --remove)
   --boot-device   Set EEPROM boot order (SD/eMMC vs NVMe first)
   --add-apps   Install HackerGadgets AIO apps
@@ -346,6 +348,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
         "--crash": crash_command, "--report": report_command, "--home": home_command,
         "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
+        "--ethernet-port": ethernet_port_command,
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,

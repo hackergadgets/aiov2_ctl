@@ -3,7 +3,7 @@ import typing as _planner
 from functools import lru_cache
 from pathlib import Path
 from .config import USER_CONFIG_PATH, _read_config, read_boot_flag
-from .config import set_fan_curve, sync_firmware_gpio_config, load_system_config
+from .config import set_ethernet_overlay, set_fan_curve, sync_firmware_gpio_config, load_system_config
 import fcntl
 import hashlib
 import json
@@ -8081,6 +8081,8 @@ def _un_firmware_gpio(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
         return "failed", "could not remove the managed firmware GPIO settings"
     if not set_fan_curve("normal"):
         return "failed", "could not remove the fan settings this program added"
+    if not set_ethernet_overlay(False):
+        return "failed", "could not remove the Ethernet overlay this program added"
     return "done", ""
 
 
