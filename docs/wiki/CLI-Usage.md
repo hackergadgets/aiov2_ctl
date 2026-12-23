@@ -629,6 +629,7 @@ Each command has its own `--help`. Use the installed version's help for argument
 | `--webaccess`, `--mqtt`, `--meshcore` | Phone status access, MQTT and MeshCore. |
 | `--csi`, `--wardrive`, `--traffic` | CSI sensing, wardrive logs and passive traffic monitoring. |
 | `--ble-adv`, `--remote-id`, `--flock` | Advertisement decoding, drone Remote ID and possible Flock sightings. |
+| `--lorawan` | Read the open headers of LoRaWAN frames on the LoRa radio. Receive only. Pauses Meshtastic with `--yes` and starts it again after. |
 | `--transmit` | Guarded frame synthesis, dry run by default. A real send requires explicit `--yes` and suitable hardware. |
 
 See [Decoders](Decoders), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth), [Offline Maps](Offline-Maps), [Web Access](Web-Access) and [Transmit](Transmit).

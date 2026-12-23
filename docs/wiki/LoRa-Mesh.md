@@ -29,7 +29,7 @@ Meshtastic must be set to your region (for example `EU_868`, `US`, `ANZ`). Set i
 
 ## In the Ops app
 
-The LoRa tab is there while the LoRa rail is on. It has three pages.
+The LoRa tab is there while the LoRa rail is on. It has four pages.
 
 ### Mesh
 
@@ -66,6 +66,41 @@ Nodes that have told the mesh their position, drawn around this node by bearing 
 - The Alerts list beside it names nodes inside the ring and nodes not heard for a while.
 
 [![LoRa, Radar](img/app/tab-lora-radar.webp)](img/app/tab-lora-radar.webp)
+
+### LoRaWAN
+
+LoRaWAN is what many utility meters, parking sensors and weather stations use. This page listens for them with the same LoRa radio and lists what they send in the open. It only receives.
+
+Press **Listen**. Meshtastic and this cannot share the radio, so when the mesh is running the page asks before pausing it. You receive no mesh messages while it listens. The mesh is started again when you press **Stop**, leave the LoRa tab or close the app. The tab's other pages can be opened while it listens. If the program is killed outright or the power goes, the mesh stays stopped until you start it: `sudo systemctl start meshtasticd`.
+
+**It is not a gateway.** A gateway hears eight or more channels and every spreading factor at once. The AIO v2 has one SX1262, which hears one channel at one spreading factor. The page says how thinly it is spread: with one channel and all six spreading factors in turn, each gets a sixth of the time, 30 seconds each. A quiet list does not mean nothing is there, and the count is of what was heard, not of every device nearby. Devices often send only a few times an hour, so choose one channel and leave it running.
+
+What you can choose:
+
+- **Region**: Europe 868 (868.1, 868.3 and 868.5 MHz, which every device there starts with), US 915, Australia 915, Asia 923, India 865 or Korea 920. For the US and Australia it is the eight channels The Things Network uses, out of 64. The board's radio and antenna are made for one band, so another region's may be heard badly or not at all.
+- **Direction**: devices sending, or networks answering. Networks flip the signal's direction, so it is one or the other.
+- **Channel** and **spreading factor**: one, or all in turn.
+
+What it shows for each frame: join request, join accept, uplink or downlink, the device address, the NetID and its operator, the frame counter, the port, the ADR and ACK flags, the size, and the signal (RSSI and SNR).
+
+- Payloads and join accepts are encrypted. They are not decoded, and it never asks for keys.
+- Without keys nobody can check who sent a frame. Damaged frames are dropped by the radio's own checksum. Networks answer without that checksum, so those are marked as having no CRC to check.
+- A device address is handed out by the network and can change or be shared, so the count is of addresses and not of devices for certain.
+- The operator is the one the address prefix is assigned to in [The Things Network's list](https://www.thethingsnetwork.org/docs/lorawan/prefix-assignments/), as it was in December 2026. An address can fit more than one of the longer NetIDs. Private networks can use any address.
+- A join request holds the device's permanent identity, its DevEUI. It is shown on screen and left out of **Save list**.
+- It listens for the public LoRaWAN sync word (0x34). Networks set up as private use another and are not heard.
+
+From the command line:
+
+```bash
+aiov2_ctl --lorawan                                 # 868.1 MHz, spreading factors in turn, 3 minutes
+aiov2_ctl --lorawan --yes                           # pause Meshtastic if it is running, and start it again after
+aiov2_ctl --lorawan --sf 7 --channel all --seconds 3600
+aiov2_ctl --lorawan --down --channel 869.525 --sf 9
+aiov2_ctl --lorawan --region us915 --json > heard.json
+```
+
+DevEUIs are kept out of `--json` and piped output unless you add `--with-deveui`. It works with the LoRa rail off too: the radio is powered for the listen, without starting the mesh, and switched off after. It will not start while radio silence is on.
 
 ### Notices
 

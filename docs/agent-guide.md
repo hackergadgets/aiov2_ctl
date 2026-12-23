@@ -94,6 +94,6 @@ The PyQt6 app's built-in panels follow `build_panel(win, Switch)`, returning the
 
 The common sensing surface is Wi-Fi > Sense, including motion, CSI where supported and presence. SDR stations, Radio presets and Favourites use one preferences store. Survey and the headless wardrive command share a logger format and writer. Files and Media share a capture catalogue; Map and Offline maps use shared download controls.
 
-The installed CLI provides per-command `--help` for `--decode`, `--record`, `--calibrate`, `--fm`, `--satpasses`, `--tiles`, `--gps-time`, `--webaccess`, `--mqtt`, `--meshcore`, `--transmit`, `--csi`, `--wardrive`, `--traffic`, `--ble-adv`, `--remote-id` and `--flock`. Some commands operate receivers, change device state or open network services. Inspect the command's help and relevant prerequisites before use.
+The installed CLI provides per-command `--help` for `--decode`, `--record`, `--calibrate`, `--fm`, `--satpasses`, `--tiles`, `--gps-time`, `--webaccess`, `--mqtt`, `--meshcore`, `--transmit`, `--csi`, `--wardrive`, `--traffic`, `--ble-adv`, `--remote-id`, `--flock` and `--lorawan`. Some commands operate receivers, change device state or open network services. Inspect the command's help and relevant prerequisites before use.
 
 Developers adding a tab or CLI command should follow the [design guide](DESIGN.md) and [plugin API](plugin-api.md), reusing the existing engines and shared stores.

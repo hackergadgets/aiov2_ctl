@@ -39,6 +39,7 @@ EXPECTED_MODULE = {
     "--ble-adv": "cli_sense",
     "--remote-id": "cli_sense",
     "--flock": "cli_sense",
+    "--lorawan": "cli_lorawan",
 }
 
 # cli_decode and cli_tx take argv[2:] (the mode is a separate word); the

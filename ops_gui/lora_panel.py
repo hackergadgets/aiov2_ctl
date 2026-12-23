@@ -847,7 +847,7 @@ def build_panel(win, Switch):
                                  QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import ace_controls, dialogs, mesh_hub, meshcore_link, pixel, quick_replies, style
+    from . import ace_controls, dialogs, lorawan_page, mesh_hub, meshcore_link, pixel, quick_replies, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -2122,6 +2122,8 @@ def build_panel(win, Switch):
             self.addTab(self.mesh, "Mesh")
             self.addTab(self.messages, "Messages")
             self.addTab(self.radar_page, "Radar")
+            self.lorawan = lorawan_page.build_page(win)
+            self.addTab(self.lorawan, "LoRaWAN")
             self.radar_page.radar.menu_target_at = self.radar_menu_target_at
             self.radar_page.radar.menu_do = self.radar_menu_do
             self.currentChanged.connect(self.tab_changed)
@@ -2208,7 +2210,7 @@ def build_panel(win, Switch):
 
         def current_name(self):
             w = self.currentWidget()
-            return "radar" if w is self.radar_page else "messages" if w is self.messages else "mesh"
+            return {self.radar_page: "radar", self.messages: "messages", self.lorawan: "lorawan"}.get(w, "mesh")
 
         def tab_changed(self, _=0):
             # the newly shown subtab has sat idle while hidden, so present the latest snapshot to it now
@@ -2235,6 +2237,7 @@ def build_panel(win, Switch):
             self.mesh.activate()
 
         def deactivate(self):
+            self.lorawan.stop()
             self.mesh.deactivate()
 
     panel = Panel()

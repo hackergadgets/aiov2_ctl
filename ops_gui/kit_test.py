@@ -164,8 +164,6 @@ def look_keys(overlay):
 
 # ---- LoRa without the mesh
 
-LORA_RESET = "25"           # held low by the Pi until a mesh program lifts it, and the radio is silent while it is
-
 
 def mesh_running(text):
     """Whether `aiov2_ctl --lora-owner` shows a mesh program running."""
@@ -187,18 +185,10 @@ def lora_work(probe=None, sleep=time.sleep):
     if mesh_running(reports._run(["aiov2_ctl", "--lora-owner"], 20)):
         # The radio belongs to that program, so it is not touched. Its own log says how it is getting on.
         return rail_line(reports._run(["aiov2_ctl", "--rail-check"], 30), "LORA")
-    if probe is None:
-        from ops_agent.lora_probe import probe
-    before = reports._run(["pinctrl", "get", LORA_RESET], 5)
-    free = " no " in before or " ip " in before             # an input: nobody is driving it
-    if free:
-        reports._run(["pinctrl", "set", LORA_RESET, "op", "dh"], 5)
-    try:
+    from ops_agent import lora_probe
+    with lora_probe.out_of_reset(reports._run):
         sleep(0.6)
-        found, words = probe()
-    finally:
-        if free:
-            reports._run(["pinctrl", "set", LORA_RESET, "ip" if " ip " in before else "no", "pd"], 5)
+        found, words = (probe or lora_probe.probe)()
     return {True: "pass", False: "fail"}.get(found, "skip"), words
 
 

@@ -25632,6 +25632,8 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
   --ble-adv [--seconds N] [--json]                     (decode nearby BLE advertisements; passive)
   --remote-id [--ble|--wifi] [--seconds N] [--json]    (decode drone Remote ID broadcasts; passive, BLE unless --wifi)
   --flock [--ble|--wifi] [--seconds N] [--json]        (watch for Flock camera signatures; passive)
+  --lorawan [--region eu868] [--channel first|all|MHZ] [--sf all|7-12] [--down] [--seconds N] [--yes] [--json]
+      LoRaWAN frame headers heard on the LoRa radio; receive only, one channel and spreading factor at a time
   --transmit <fm|fsk|afsk|rds|signalling|remote> --mhz F [mode args] [--callsign CS] [--gain dB] [--json]
       dry run by default (previews, opens no radio); add --yes to transmit, --dry-run always wins
       fm:  --mhz F --target NAME [--tone HZ] [--seconds S] [--dev HZ]   (a test tone, FM)
@@ -25805,6 +25807,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--phone-charge": "cli_link",
         "--csi": "cli_sense", "--wardrive": "cli_sense", "--traffic": "cli_sense",
         "--ble-adv": "cli_sense", "--remote-id": "cli_sense", "--flock": "cli_sense",
+        "--lorawan": "cli_lorawan",
     }
 
     # Parse the controller-owned arguments before doing any hardware work.
