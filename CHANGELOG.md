@@ -12,7 +12,7 @@
 
 - `aiov2_ctl --ethernet-port` switches a CM5's Ethernet back on where an image has it off. It shows the change first, keeps a backup and can be undone. LOCOSP found the cause and the fix, and Rex found the mistake in the image. (#542)
 
-- `--doctor` says which sockets are USB 3 when a USB 3 device runs slowly. (#543)
+- `--doctor` says which sockets are USB 3 when a USB 3 device runs slowly. It no longer warns about the AIO's own Wi-Fi card, whose rail is USB 2 only. (#543)
 
 - Settings > Power has the CM5 fan curve, and Home shows the RP1 chip's temperature beside the processor's. (#546)
 

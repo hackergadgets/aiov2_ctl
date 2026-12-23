@@ -58,6 +58,12 @@ def test_a_usb3_device_on_a_slow_bus_is_a_thing_to_check(tmp_path):
         (d / "product").write_text("Drive " + port + "\n")
         if bos:
             (d / "bos_descriptors").write_bytes(bos)
+    card = tmp_path / "1-5"                                 # the AIO's own card is on a USB 2 rail, so it is never a fault
+    card.mkdir()
+    for name, text in (("speed", "480"), ("bDeviceClass", "ef"), ("product", "Wireless_Device"), ("idVendor", "0e8d"),
+                       ("idProduct", "7961")):
+        (card / name).write_text(text + "\n")
+    (card / "bos_descriptors").write_bytes(USB3)
     found = a._doctor_usb_speeds(str(tmp_path))
     assert level(found) == ["warn", "ok"]                   # hubs and USB 2 devices have nothing to say
     assert "side USB-A and USB-C sockets" in found[0][1] and "adapter" in found[0][1]

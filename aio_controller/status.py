@@ -1325,6 +1325,8 @@ def _doctor_usb_speeds(root: str = "/sys/bus/usb/devices") -> list[DoctorFinding
             speed = float(_tree_text(os.path.join(folder, "speed")) or 0)
         except (OSError, ValueError):
             continue                    # interfaces, older kernels, and devices with nothing to declare
+        if tuple(_tree_text(os.path.join(folder, name)) for name in ("idVendor", "idProduct")) == ("0e8d", "7961"):
+            continue                    # the AIO's own Wi-Fi and Bluetooth card: its internal rail is USB 2 only
         # the USB 2 half of a USB 3 hub is meant to be slow, so hubs say nothing useful here
         if speed and _tree_text(os.path.join(folder, "bDeviceClass")) != "09":
             found.append((_tree_text(os.path.join(folder, "product")) or f"the device on {port}", speed,
