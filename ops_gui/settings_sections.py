@@ -375,7 +375,6 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button, 
             except OSError:
                 pass
             win.rail_cache = {}
-            win.update_rails()
             refresh_measured()
 
     clear_m.clicked.connect(do_clear_measurements)
