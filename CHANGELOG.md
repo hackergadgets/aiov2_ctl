@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- With a guide or a test's results open, the status line and the edge lights behind it hold still, so the app uses less of the processor.
+- The app clears away the small temporary folders an earlier run left in `/tmp` when it was stopped from outside.
+
 - The offer to check something you have just plugged in no longer sits on top of a kit test or its results. It comes back once they are closed.
 - LoRaWAN: Stop pressed in the moment while Meshtastic is being paused is now always kept, even if the system command that pauses it swallows the request.
 - Room check's Network step now says what it really knows: the devices this uConsole has already talked to, often only the router. A camera on the same network may not be listed. The report says so too.

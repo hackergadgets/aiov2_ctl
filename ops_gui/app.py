@@ -15,6 +15,7 @@ import time
 
 from ops_agent import handoff
 
+from . import scratch
 from . import fieldlog
 from . import startup
 from . import runtime
@@ -459,7 +460,8 @@ def build_window(plugin_registry=None):
             self.snap = {}
             self.last_good_snapshot = None
             self.runtime = runtime.Estimator.from_file()     # time left on the battery, fed each snapshot
-            self.tmpdir = tempfile.mkdtemp(prefix="ops-flipper-")
+            scratch.sweep()
+            self.tmpdir = tempfile.mkdtemp(prefix=scratch.prefix("ops-flipper-"))
             root = QVBoxLayout(self)
             root.setContentsMargins(8, 6, 8, 0)
             root.setSpacing(4)

@@ -264,6 +264,7 @@ class EdgeGlow(QWidget):
         parent = self.parentWidget()
         animate = (not self._reduced and self.isVisible()
                    and not getattr(parent, "presentation_suspended", False)
+                   and getattr(parent, "tour_overlay", None) is None        # it lies dimmed behind a guide or results card
                    and not getattr(parent, "settings", {}).get("reduce_motion")
                    and any(self._traffic(p.get("id")) for p in self._ports
                            if self.expansion or p["edge"] not in ("left", "bottom")))

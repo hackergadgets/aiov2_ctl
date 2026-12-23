@@ -340,6 +340,9 @@ def radio_ticker(parent):
             self.update()
 
         def advance(self):
+            overlay = getattr(self.window(), "tour_overlay", None)
+            if overlay is not None and overlay.isVisible():
+                return                                      # dimmed behind a card: every step would paint both
             self.offset = (self.offset + 2) % self.period
             self.update()
 

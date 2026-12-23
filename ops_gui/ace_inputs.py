@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPolygonF
 
-from . import ace_controls, style
+from . import ace_controls, scratch, style
 
 
 # The controls-form rim and frame widths at a 16px text reference.
@@ -54,7 +54,7 @@ def _paint_socket(painter, rect, variant, seat, frame, rim, background, focus=No
 
 @lru_cache(maxsize=32)
 def _images(variant, seat, frame, edge, background, rim, accent, muted, text, disabled_text, focus, error):
-    directory = TemporaryDirectory(prefix="ace-inputs-")
+    directory = TemporaryDirectory(prefix=scratch.prefix("ace-inputs-"))
 
     def save(name, width, height, state=None, thumb=None):
         image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
