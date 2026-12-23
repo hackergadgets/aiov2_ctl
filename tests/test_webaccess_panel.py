@@ -1,10 +1,19 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pytest
+
 from ops_agent import webaccess
 from ops_gui import webaccess_panel as wp
 
 _APP = None
+
+
+@pytest.fixture(autouse=True)
+def at_once(monkeypatch):
+    """Do the background work straight away. test_webaccess_background.py covers the threads."""
+    monkeypatch.setattr(wp, "background", lambda work, done: done(work()))
+    monkeypatch.setattr(webaccess.WebAccess, "_later", lambda self: self.reconcile())
 
 IP = """1: lo    inet 127.0.0.1/8 scope host lo
 2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0

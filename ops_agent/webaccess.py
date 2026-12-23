@@ -1048,7 +1048,7 @@ class WebAccess:
         self.servers = {}
         self.lock = threading.Lock()
         self._stop = threading.Event()
-        self._watch = None
+        self._watch = self._job = None
         self.on_display = None
         self.display_snapshot = (None, 0, {})
         self.on_rail = None
@@ -1105,7 +1105,16 @@ class WebAccess:
             except Exception:
                 pass
 
-    def set_adapters(self, names):
+    def _later(self):
+        """reconcile() on a thread of its own: it runs ip and openssl, which a window must not wait for."""
+        self._job = threading.Thread(target=self.reconcile, name="webaccess-start", daemon=True)
+        self._job.start()
+
+    def working(self):
+        """Whether a start or change asked for with wait=False is still going."""
+        return self._job is not None and self._job.is_alive()
+
+    def set_adapters(self, names, wait=True):
         chosen = [str(n) for n in names]
         try:
             if not _adapter_list(chosen):
@@ -1117,7 +1126,7 @@ class WebAccess:
             self.adapters = chosen
             self.adapter_error = False
             if self.window.is_open():
-                self.reconcile()
+                self.reconcile() if wait else self._later()
         except (OSError, ValueError):
             # The directory sync may have failed after replacement. Trust neither
             # selection for this window and require a fresh, explicit start.
@@ -1127,9 +1136,9 @@ class WebAccess:
             raise
 
     def serving(self):
-        """[(addr, ifc)] now served, for the app's settings to show."""
-        with self.lock:
-            return [(a, s.ifc) for a, s in self.servers.items()]
+        """[(addr, ifc)] now served, for the app's settings to show. Takes no lock, which openssl may be running under:
+        list() copies the dict in one step."""
+        return [(a, s.ifc) for a, s in list(self.servers.items())]
 
     def url(self):
         s = self.serving()
@@ -1168,7 +1177,9 @@ class WebAccess:
                 except (OSError, subprocess.SubprocessError) as e:
                     log("could not make the certificate: %s" % e.__class__.__name__)
                     return
-                if regenerated:
+                if not self.window.is_open():       # closed while the certificate was being made
+                    new = []
+                elif regenerated:
                     # The certificate changed, so /cert.pem now serves a new authority. Restart the
                     # listeners already running or they would keep presenting the old, now-untrusted cert.
                     for addr in [a for a in self.servers if a in want]:
@@ -1181,12 +1192,14 @@ class WebAccess:
                     self.servers[addr] = self._start_one(addr, want[addr])
                 except OSError as e:
                     log("could not serve on %s: %s" % (want[addr], e.__class__.__name__))
+        if self.servers and not self.window.is_open():      # close() does not wait for a start that was under way
+            self.reconcile({})
 
-    def open_for(self, secs=DEFAULT_WINDOW_S):
+    def open_for(self, secs=DEFAULT_WINDOW_S, wait=True):
         if self.adapter_error:
             return
         self.window.open_for(secs)
-        self.reconcile()
+        self.reconcile() if wait else self._later()
         if not self._watch or not self._watch.is_alive():
             self._stop.clear()
             self._watch = threading.Thread(target=self._loop, name="webaccess-watch", daemon=True)
@@ -1195,7 +1208,10 @@ class WebAccess:
     def close(self):
         self.window.close()
         self._stop.set()
-        self.reconcile({})
+        # The window is closed now. A reconcile() that is under way sees that and stops what it started.
+        if self.lock.acquire(blocking=False):
+            self.lock.release()
+            self.reconcile({})
         with self.pairing.lock:
             self.pairing.code = None
         self.notify_code()
