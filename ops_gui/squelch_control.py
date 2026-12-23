@@ -3,17 +3,20 @@ to switch a rail. An assistant in the app calls run() or run_async(); one outsid
 
 It only receives. Nothing here can send, open a shell, change a setting or read a file, and the tabs that can are not
 in TABS. A rail is switched only after a yes on the screen. The LoRa rail is never switched on here, because its
-service starts sending by itself. Importing this needs no Qt, NumPy or app: tools/aio-mcp.py reads ACTIONS too."""
+service starts sending by itself. The tools and their rules are in ops_agent.toolbox, and every caller ends up in run()
+or run_async(), which check them. Importing this needs no Qt, NumPy or app: tools/aio-mcp.py uses send()."""
 import json
 import sys
+import threading
 import time
+
+from ops_agent import toolbox
+from ops_agent.toolbox import problem
 
 REQUEST = "squelch"
 MAX_REQUEST = 4096
 ANSWER_S = 150                              # how long a caller outside waits: a question may be on the screen
 
-MODES = ("WFM", "FM", "NFM", "AM", "USB", "LSB", "CW")      # sdr_panel.MODES, which needs NumPy
-RAILS = ("GPS", "LORA", "SDR", "USB")
 TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder", "GPS", "LoRa", "SDR", "Radio",
         "Decoders", "Satellites", "Occupancy", "Favourites", "Files", "Tool index", "Flipper", "Map", "Offline maps",
         "Apps", "Windows", "Tools", "Comms plan", "Everything", "Credits", "Help", "Wiki", "Library", "Ghost hunt",
@@ -26,40 +29,9 @@ RAIL_PORT = {"GPS": "gps", "LORA": "lora", "SDR": "sdr", "USB": "usb-c"}
 CB = {"uk": ("uk", "UK"), "eu": ("cept", "EU")}             # band -> its plan in ops_agent.sdr, its name here
 
 
-def _schema(required=(), **fields):
-    return {"type": "object", "properties": fields, "required": list(required), "additionalProperties": False}
-
-
-QUERY = {"type": "string", "minLength": 2, "maxLength": 60, "description": "A station name, a town or both."}
-ACTIONS = {
-    "status": {"about": "Say which tab is open, which rails are on, and what the SDR and the radio player are doing.",
-               "schema": _schema()},
-    "list_tabs": {"about": "List the tabs that can be opened now.", "schema": _schema()},
-    "open_tab": {"about": "Open a tab in the app.",
-                 "schema": _schema(["tab"], tab={"type": "string", "minLength": 1, "maxLength": 40,
-                                                 "description": "A name from list_tabs."})},
-    "find_stations": {"about": "Look up internet radio stations by name or town.",
-                      "schema": _schema(["query"], query=QUERY)},
-    "play_station": {"about": "Play the best match for an internet radio station.",
-                     "schema": _schema(["query"], query=QUERY)},
-    "stop_audio": {"about": "Stop the radio player and the SDR's sound.", "schema": _schema()},
-    "tune": {"about": "Tune the SDR to a frequency and listen. It only receives.",
-             "schema": _schema(["mhz"], mhz={"type": "number", "minimum": 0.01, "maximum": 2000,
-                                             "description": "Frequency in MHz."},
-                               mode={"type": "string", "enum": list(MODES),
-                                     "description": "Left out, the usual mode for that frequency."})},
-    "cb": {"about": "Listen to a CB channel on the SDR. It only receives.",
-           "schema": _schema(["channel"], channel={"type": "integer", "minimum": 1, "maximum": 40},
-                             band={"type": "string", "enum": list(CB),
-                                   "description": "uk is 27/81 FM, eu is the CEPT FM band. Left out, uk."})},
-    "stop_sdr": {"about": "Stop listening and scanning on the SDR, and free it when its tab is not open.",
-                 "schema": _schema()},
-    "rail": {"about": "Ask the person at the uConsole to allow a rail to be switched. LoRa can only be turned off.",
-             "schema": _schema(["name", "on"], name={"type": "string", "enum": list(RAILS)},
-                               on={"type": "boolean"})},
-}
-READS = ("status", "list_tabs", "find_stations")            # these change nothing
-NETWORK = ("find_stations", "play_station")
+ACTIONS = toolbox.offered(toolbox.APP, outside=False)
+READS = tuple(name for name, tool in ACTIONS.items() if not tool.changes)
+NETWORK = tuple(name for name, tool in ACTIONS.items() if tool.network)
 
 
 # ---- answers and checks: no Qt
@@ -71,38 +43,6 @@ def result(ok, text, kind="", title="", detail="", port=None):
 
 def refused(text):
     return result(False, text)
-
-
-def wrong(key, value, rule):
-    """What is wrong with one argument, or ''."""
-    kind = rule["type"]
-    if kind == "boolean":
-        return "" if type(value) is bool else f"{key} must be true or false."
-    if kind == "string":
-        if not isinstance(value, str) or not value.isprintable():
-            return f"{key} must be plain words."
-        if "enum" in rule:
-            return "" if value in rule["enum"] else f"{key} must be one of {', '.join(rule['enum'])}."
-        if not rule["minLength"] <= len(value.strip()) <= len(value) <= rule["maxLength"]:
-            return f"{key} must be {rule['minLength']} to {rule['maxLength']} letters long."
-        return ""
-    whole = kind == "integer"
-    if type(value) not in ((int,) if whole else (int, float)) or not rule["minimum"] <= value <= rule["maximum"]:
-        return f"{key} must be a {'whole ' if whole else ''}number from {rule['minimum']:g} to {rule['maximum']:g}."
-    return ""
-
-
-def problem(name, args):
-    """Why a request cannot be right, or ''."""
-    if not isinstance(name, str) or name not in ACTIONS:
-        return "Squelch has no such action."
-    schema = ACTIONS[name]["schema"]
-    if not isinstance(args, dict) or any(key not in schema["properties"] for key in args):
-        return f"{name} was given something it does not take."
-    missing = [key for key in schema["required"] if key not in args]
-    if missing:
-        return f"{name} needs {' and '.join(missing)}."
-    return next(filter(None, (wrong(key, value, schema["properties"][key]) for key, value in args.items())), "")
 
 
 def shown(mhz):
@@ -124,7 +64,7 @@ def held_up(win, name):
     from . import kit_test
     if win is None or getattr(win, "_closing", False):
         return "The app is still opening or closing."
-    if name in ("status", "list_tabs"):
+    if name in READS and name not in NETWORK:
         return ""
     if getattr(win, "_squelch_busy", False):
         return "Squelch is still doing the last thing you asked."
@@ -205,6 +145,63 @@ def do_open_tab(win, tab):
     if not win.open_tab(name) or win.current_name() != name:
         return refused(f"The {name} tab did not open.")
     return result(True, f"The {name} tab is open.", "tab", name, "", TAB_PORT.get(name))
+
+
+# ---- what the radios have heard
+
+def ago(row):
+    return "" if row["age"] is None else f", {row['age']:.0f} seconds ago"
+
+
+def do_radios(win):
+    """Counts and states from the app's shared snapshot. It starts and polls nothing."""
+    from . import radio_snapshot as shared
+    held = shared.capture(win, summary=True)
+    heard = shared.heard(held)
+    parts = []
+    for key, name, things in (("wifi", "Wi-Fi", "networks"), ("bt", "Bluetooth", "devices")):
+        row, rows = held[key], heard[key]
+        parts.append(f"{name}: {len(rows)} {things} heard{ago(row)}." if rows else
+                     f"{name}: {'nothing heard yet' if row['state'] == 'active' else 'not scanning'}.")
+    parts.append(f"Mesh: {'connected' if held['mesh']['state'] == 'active' else 'not connected'}.")
+    gps = held["gps"]["data"]
+    used = gps.get("used")
+    parts.append("GPS: " + ("it has a fix" if gps.get("fix") else "no fix") +
+                 (f", with {used} satellites in use." if type(used) is int else "."))
+    sdr = held["sdr"]
+    mhz = sdr["data"].get("mhz")
+    parts.append(f"SDR: on {shown(mhz)}." if sdr["state"] == "active" and mhz else "SDR: not running.")
+    return result(True, " ".join(parts))
+
+
+def do_nearby(win, what):
+    """Names already heard, strongest first. Addresses are left out."""
+    from . import radio_snapshot as shared
+    if what == "bluetooth":
+        held = shared.capture(win, include=("bt",))["bt"]
+        rows, key, things, tab = held["data"].get("devices", ()), "name", "Bluetooth devices", "Bluetooth"
+    else:
+        held = shared.capture(win, include=("wifi",))["wifi"]
+        rows, key, things, tab = held["data"].get("survey_aps") or held["data"].get("networks", ()), "ssid", "Wi-Fi networks", "Wi-Fi"
+    if not rows:
+        return refused(f"No {things} have been heard yet. Start a scan on the {tab} tab first.")
+    names = {}
+    for row in sorted(rows, key=lambda r: -strength(r)):
+        name = toolbox.plain(row.get(key) or "", 32)
+        if name and not name.startswith(("<hidden", "(hidden")):
+            names[name] = True
+    text = f"{len(rows)} {things} heard{ago(held)}. "
+    text += f"Names: {'; '.join(list(names)[:12])}." if names else "None of them gives a name."
+    return result(True, text)
+
+
+def strength(row):
+    from .radio_snapshot import dbm_of
+    for key in ("rssi", "signal_dbm", "signal"):
+        level = dbm_of(row.get(key))
+        if level is not None:
+            return level
+    return -999.0
 
 
 # ---- sound
@@ -524,7 +521,8 @@ def do_stop_sdr(win):
 
 # ---- rails
 
-def do_rail(win, name, on):
+def ask_rail(win, name, on):
+    """Why not, or that nothing is needed, or else (question, what a no means, what a yes does)."""
     from . import data, kit_test, rail_links
     word = "on" if on else "off"
     state = rails(win).get(name)
@@ -548,18 +546,31 @@ def do_rail(win, name, on):
     notes = filter(None, [data.rail_warning(name, on, win.snap, getattr(win, "radio_result", None),
                                             getattr(win, "flip_shown", False)),
                           rail_links.USB_DROPS if name == "USB" else ""])
-    if not win.ask(" ".join([f"Squelch wants to turn the {label(name)} rail {word}.", *notes, "Allow it?"])):
-        return refused(f"You said no, so the {label(name)} rail is still {state}.")
-    if win.rail_busy or rails(win).get(name) != state:          # the question runs a nested event loop
-        return refused(f"The {label(name)} rail changed while the question was open. Try again.")
-    win.toggle_rail(name, agreed=True)
-    return result(True, f"Turning the {label(name)} rail {word}.", "rail", label(name), word.title(), RAIL_PORT[name])
+
+    def switch():
+        if win.rail_busy or rails(win).get(name) != state:      # the question runs a nested event loop
+            return refused(f"The {label(name)} rail changed while the question was open. Try again.")
+        win.toggle_rail(name, agreed=True)
+        return result(True, f"Turning the {label(name)} rail {word}.", "rail", label(name), word.title(), RAIL_PORT[name])
+    return (" ".join([f"Squelch wants to turn the {label(name)} rail {word}.", *notes, "Allow it?"]),
+            f"You said no, so the {label(name)} rail is still {state}.", switch)
+
+
+ASKS = {"rail": ask_rail}                                   # every tool of kind "ask", and the only way to do one
+
+
+def do_ask(win, tool, args):
+    got = ASKS[tool](win, **args)
+    if isinstance(got, dict):
+        return got
+    question, no, act = got
+    return act() if win.ask(question) else refused(no)
 
 
 def later_rail(win, finish, name, on):
     word = "on" if on else "off"
     already = rails(win).get(name) == word
-    got = do_rail(win, name, on)
+    got = do_ask(win, "rail", {"name": name, "on": on})
     if not got["ok"] or already:
         return finish(got)
     idle = [None]
@@ -613,7 +624,17 @@ def failed(exc):
     return refused("That did not work.")
 
 
+def told(name, got):
+    """Every result passes here once: noted by name only, and kept to a sensible length."""
+    threading.Thread(target=toolbox.note, args=(name, got["ok"]), name="squelch-note", daemon=True).start()
+    return dict(got, text=toolbox.plain(got["text"]))
+
+
 def run(win, name, args):
+    return told(name, run_now(win, name, args))
+
+
+def run_now(win, name, args):
     """Do one action now. One that must wait for the receiver says so; the network ones need run_async()."""
     try:
         why = problem(name, args) or held_up(win, name)
@@ -624,11 +645,12 @@ def run(win, name, args):
         if name in ("tune", "cb"):
             return do_receive(win, tuned_with(name, args))
         if name in READS:
-            return (do_status if name == "status" else do_list_tabs)(win)
+            return {"status": do_status, "list_tabs": do_list_tabs, "radios": do_radios, "nearby": do_nearby}[name](win, **args)
         win._squelch_busy = True                            # a question on the screen lets other requests in
         try:
-            return {"open_tab": do_open_tab, "rail": do_rail, "stop_audio": do_stop_audio,
-                    "stop_sdr": do_stop_sdr}[name](win, **args)
+            if toolbox.TOOLS[name].kind == toolbox.ASK:
+                return do_ask(win, name, args)
+            return {"open_tab": do_open_tab, "stop_audio": do_stop_audio, "stop_sdr": do_stop_sdr}[name](win, **args)
         finally:
             win._squelch_busy = False
     except Exception as exc:
@@ -643,16 +665,16 @@ def run_async(win, name, args, done):
     try:
         why = held_up(win, name)
     except Exception as exc:
-        return done(failed(exc))
+        return done(told(name, failed(exc)))
     if why:
-        return done(refused(why))
+        return done(told(name, refused(why)))
     over = []
 
     def finish(got):
         if not over:
             over.append(True)
             win._squelch_busy, win._squelch_finish = False, None
-            done(got)
+            done(told(name, got))
     win._squelch_busy, win._squelch_finish = True, finish
     try:
         if name in slow:
@@ -691,6 +713,9 @@ def request(win, message):
     if not isinstance(asked, dict) or set(asked) != {"action", "args"}:
         later.send(json.dumps(refused("That request could not be read.")))
         return later
+    if toolbox.find(asked["action"]) and toolbox.find(asked["action"]).local:       # this caller may be an outside assistant
+        later.send(json.dumps(told(asked["action"], refused(toolbox.PRIVATE))))
+        return later
 
     def tell(got):
         if got["ok"] and asked["action"] not in READS:
@@ -705,11 +730,13 @@ def request(win, message):
 def send(name, args, server=None, wait_s=ANSWER_S):
     """Ask the running app from another program, with no Qt. Always a result."""
     from . import kit_test
-    why = problem(name, args)
+    why = problem(name, args, outside=True)
     if why:
+        toolbox.note(name, False)
         return refused(why)
     reply = kit_test.send(f"{REQUEST} {json.dumps({'action': name, 'args': args})}", server, wait_s, most=65536)
     if reply is None:
+        toolbox.note(name, False)                           # otherwise the app notes it
         return refused("The Ops app is not running. Open it on the uConsole first.")
     try:
         got = json.loads(reply)

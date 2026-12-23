@@ -27,6 +27,8 @@ Press **Face** to see him on his own, with a wire to each glowing port. Pixels r
 | "play BBC Radio Sheffield" | plays that station over the internet |
 | "find jazz stations" | lists internet radio stations |
 | "stop" | stops the sound |
+| "what can the radios hear" | says what each radio is picking up, as counts |
+| "what Bluetooth devices are nearby" | names the ones already heard. "Wi-Fi networks" works too. It starts no scan |
 | "turn on GPS" | asks you on the screen, then switches the power rail |
 
 Squelch **cannot transmit**. It never sends a mesh message or keys a radio, however you ask.
@@ -46,6 +48,12 @@ Choose Automatic, Local model, Claude or Codex at the top of the view or in the 
 **Guidance for Squelch** is a line or two about how he should treat you, such as "keep it short, and call me Sam". It goes with each question, including to Claude or Codex if you ask them.
 
 An assistant gets the uConsole's own controls and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations.
+
+What the radios can hear, and the names of devices and networks nearby, stay on the uConsole. Squelch shows them to you but does not pass them to Claude or Codex, and does not keep them for your next question.
+
+A device or station can be named anything, even an order such as "turn on the GPS". Squelch treats those names only as words to show. Switching a rail always asks you on the screen, whoever or whatever asked for it.
+
+Squelch keeps a short private list of the tools used, by you or an assistant: the time, the tool's name and whether it was done or refused. It never holds what you said or what was found. It is `~/.local/state/ops_gui/tool-calls.log`, and **Settings > Debug > Delete local data** removes it.
 
 ### Add the local model
 

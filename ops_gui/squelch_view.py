@@ -15,7 +15,7 @@ from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea,
                              QVBoxLayout, QWidget)
 
-from ops_agent import dictate, ears, squelch_agent, squelch_words, voice
+from ops_agent import dictate, ears, squelch_agent, squelch_words, toolbox, voice
 
 from . import (ace_controls, data, dialogs, dither, focusnav, kit_face, pixelicon, skin, squelch_body as him, squelch_cards,
                squelch_stage, style, usb_kind)
@@ -807,7 +807,9 @@ class View(QWidget):
         text = str(result.get("text") or ("Done." if result.get("ok") else "That did not work."))
         if name == "status" and re.search(r"batter|charge", self.asked, re.I) and "battery" in text:
             text = text.split(". ")[0].rstrip(".") + "."    # only what was asked about
-        self.remember(text)
+        kept = toolbox.for_memory(name, text)
+        if kept is not None:                                # the next question may go to an outside assistant
+            self.remember(kept)
         self.answer(text, agent)
         if result.get("ok") and result.get("card"):
             squelch_cards.show(self.win, result["card"])

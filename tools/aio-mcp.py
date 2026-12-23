@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aio_capabilities as catalogue
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+from ops_agent import toolbox
 from ops_gui import squelch_control as squelch
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -17,32 +18,45 @@ ROOT = Path(__file__).resolve().parents[1]
 GUIDE = "aio://docs/agent-guide"
 CATALOGUE = "aio://capabilities/v1"
 INPUT_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
-TOOLS = {
-    "board_status": ("--status", "Read power telemetry and rail states."),
-    "feature_inventory": ("--features", "List installed features and their availability."),
-    "update_channel": ("--channel", "Read the active branch and update status. Queries the configured Git remote."),
-}
-APP_TOOLS = squelch.ACTIONS                 # done by the running app, over its private socket
+TOOLS = toolbox.offered(toolbox.CONTROLLER)
+FLAGS = {"board_status": "--status", "feature_inventory": "--features", "update_channel": "--channel"}
+APP_TOOLS = toolbox.offered(toolbox.APP)    # done by the running app, over its private socket
 MAX_LINE = 1024 * 1024
 
 
 def app_hints(name):
     """Only a rail can take something away that is in use, and it is asked for on the screen."""
-    reads = name in squelch.READS
-    return {"readOnlyHint": reads, "destructiveHint": name == "rail", "idempotentHint": True,
-            "openWorldHint": name in squelch.NETWORK}
+    tool = APP_TOOLS[name]
+    return {"readOnlyHint": not tool.changes, "destructiveHint": tool.kind == toolbox.ASK, "idempotentHint": True,
+            "openWorldHint": tool.network}
 
 
 def tool_list():
-    return [{"name": name, "description": description, "inputSchema": INPUT_SCHEMA,
-             "annotations": {"readOnlyHint": True}} for name, (_, description) in TOOLS.items()] + [
-            {"name": name, "description": action["about"], "inputSchema": action["schema"],
-             "annotations": app_hints(name)} for name, action in APP_TOOLS.items()]
+    return [{"name": name, "description": tool.about, "inputSchema": tool.schema,
+             "annotations": {"readOnlyHint": True}} for name, tool in TOOLS.items()] + [
+            {"name": name, "description": tool.about, "inputSchema": tool.schema,
+             "annotations": app_hints(name)} for name, tool in APP_TOOLS.items()]
+
+
+def content(name, text):
+    return [{"type": "text", "text": part} for part in toolbox.for_model(name, text)]
 
 
 def call_app(name, args):
     got = squelch.send(name, args)
-    return {"isError": not got["ok"], "content": [{"type": "text", "text": got["text"]}]}
+    return {"isError": not got["ok"], "content": content(name, toolbox.plain(got["text"]))}
+
+
+def call_controller(name):
+    try:
+        text = json.dumps(toolbox.shorter(read_tool(name)), ensure_ascii=False)
+        if len(text) > toolbox.LONGEST_JSON:
+            raise ValueError("Too long")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        toolbox.note(name, False)
+        return {"isError": True, "content": [{"type": "text", "text": f"Controller read failed: {type(exc).__name__}"}]}
+    toolbox.note(name, True)
+    return {"content": content(name, text)}
 
 
 def select(data, fields):
@@ -50,7 +64,7 @@ def select(data, fields):
 
 
 def read_tool(name):
-    proc = subprocess.run(["aiov2_ctl", TOOLS[name][0], "--json"], capture_output=True,
+    proc = subprocess.run(["aiov2_ctl", FLAGS[name], "--json"], capture_output=True,
                           timeout=45, check=True)
     data = json.loads(proc.stdout)
     if not isinstance(data, dict):
@@ -96,9 +110,9 @@ def capability_report():
              "errors": ["Controller read failed"] + (["error field on remote lookup failure"] if name == "update_channel" else [])}
             for name, shapes in TOOL_FIELDS.items()
         ] + [
-            {"name": name, "inputSchema": action["schema"], "surface": "gui", "network": name in squelch.NETWORK,
+            {"name": name, "inputSchema": tool.schema, "kind": tool.kind, "surface": "gui", "network": tool.network,
              "freshness": "Done by the running Ops app", "errors": ["A sentence saying why it was refused"]}
-            for name, action in APP_TOOLS.items()
+            for name, tool in APP_TOOLS.items()
         ],
     }
 
@@ -152,13 +166,10 @@ class Server:
             result = call_app(params["name"], params.get("arguments", {}))
         elif method == "tools/call":
             name = params.get("name")
-            if not isinstance(name, str) or name not in TOOLS or params.get("arguments", {}) != {}:
+            if toolbox.problem(name, params.get("arguments", {}), toolbox.CONTROLLER, outside=True):
+                toolbox.note(name, False)
                 return error(-32602, "Expected a listed tool with no arguments")
-            try:
-                payload = json.dumps(read_tool(name), ensure_ascii=False)
-                result = {"content": [{"type": "text", "text": payload}]}
-            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-                result = {"isError": True, "content": [{"type": "text", "text": f"Controller read failed: {type(exc).__name__}"}]}
+            result = call_controller(name)
         elif method == "resources/list":
             result = {"resources": [{"uri": GUIDE, "name": "AIO agent guide", "mimeType": "text/markdown"},
                                     {"uri": CATALOGUE, "name": "AIO capability catalogue v1",

@@ -195,6 +195,12 @@ def _status(text):
         return "status", {}
     if re.fullmatch(r"list (?:the |your )?tabs|what tabs (?:are there|do you have|have you got)|what can you open", text):
         return "list_tabs", {}
+    if re.fullmatch(r"what (?:can|do) (?:you|the radios|my radios) hear(?: now)?|what are (?:the|my) radios hearing(?: now)?", text):
+        return "radios", {}
+    found = re.fullmatch(r"(?:what|which|list|show me) (?:the |nearby )?(bluetooth|wi-fi|wifi|wi fi) (?:devices|networks)"
+                         r"(?: (?:are|is))?(?: (?:there|nearby|near me|around|around me|here|in range))*", text)
+    if found:
+        return "nearby", {"what": "bluetooth" if found[1] == "bluetooth" else "wi-fi"}
     return None
 
 

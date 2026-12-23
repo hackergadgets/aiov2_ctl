@@ -47,7 +47,7 @@ class ServerTests(unittest.TestCase):
         with patch("ops_gui.kit_test.send", return_value=None) as send:
             result = self.call("tools/call", name="status")["result"]
             self.assertTrue(result["isError"])
-            self.assertIn("not running", result["content"][0]["text"])
+            self.assertIn("not running", result["content"][-1]["text"])
             send.reset_mock()
             self.assertTrue(self.call("tools/call", name="tune", arguments={"mhz": 98.8, "cmd": "id"})["result"]["isError"])
             send.assert_not_called()
