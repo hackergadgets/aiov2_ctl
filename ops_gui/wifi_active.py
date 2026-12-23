@@ -83,6 +83,7 @@ page was added (docs/wiki/_WiFi-Active-Internal.md was deliberately NOT created)
 so there is nothing for tools/wiki-check.py, _Sidebar.md or wiki-publish.sh to
 pick up and nothing can leak into the published wiki.
 """
+import atexit
 import json
 import os
 import re
@@ -728,10 +729,27 @@ def start_blockers(installed, switched_on, air_ready, sdr_rail_on, power_state):
     return out
 
 
+LIVE = set()            # commands still running. They do not belong to the page: Qt kills a child with its page and then
+                        # calls back into a page that is half gone, which crashed.
+
+
+def _let_go():
+    """At exit: end what is left without calling back into anything."""
+    for proc in list(LIVE):
+        proc.blockSignals(True)
+        proc.kill()
+        proc.waitForFinished(500)
+    LIVE.clear()
+
+
+atexit.register(_let_go)
+
+
 def build(win):
     """The Wi-Fi+ page. Qt is imported here; what to show and what to run is decided by the plain functions
     above. The tab never drives a radio itself: it asks the controller (aiov2_ctl --wifi-active ...), which
     re-checks the whole gating chain as root. The HARD KILL is always visible."""
+    from PyQt6 import sip
     from PyQt6.QtCore import Qt, QProcess, QTimer
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                  QPlainTextEdit, QVBoxLayout, QWidget)
@@ -808,11 +826,14 @@ def build(win):
     def launch(cmd, finished):
         """Start a command. finished(words, code) comes exactly once, however it ends: `code` is None when it never
         started or crashed."""
-        proc = QProcess(page)
+        proc = QProcess()
+        LIVE.add(proc)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         over = []
 
         def read():
+            if sip.isdeleted(page):
+                return
             text = bytes(proc.readAll()).decode("utf-8", "replace").rstrip()
             if text:
                 say(text)
@@ -821,14 +842,17 @@ def build(win):
             if over:
                 return
             over.append(True)
-            read()
-            finished(words, code)
+            if not sip.isdeleted(page):
+                read()
+                finished(words, code)
+            LIVE.discard(proc)
             proc.deleteLater()
 
         def ended(code, how):
             fell = how == QProcess.ExitStatus.CrashExit
             end("stopped before it finished" if fell else f"finished, exit code {code}", None if fell else code)
 
+        page.destroyed.connect(proc.kill)           # still ends with its page, but calls back once Qt is done with it
         proc.readyRead.connect(read)
         proc.finished.connect(ended)
         proc.errorOccurred.connect(lambda error: end("could not be started", None)
