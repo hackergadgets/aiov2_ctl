@@ -124,6 +124,24 @@ def wardrive_points(lines):
     return sorted(points, key=lambda p: p[2]), whole and columns is not None
 
 
+def log_start(path):
+    """(lat, lon) of the earliest usable row in one saved wardrive or Bluetooth log, or None. Worker thread."""
+    try:
+        with open(path, "rb", opener=regular_file_opener) as f:
+            points, _ = wardrive_points(p.decode("utf-8", "replace") for p in _pieces(f.readline))
+    except OSError:
+        return None
+    return points[0][:2] if points else None
+
+
+def _pieces(read):
+    """A file a piece at a time, as far as the size limit."""
+    left = MAX_FILE_BYTES
+    while left > 0 and (piece := read(min(left, 65536))):
+        left -= len(piece)
+        yield piece
+
+
 class _Refused(Exception):
     pass
 
@@ -189,17 +207,10 @@ def read_file(path):
     """(cells, whole) for one saved file. A file past the size limit is read as far as the limit."""
     with open(path, "rb", opener=regular_file_opener) as f:
         whole = os.fstat(f.fileno()).st_size <= MAX_FILE_BYTES
-
-        def pieces(read):
-            left = MAX_FILE_BYTES
-            while left > 0 and (piece := read(min(left, 65536))):
-                left -= len(piece)
-                yield piece
-
         if path.endswith(".gpx"):
-            points, good = gpx_points(pieces(f.read))
+            points, good = gpx_points(_pieces(f.read))
         else:
-            points, good = wardrive_points(p.decode("utf-8", "replace") for p in pieces(f.readline))
+            points, good = wardrive_points(p.decode("utf-8", "replace") for p in _pieces(f.readline))
     return covered_cells(points), whole and good
 
 

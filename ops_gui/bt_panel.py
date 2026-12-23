@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 
-from ops_agent import bleadv
+from ops_agent import bleadv, wardrive16
 
 from . import bt_memory, bt_trackers, drones_view, flock_view, position, sense, survey, tracker_ring
 
@@ -281,9 +281,11 @@ class BtLog(survey.WigleLog):
             known = self.nets.get(addr)
             if known is None:
                 new += 1
-            if known is None or rssi > known["rssi"]:
-                self.nets[addr] = dict(survey.net_fields(d.get("name") or "", "[LE]", 0, rssi, tpv, now,
-                                                         first=known["first"] if known else now, type="BLE"))
+            best = known is None or rssi > known["rssi"]
+            survey.keep_heard(self.nets, addr, known, survey.heard_extras(mfgr=wardrive16.mfgr_of(d)),
+                              survey.net_fields(d.get("name") or "", "[LE]", 0, rssi, tpv, now,
+                                                first=known["first"] if known else now, type="BLE")
+                              if best else None)
         return new
 
 
@@ -426,8 +428,7 @@ def build_page(win):
             self.drive.setToolTip("Needs the GPS rail on and a fix")
             self.export = QPushButton("Save log")
             # Drones: the Remote ID broadcasts this same scan hears, in a list of their own (drones_view).
-            self.drones = drones_view.Drones()
-            win.drone_records = self.drones.records                  # read by the map for its drone markers
+            self.drones = drones_view.shared(win)                    # the Survey page and the map use the same one
             self.drones_btn = QPushButton("Drones")
             self.drones_btn.setCheckable(True)
             self.drones_btn.setToolTip("Drones broadcasting Remote ID, heard by this scan")
@@ -780,7 +781,7 @@ def build_page(win):
             rows = device_rows(snap, memory=self.memory, travel=self.travel, session_start=self.session_start)
             self.heard = len(rows)
             self.row_info = [(d["addr"], d.get("kind") or "", d.get("name") or "") for d in snap["devices"]]
-            flock_hits = flock_view.check_ble(win, snap["devices"])      # empty while the watch is off
+            flock_hits = flock_view.check_ble(win, snap["devices"], snap.get("t"))      # empty while the watch is off
             self.table.setRowCount(len(rows))
             for r, row in enumerate(rows):
                 hit = flock_hits.get(snap["devices"][r].get("addr"))

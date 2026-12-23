@@ -707,7 +707,7 @@ The system's own package updates, read from the package lists already on the uCo
 - **Save crash reports** controls local crash capture separately.
 - **Prepare report** shows a preview. I review it for private details before sharing. **Open a GitHub issue** copies the report for me to paste.
 - **Find this crash on GitHub** searches for reports with the same crash code.
-- **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses and Everything sessions, including bookmarks, recovery files and exports in the session folder.
+- **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses, saved Flock sightings and Everything sessions, including bookmarks, recovery files and exports in the session folder.
 
 Logs are under `$XDG_STATE_HOME/ops_gui`, normally `~/.local/state/ops_gui`.
 

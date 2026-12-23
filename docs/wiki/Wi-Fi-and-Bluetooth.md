@@ -161,7 +161,7 @@ With **Button and toggle sounds** enabled in Settings > Platform, the visible Se
 
 ### Survey and Bluetooth
 
-I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
+I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Files are in the WigleWifi-1.6 format. A Passpoint network's roaming consortium identifiers go in RCOIs and a Bluetooth device's company number in MfgrId, when they were heard. Otherwise those columns stay blank. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
 
 <!-- image: wifi-sense.png - the integrated Sense page -->
 <!-- image: wifi-survey.png - Survey with wardrive logging -->
@@ -172,14 +172,25 @@ For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-ad
 
 ## Remote ID
 
-I use **Drones** on the Bluetooth page to view unverified Remote ID reports
-already present in Bluetooth readings. This button does not start a scan.
-**Devices** clears the list and its map markers. The view adds no file,
-notification or network feed.
+Drones broadcast Remote ID over Bluetooth, over Wi-Fi, or both. I list the
+unverified reports from both in one place, and **Over** says which radio
+heard each one last.
+
+- **Drones** on the Bluetooth page reads the reports already present in
+  Bluetooth readings. This button does not start a scan. **Devices** clears
+  the list and its map markers.
+- The **Drones** subtab of Wi-Fi Survey fills in while the survey runs. It
+  reads the Remote ID part of beacons and of Wi-Fi Aware (NAN) discovery
+  frames, and passes nothing else from those frames on.
+
+A drone that sends from a different address on each radio is listed twice.
+The survey hops channels, so a drone can take a while to appear. The view adds
+no file, notification or network feed. On the command line,
+`aiov2_ctl --remote-id --wifi` listens with the Wi-Fi radio instead of
+Bluetooth.
 
 On the map, diamonds indicate reported aircraft and squares indicate reported
 ground points. A ground point may be a takeoff site or a fixed reference.
 It does not establish where a person is. Positions disappear after 15 seconds
 without a fresh report, even if other messages arrive. The list drops old
-rows after two minutes and holds up to 128 entries. Wi-Fi survey summaries
-do not include the message bytes needed by this view.
+rows after two minutes and holds up to 128 entries.

@@ -410,11 +410,15 @@ def format_ble_adv(opts, rows):
 # --remote-id : drive ops_agent.remoteid.DroneTracker against the passive BLE scan
 # ---------------------------------------------------------------------------
 
-def run_remote_id(opts, feed, tracker=None):
+def run_remote_id(opts, feed, tracker=None, source="ble"):
     from . import remoteid
     if tracker is None:
         tracker = remoteid.DroneTracker()
-    remoteid.feed_ble_devices(tracker, devices_from(_last(feed)))
+    if source == "wifi":
+        for snap in feed:
+            remoteid.feed_wifi_survey(tracker, snap.get("remote_id"))
+    else:
+        remoteid.feed_ble_devices(tracker, devices_from(_last(feed)))
     return tracker.records()
 
 
@@ -444,19 +448,13 @@ def format_remote_id(opts, records):
 
 def sightings_from_bt(snapshot):
     """A --bt-scan snapshot -> wardrive16 sightings (one per device)."""
+    from . import wardrive16
     out = []
     for dev in devices_from(snapshot):
         if dev.get("rssi") is None:
             continue
-        mfgr = None
-        for cid in (dev.get("mfr_data") or {}):
-            try:
-                mfgr = cid if isinstance(cid, int) else int(str(cid), 16)
-            except ValueError:
-                mfgr = None
-            break
         out.append({"a": dev.get("addr"), "k": "ble", "r": dev.get("rssi"),
-                    "n": dev.get("name") or "", "t": dev.get("kind"), "mfgr": mfgr})
+                    "n": dev.get("name") or "", "t": dev.get("kind"), "mfgr": wardrive16.mfgr_of(dev)})
     return out
 
 
@@ -469,7 +467,8 @@ def sightings_from_wifi(snapshot):
         if ap.get("rssi") is None:
             continue
         out.append({"a": ap.get("bssid"), "k": "wifi", "r": ap.get("rssi"), "n": ap.get("ssid") or "",
-                    "ch": ap.get("channel"), "security": ap.get("security")})
+                    "ch": ap.get("channel"), "security": ap.get("security"),
+                    **({"rcoi": ap["rcoi"]} if ap.get("rcoi") else {})})
     return out
 
 
@@ -572,8 +571,9 @@ def _do_ble_adv(opts, deps):
 
 
 def _do_remote_id(opts, deps):
-    feed = deps["bt_feed"](opts["seconds"])
-    return format_remote_id(opts, run_remote_id(opts, feed)), EXIT_OK
+    source = opts["sources"][0]
+    feed = (deps["bt_feed"] if source == "ble" else deps["wifi_feed"])(opts["seconds"])
+    return format_remote_id(opts, run_remote_id(opts, feed, source=source)), EXIT_OK
 
 
 def _do_wardrive(opts, deps):
@@ -600,6 +600,12 @@ def _parse_wardrive(args):
     return opts
 
 
+def _parse_remote_id(args):
+    if "--ble" in args and "--wifi" in args:
+        raise SenseError("--remote-id reads one radio at a time: --ble or --wifi", EXIT_USAGE)
+    return _parse_wardrive(args if "--wifi" in args or "--ble" in args else ["--ble", *args])
+
+
 def _parse_flock(args):
     sources, rest = _radio_choice(args)
     opts = parse_capture(rest)
@@ -611,7 +617,7 @@ COMMANDS = {
     "--csi": (parse_csi, _do_csi),
     "--traffic": (parse_traffic, _do_traffic),
     "--ble-adv": (parse_capture, _do_ble_adv),
-    "--remote-id": (parse_capture, _do_remote_id),
+    "--remote-id": (_parse_remote_id, _do_remote_id),
     "--wardrive": (_parse_wardrive, _do_wardrive),
     "--flock": (_parse_flock, _do_flock),
 }
@@ -621,7 +627,7 @@ HELP_LINES = [
     "  --wardrive [--ble|--wifi] [--seconds N] [--json] passive wardriving log (WiGLE), one radio at a time",
     "  --traffic --iface IF --subnet CIDR [--authorise CIDR] [--seconds N] [--json]  own-network traffic picture (listen only)",
     "  --ble-adv [--seconds N] [--json]                decode nearby BLE advertisements (passive)",
-    "  --remote-id [--seconds N] [--json]              decode drone Remote ID broadcasts (passive, BLE)",
+    "  --remote-id [--ble|--wifi] [--seconds N] [--json]  decode drone Remote ID broadcasts (passive, BLE unless --wifi)",
     "  --flock [--ble|--wifi] [--seconds N] [--json]   watch for Flock camera signatures (passive)",
     "  Authorised use: listen only, on radios and networks you are allowed to monitor.",
 ]
@@ -637,7 +643,8 @@ _HELP = {
                    ("--subnet CIDR", "Private network you are on."),
                    ("--authorise CIDR", "Additional authorised network (repeatable).")]),
     "--ble-adv": ("", "Decode nearby BLE advertisements (passive).", []),
-    "--remote-id": ("", "Decode drone Remote ID broadcasts (passive BLE).", []),
+    "--remote-id": ("[--ble | --wifi]", "Decode drone Remote ID broadcasts (passive), one radio at a time.",
+                    [("--ble, --wifi", "Select a radio (default Bluetooth).")]),
     "--wardrive": ("[--ble | --wifi]", "Log passive wardriving sightings, one radio at a time.",
                    [("--ble, --wifi", "Select a radio (default Wi-Fi).")]),
     "--flock": ("[--ble | --wifi]", "Watch for Flock camera signatures (passive).",

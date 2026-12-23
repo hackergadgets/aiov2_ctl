@@ -72,4 +72,4 @@ Each crash has a short code, for example `Crash 390557c1: KeyError in wifi_ui.re
 
 ## Deleting it
 
-**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. I save anything I want to keep elsewhere first. Copies of reports saved separately remain where I put them.
+**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses, saved Flock sightings and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. I save anything I want to keep elsewhere first. Copies of reports saved separately remain where I put them.

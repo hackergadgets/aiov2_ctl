@@ -132,6 +132,44 @@ class WigleTests(unittest.TestCase):
         self.assertEqual((row[6], row[7]), ("51.500000", "-0.120000"))
         self.assertRegex(row[3], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
 
+    def saved(self, log):
+        with tempfile.TemporaryDirectory() as d, open(log.save(d, now=1795541000)) as f:
+            lines = f.read().splitlines()
+        self.assertTrue(lines[0].startswith("WigleWifi-1.6,"))
+        return list(csv.DictReader(lines[1:]))
+
+    def test_the_saved_file_names_what_passpoint_networks_sent(self):
+        log = sv.WigleLog()
+        ap = dict(SNAP["aps"][0], last=100.0)
+        log.add(dict(SNAP, aps=[ap]), FIX, 1.0)
+        self.assertEqual([(r["RCOIs"], r["MfgrId"]) for r in self.saved(log)], [("", "")])
+        # A weaker frame can be the one that carries them, and a later stronger one must not lose them.
+        log.add(dict(SNAP, aps=[dict(ap, rssi=-90, rcoi=["5A03BA0000", "001bc5", "junk"])]), FIX, 2.0)
+        log.add(dict(SNAP, aps=[dict(ap, rssi=-20)]), FIX, 3.0)
+        [row] = self.saved(log)
+        self.assertEqual((row["RCOIs"], row["MfgrId"], row["RSSI"]), ("5A03BA0000 001BC5", "", "-20"))
+        again = sv.WigleLog.from_state(json.loads(json.dumps(log.state())))
+        self.assertEqual(self.saved(again), self.saved(log))
+
+    def test_the_saved_file_carries_the_bluetooth_company_number_in_decimal(self):
+        from ops_gui import bt_panel
+        log = bt_panel.BtLog()
+        log.add({"t": 1.0, "devices": [{"addr": "aa", "rssi": -50, "mfr_data": {"0048": "01"}},
+                                       {"addr": "bb", "rssi": -50, "mfr_data": {}},
+                                       {"addr": "cc", "rssi": -50, "mfr_data": {"0000": "01"}},
+                                       {"addr": "dd", "rssi": -50, "mfr_data": {"zz": "01"}}]}, FIX)
+        rows = {r["MAC"]: r for r in self.saved(log)}
+        self.assertEqual([rows[k]["MfgrId"] for k in ("AA", "BB", "CC", "DD")], ["72", "", "0", ""])
+        self.assertEqual({r["RCOIs"] for r in rows.values()}, {""})
+
+    def test_a_damaged_checkpoint_cannot_stop_the_export(self):
+        log = sv.WigleLog()
+        log.add(SNAP, FIX, 1.0)
+        state = json.loads(json.dumps(log.state()))
+        next(iter(state["nets"].values())).update(rcoi={"x": 1}, mfgr="lots")
+        [row] = self.saved(sv.WigleLog.from_state(state))
+        self.assertEqual((row["RCOIs"], row["MfgrId"]), ("", ""))
+
     def test_auth_words(self):
         self.assertEqual(sv.wigle_auth("Open"), "[ESS]")
         self.assertEqual(sv.wigle_auth("WPA3"), "[WPA3-SAE-CCMP][ESS]")

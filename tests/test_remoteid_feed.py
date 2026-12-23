@@ -192,5 +192,78 @@ class ViewTest(unittest.TestCase):
         self.assertTrue(drone and op)
 
 
+def wifi_snap(t, last=None, addr="aa:bb:cc:00:11:22"):
+    from tests.test_remoteid import pack
+    body = rid.WIFI_OUI + bytes([rid.WIFI_OUI_TYPE, 1]) + pack(basic_id(), location(), system())
+    return {"t": t, "remote_id": [{"addr": addr, "rssi": -58, "last": t if last is None else last,
+                                   "elements": (bytes([0xDD, len(body)]) + body).hex()}]}
+
+
+class WifiFeedTest(unittest.TestCase):
+    def test_wifi_reports_join_the_bluetooth_ones(self):
+        from ops_gui import drones_view as dv, mapview
+        win = types.SimpleNamespace()
+        d = dv.shared(win)
+        self.assertIs(dv.shared(win), d)
+        d.clock = Clock()
+        d.feed({"devices": drone_devices()})
+        self.assertEqual(d.feed_wifi(wifi_snap(1000.0)), 1)
+        self.assertEqual({dv.row_cells(r, 1000)["over"] for r in d.records()}, {"Bluetooth", "Wi-Fi"})
+        self.assertEqual(len(mapview.drone_marks(win)), 2)
+
+    def test_a_broadcast_listed_again_does_not_stay_fresh(self):
+        from ops_gui import drones_view as dv
+        clock = Clock()
+        d = dv.Drones(clock=clock)
+        d.feed_wifi(wifi_snap(1000.0))
+        clock.t += dv.STALE + 1
+        self.assertEqual(d.feed_wifi(wifi_snap(clock.t, last=1000.0)), 0)
+        self.assertEqual(dv.map_marks(d.records()), [])
+        self.assertEqual(d.feed_wifi(wifi_snap(clock.t)), 1)
+        self.assertEqual(len(dv.map_marks(d.records())), 1)
+
+    def test_rubbish_is_ignored(self):
+        from ops_gui import drones_view as dv
+        d = dv.Drones(clock=Clock())
+        good = wifi_snap(1000.0)["remote_id"][0]
+        bad = ["junk", dict(good, addr=None), dict(good, addr=["a"]), dict(good, elements="zz"),
+               dict(good, elements=5), dict(good, elements=good["elements"][:20]), dict(good, last=None),
+               dict(good, last=1.0), dict(good, elements="dd" * 9000)]
+        self.assertEqual(d.feed_wifi({"remote_id": bad}), 0)
+        self.assertEqual(d.feed_wifi(None), 0)
+        self.assertEqual(d.records(), [])
+
+    def test_the_command_line_can_listen_over_wifi(self):
+        [rec] = cli_sense.run_remote_id({"json": False}, iter([wifi_snap(1.0)]), source="wifi")
+        self.assertEqual(rec["transport"], "wifi")
+        self.assertEqual(cli_sense._parse_remote_id([])["sources"], ("ble",))
+        self.assertEqual(cli_sense._parse_remote_id(["--wifi", "--json"])["sources"], ("wifi",))
+        with self.assertRaises(cli_sense.SenseError):
+            cli_sense._parse_remote_id(["--ble", "--wifi"])
+
+    def test_the_survey_page_lists_them(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from ops_gui import survey
+        app = QApplication.instance() or QApplication([])
+        win = types.SimpleNamespace(theme="dark", bssid_registry=types.SimpleNamespace(
+            observe_survey=lambda s: (False, [])))
+        with patch.object(survey.WigleLog, "recover", return_value=None):
+            page = survey.build_page(win)
+        try:
+            import time
+            snap = survey.parse_snapshot(__import__("json").dumps(dict(wifi_snap(time.time()), aps=[], channels={})))
+            page.feed = types.SimpleNamespace(finished=lambda: False, records=lambda: [snap])
+            page.tick()
+            page.drones_page.refresh()
+            [row] = page.drones_page.row_texts()
+            self.assertIn("Wi-Fi", row)
+            self.assertIn("Drones", [page.tabs.tabText(i) for i in range(page.tabs.count())])
+        finally:
+            page.feed = None
+            page.deleteLater()
+            app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()

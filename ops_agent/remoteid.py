@@ -228,6 +228,25 @@ def feed_ble_devices(tracker, devices):
     return heard
 
 
+def feed_wifi_survey(tracker, senders):
+    """Feed the 'remote_id' senders of one passive --wifi-survey snapshot into a tracker. Each is a dict with
+    'addr', 'rssi' and 'elements' (hex of the vendor elements). Returns how many carried a message that decoded."""
+    heard = 0
+    for dev in senders or ():
+        if not isinstance(dev, dict) or not isinstance(dev.get("addr"), str) or not dev["addr"].strip():
+            continue
+        elements = dev.get("elements")
+        if not isinstance(elements, str) or len(elements) > 8192:
+            continue
+        try:
+            messages = parse_wifi_elements(bytes.fromhex(elements))
+        except ValueError:
+            continue
+        if messages and tracker.update(dev["addr"], messages, rssi=dev.get("rssi"), transport="wifi"):
+            heard += 1
+    return heard
+
+
 class DroneTracker:
     """Merges decoded messages into one record per drone, keyed by the sender (MAC address or BLE address)."""
 
