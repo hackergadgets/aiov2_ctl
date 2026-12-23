@@ -211,7 +211,7 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
   --wardrive [--ble|--wifi] [--seconds N] [--json]     (passive wardriving log, WiGLE CSV; one radio at a time)
   --traffic --iface IF --subnet CIDR [--authorise CIDR] [--seconds N] [--json]  (own-network traffic picture; listen only)
   --ble-adv [--seconds N] [--json]                     (decode nearby BLE advertisements; passive)
-  --remote-id [--seconds N] [--json]                   (decode drone Remote ID broadcasts; passive, BLE)
+  --remote-id [--ble|--wifi] [--seconds N] [--json]    (decode drone Remote ID broadcasts; passive, BLE unless --wifi)
   --flock [--ble|--wifi] [--seconds N] [--json]        (watch for Flock camera signatures; passive)
   --transmit <fm|fsk|afsk|rds|signalling|remote> --mhz F [mode args] [--callsign CS] [--gain dB] [--json]
       dry run by default (previews, opens no radio); add --yes to transmit, --dry-run always wins

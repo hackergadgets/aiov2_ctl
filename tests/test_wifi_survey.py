@@ -545,5 +545,63 @@ class CommandTests(unittest.TestCase):
         self.assertFalse([c for c in run.call_args_list if "monitor" in c.args])
 
 
+def nan_frame(pack, counter=5, service="8869199d9209", control=0x10, a1="516f9a010000", length=None):
+    """The NAN action frame of opendroneid-core-c's odid_wifi_build_message_pack_nan_action_frame."""
+    info = bytes([counter]) + pack
+    body = bytes.fromhex(service) + bytes([1, 0, control, len(info) if length is None else length]) + info
+    attrs = b"\x03" + struct.pack("<H", len(body)) + body + bytes.fromhex("0e0400010002") + bytes([counter])
+    return mgmt(13, bytes.fromhex(a1), AP, bytes.fromhex("506f9a0100ff"), bytes.fromhex("0409506f9a13") + attrs)
+
+
+class RemoteIdTests(unittest.TestCase):
+    """Drone Remote ID heard by the survey reaches the parser in ops_agent.remoteid."""
+
+    def heard(self, *frames):
+        s = a.Survey()
+        for f in frames:
+            s.see(radiotap() + f, 100.0)
+        return s.snapshot(101.0)["remote_id"]
+
+    def packed(self):
+        from tests.test_remoteid import basic_id, location, operator_id, pack, system
+        return pack(basic_id(), location(), system(), operator_id())
+
+    def test_a_beacon_and_a_nan_frame_both_name_the_drone(self):
+        from ops_agent import remoteid
+        element = ie(221, b"\xfa\x0b\xbc\x0d\x07" + self.packed())
+        for frame in (beacon() + ie(221, b"\x00\x50\xf2\x01\x01\x00") + element, nan_frame(self.packed()),
+                      nan_frame(self.packed()) + b"\x01\x02\x03\x04"):               # a trailing checksum
+            [got] = self.heard(frame)
+            self.assertEqual((got["addr"], got["rssi"], got["last"]), ("aa:bb:cc:00:11:22", -55, 100.0))
+            self.assertTrue(got["elements"].startswith("dd"))
+            tracker = remoteid.DroneTracker()
+            self.assertEqual(remoteid.feed_wifi_survey(tracker, [got]), 1)
+            [rec] = tracker.records()
+            self.assertEqual((rec["serial"], rec["transport"], rec["rssi"]), ("1596F12345678901", "wifi", -55))
+
+    def test_only_remote_id_is_passed_on(self):
+        good = nan_frame(self.packed())
+        for frame in (beacon(), beacon() + ie(221, b"\xfa\x0b\xbc\x0c\x07abc"), nan_frame(self.packed(), service="0" * 12),
+                      nan_frame(self.packed(), control=0x11), nan_frame(self.packed(), a1="ffffffffffff"),
+                      nan_frame(self.packed(), length=250), nan_frame(b"", length=0), good[:60], data()):
+            self.assertEqual(self.heard(frame), [])
+
+    def test_a_cut_frame_never_raises(self):
+        for whole in (nan_frame(self.packed()), beacon() + ie(221, b"\xfa\x0b\xbc\x0d\x07" + self.packed())):
+            for n in range(len(whole)):
+                self.heard(whole[:n])
+
+    def test_bad_checksums_old_senders_and_a_crowd(self):
+        s = a.Survey()
+        s.see(radiotap(flags=0x50) + nan_frame(self.packed()), 100.0)
+        self.assertEqual(s.snapshot(100.0)["remote_id"], [])
+        frame = nan_frame(self.packed())
+        for i in range(a.REMOTE_ID_ROWS + 5):
+            s.see(radiotap() + frame[:14] + bytes([i]) + frame[15:], 100.0 + i)
+        self.assertEqual(len(s.remote_id), a.REMOTE_ID_ROWS)
+        self.assertNotIn("aa:bb:cc:00:00:22", s.remote_id)
+        self.assertEqual(s.snapshot(100.0 + 1000)["remote_id"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

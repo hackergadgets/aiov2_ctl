@@ -2910,6 +2910,47 @@ def _ies(buf):
     return out
 
 
+# Drone Remote ID over Wi-Fi, from the Open Drone ID reference receiver (opendroneid-core-c, libopendroneid/wifi.c
+# and odid_wifi.h): a vendor element in a beacon, or a NAN service discovery action frame.
+_RID_ELEMENT = b"\xfa\x0b\xbc\x0d"
+_NAN_ADDRESS = b"\x51\x6f\x9a\x01\x00\x00"
+_NAN_DISCOVERY = b"\x04\x09\x50\x6f\x9a\x13"        # public action, vendor specific, Wi-Fi Alliance, NAN
+_NAN_RID_SERVICE = b"\x88\x69\x19\x9d\x92\x09"      # the hash of "org.opendroneid.remoteid"
+REMOTE_ID_KEEP, REMOTE_ID_ROWS = 120.0, 64
+
+
+def remote_id_elements(raw, off):
+    """The Remote ID vendor elements in one 802.11 frame, or b"" when it has none. A NAN frame carries the same
+    counter and message pack in another wrapper, so it is handed back in the beacon's form and one parser
+    (ops_agent.remoteid) reads both. Only these bytes are kept: nothing else in the frame is passed on."""
+    fc0 = raw[off] if len(raw) >= off + 24 else 0
+    if fc0 not in (0x80, 0x50, 0xD0) or raw[off + 10] & 1:
+        return b""
+    if fc0 != 0xD0:
+        pos, out = off + 36, b""
+        while pos + 2 <= len(raw) and pos + 2 + raw[pos + 1] <= len(raw):
+            end = pos + 2 + raw[pos + 1]
+            if raw[pos] == 221 and raw[pos + 2:pos + 6] == _RID_ELEMENT:
+                out += raw[pos:end]
+            pos = end
+        return out
+    pos = off + 30
+    if raw[off + 4:off + 10] != _NAN_ADDRESS or raw[off + 24:pos] != _NAN_DISCOVERY:
+        return b""
+    while pos + 3 <= len(raw):
+        end = pos + 3 + struct.unpack_from("<H", raw, pos + 1)[0]
+        if end > len(raw):
+            break
+        body = raw[pos + 3:end]
+        # Service id, instance, requestor, control (0x10: a follow-up with service info), info length, the info.
+        if raw[pos] == 3 and len(body) >= 10 and body[:6] == _NAN_RID_SERVICE and body[8] == 0x10:
+            info = body[10:10 + body[9]]
+            if len(info) == body[9] and 0 < len(info) <= 255 - len(_RID_ELEMENT):
+                return bytes([221, len(_RID_ELEMENT) + len(info)]) + _RID_ELEMENT + info
+        pos = end
+    return b""
+
+
 def security_of(capability, ies):
     rsn = ies.get(48)
     if rsn is not None:
@@ -3026,7 +3067,7 @@ class Survey:
 
     def __init__(self):
         self.aps, self.stations, self.probes, self.deauth, self.channels = {}, {}, {}, {}, {}
-        self.dwell = {}
+        self.dwell, self.remote_id = {}, {}
 
     def listened(self, channel, seconds):
         """Add `seconds` of actual listening on `channel` (only time the radio was really tuned there)."""
@@ -3044,6 +3085,12 @@ class Survey:
             slot["frames"] += 1
             slot["bytes"] += max(0, len(raw) - off)
         info = parse_dot11(raw, off)
+        if signal is not None and -120 <= signal < 0:
+            elements = remote_id_elements(raw, off)
+            if elements:
+                self.remote_id[_mac(raw[off + 10:off + 16])] = {"elements": elements.hex(), "rssi": signal, "last": now}
+                if len(self.remote_id) > REMOTE_ID_ROWS:
+                    del self.remote_id[min(self.remote_id, key=lambda m: self.remote_id[m]["last"])]
         if not info or signal is None or not -120 <= signal < 0:
             return info
         kind = info["kind"]
@@ -3111,6 +3158,8 @@ class Survey:
             "probes": [{"mac": m, "ssids": p["ssids"], "count": p["count"], "rssi": round(p["rssi"], 1),
                         "last": round(p["last"], 1)} for m, p in probes],
             "deauth": sorted(floods, key=lambda f: -f["frames"]),
+            "remote_id": [{"addr": m, "elements": r["elements"], "rssi": r["rssi"], "last": round(r["last"], 2)}
+                          for m, r in self.remote_id.items() if now - r["last"] <= REMOTE_ID_KEEP],
             "channels": {str(c): v for c, v in channel_activity(self.channels, self.dwell).items()},
         }
 

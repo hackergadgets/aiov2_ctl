@@ -1,4 +1,4 @@
-"""Opt-in, in-memory display of unverified Remote ID from existing Bluetooth readings."""
+"""In-memory display of unverified Remote ID, from the Bluetooth scan and the Wi-Fi survey."""
 import time
 
 from ops_agent import bleadv, remoteid
@@ -7,8 +7,9 @@ STALE = 15
 MAX_ROWS = 128
 AGE_OUT = 120                            # seconds without a broadcast before a drone leaves the list and the map
 COLUMNS = (("ID", "id"), ("Type", "type"), ("Status", "status"), ("Height", "height"), ("Drone at", "pos"),
-           ("Reported ground point", "op_pos"), ("Point type", "op_type"), ("Signal", "signal"), ("Heard", "age"))
-EMPTY = "No recent Remote ID in the available Bluetooth readings. Reports are unverified."
+           ("Reported ground point", "op_pos"), ("Point type", "op_type"), ("Signal", "signal"),
+           ("Over", "over"), ("Heard", "age"))
+EMPTY = "No recent Remote ID in the available Bluetooth or Wi-Fi readings. Reports are unverified."
 
 
 def _words(value):
@@ -47,6 +48,7 @@ def row_cells(rec, now=None):
         "op_pos": coord_text(rec.get("operator_lat"), rec.get("operator_lon")),
         "op_type": _words(rec.get("operator_location_type")),
         "signal": "-" if rssi is None else f"{rssi} dBm",
+        "over": {"ble": "Bluetooth", "wifi": "Wi-Fi"}.get(rec.get("transport"), "-"),
         "age": age_text(now, rec.get("last_seen")),
     }
 
@@ -77,7 +79,7 @@ def summary(records):
 
 
 class Drones:
-    """The tracker the Bluetooth page feeds, and what the view and the map read from it."""
+    """The tracker the Bluetooth and Survey pages feed, and what their lists and the map read from it."""
 
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -130,6 +132,24 @@ class Drones:
         self.records()
         return count
 
+    def feed_wifi(self, snap):
+        """Take the Remote ID senders of one Survey snapshot. Returns how many had something new."""
+        now, count = self.clock(), 0
+        for dev in (snap or {}).get("remote_id") or ():
+            stamp = dev.get("last") if isinstance(dev, dict) else None
+            if type(stamp) not in (int, float) or not now - AGE_OUT <= stamp <= now + 1:
+                continue
+            previous = self.tracker.drones.get(dev.get("addr")) if isinstance(dev.get("addr"), str) else None
+            if previous and stamp <= previous["last_seen"]:
+                continue                                    # the same broadcast, listed again
+            self._received = min(stamp, now)
+            try:
+                count += remoteid.feed_wifi_survey(self.tracker, [dev])
+            finally:
+                self._received = None
+        self.records()
+        return count
+
     def records(self):
         recs = current(self.tracker)[:MAX_ROWS]
         now = self.clock()
@@ -147,6 +167,15 @@ class Drones:
                     for key in keys:
                         r[key] = None
         return recs
+
+
+def shared(win):
+    """The one Drones for the window, made on first use. The map reads its records through win.drone_records."""
+    drones = getattr(win, "drones", None)
+    if not isinstance(drones, Drones):
+        drones = win.drones = Drones()
+        win.drone_records = drones.records
+    return drones
 
 
 def build_view(win, drones):
@@ -187,6 +216,7 @@ def build_view(win, drones):
 
         def showEvent(self, event):
             super().showEvent(event)
+            self.refresh_style()
             self.refresh()
             self.timer.start(1000)
 

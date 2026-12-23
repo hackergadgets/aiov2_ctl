@@ -426,8 +426,7 @@ def build_page(win):
             self.drive.setToolTip("Needs the GPS rail on and a fix")
             self.export = QPushButton("Save log")
             # Drones: the Remote ID broadcasts this same scan hears, in a list of their own (drones_view).
-            self.drones = drones_view.Drones()
-            win.drone_records = self.drones.records                  # read by the map for its drone markers
+            self.drones = drones_view.shared(win)                    # the Survey page and the map use the same one
             self.drones_btn = QPushButton("Drones")
             self.drones_btn.setCheckable(True)
             self.drones_btn.setToolTip("Drones broadcasting Remote ID, heard by this scan")

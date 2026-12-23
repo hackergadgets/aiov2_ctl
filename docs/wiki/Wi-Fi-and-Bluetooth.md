@@ -140,14 +140,25 @@ For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-ad
 
 ## Remote ID
 
-I use **Drones** on the Bluetooth page to view unverified Remote ID reports
-already present in Bluetooth readings. This button does not start a scan.
-**Devices** clears the list and its map markers. The view adds no file,
-notification or network feed.
+Drones broadcast Remote ID over Bluetooth, over Wi-Fi, or both. I list the
+unverified reports from both in one place, and **Over** says which radio
+heard each one last.
+
+- **Drones** on the Bluetooth page reads the reports already present in
+  Bluetooth readings. This button does not start a scan. **Devices** clears
+  the list and its map markers.
+- The **Drones** subtab of Wi-Fi Survey fills in while the survey runs. It
+  reads the Remote ID part of beacons and of Wi-Fi Aware (NAN) discovery
+  frames, and passes nothing else from those frames on.
+
+A drone that sends from a different address on each radio is listed twice.
+The survey hops channels, so a drone can take a while to appear. The view adds
+no file, notification or network feed. On the command line,
+`aiov2_ctl --remote-id --wifi` listens with the Wi-Fi radio instead of
+Bluetooth.
 
 On the map, diamonds indicate reported aircraft and squares indicate reported
 ground points. A ground point may be a takeoff site or a fixed reference.
 It does not establish where a person is. Positions disappear after 15 seconds
 without a fresh report, even if other messages arrive. The list drops old
-rows after two minutes and holds up to 128 entries. Wi-Fi survey summaries
-do not include the message bytes needed by this view.
+rows after two minutes and holds up to 128 entries.

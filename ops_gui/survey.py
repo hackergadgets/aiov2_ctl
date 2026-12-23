@@ -21,7 +21,7 @@ import time
 from ops_agent import wardrive16
 from ops_agent.persistence import atomic_write_text, sync_directory
 
-from . import flock_view, position, registry, sense
+from . import drones_view, flock_view, position, registry, sense
 
 BANDS = (("all", "2.4 and 5 GHz"), ("2g", "2.4 GHz only"), ("5g", "5 GHz only"))
 SECONDS = 3600
@@ -65,7 +65,7 @@ def parse_snapshot(line):
         return None
     if not isinstance(snap, dict) or not isinstance(snap.get("aps"), list) or not isinstance(snap.get("t"), (int, float)):
         return None
-    for key in ("stations", "probes", "deauth"):
+    for key in ("stations", "probes", "deauth", "remote_id"):
         if not isinstance(snap.get(key, []), list):
             return None
     if not isinstance(snap.get("channels", {}), dict):
@@ -752,6 +752,9 @@ def build_page(win, sense_network=None):
             self.tabs.addTab(self.stas, "Devices")
             self.tabs.addTab(self.probes, "Probing")
             self.tabs.addTab(self.bars, "Channels")
+            self.drones = drones_view.shared(win)      # Remote ID heard over Wi-Fi joins what the Bluetooth page hears
+            self.drones_page = drones_view.build_view(win, self.drones)
+            self.tabs.addTab(self.drones_page, "Drones")
             self.logscreen = LogScreen(self)
             self.tabs.addTab(self.logscreen, "Survey log")
             root.addWidget(self.tabs, 1)
@@ -988,6 +991,7 @@ def build_page(win, sense_network=None):
             if not snaps:
                 return
             for s in snaps:
+                self.drones.feed_wifi(s)
                 new, events = win.bssid_registry.observe_survey(s)
                 if new:
                     win.bssid_registry.save()
