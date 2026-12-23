@@ -6,7 +6,7 @@ from math import isfinite
 import os
 import time
 
-from . import local_tx, position
+from . import position
 
 
 RADIOS = ("wifi", "bt", "mesh", "gps", "sdr", "sense")
@@ -205,6 +205,7 @@ def capture(win, *, wall_now=None, monotonic_now=None, include=RADIOS, sdr_metri
         out[key] = {"state": state, "reason": "" if state == "active" else reason,
                     "holder": holder, "age": _age(stamp, wall), "data": reading}
     if "sdr" in out and out["sdr"]["data"].get("floor") is not None:
+        from . import local_tx
         age = out["sdr"]["age"]
         mesh_at = out.get("mesh", {}).get("data", {}).get("last_tx_time")
         out["sdr"]["data"]["local_tx"] = local_tx.near_frame(

@@ -14,7 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from ops_agent import together
+from ops_agent import together, toolbox
 from ops_gui import data, kit_test, sdr_panel, single_instance, squelch_control as sq
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,7 +123,7 @@ def ask(qt, win, action, /, **args):
     held = []
     sq.run_async(win, action, args, held.append)
     got = settle(qt, held)
-    assert set(got) == {"ok", "text", "card"} and len(held) == 1 and not win._squelch_busy
+    assert set(got) == {"ok", "text", "card"} and len(held) == 1 and not getattr(win, "_squelch_busy", False)
     return got
 
 
@@ -131,10 +131,10 @@ def ask(qt, win, action, /, **args):
 
 def test_no_name_schema_or_code_path_reaches_anything_that_sends():
     assert set(sq.ACTIONS) == {"status", "open_tab", "list_tabs", "find_stations", "play_station", "stop_audio", "tune",
-                               "cb", "stop_sdr", "rail"}
+                               "cb", "stop_sdr", "rail", "radios", "nearby"}
     for name, action in sq.ACTIONS.items():
-        assert action["schema"]["additionalProperties"] is False
-        assert not re.search(r"transmit|send|\btx\b|shell|command|delete|path|file", json.dumps([name, action]), re.I)
+        assert action.schema["additionalProperties"] is False
+        assert not re.search(r"transmit|send|\btx\b|shell|command|delete|path|file", json.dumps([name, action.about, action.schema]), re.I)
     source = (ROOT / "ops_gui" / "squelch_control.py").read_text()
     used = set()
     for node in ast.walk(ast.parse(source)):
@@ -147,7 +147,7 @@ def test_no_name_schema_or_code_path_reaches_anything_that_sends():
     assert not {"Transmit", "Settings", "Terminal", "AI Console", "Wi-Fi+", "Web access"} & set(sq.TABS)
 
 
-def test_the_actions_run_without_loading_a_module_that_sends():
+def test_the_actions_run_without_loading_a_module_that_sends(tmp_path):
     code = """
 import sys
 class Stop:
@@ -169,25 +169,28 @@ for name, args in t.EVERY:
     t.settle(qt, held, 15)
 print("clean")
 """
-    env = {**os.environ, "PYTHONPATH": str(ROOT), "no_proxy": "", "https_proxy": "http://127.0.0.1:9"}
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "no_proxy": "", "https_proxy": "http://127.0.0.1:9",
+           "XDG_STATE_HOME": str(tmp_path)}
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, cwd=ROOT, env=env)
     assert done.stdout.strip().endswith("clean"), done.stdout + done.stderr[-800:]
 
 
 EVERY = [("status", {}), ("list_tabs", {}), ("open_tab", {"tab": "SDR"}), ("find_stations", {"query": "Near FM"}),
          ("play_station", {"query": "Near FM"}), ("stop_audio", {}), ("tune", {"mhz": 145.5, "mode": "NFM"}),
-         ("cb", {"channel": 19, "band": "uk"}), ("stop_sdr", {}), ("rail", {"name": "GPS", "on": True})]
+         ("cb", {"channel": 19, "band": "uk"}), ("stop_sdr", {}), ("rail", {"name": "GPS", "on": True}),
+         ("radios", {}), ("nearby", {"what": "bluetooth"})]
 
 
 def test_the_names_it_copies_are_the_apps_own():
-    assert sq.MODES == sdr_panel.MODES and sq.RAILS == tuple(data.RAILS)
+    assert toolbox.MODES == sdr_panel.MODES and toolbox.RAILS == tuple(data.RAILS) and toolbox.BANDS == tuple(sq.CB)
     assert {name for name, _ in EVERY} == set(sq.ACTIONS)
 
 
-def test_the_list_of_actions_needs_no_qt_or_numpy():
+def test_the_list_of_actions_needs_no_qt_or_numpy(tmp_path):
     code = ("import sys; sys.modules['PyQt6'] = sys.modules['numpy'] = None; from ops_gui import squelch_control as s; "
             "print(s.send('status', {}, 'aio_nobody_here')['text'])")
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, cwd=ROOT)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, cwd=ROOT,
+                          env={**os.environ, "XDG_STATE_HOME": str(tmp_path)})
     assert "not running" in done.stdout, done.stderr[-500:]
 
 

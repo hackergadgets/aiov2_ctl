@@ -36,6 +36,14 @@ def _flock_sightings_elsewhere(tmp_path_factory):
     flock_log.WRITER.directory = str(tmp_path_factory.mktemp("flock"))
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _tool_calls_elsewhere(tmp_path_factory):
+    """Tools used by a test never go in the list of whoever runs it."""
+    from ops_agent import toolbox
+    path, real = str(tmp_path_factory.mktemp("tools") / "tool-calls.log"), toolbox.log_path
+    toolbox.log_path = lambda: real() if os.environ.get("XDG_STATE_HOME") else path
+
+
 @pytest.fixture(scope="module")
 def offline_layout(tmp_path_factory):
     """Exercise the actual Qt window without talking to the host board.

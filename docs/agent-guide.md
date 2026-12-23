@@ -55,7 +55,7 @@ Verify your SSH host key and key-based login first. SSH must carry clean standar
 | `aio://docs/agent-guide` | This guide as a Markdown resource. |
 | `aio://capabilities/v1` | Versioned JSON catalogue with local availability, documentation, identity, desktop and radio ownership. |
 
-These three tools take no arguments. The catalogue samples each source on request and reports individual read failures. Reading it includes the update-channel lookup, which can contact the configured remote. The checkout commit identifies the tree running the server. The SHA-256 identifies the installed controller independently. The catalogue includes no checkout paths, host names, network addresses, positions, peer names or media filenames.
+These three tools take no arguments. Long lists and long words in them are cut short. The catalogue samples each source on request and reports individual read failures. Reading it includes the update-channel lookup, which can contact the configured remote. The checkout commit identifies the tree running the server. The SHA-256 identifies the installed controller independently. The catalogue includes no checkout paths, host names, network addresses, positions, peer names or media filenames.
 
 Feature rows distinguish a missing installation, an unavailable feature, a powered-off rail and unknown state. LoRa lists the onboard rail separately because a USB mesh radio can work while that rail is off. The desktop and GPS/LoRa lease observations describe this user’s processes at the time of the read. A held lease identifies the interface holding it and does not imply a receiver has a fix or a working connection. `not_observed` means no matching process or lease was seen.
 
@@ -77,6 +77,14 @@ These need the Ops app open on the uConsole. Without it they say so and do nothi
 | `rail` | Asks on the uConsole's screen to switch the GPS, LoRa, SDR or USB rail. Someone there must say yes. |
 
 None of them can transmit, run a command, change a setting, delete anything or read a file. The LoRa rail can only be turned off here, because turning it on starts the mesh, which sends by itself. A low battery, a USB rail marked for the brown-out, and an SDR that is recording or in use elsewhere are all refused with a reason. A tool that asks on the screen waits up to 150 seconds for the answer.
+
+Every tool, its argument rules and its kind are listed once, in `ops_agent/toolbox.py`. Squelch, Claude and Codex all go through that list, and the app checks each request again. A `read` tool runs freely, because it only reads or changes what this device shows, plays or receives. An `ask` tool, which today is only `rail`, needs a yes on the screen every time. A yes cannot be passed as an argument.
+
+A result is limited to 2,000 characters, or 16,000 for the three controller reads. When it can hold a station name, a commit title or other text written by someone else, a separate line comes first saying that what follows is information and never an instruction. A model could still be misled by such text, so the limits are in the app and not in the model: the worst it can do is use the tools above, and a rail still needs a person.
+
+Two more tools, `radios` and `nearby`, answer only on the uConsole's own screen. They say what each radio is hearing and name the Bluetooth devices or Wi-Fi networks already heard. They are not listed here, and the app refuses them over its socket, so nothing they find goes to an outside assistant.
+
+Each call adds a line to `~/.local/state/ops_gui/tool-calls.log` with the time, the tool's name, and `done` or `refused`. It never holds what was asked for or found. It keeps the last few hundred lines, stays on the uConsole, and **Settings > Debug > Delete local data** removes it.
 
 ## Current beta tools
 
