@@ -2,6 +2,7 @@
 
 ## Unreleased on fork beta
 
+- The offer to check something you have just plugged in no longer sits on top of a kit test or its results. It comes back once they are closed.
 - LoRaWAN: Stop pressed in the moment while Meshtastic is being paused is now always kept, even if the system command that pauses it swallows the request.
 - Room check's Network step now says what it really knows: the devices this uConsole has already talked to, often only the router. A camera on the same network may not be listed. The report says so too.
 - Room check and Spectrum occupancy: Stop ends the sweep that is running instead of waiting for it, so starting again no longer blames another screen.

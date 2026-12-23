@@ -253,6 +253,19 @@ def test_no_offer_during_a_test_or_when_notices_are_off(offers):
     assert len(offers.notes.offers) == 1
 
 
+def test_an_offer_steps_aside_for_a_test_and_comes_back(offers):
+    offers.kinds.add("microphone")
+    offers.look()
+    offers.look()
+    offers.win.tour_overlay = object()
+    offers.look()
+    offers.look()
+    assert offers.notes.taken == [dc.KEY] and len(offers.notes.offers) == 1 and not offers.saved
+    offers.win.tour_overlay = None
+    offers.look()
+    assert len(offers.notes.offers) == 2
+
+
 def test_sockets_are_read_closely_only_after_a_change(offers, monkeypatch):
     calls = []
     monkeypatch.setattr(dc, "plugged", lambda settings, root="/sys": calls.append(1) or set())

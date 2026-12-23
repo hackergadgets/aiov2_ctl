@@ -511,6 +511,10 @@ def build_offers(win):
                     win.notifier.withdraw(KEY)
                     self.asked.discard(self.shown)      # it went before they could answer
                     self.shown = ""
+                elif win.tour_overlay is not None:
+                    win.notifier.withdraw(KEY)          # not over a test or its results; it comes back after
+                    self.asked.discard(self.shown)
+                    self.shown = ""
                 return
             fresh = sorted(steady - self.known() - self.asked, key=lambda kind: kind not in OWN)
             if not fresh or self.busy():
