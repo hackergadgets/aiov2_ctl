@@ -162,6 +162,11 @@ def test_codex_gets_only_the_kits_controls(tmp_path, monkeypatch):
     assert good.ok and good.text == "Tuned." and good.agent == sa.CODEX
     for bad in (item("command_execution"), item("file_change"), item("web_search"), item("mcp_tool_call", server="other"), item("new_kind")):
         assert "stopped it" in ask(bad, item("agent_message", text="done")).text
+    script = {"type": "item.completed", "item": {"type": "tool_call", "tool": "exec"}}
+    tool = item("mcp_tool_call", server="aio")
+    assert ask(script, tool, item("agent_message", text="Tuned.")).text == "Tuned."
+    assert "stopped it" in ask(script, item("mcp_tool_call", server="other"), item("agent_message", text="x")).text
+    assert "stopped it" in ask(item("tool_call", tool="write_file"), item("agent_message", text="x")).text
     assert ask({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}, code=1).setup == sa.CODEX
     assert "cannot be limited" in ask(item("agent_message", text="x"), features=set()).text
 

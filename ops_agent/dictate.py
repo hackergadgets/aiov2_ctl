@@ -15,6 +15,7 @@ import tempfile
 import time
 import wave
 
+LOWEST, MOST_GAIN, GOOD_PEAK = 90, 30.0, 14000.0           # Hz, and how a quiet voice is brought up
 LONGEST = 120                                               # seconds; it stops by itself after this
 RECORDER_MISSING = "Recording needs pw-record. Install it with: sudo apt install pipewire-bin"
 SPEECH_MISSING = ("Offline speech is not set up. In Media, choose a recording and press Transcribe to set it up, or run: "
@@ -55,6 +56,29 @@ def clean(segments):
     text = re.sub(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ", text)
     text = "".join(c if c.isprintable() else " " for c in text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def louder(path):
+    """Even out a recording in place: no rumble or steady offset, and a quiet voice brought up to a good level."""
+    try:
+        import numpy as np
+        with wave.open(path, "rb") as sound:
+            kind, raw = sound.getparams(), sound.readframes(sound.getnframes())
+        if kind.nchannels != 1 or kind.sampwidth != 2 or len(raw) < 3200:
+            return
+        samples = np.frombuffer(raw, "<i2").astype(np.float64)
+        parts = np.fft.rfft(samples - samples.mean())
+        parts[:int(LOWEST * len(samples) / kind.framerate)] = 0
+        samples = np.fft.irfft(parts, len(samples))
+        peak = float(np.percentile(np.abs(samples), 99.5))
+        if peak < 1:
+            return
+        samples = np.clip(samples * min(MOST_GAIN, GOOD_PEAK / peak), -32000, 32000).astype("<i2")
+        with wave.open(path, "wb") as sound:
+            sound.setparams(kind)
+            sound.writeframes(samples.tobytes())
+    except (ImportError, OSError, EOFError, wave.Error, ValueError):
+        return                                              # read it as it is
 
 
 class Recorder:
@@ -105,6 +129,7 @@ class Recorder:
                 raise DictateError(SPEECH_MISSING)
             if not self.path or not os.path.exists(self.path):
                 raise DictateError("The microphone gave no recording. Check that one is connected.")
+            louder(self.path)
             wav = os.path.join(self.folder, "ready.wav")
             try:
                 transcribe.prepare_wav(self.path, wav)

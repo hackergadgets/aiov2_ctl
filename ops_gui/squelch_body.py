@@ -182,8 +182,12 @@ def head(pen, look):
     pen.box(sx, sy, sw, sh, "screen")
     for row in range(1, sh, 2):                             # the lines of an old screen
         pen.box(sx, sy + row, sw, .25, "off")
+    face(pen.inside(sx, sy), look)
+
+
+def face(face, look, mouthed=True):
+    """Only the eyes, cheeks and mouth. Without `mouthed` the mouth is left for something else to draw."""
     s, t = look.state, 0 if look.still else look.tick
-    face = pen.inside(sx, sy)
     nod = (0, 2, 2, 1)[t] if s == HEARD and t < 4 else 0
     dx, dy, tall, drop = 0, nod, EYE_H, 0
     ink = "muted" if s == ASLEEP else "text"
@@ -222,8 +226,9 @@ def head(pen, look):
                 face.box(left - 1 + dx, y, EYE_W + 2, 1.5, "muted")
     if s in (READY, TALKING, HEARD):                        # a little colour in his cheeks
         for left in (17, 74):
-            face.dither(left, 29 + nod, 7, 3, mix(pen.inks["screen"], pen.inks["accent"], .75))
-    mouth(face, look, nod, drop)
+            face.dither(left, 29 + nod, 7, 3, mix(face.inks["screen"], face.inks["accent"], .75))
+    if mouthed:
+        mouth(face, look, nod, drop)
     if s == ASLEEP:
         up = t // 6 % 4
         for i, size in enumerate((3, 4, 5)):

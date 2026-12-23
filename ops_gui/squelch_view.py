@@ -18,11 +18,11 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, Q
 from ops_agent import dictate, ears, squelch_agent, squelch_words, toolbox, voice
 
 from . import (ace_controls, data, dialogs, dither, focusnav, kit_face, pixelicon, skin, squelch_body as him, squelch_cards,
-               squelch_stage, style, usb_kind)
+               squelch_head, squelch_stage, style, usb_kind)
 
 NAME = "Squelch"
 ON, VOICE, AGENT, TOLD = "squelch_on", "squelch_voice", "squelch_agent", "squelch_told"
-FULL, GUIDANCE = "squelch_full", "squelch_guidance"
+FULL, HEAD, GUIDANCE = "squelch_full", "squelch_head", "squelch_guidance"
 CHOICES = tuple(squelch_agent.NAMES.items())
 HELLO = "Press Conversation and just talk, or type to me. Try: tune to 98.8, CB channel 19, or open the map."
 HINT = "Press Conversation and just talk. Try: tune to 98.8"
@@ -39,6 +39,11 @@ ENOUGH = re.compile(r"(?:ok(?:ay)? )?(?:stop(?: it| talking)?|quiet|be quiet|shu
                     r"cancel|thanks|thank you|ok(?:ay)?)(?: squelch)?")
 MOODS = {him.LISTENING: kit_face.LISTENING, him.STOPPED: kit_face.LISTENING, him.THINKING: kit_face.THINKING,
          him.HEARD: kit_face.THINKING, him.TALKING: kit_face.TALKING}
+NO = re.compile(r"\b(?:no|nope|nah|not|don't|do not|cancel|stop|leave it|never ?mind|wait)\b")
+YES = re.compile(r"(?:squelch )?(?:yes|yeah|yep|yup|yea|aye|sure|ok|okay|please do|go ahead|go on|go for it|do it|allow it|that's fine|"
+                 r"of course|absolutely|definitely|please)\b.{0,40}")
+WAIT_S = 25                                                 # for a spoken yes or no
+TALKED_OVER, IN_CHAT = .1, .15                              # the radio's level while somebody talks, and while he listens for it
 SPEECH = "speech"
 SETUP_NAMES = {SPEECH: "speech", squelch_agent.LOCAL: "the local model", squelch_agent.CLAUDE: "Claude Code", squelch_agent.CODEX: "Codex"}
 WHERE = {SPEECH: "Media has a Transcribe key that sets it up. It stays on this device.",
@@ -70,6 +75,23 @@ def saved_agent(settings):
 
 def speaks(settings):
     return (settings or {}).get(VOICE) is not False
+
+
+def on_air(win):
+    """What a radio is playing now, in a few words for his mouth: a frequency or a station's name, else ""."""
+    from . import squelch_control as control
+    engine = getattr(control, "sdr_engine", lambda _win: None)(win)
+    if engine is not None and getattr(engine, "audio_enabled", False):
+        return control.sdr_words(engine)
+    state, name = getattr(control, "station_playing", lambda _win: (None, ""))(win)
+    return name if state and state.get("playing") and name != "a file" else ""
+
+
+def spectrum(win):
+    """The receiver's newest line for the waterfall, or None."""
+    from . import squelch_control as control
+    engine = getattr(control, "sdr_engine", lambda _win: None)(win)
+    return getattr(engine, "spectrum", None) or None
 
 
 def save(win, key, value):
@@ -231,6 +253,8 @@ class View(QWidget):
         self.picker.setFixedHeight(40)
         self.picker.currentIndexChanged.connect(self.choose)
         top.addWidget(self.picker)
+        self.voice_key = self.key("Voice on", self.switch_voice, 110)
+        top.addWidget(self.voice_key)
         self.face_key = self.key("Face", lambda: self.fill(True), 90)
         self.face_key.setToolTip("Hide the chat and just talk to him")
         top.addWidget(self.face_key)
@@ -279,10 +303,16 @@ class View(QWidget):
         row.addWidget(self.send_key)
 
         # Just him, with the wires from the ports.
-        self.stage = squelch_stage.Stage(self, self.look, lambda: getattr(win, "edge_overlay", None), self.backdrop)
-        self.stage.hide()
+        glow = lambda: getattr(win, "edge_overlay", None)   # noqa: E731
+        self.whole = squelch_stage.Stage(self, self.look, glow, self.backdrop)
+        self.head = squelch_head.Head(self, self.look, glow, self.backdrop, lambda: on_air(win), lambda: spectrum(win))
+        self.whole.hide()
+        self.head.hide()
+        self.stage = self.head if win.settings.get(HEAD) else self.whole
         self.big_talk = self.key("Talk", self.talk, 110, self.stage)
         self.big_chat = self.key("Conversation", self.converse, 160, self.stage)
+        self.big_voice = self.key("Voice on", self.switch_voice, 110, self.stage)
+        self.swap_key = self.key("Just face", self.swap, 130, self.stage)
         self.to_chat = self.key("Chat", lambda: self.fill(False), 110, self.stage)
         self.to_chat.setToolTip("Show the words, and type")
         self.big_close = self.key("Close", lambda: close(win), 110, self.stage)
@@ -294,6 +324,7 @@ class View(QWidget):
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.tick)
         self.checked = 0.0
+        self.pending, self.by_voice = None, False           # a yes or no being waited for: [then, until, asked twice]
         self.make_room()
         QApplication.instance().focusChanged.connect(self.mark)
         QApplication.instance().aboutToQuit.connect(self.shutdown)
@@ -359,6 +390,17 @@ class View(QWidget):
     def fill(self, whole):
         """Just him and the wires, or back to the chat. The choice is kept for next time."""
         self.chat.setVisible(not whole)
+        self.stage = self.head if self.win.settings.get(HEAD) else self.whole
+        other = self.whole if self.stage is self.head else self.head
+        if self.big_talk.parentWidget() is not self.stage:
+            for key in self.big_keys():
+                key.setParent(self.stage)
+                key.show()
+            self.stage.set_caption(other.caption)
+        self.swap_key.setText("Whole body" if self.stage is self.head else "Just face")
+        self.swap_key.setToolTip("Show the rest of him" if self.stage is self.head
+                                 else "Only his face, with the radios wired into his brain and the waterfall behind")
+        other.hide()
         self.stage.setGeometry(self.rect())
         self.stage.setVisible(whole)
         if whole:
@@ -371,12 +413,21 @@ class View(QWidget):
         self.show_state()
         self.update()
 
+    def swap(self):
+        """All of him, or just his face. The choice is kept."""
+        save(self.win, HEAD, self.stage is not self.head)
+        self.fill(True)
+        self.swap_key.setFocus()
+
+    def big_keys(self):
+        return (self.big_talk, self.big_chat, self.big_voice, self.swap_key, self.to_chat, self.big_close)
+
     def home(self):
         """Where the D-pad starts."""
         return self.big_chat if self.stage.isVisible() else self.field
 
     def place_keys(self):
-        keys = (self.big_talk, self.big_chat, self.to_chat, self.big_close)
+        keys = self.big_keys()
         x = (self.width() - sum(k.width() for k in keys) - 10 * (len(keys) - 1)) // 2
         for key in keys:
             key.move(x, self.height() - 84)
@@ -458,6 +509,8 @@ class View(QWidget):
             return him.LISTENING
         if self.talking():
             return him.TALKING
+        if self.pending is not None:
+            return him.LISTENING
         if self.phase in ("hearing", "asking") or self.reading:
             return him.THINKING
         if self.ears is not None:
@@ -497,6 +550,12 @@ class View(QWidget):
         self.mic_key.setEnabled(not thinking and not on and (not listening or self.into_field))
         self.mic_key.setDown(listening and self.into_field)
         self.stop_key.setEnabled(on or thinking or listening or self.talking())
+        aloud = speaks(self.win.settings)
+        for key in (self.voice_key, self.big_voice):
+            key.setText("Voice on" if aloud else "Voice off")
+            key.setAccessibleName("Squelch's voice is " + ("on" if aloud else "off"))
+            key.setToolTip("He says his answers out loud. Press to quieten him" if aloud
+                           else "He only writes his answers. Press to hear them")
         self.send_key.setEnabled(not thinking and not listening)
         self.field.setReadOnly(listening)
         self.field.setPlaceholderText("Listening. Press the microphone again when you have finished" if listening and self.into_field
@@ -515,9 +574,20 @@ class View(QWidget):
         self.last_said = (said, now)
         self.voice.say(said)
 
+    def switch_voice(self):
+        """Turn his voice on or off from here. It is the same setting as Speak replies."""
+        aloud = not speaks(self.win.settings)
+        save(self.win, VOICE, aloud)
+        if aloud:
+            self.last_said = ("", 0.0)
+            self.speak("You can hear me now.")
+        else:
+            self.hush()
+        self.show_state()
+
     def progress(self):
         """A word now and then while something is slow, and never the same one twice."""
-        if self.phase != "asking":
+        if self.phase != "asking" or self.pending is not None:
             self.asking_since, self.updates = None, 0
             return
         now = time.monotonic()
@@ -577,10 +647,12 @@ class View(QWidget):
             self.trouble(str(exc))
             return
         self.phase, self.since, self.into_field = "listening", time.monotonic(), into_field
+        self.duck()
         self.show_state()
 
     def finish(self):
         self.phase = "hearing"
+        self.duck()
         self.pass_through(him.HEARD, .5)
         recorder, self.recorder, turn, into_field = self.recorder, None, self.turn, self.into_field
 
@@ -624,8 +696,58 @@ class View(QWidget):
         self.ears, self.stirred, self.cut, self.later = listener, time.monotonic(), False, ""
         self.show_state()
 
+    # ---- a question answered by voice
+
+    def ask_aloud(self, question, then):
+        """Ask for a yes or a no. `then` gets True, False, or None when there was no clear answer."""
+        self.answered(None)
+        self.add(NAME, question)
+        self.pending = [then, time.monotonic() + WAIT_S, False]
+        self.say_all(question)
+        self.show_state()
+
+    def say_all(self, text):
+        """Every word of it, as a warning must not be cut short."""
+        if speaks(self.win.settings) and self.isVisible():
+            if self.voice is None:
+                self.speak("")
+            self.voice.say(text)
+
+    def answered(self, yes):
+        pending, self.pending = self.pending, None
+        if pending is not None:
+            pending[0](yes)
+
+    def yes_or_no(self, bare):
+        """What was said while a question waits."""
+        if NO.search(bare):
+            return self.answered(False)
+        if YES.fullmatch(bare):
+            return self.answered(True)
+        if self.pending[2]:
+            return self.answered(None)
+        self.pending[1:] = [time.monotonic() + WAIT_S, True]
+        self.say_all("Was that a yes or a no?")
+
+    def duck(self):
+        """The kit's own sound gives way to the person, most of all while a yes or a no is waited for."""
+        if self.phase == "listening":
+            part = TALKED_OVER
+        elif self.ears is None:
+            part = 1.0
+        elif self.pending is not None:
+            part = 0.0
+        else:
+            part = TALKED_OVER if self.ears.speaking() or self.talking() else IN_CHAT
+        from . import squelch_control
+        change = getattr(squelch_control, "duck", None)
+        if change is not None:
+            change(self.win, part)
+
     def end_conversation(self, why=""):
+        self.answered(None)
         listener, self.ears = self.ears, None
+        self.duck()
         self.chat_turn += 1                                 # anything still being read is dropped
         self.reading, self.later, self.cut = 0, "", False
         if listener is not None:
@@ -640,6 +762,10 @@ class View(QWidget):
         now = time.monotonic()
         if self.talking() or self.phase == "asking" or self.reading:
             self.stirred = now
+        if self.pending is not None and (self.talking() or self.reading or self.ears is not None and self.ears.speaking()):
+            self.pending[1] = max(self.pending[1], now + 8)
+        elif self.pending is not None and now > self.pending[1]:
+            self.answered(None)
         while self.ears is not None:
             try:
                 kind, value = self.ears.heard.get_nowait()
@@ -660,7 +786,7 @@ class View(QWidget):
             self.end_conversation("I have switched the microphone off, as it has been quiet. Press Conversation to carry on.")
         if self.later and self.phase == "idle":
             text, self.later = self.later, ""
-            self.submit(text)
+            self.submit(text, spoken=True)
 
     def read(self, samples):
         self.reading += 1
@@ -682,6 +808,10 @@ class View(QWidget):
         bare = re.sub(r"[^a-z' ]", "", text.lower()).strip()
         if not bare:
             return
+        if self.pending is not None:
+            self.add("You", text)
+            self.yes_or_no(bare)
+            return
         if BYE.fullmatch(bare):
             self.halt()
             self.add("You", text)
@@ -695,13 +825,13 @@ class View(QWidget):
             before = self.asked
             self.halt()
             if ENOUGH.fullmatch(bare) or squelch_words.parse(text, getattr(self.win, "names", ())) is not None:
-                self.submit(text) if not ENOUGH.fullmatch(bare) else self.add("You", text)
+                self.submit(text, spoken=True) if not ENOUGH.fullmatch(bare) else self.add("You", text)
             else:                                           # more about the same thing, so ask it all together
                 self.hush()
                 self.add("You", text)
                 self.ask(f"{before.rstrip('.?! ')}. {text}")
         else:
-            self.submit(text)
+            self.submit(text, spoken=True)
 
     # ---- asking
 
@@ -711,8 +841,9 @@ class View(QWidget):
             self.field.clear()
             self.submit(text)
 
-    def submit(self, text):
+    def submit(self, text, spoken=False):
         self.hush()
+        self.by_voice = spoken
         self.stirred = time.monotonic()
         self.add("You", text)
         self.asked, self.instead = text, ""
@@ -732,6 +863,7 @@ class View(QWidget):
         job = self.job = squelch_agent.Job()
         now = time.monotonic()
         job.earlier = tuple((asked, said) for when, asked, said in self.earlier if now - when < EARLIER_S)
+        job.spoken = self.by_voice
         job.guidance = str(self.win.settings.get(GUIDANCE) or "")
         choice, told = saved_agent(self.win.settings), tuple(self.win.settings.get(TOLD) or ())
         block = self.power_block() if choice != squelch_agent.CLAUDE else ""
@@ -781,6 +913,9 @@ class View(QWidget):
             self.session = reply.session
         if reply.action is not None:
             self.perform(*reply.action, agent=reply.agent)
+        elif self.by_voice and reply.text.strip(" .\"'").upper() == squelch_agent.NOT_ME:
+            self.phase = "idle"                             # the radio, or people talking to each other
+            self.show_state()
         else:
             if reply.ok:
                 self.remember(reply.text)
@@ -837,6 +972,7 @@ class View(QWidget):
 
     def halt(self):
         """Give up on the question being asked, and on nothing else."""
+        self.answered(None)
         self.turn += 1
         if self.job is not None:
             self.job.stop()
@@ -881,7 +1017,7 @@ class View(QWidget):
                 if rest[0]:
                     self.put_in_field(value)
                 else:
-                    self.submit(value)
+                    self.submit(value, spoken=True)
             elif kind == "failed":
                 self.trouble(value)
             elif kind == "spoken":
@@ -897,6 +1033,7 @@ class View(QWidget):
             else:
                 self.did(value, *rest)
         self.listen()
+        self.duck()
         now = time.monotonic()
         if self.phase == "listening" and (not self.recorder.alive() or now - self.since >= dictate.LONGEST):
             self.finish()
@@ -921,8 +1058,8 @@ class View(QWidget):
             squelch_cards.deck(self.win).settle()
 
     def controls(self):
-        found = [self.chat_key, self.talk_key, self.stop_key, self.picker, self.face_key, self.close_key, self.scroll, self.field,
-                 self.mic_key, self.send_key, self.big_talk, self.big_chat, self.to_chat, self.big_close]
+        found = [self.chat_key, self.talk_key, self.stop_key, self.picker, self.voice_key, self.face_key, self.close_key, self.scroll,
+                 self.field, self.mic_key, self.send_key, *self.big_keys()]
         found += [c.stop_key for c in squelch_cards.deck(self.win).cards if c.stop_key is not None]
         return [w for w in found if w.isVisible() and w.isEnabled()]
 

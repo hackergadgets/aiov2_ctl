@@ -96,3 +96,12 @@ def test_requests_are_undirected_and_usb_net_is_not_rj45(tmp_path):
     write(port, "urbnum", 110)
     write(net, "statistics/rx_bytes", 114)
     assert io.activity(third, sample()) == {"usb-a": set()}
+
+
+def test_strength_follows_how_much_went_through():
+    def at(rx, tx=0):
+        return {"wifi": {("wlan0", 1): (rx, tx)}, "usb-a": {("g", "urbnum"): (rx,)}}
+    assert io.strength({}, at(5)) == {} == io.strength(at(5), at(5))
+    trickle, busy = io.strength(at(0), at(10)), io.strength(at(0), at(3_000_000, 9_000_000))
+    assert trickle == {"wifi": .25} and busy == {"wifi": 1.0}                 # counted requests are not data
+    assert .5 < io.strength({}, {"audio": {("card", "pcm"): (0, -1)}})["audio"] < 1

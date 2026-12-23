@@ -242,7 +242,7 @@ def test_it_does_not_repeat_itself_and_only_speaks_up_when_slow(monkeypatch):
     said, clock = [], [100.0]
     monkeypatch.setattr(sv.time, "monotonic", lambda: clock[0])
     me = SimpleNamespace(win=SimpleNamespace(settings={sv.VOICE: True}), isVisible=lambda: True, phase="idle", job=None,
-                         voice=SimpleNamespace(say=said.append), last_said=("", 0.0), asking_since=None, updates=0)
+                         voice=SimpleNamespace(say=said.append), last_said=("", 0.0), asking_since=None, updates=0, pending=None)
     me.speak = lambda text: sv.View.speak(me, text)
 
     def at(when):

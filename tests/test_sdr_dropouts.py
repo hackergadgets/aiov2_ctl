@@ -465,3 +465,28 @@ class FieldLogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_station_counts_and_hiss_does_not_and_the_dip_never_clicks():
+    import time
+
+    import numpy as np
+
+    from ops_agent.sdr import SDR
+    radio = SDR.__new__(SDR)
+    radio._heard, radio._ducked, radio.duck, radio.audio_enabled, radio.audio_rate = (0.0, 0.0), 1.0, 1.0, True, 48000
+    sound = (np.sin(np.arange(4800) / 10) * 8000).astype(np.int16)
+    radio.audio_channel_snr = 3.0
+    radio._note_heard(sound)
+    assert radio.heard_level() == 0
+    radio.audio_channel_snr = 20.0
+    radio._note_heard(sound)
+    assert radio.heard_level() > .5 and radio.heard_level(time.monotonic() + 2) == 0
+    radio.audio_enabled = False
+    assert radio.heard_level() == 0
+    steady = np.full(4800, 10000, np.int16)
+    assert radio._turned_down(steady) is steady
+    radio.duck = .1
+    low = radio._turned_down(steady)
+    assert low[0] == 10000 and low[-1] == 1000 and np.abs(np.diff(low.astype(int))).max() < 20
+    assert (radio._turned_down(steady) == 1000).all()

@@ -2,6 +2,15 @@
 
 ## Unreleased on fork beta
 
+- Squelch hears you over a radio. While a conversation is on, the SDR and the Media player turn down, and dip further as you speak. A quiet microphone is brought up by itself. Your chosen volume comes back when you end the conversation.
+- Squelch: in a conversation he asks out loud before he switches a power rail, and takes a spoken yes or no. Ask him to tune with the SDR rail off and he offers to switch it on first. He still won't turn the LoRa rail on. With no conversation on, the question is on the screen as before.
+- Squelch: Claude and Codex are told when words came through the microphone, so they can work out a misheard one, and stay quiet when it was only the radio.
+- Squelch: "play some music", "next track" and "pause" work your own files in the Media tab.
+- Squelch: **Just face** in the full view shows only his face, with every port wired into his brain. While a radio plays his mouth shows the frequency and the SDR's waterfall runs behind him.
+- Squelch: a **Voice on** key in the chat and the full view turns his voice on and off. A volume of nothing remembered for another program can no longer silence him or the SDR.
+- Squelch: Codex works again. Newer versions call their tools in a way that was being stopped.
+- The SDR's edge glow follows the sound of a real station or voice, and stays calm for hiss. The other ports glow more strongly the more data goes through them.
+
 - Installer: the percentage on the progress bar stays readable once the bar has filled past it, in every look. (#523)
 - Wi-Fi+: on a system that uses sudo-rs, Stop now works without a password. Starting an active run there still needs sudo in a terminal, because sudo-rs doesn't accept the rule it uses. (#18)
 - SDR: the optional list of London and South East stations had Radio 2 and Classic FM on the wrong frequencies, and a Talk station that isn't on FM there. It's corrected, with Radio 3, Radio 4, Capital, LBC and Magic added. It's still off until you turn it on. (#524)

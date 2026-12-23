@@ -2,7 +2,7 @@
 to switch a rail. An assistant in the app calls run() or run_async(); one outside it uses the app's private socket.
 
 It only receives. Nothing here can send, open a shell, change a setting or read a file, and the tabs that can are not
-in TABS. A rail is switched only after a yes on the screen. The LoRa rail is never switched on here, because its
+in TABS. A rail is switched only after a yes, on the screen or spoken in a conversation. The LoRa rail is never switched on here, because its
 service starts sending by itself. The tools and their rules are in ops_agent.toolbox, and every caller ends up in run()
 or run_async(), which check them. Importing this needs no Qt, NumPy or app: tools/aio-mcp.py uses send()."""
 import json
@@ -15,6 +15,7 @@ from ops_agent.toolbox import problem
 
 REQUEST = "squelch"
 MAX_REQUEST = 4096
+WAKE_S = 4                                  # from the SDR's power coming on until its receiver answers
 ANSWER_S = 150                              # how long a caller outside waits: a question may be on the screen
 
 TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder", "GPS", "LoRa", "SDR", "Radio",
@@ -226,6 +227,16 @@ def hush_sdr(win):
     return True
 
 
+def duck(win, part):
+    """Turn the kit's own sound down to this part of its level, or back up with 1. Nothing is saved."""
+    engine = sdr_engine(win)
+    if engine is not None:
+        engine.duck = part
+    change = getattr(win.pages.get("Media"), "duck", None)
+    if change is not None:
+        change(part)
+
+
 def hush_player(win):
     state, _ = station_playing(win)
     if not state or not state["playing"]:
@@ -241,6 +252,43 @@ def do_stop_audio(win):
         return refused(("The player has stopped. " if player else "") + RECORDING)
     sdr = hush_sdr(win)
     return result(True, "The sound has stopped." if player or sdr else "Nothing was playing.")
+
+
+def later_play_media(win, finish, what="play"):
+    """The person's own music. What is playing is never named, because an outside assistant may have asked."""
+    if not getattr(win, "media_on", False):
+        return finish(refused("Playing music needs the Media tab. Add it in Settings > Features."))
+    engine = sdr_engine(win)
+    state, _ = station_playing(win)
+    playing = bool(state and state["playing"])
+    if what == "pause":
+        if playing:
+            win.pages["Media"].toggle()
+        return finish(result(True, "Paused." if playing else "The player was not playing."))
+    if engine is not None and engine.audio_enabled and recording(engine):
+        return finish(refused(RECORDING))
+    if "Media" in win.names:
+        win.goto(win.names.index("Media"))
+    page = win.pages.get("Media")
+    if not hasattr(page, "play_next"):
+        return finish(refused("The Media tab cannot play here."))
+    own = bool(state) and not str(state["path"]).startswith(("http://", "https://"))
+    if own and playing and what == "play":
+        return finish(result(True, "Your music is already playing."))
+    hush_sdr(win)
+    if own and what == "play":
+        page.toggle()
+    else:
+        page.play_next()
+    player = page.player
+
+    def told():
+        if station_playing(win)[0] is None:
+            return finish(refused("There is no music in the Media tab yet."))
+        if player.error() != player.Error.NoError:
+            return finish(refused("That track could not be played."))
+        finish(result(True, "Playing the next track." if what == "next" else "Playing your music.", "radio", "Media", "Your music", "audio"))
+    wait(win, lambda: station_playing(win)[0] is None or player.error() != player.Error.NoError or player.position() > 0, told, 6)
 
 
 # ---- stations: the lookup and the checks are Together's
@@ -473,6 +521,17 @@ def do_receive(win, act):
 
 
 def later_receive(win, finish, act):
+    if "SDR" not in win.names and rails(win).get("SDR") == "off" and aloud(win) is not None:
+        def switched(got):
+            if not got["ok"]:
+                return finish(got)
+            # The tab comes with the rail, and the receiver takes a few seconds to wake.
+            wait(win, lambda: "SDR" in win.names, lambda: wait(win, lambda: False, lambda: tune_in(win, finish, act), WAKE_S), 25)
+        return later_rail(win, switched, "SDR", True)
+    tune_in(win, finish, act)
+
+
+def tune_in(win, finish, act):
     panel, why = start_sdr(win)
     if why:
         return finish(refused(why))
@@ -565,19 +624,47 @@ def ask_link(win, server, tool, sends):
 ASKS = {"rail": ask_rail, "link": ask_link}                                   # every tool of kind "ask", and the only way to do one
 
 
+def aloud(win):
+    """Squelch's view while its microphone is open, so that a question can be asked and answered by voice, else None."""
+    from . import squelch_view
+    view = squelch_view.opened(win)
+    return view if view is not None and view.ears is not None else None
+
+
 def do_ask(win, tool, args):
     got = ASKS[tool](win, **args)
     if isinstance(got, dict):
         return got
     question, no, act = got
-    return act() if win.ask(question) else refused(no)
+    return act() if agreed(win, question) else refused(no)
+
+
+def agreed(win, question):
+    return win.ask(question)
 
 
 def later_rail(win, finish, name, on):
     word = "on" if on else "off"
-    already = rails(win).get(name) == word
-    got = do_ask(win, "rail", {"name": name, "on": on})
-    if not got["ok"] or already:
+    view, asked = aloud(win), ask_rail(win, name, on)
+    if isinstance(asked, dict):
+        return finish(asked)
+    if view is None:
+        got = asked[2]() if agreed(win, asked[0]) else refused(asked[1])
+        return settle_rail(win, finish, name, word, got)
+
+    def answered(yes):
+        if not yes:
+            return finish(refused(asked[1] if yes is False else f"There was no answer, so the {label(name)} rail was left alone."))
+        now = ask_rail(win, name, on)                       # things may have changed while he waited
+        if isinstance(now, dict):
+            return finish(now)
+        settle_rail(win, finish, name, word, now[2]())
+    question = asked[0].replace(f"Squelch wants to turn the {label(name)} rail {word}.", "").replace("Allow it?", "").strip()
+    view.ask_aloud(f"{question} Shall I turn the {label(name)} rail {word}?".strip(), guarded(win, answered))
+
+
+def settle_rail(win, finish, name, word, got):
+    if not got["ok"]:
         return finish(got)
     idle = [None]
 
@@ -665,7 +752,7 @@ def run_now(win, name, args):
 
 def run_async(win, name, args, done):
     """Do one action and give done(result) once, on the Qt thread, when it has really happened."""
-    slow = {"find_stations": later_find_stations, "play_station": later_play_station, "rail": later_rail}
+    slow = {"find_stations": later_find_stations, "play_station": later_play_station, "play_media": later_play_media, "rail": later_rail}
     if problem(name, args) or name not in ("tune", "cb", *slow):
         return done(run(win, name, args))
     try:

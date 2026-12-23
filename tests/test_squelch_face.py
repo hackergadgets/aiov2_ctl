@@ -229,6 +229,9 @@ class Ears:
     def loud(self):
         return .5
 
+    def speaking(self):
+        return False
+
     def close(self):
         self.on = False
 
@@ -320,7 +323,7 @@ def test_the_face_alone_can_be_worked_with_the_dpad_and_is_remembered(win):  # n
     assert QApplication.focusWidget() is view.big_chat
     for way in ("left", "right", "right", "up", "down"):
         view.act(way)
-        assert QApplication.focusWidget() in (view.big_talk, view.big_chat, view.to_chat, view.big_close)
+        assert QApplication.focusWidget() in view.big_keys()
     sv.close(win)
     assert sv.opened(win) is None and sv.open(win).stage.isVisible()
     press(win, Qt.Key.Key_H, "h")                                         # typing brings the words back
@@ -430,3 +433,150 @@ def test_the_voice_sliders_are_saved_and_can_be_reset(win, monkeypatch):  # noqa
     assert said[-1][1]["pitch"] == 70
     keys["Reset"].click()
     assert data.load_settings()["squelch_pitch"] == 45 and said[-1][1]["pitch"] == 45
+
+
+# ---- hearing over a radio
+
+def test_words_come_from_the_plain_microphone_unless_he_was_talking():
+    listener, talking = ears.Ears(lambda: talking[0]), [False]
+    listener.clear, listener.plain = True, __import__("collections").deque(maxlen=2000)
+    sound = np.concatenate([room(1), speech(1), room(1.5)])
+    for over_him in (False, True):
+        talking[0] = over_him
+        for at in range(0, len(sound) - ears.FRAME, ears.FRAME):
+            listener.plain.append(np.full(ears.FRAME, 7, "<i2"))
+            listener._take(sound[at:at + ears.FRAME])
+            talking[0] = over_him and listener.heard.empty()
+        assert listener.heard.get()[0] == "start"
+        kind, samples = listener.heard.get()
+        assert kind == "said" and len(samples) > 16000 and bool((samples == 7).all()) is not over_him
+    assert not listener.speaking()
+
+
+def test_a_quiet_recording_is_brought_up_and_its_offset_removed(tmp_path):
+    import wave
+    path = str(tmp_path / "quiet.wav")
+
+    def write(samples):
+        with wave.open(path, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(samples.astype("<i2").tobytes())
+
+    def read():
+        with wave.open(path, "rb") as sound:
+            return np.frombuffer(sound.readframes(sound.getnframes()), "<i2").astype(float)
+    write(speech(1, 600) + 1000)
+    dictate.louder(path)
+    assert abs(read().mean()) < 20 and 9000 < np.abs(read()).max() < 32001
+    write(np.zeros(16000))
+    dictate.louder(path)
+    assert not read().any()
+    dictate.louder(str(tmp_path / "missing.wav"))                         # nothing to do, and no error
+
+
+def test_the_radio_gives_way_to_the_person(win, chat, monkeypatch):  # noqa: F811
+    import ops_gui.squelch_control as control
+    levels = []
+    monkeypatch.setattr(control, "duck", lambda _win, part: levels.append(part), raising=False)
+    chat.duck()
+    monkeypatch.setattr(Ears.made[0], "speaking", lambda: True)
+    chat.duck()
+    chat.ask_aloud("Shall I turn the GPS rail on?", lambda _yes: None)
+    chat.duck()
+    chat.converse()
+    assert [levels[0], levels[1], levels[2], levels[-1]] == [sv.IN_CHAT, sv.TALKED_OVER, 0.0, 1.0] and chat.pending is None
+
+
+@pytest.mark.parametrize(("words", "want"), [("Yes.", True), ("Yeah, go ahead", True), ("OK", True), ("No", False), ("No thanks", False),
+                                             ("Yes, no, don't", False), ("Stop", False)])
+def test_a_yes_or_a_no_is_taken_by_voice(win, chat, words, want):  # noqa: F811
+    got = []
+    chat.ask_aloud("This drops the keyboard. " * 12 + "Shall I turn the USB rail off?", got.append)
+    assert chat.voice.said[-1].endswith("rail off?") and chat.state() == him.LISTENING       # never cut short
+    say(chat, words)
+    assert settle(lambda: got) and got == [want] and win.did == [] and chat.pending is None
+
+
+def test_an_unclear_answer_is_asked_once_more_and_silence_is_not_a_yes(win, chat):  # noqa: F811
+    got = []
+    chat.ask_aloud("Shall I?", got.append)
+    say(chat, "the news at ten")
+    assert settle(lambda: chat.voice.said[-1] == "Was that a yes or a no?") and got == []
+    say(chat, "and now the weather")
+    assert settle(lambda: got) and got == [None]
+    chat.ask_aloud("Shall I?", got.append)
+    chat.pending[1] = 0
+    assert settle(lambda: len(got) == 2) and got[1] is None
+    chat.ask_aloud("Shall I?", got.append)
+    sv.close(win)
+    assert got == [None] * 3 and win.did == []
+
+
+def test_an_assistant_is_told_the_words_were_heard_and_may_stay_quiet(chat, monkeypatch):
+    asked = []
+    monkeypatch.setattr(sa, "ask", lambda text, _choice, job, *_rest: asked.append((text, job.spoken)) or sa.Reply(True, "Not for me.", sa.CLAUDE))
+    chat.speak("Hello.")
+    before = len(chat.voice.said)
+    say(chat, "and that was the shipping forecast")
+    assert settle(lambda: asked and chat.phase == "idle") and asked == [("and that was the shipping forecast", True)]
+    assert len(chat.voice.said) == before and chat.lines[-1].text() == "and that was the shipping forecast"
+    chat.submit("why is the sky blue")                                    # typed words are taken as they are
+    assert settle(lambda: len(asked) == 2 and chat.phase == "idle") and asked[1][1] is False
+    assert sa.NOT_ME in sa.framed("x", spoken=True) and sa.NOT_ME not in sa.framed("x")
+
+
+# ---- his voice, and just his face
+
+def test_his_voice_is_one_key_away_and_never_starts_at_nothing(win):  # noqa: F811
+    view = sv.open(win)
+    assert view.voice_key.text() == "Voice on" == view.big_voice.text()
+    view.voice_key.click()
+    assert view.voice_key.text() == "Voice off" == view.big_voice.text() and win.settings["squelch_voice"] is False
+    view.voice_key.click()
+    assert view.voice.said[-1] == "You can hear me now." and win.settings["squelch_voice"] is True
+    argv = voice.player(22050, lambda name: "/usr/bin/" + name)
+    assert "--volume=65536" in argv and any(a.startswith("--client-name=") for a in argv)
+
+
+def test_the_swap_between_his_face_and_all_of_him_is_kept(win):  # noqa: F811
+    view = sv.open(win)
+    view.face_key.click()
+    assert view.stage is view.whole
+    view.swap_key.click()
+    assert view.stage is view.head and view.head.isVisible() and not view.whole.isVisible() and win.settings["squelch_head"] is True
+    assert all(key.isVisible() and view.rect().contains(key.geometry()) for key in view.big_keys())
+    sv.close(win)
+    assert sv.open(win).head.isVisible()
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (1280, 480), (1024, 600)])
+def test_wires_into_his_brain_never_cross_or_touch_his_face(size):
+    from ops_gui import squelch_head as head
+    view = head.Head(None, lambda: him.Look())
+    view.resize(*size)
+    ports = [(name, edge, round(at * (size[1] / 720 if edge in ("left", "right") else size[0] / 1280))) for name, edge, at in UCONSOLE]
+    lines = head.into_brain(ports, size, view.brain(), view.case(), view.unit())
+    crossed, drawn = crossings(lines)
+    assert len(lines) == len(ports) and not crossed and view.rect().contains(view.case()) and view.rect().contains(view.brain())
+    for name, cells in drawn.items():
+        assert not any(view.case().contains(x * 2, y * 2) for x, y in cells), name
+
+
+def test_his_mouth_and_the_waterfall_follow_the_radio():
+    from ops_gui import squelch_head as head
+    air, now = ["", None], [0.0]
+    view = head.Head(None, lambda: him.Look(), signal=lambda: air[0], spectrum=lambda: air[1])
+    view.clock = lambda: now[0]
+    view.resize(1280, 720)
+    quiet = view.grab().toImage()
+    air[:] = ["98.8 MHz WFM", [-90.0] * 100 + [-30.0] * 10 + [-90.0] * 100]
+    assert view.receive() and view.fall[0].max() == 255 and not view.receive()      # the same line is drawn once
+    view.steps = 1
+    view.step()
+    assert view.words == "98.8 MHz WFM" and view.grab().toImage() != quiet
+    now[0] = head.GONE_S + 1
+    assert view.receive() and view.fall is None
+    for bad in (None, [], "no", [float("nan")] * 50):
+        assert head.line_of(bad) is None

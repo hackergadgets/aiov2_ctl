@@ -26,12 +26,17 @@ Press **Face** to see him on his own, with a wire to each glowing port. Pixels r
 | "CB channel 19" | tunes the SDR to that CB channel |
 | "play BBC Radio Sheffield" | plays that station over the internet |
 | "find jazz stations" | lists internet radio stations |
-| "stop" | stops the sound |
+| "play some music", "next track", "pause" | works your own files in the Media tab |
+| "stop" or "turn off the radio" | stops the sound |
 | "what can the radios hear" | says what each radio is picking up, as counts |
 | "what Bluetooth devices are nearby" | names the ones already heard. "Wi-Fi networks" works too. It starts no scan |
-| "turn on GPS" | asks you on the screen, then switches the power rail |
+| "turn on GPS" | asks you first, then switches the power rail. In a conversation he asks out loud and you say yes or no |
 
 Squelch **cannot transmit**. It never sends a mesh message or keys a radio, however you ask.
+
+In a conversation the SDR and the Media player turn down so that he can hear you, and dip further while you speak. They come back up when you end it. Ask him to tune while the SDR rail is off and he offers to switch it on. He never turns the LoRa rail on, because its service starts sending by itself.
+
+**Voice on** turns his voice on and off. In the full view, **Just face** shows only his face with every port wired into his brain. While a radio plays, his mouth shows the frequency and the SDR's waterfall runs behind him.
 
 ### Who answers
 

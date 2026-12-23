@@ -130,7 +130,7 @@ def ask(qt, win, action, /, **args):
 # ---- what it is allowed to be
 
 def test_no_name_schema_or_code_path_reaches_anything_that_sends():
-    assert set(sq.ACTIONS) == {"status", "open_tab", "list_tabs", "find_stations", "play_station", "stop_audio", "tune",
+    assert set(sq.ACTIONS) == {"status", "open_tab", "list_tabs", "find_stations", "play_station", "play_media", "stop_audio", "tune",
                                "cb", "stop_sdr", "rail", "radios", "nearby"}
     for name, action in sq.ACTIONS.items():
         assert action.schema["additionalProperties"] is False
@@ -178,7 +178,7 @@ print("clean")
 EVERY = [("status", {}), ("list_tabs", {}), ("open_tab", {"tab": "SDR"}), ("find_stations", {"query": "Near FM"}),
          ("play_station", {"query": "Near FM"}), ("stop_audio", {}), ("tune", {"mhz": 145.5, "mode": "NFM"}),
          ("cb", {"channel": 19, "band": "uk"}), ("stop_sdr", {}), ("rail", {"name": "GPS", "on": True}),
-         ("radios", {}), ("nearby", {"what": "bluetooth"})]
+         ("radios", {}), ("nearby", {"what": "bluetooth"}), ("play_media", {"what": "next"})]
 
 
 def test_the_names_it_copies_are_the_apps_own():
@@ -541,3 +541,90 @@ def test_a_station_with_no_place_is_found_in_radio_browser(monkeypatch):
     monkeypatch.undo()
     with pytest.raises(OSError):                            # each address is fetched for its own site only
         together.fetch("GET", sq.BROWSER + "/x", {})
+
+
+# ---- a question answered by voice
+
+class Talking:
+    """Squelch's view with its microphone open."""
+    ears = object()
+
+    def __init__(self, win, answer):
+        self.answer, self.heard = answer, []
+        win.squelch, self.isVisible = self, lambda: True
+
+    def ask_aloud(self, question, then):
+        self.heard.append(question)
+        if self.answer != "later":
+            then(self.answer)
+        self.then = then
+
+
+@pytest.mark.parametrize(("answer", "says"), [(False, "You said no"), (None, "There was no answer")])
+def test_a_spoken_no_or_silence_leaves_the_rail_alone(qt, answer, says):
+    win = Win()
+    view = Talking(win, answer)
+    got = ask(qt, win, "rail", name="GPS", on=True)
+    assert not got["ok"] and says in got["text"] and win.switched == [] == win.asked
+    assert view.heard == ["Shall I turn the GPS rail on?"]
+
+
+def test_a_spoken_yes_switches_the_rail_and_warnings_are_said(qt):
+    win, held = Win(), []
+    win.asked = ["by voice"]
+    view = Talking(win, True)
+    sq.run_async(win, "rail", {"name": "USB", "on": False}, held.append)
+    assert win.switched == ["USB"] and "keyboard" in view.heard[0] and view.heard[0].endswith("Shall I turn the USB rail off?")
+    win.snap["rails"]["USB"], win.rail_busy = "off", False
+    assert settle(qt, held)["text"] == "The USB rail is off." and win.asked == ["by voice"]
+    assert "sends by itself" in ask(qt, win, "rail", name="LORA", on=True)["text"] and len(view.heard) == 1
+
+
+def test_a_late_yes_is_checked_again(qt):
+    win, held = Win(), []
+    view = Talking(win, "later")
+    sq.run_async(win, "rail", {"name": "GPS", "on": True}, held.append)
+    assert not held and win.switched == []
+    win.snap["power"]["capacity"] = 9
+    view.then(True)
+    assert "battery is too low" in settle(qt, held)["text"] and win.switched == []
+
+
+def test_tuning_with_the_rail_off_offers_to_switch_it_on(qt, monkeypatch):
+    monkeypatch.setattr(sq, "WAKE_S", 0)
+    win, held = Win(), []
+    win.snap["rails"]["SDR"] = "off"
+    win.names.remove("SDR")
+    assert "Switch it on first" in ask(qt, win, "tune", mhz=98.8)["text"]         # with no conversation, as before
+    win.asked = ["by voice"]
+    view = Talking(win, True)
+    sq.run_async(win, "tune", {"mhz": 98.8}, held.append)
+    assert view.heard == ["Shall I turn the SDR rail on?"] and win.switched == ["SDR"] and not held
+    win.snap["rails"]["SDR"], win.rail_busy = "on", False
+    win.names.append("SDR")
+    assert settle(qt, held)["text"].startswith("Tuned to 98.8 MHz") and win.pages["SDR"].sdr.audio_enabled
+
+
+def test_the_persons_own_music(qt):
+    win, did = Win(), []
+    page = win.pages["Media"]
+    page.toggle = lambda: did.append("toggle") or win.playing.update(playing=not win.playing["playing"])
+    page.play_next = lambda: did.append("next") or setattr(win, "playing", {"path": "/home/me/Private song.flac", "tags": {}, "playing": True})
+    win.pages["SDR"].sdr.audio_enabled = True
+    got = ask(qt, win, "play_media")
+    assert got["ok"] and did == ["next"] and "Private" not in json.dumps(got) and not win.pages["SDR"].sdr.audio_enabled
+    assert "already" in ask(qt, win, "play_media")["text"] and did == ["next"]
+    assert ask(qt, win, "play_media", what="pause")["text"] == "Paused." and did == ["next", "toggle"]
+    assert ask(qt, win, "play_media")["ok"] and did[-1] == "toggle" and win.playing["playing"]
+    assert ask(qt, win, "play_media", what="next")["ok"] and did[-1] == "next"
+    page.play_next = lambda: None
+    win.playing = None
+    assert "no music" in ask(qt, win, "play_media")["text"]
+
+
+def test_the_sound_is_turned_down_and_back_up_without_saving_it():
+    win, set_to = Win(), []
+    win.pages["Media"].duck = set_to.append
+    sq.duck(win, .1)
+    sq.duck(win, 1.0)
+    assert set_to == [.1, 1.0] and win.pages["SDR"].sdr.duck == 1.0

@@ -307,3 +307,30 @@ def test_device_icon_on_each_usb_socket(window, monkeypatch, height, mode, contr
         assert window.grab().toImage().pixelColor(centre) == QColor("black")
     finally:
         style.set_contrast(original)
+
+
+def test_the_sdr_port_glows_with_a_real_signal_only(window, monkeypatch):
+    from types import SimpleNamespace
+    level = [0.0]
+    window.pages = {"SDR": SimpleNamespace(sdr=SimpleNamespace(heard_level=lambda: level[0]))}
+    overlay = build(window, [dict(id="sdr", edge="top", offset=200, length=100, role="data-in", colour="#ff0000")])
+    count = [0]
+
+    def sample(*_args):
+        count[0] += 1
+        return {"sdr": {"engine": (count[0], 0)}}
+    monkeypatch.setattr("ops_gui.port_activity.sample", sample)
+    overlay.refresh_ports({}, None)
+    overlay.refresh_ports({}, None)
+    overlay._tick()
+    assert overlay._pulse.isActive() and overlay.signal == 0
+    hiss = overlay._shine("sdr")
+    level[0] = .9
+    overlay._tick()
+    loud = overlay._shine("sdr")
+    level[0] = 0
+    overlay._tick()
+    assert hiss < .2 < overlay._shine("sdr") < loud and loud > .9             # up at once, down gently
+    for _ in range(9):
+        overlay._tick()
+    assert overlay.signal == 0

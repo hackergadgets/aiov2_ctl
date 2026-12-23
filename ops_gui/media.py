@@ -1232,6 +1232,7 @@ def build(win):
     audio = QAudioOutput(box)
     player.setAudioOutput(audio)
     player.setVideoOutput(video)
+    ducked = [1.0]                                             # Squelch turns it down while somebody talks to him
     audio.setVolume(volume.value() / 100.0)
 
     # Where the Qt build and numpy allow, feed the visualiser the real audio so it shows a true spectrum. On the
@@ -1964,9 +1965,15 @@ def build(win):
     seek.sliderReleased.connect(seek_release)
 
     def set_volume(v):
-        audio.setVolume(v / 100.0)
+        audio.setVolume(v / 100.0 * ducked[0])
         save_volume(v)                                         # remember it for next launch
     volume.valueChanged.connect(set_volume)
+
+    def duck(part):
+        """Turn the player down for a while. The volume that was chosen is kept."""
+        if ducked[0] != part:
+            ducked[0] = part
+            audio.setVolume(volume.value() / 100.0 * part)
 
     def cycle_repeat():
         state["repeat"] = next_repeat(state["repeat"])
@@ -2529,6 +2536,7 @@ def build(win):
     box.player, box.side = player, side
     # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
+    box.duck = duck
     box.play_stream = play_stream
     box.stop_playback = player.stop
     box.play_next = lambda: jump(1)

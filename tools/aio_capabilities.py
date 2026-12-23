@@ -28,7 +28,7 @@ FEATURES = {
     "autostart": ("cli gui", "Ops-App.md"),
 }
 APP_TOOLS = {"app": ["status", "list_tabs", "open_tab"], "sdr": ["tune", "cb", "stop_sdr"],
-             "media": ["play_station", "stop_audio"], "together": ["find_stations"]}
+             "media": ["play_station", "play_media", "stop_audio"], "together": ["find_stations"]}
 RAILS = {"gps": "GPS", "mesh": "LORA", "sdr": "SDR", "adsb": "SDR", "listening": "USB"}
 
 

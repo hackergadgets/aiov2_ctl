@@ -1,7 +1,8 @@
 """Listens hands-free: hears where each thing said begins and ends, and can hear a person over its own voice.
 
 The microphone goes through PipeWire's echo canceller when there is one, in a private program of its own, so the desktop's
-sound settings are never changed. Sound stays in memory and is dropped once it has been read. Nothing here needs Qt."""
+sound settings are never changed. What comes out of it says when a person is talking. It also garbles the words while a
+radio plays, so the words are read from the plain microphone, with the radio turned down (squelch_control.duck). Sound stays in memory and is dropped once it has been read. Nothing here needs Qt."""
 import collections
 import os
 import queue
@@ -33,6 +34,7 @@ context.modules = [
   { name = libpipewire-module-echo-cancel args = {
       library.name = aec/libspa-aec-webrtc
       monitor.mode = true
+      aec.args = { webrtc.gain_control = true }
       audio.rate = 48000
       audio.channels = 1
       capture.props = { node.name = "aio-squelch-in" node.passive = true }
@@ -125,6 +127,8 @@ class Ears:
         self.proc = self.filter = self.folder = None
         self.closed, self.clear = False, False              # clear: it can hear a person over its own voice
         self.level = 0.0
+        self.plain = None                                   # the last frames of the microphone itself
+        self.second, self.over_him = None, False
 
     def start(self):
         if not self.which("parecord"):
@@ -158,10 +162,13 @@ class Ears:
             self.clear = self._cancel_echo()
             argv = [self.which("parecord"), "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1", "--latency-msec=20",
                     "--client-name=AIO v2 Squelch"]
-            if self.clear:
-                argv.append("--device=" + SOURCE)
             if self.closed:
                 return
+            if self.clear:
+                self.plain = collections.deque(maxlen=LONGEST + BEFORE + OVER[1])
+                self.second = self.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                threading.Thread(target=self._keep, args=(self.second,), name="squelch-ears-plain", daemon=True).start()
+                argv = [*argv, "--device=" + SOURCE]
             self.proc = self.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             settle = 15                                     # the first moments are clicks and an unsettled canceller
             while not self.closed:
@@ -179,6 +186,25 @@ class Ears:
         finally:
             self._end()
 
+    def _keep(self, proc):
+        while not self.closed:
+            raw = proc.stdout.read(FRAME * 2)
+            if len(raw) < FRAME * 2:
+                self.plain.clear()                          # then the cancelled sound is read instead
+                return
+            self.plain.append(np.frombuffer(raw, "<i2"))
+
+    def _best(self, samples):
+        """The same moments from the plain microphone, unless his own voice is in them."""
+        frames = len(samples) // FRAME
+        if self.over_him or not self.plain or len(self.plain) < frames:
+            return samples
+        return np.concatenate(list(self.plain)[-frames:])
+
+    def speaking(self):
+        """Whether somebody is in the middle of saying something."""
+        return self.turns.said is not None
+
     def _take(self, frame):
         talking = bool(self.talking())
         if talking and not self.clear:
@@ -188,9 +214,10 @@ class Ears:
         found = self.turns.feed(frame, talking)
         self.level = self.turns.level
         if isinstance(found, str):
+            self.over_him = talking
             self.heard.put(("start", None))
         elif found is not None:
-            self.heard.put(("said", found))
+            self.heard.put(("said", self._best(found)))
 
     def loud(self):
         """0 to 1, for a meter."""
@@ -201,7 +228,7 @@ class Ears:
         self._end()
 
     def _end(self):
-        for proc in (self.proc, self.filter):
+        for proc in (self.proc, self.second, self.filter):
             if proc is not None and proc.poll() is None:
                 try:
                     proc.send_signal(signal.SIGTERM)

@@ -330,15 +330,18 @@ class Stage(QWidget):
             tab(p, case, u, self.ink, self.look)
         box = self.caption_rect()
         if self.caption and region.intersects(box):
-            p.setFont(style.pixel_font(24))
-            words = fit(p.fontMetrics(), self.caption, box.width(), max(1, box.height() // (p.fontMetrics().lineSpacing() + 4)))
-            row = p.fontMetrics().lineSpacing() + 4
-            for at, line in enumerate(words):
-                for shift, ink in ((2, t["bg"]), (0, t["text"])):
-                    p.setPen(QColor(ink))
-                    p.drawText(QRect(box.left() + shift, box.top() + at * row + shift, box.width(), row),
-                               int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop), line)
+            caption(p, self.caption, box, t)
         p.end()
+
+
+def caption(p, words, box, t):
+    p.setFont(style.pixel_font(24))
+    row = p.fontMetrics().lineSpacing() + 4
+    for at, line in enumerate(fit(p.fontMetrics(), words, box.width(), max(1, box.height() // row))):
+        for shift, ink in ((2, t["bg"]), (0, t["text"])):
+            p.setPen(QColor(ink))
+            p.drawText(QRect(box.left() + shift, box.top() + at * row + shift, box.width(), row),
+                       int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop), line)
 
 
 def fit(metrics, text, wide, rows):

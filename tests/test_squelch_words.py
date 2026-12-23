@@ -27,6 +27,9 @@ from ops_agent.squelch_words import number, parse
     ("stop", ("stop_audio", {})), ("stop the music", ("stop_audio", {})), ("stop the cb", ("stop_sdr", {})),
     ("open the map", ("open_tab", {"tab": "Map"})), ("show me the wi-fi page", ("open_tab", {"tab": "Wi-Fi"})),
     ("turn on GPS", ("rail", {"name": "GPS", "on": True})), ("switch the g p s off", ("rail", {"name": "GPS", "on": False})),
+    ("play some music", ("play_media", {"what": "play"})), ("play media", ("play_media", {"what": "play"})),
+    ("next track", ("play_media", {"what": "next"})), ("skip this song", ("play_media", {"what": "next"})),
+    ("pause the music", ("play_media", {"what": "pause"})), ("turn the radio off", ("stop_audio", {})),
     ("turn off laura", ("rail", {"name": "LORA", "on": False})),
     ("what are you doing?", ("status", {})), ("how's the battery", ("status", {})), ("what tabs are there", ("list_tabs", {})),
 ])
@@ -37,7 +40,7 @@ def test_clear_requests(said, want):
 @pytest.mark.parametrize("said", [
     "", "   ", None, "hello", "tune", "tune to", "tune to 145", "tune two ninety eight point eight", "tune to 9999.5",
     "tune to 145 5 megahertz", "tune to 98.8 and turn on gps", "tune to 98.8 or 99.1", "channel nineteen", "cb channel 41", "cb channel 0",
-    "cb channel 4.5", "play it", "play music", "play a game", "play 145", "listen to the police", "open the door", "turn on the lights",
+    "cb channel 4.5", "play it", "play a game", "play 145", "listen to the police", "open the door", "turn on the lights",
     "should i turn on gps", "don't turn on GPS", "never open the map", "turn on gps " * 30, "find the police station", "find weather stations",
 ])
 def test_doubtful_requests_are_left_alone(said):

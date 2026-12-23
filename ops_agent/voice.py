@@ -15,8 +15,10 @@ from . import narrate
 SYNTH = Path(__file__).with_name("voice_synth.py")
 LAG = 0.09                                                  # seconds between handing sound over and hearing it
 PIECE = 0.05                                                # seconds of sound handed over at once, so a hush is quick
-PLAYERS = (("paplay", ("--raw", "--channels=1", "--format=s16le", "--latency-msec=60", "--rate={}")),
-           ("pw-play", ("--raw", "--channels", "1", "--format", "s16", "--latency", "60ms", "--rate", "{}", "-")))
+# The desktop remembers a volume for each program by name, and one left at nothing silenced him. So he has a name of his
+# own and always starts at full: his own slider and the uConsole's volume set how loud he is.
+PLAYERS = (("paplay", ("--client-name=AIO v2 Squelch voice", "--volume=65536", "--raw", "--channels=1", "--format=s16le", "--latency-msec=60", "--rate={}")),
+           ("pw-play", ("--volume", "1.0", "--raw", "--channels", "1", "--format", "s16", "--latency", "60ms", "--rate", "{}", "-")))
 SLIDERS = {"volume": 80, "pitch": 45, "speed": 45, "tone": 40, "expression": 40}      # the same as voice_synth's own
 PLAIN = ("mid", "open", "narrow", "closed", "round", "narrow")
 

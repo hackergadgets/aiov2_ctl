@@ -88,6 +88,7 @@ class Job:
     def __init__(self):
         self.stopped, self.proc, self.lock = threading.Event(), None, threading.Lock()
         self.agent = ""
+        self.spoken = False                                 # it came by microphone, so some words may be wrong
         self.earlier, self.guidance = (), ""                # [(asked, answered)] just before this, and the owner's wishes
 
     def hold(self, proc):
@@ -221,11 +222,19 @@ def turns(earlier, tabs=()):
     return out
 
 
-def framed(question, earlier=(), guidance=""):
+NOT_ME = "NOT FOR ME"
+SPOKEN = ("Their next words came through a small microphone and a simple speech reader, perhaps with a radio playing, so some "
+          "may be wrong. Work out what they most likely meant from how the words sound, what the kit can do and what was said "
+          "before, then do that. If two meanings are likely, ask one short question. If it is clearly a radio or people "
+          f"talking to each other and not to you, reply only: {NOT_ME}")
+
+
+def framed(question, earlier=(), guidance="", spoken=False):
     """The question with what went just before it, so that "what about now" means something."""
     before = " ".join(f"They said: {plain(a, 160)} You said: {plain(b, 160)}" for a, b in list(earlier)[-2:])
     parts = [f"The owner's guidance: {plain(guidance, LONGEST_GUIDANCE)}"] if guidance else []
     parts += [f"Just before this. {before}"] if before else []
+    parts += [SPOKEN] if spoken else []
     return "\n".join([*parts, f"Now they say: {question}"]) if parts else question
 
 
@@ -513,6 +522,9 @@ def ask_claude(question, job, session="", path=None, runner=run):
 CODEX_OFF = ("shell_tool", "unified_exec", "apps", "browser_use", "browser_use_external", "computer_use", "image_generation",
              "multi_agent", "plugins", "hooks")
 CODEX_ALLOWED = {"agent_message", "reasoning", "todo_list", "mcp_tool_call", "error"}
+# Codex now calls its tools from short scripts of its own, and reports each script as this tool. A script has no files,
+# network or programs. Every tool it calls is reported as well, so those are still checked one by one.
+CODEX_SCRIPT = {"type": "tool_call", "tool": "exec"}
 
 
 def codex_features(path, run=subprocess.run):
@@ -557,7 +569,8 @@ class CodexStream:
         item = event.get("item")
         if isinstance(item, dict):
             kind = item.get("type")
-            if kind not in CODEX_ALLOWED or (kind == "mcp_tool_call" and item.get("server") not in self.names):
+            script = all(item.get(name) == value for name, value in CODEX_SCRIPT.items())
+            if not script and kind not in CODEX_ALLOWED or (kind == "mcp_tool_call" and item.get("server") not in self.names):
                 return False
             if kind == "agent_message" and event.get("type") == "item.completed":
                 self.text = str(item.get("text") or "")
@@ -667,4 +680,4 @@ def ask(question, choice=AUTO, job=None, session="", allowed=(), local_block="",
         return Reply(False, "", remote, consent=remote)
     job.agent = remote
     session = session if remote == CLAUDE else ""
-    return (claude if remote == CLAUDE else codex)(framed(question, () if session else job.earlier, job.guidance), job, session)
+    return (claude if remote == CLAUDE else codex)(framed(question, () if session else job.earlier, job.guidance, job.spoken), job, session)

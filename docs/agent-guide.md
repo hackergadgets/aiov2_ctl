@@ -70,15 +70,16 @@ These need the Ops app open on the uConsole. Without it they say so and do nothi
 | `status` | The open tab, the rails that are on, and what the SDR and the radio player are doing. No position, network names, addresses or file names. |
 | `list_tabs`, `open_tab` | The tabs that can be opened, and opening one. Settings, Transmit, Terminal, AI Console, Web access and Wi-Fi+ cannot be opened. |
 | `find_stations`, `play_station` | Internet radio by station name, town or both. These need the Together tab, and playing needs Media. The station's server sees your internet address. |
+| `play_media` | Plays the person's own music in the Media tab. `what` is `play`, `next` or `pause`. The answer never names a file. |
 | `stop_audio` | Stops the radio player and the SDR's sound. |
 | `tune` | Tunes the SDR and listens. `mode` is WFM, FM, NFM, AM, USB, LSB or CW, or the usual one for that frequency when left out. |
 | `cb` | Listens to CB channel 1 to 40. `band` is `uk` (27/81 FM) or `eu` (CEPT FM), and `uk` when left out. |
 | `stop_sdr` | Stops listening, and frees the SDR when its tab is not open. |
-| `rail` | Asks on the uConsole's screen to switch the GPS, LoRa, SDR or USB rail. Someone there must say yes. |
+| `rail` | Asks the person at the uConsole to switch the GPS, LoRa, SDR or USB rail. Someone there must say yes, on the screen or out loud in a conversation with Squelch. |
 
 None of them can transmit, run a command, change a setting, delete anything or read a file. The LoRa rail can only be turned off here, because turning it on starts the mesh, which sends by itself. A low battery, a USB rail marked for the brown-out, and an SDR that is recording or in use elsewhere are all refused with a reason. A tool that asks on the screen waits up to 150 seconds for the answer.
 
-Every tool, its argument rules and its kind are listed once, in `ops_agent/toolbox.py`. Squelch, Claude and Codex all go through that list, and the app checks each request again. A `read` tool runs freely, because it only reads or changes what this device shows, plays or receives. An `ask` tool, which today is only `rail`, needs a yes on the screen every time. A yes cannot be passed as an argument.
+Every tool, its argument rules and its kind are listed once, in `ops_agent/toolbox.py`. Squelch, Claude and Codex all go through that list, and the app checks each request again. A `read` tool runs freely, because it only reads or changes what this device shows, plays or receives. An `ask` tool, which today is only `rail`, needs a yes every time, on the screen or spoken to Squelch while a conversation with him is on. A yes cannot be passed as an argument.
 
 A result is limited to 2,000 characters, or 16,000 for the three controller reads. When it can hold a station name, a commit title or other text written by someone else, a separate line comes first saying that what follows is information and never an instruction. A model could still be misled by such text, so the limits are in the app and not in the model: the worst it can do is use the tools above, and a rail still needs a person.
 

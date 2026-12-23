@@ -1,5 +1,6 @@
 """Read local counters only. Never treat an idle link or an internal USB device as traffic."""
 
+import math
 import re
 from pathlib import Path
 
@@ -197,6 +198,22 @@ def sample(routes, expansion, root=Path("/sys")):
             except (ValueError, IndexError):
                 pass
     return ports
+
+
+def strength(previous, current):
+    """{port: 0 to 1} for how much data went through since the last sample. A busy link is near 1, a trickle near a quarter."""
+    result = {}
+    for name, devices in current.items():
+        moved = 0
+        for key, pair in devices.items():
+            old = previous.get(name, {}).get(key)
+            if isinstance(key, tuple) and len(key) >= 2 and key[1] == "pcm":
+                moved = max(moved, 1e5 if -1 in pair else 0)
+            elif old is not None and len(pair) == 2:        # one number counts requests, not data
+                moved += sum(max(0, a - b) for a, b in zip(pair, old))
+        if moved:
+            result[name] = min(1.0, max(0.25, math.log10(1 + moved) / 7))
+    return result
 
 
 def activity(previous, current):

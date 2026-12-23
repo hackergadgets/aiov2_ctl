@@ -102,6 +102,8 @@ class EdgeGlow(QWidget):
         self.activity = None
         self.kinds = {}
         self.previous = {}
+        self.strength = {}                                  # how busy each port is, 0 to 1
+        self.signal = 0.0                                   # how loud a station the SDR is really hearing
         self._tiles = {}
         self._phase = 0
         self._reduced = False
@@ -189,7 +191,13 @@ class EdgeGlow(QWidget):
         states = port_activity.activity(self.previous, current)
         if self._bt.flags is not None:
             states["bt"] = self._bt.flags
+        self.strength = port_activity.strength(self.previous, current)
         self.previous = current
+        if not self._pulse.isActive():
+            heard = self._heard()
+            if bool(heard) != bool(self.signal):
+                self._invalidate()
+            self.signal = heard
         if isinstance(power, dict) and power.get("source") == "AC":
             states["charge"] = {"in"}
         reduced = bool(settings.get("reduce_motion"))
@@ -255,6 +263,22 @@ class EdgeGlow(QWidget):
         flags = (self.activity or {}).get(name, ())
         return name != "charge" and ("in" in flags or "out" in flags)
 
+    def _heard(self):
+        """The level of a real station or voice on the SDR now, or 0 for silence and hiss."""
+        engine = getattr((getattr(self.parentWidget(), "pages", None) or {}).get("SDR"), "sdr", None)
+        try:
+            return float(engine.heard_level())
+        except (AttributeError, TypeError, ValueError):
+            return 0.0
+
+    def _shine(self, name):
+        """How strongly the data colour lies over a port's glow. A confirmed signal follows the sound itself."""
+        if name == "sdr" and self.signal:
+            return .5 if self._reduced else .3 + .7 * self.signal
+        if not self._traffic(name):
+            return 0.0
+        return self.strength.get(name, 0) * .6 * (.5 + .5 * math.cos(self._phase * math.pi / 10))
+
     def _invalidate(self, active_only=False):
         for port in self._ports:
             if not active_only or self._traffic(port.get("id")):
@@ -278,6 +302,8 @@ class EdgeGlow(QWidget):
         self._sync_motion()
         if self._pulse.isActive():
             self._phase = (self._phase + 1) % 20
+            heard = self._heard()                           # up at once, down gently
+            self.signal = heard if heard > self.signal else max(heard, self.signal - .12)
         self._invalidate(active_only=True)
 
     def hideEvent(self, event):
@@ -315,6 +341,15 @@ class EdgeGlow(QWidget):
                 opacity = .82 + .18 * math.cos(self._phase * math.pi / 10) if traffic else .82
                 painter.setOpacity(opacity)
                 painter.drawPixmap(rect.topLeft(), self._tiles[i][1])
+                shine = self._shine(name)
+                if shine:
+                    inbound = "in" in directions or name == "sdr"
+                    bright = tokens[_ROLE_TOKENS["data-in" if inbound else "data-out"]]
+                    key = (edge, length, bright)
+                    if (i, "data") not in self._tiles or self._tiles[i, "data"][0] != key:
+                        self._tiles[i, "data"] = key, _halo(*key)
+                    painter.setOpacity(shine)
+                    painter.drawPixmap(rect.topLeft(), self._tiles[i, "data"][1])
                 painter.setOpacity(1)
             painter.save()
             # Local x runs from top to bottom on the sides, left to right on the caps.

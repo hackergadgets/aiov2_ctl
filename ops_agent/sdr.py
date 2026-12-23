@@ -871,6 +871,8 @@ AUDIO_LIMIT_THRESH = 0.7              # soft limiter: linear below this...
 AUDIO_LIMIT_CEIL = 0.95              # ...tanh knee compressing up to this ceiling
 SQUELCH_FADE_S = 0.007               # 5-10 ms fade in/out so squelch does not click
 
+HEARD_SNR_DB = 8.0                   # over the noise, before it counts as a station and not hiss
+
 
 def soft_limit(np, x, thresh=AUDIO_LIMIT_THRESH, ceil=AUDIO_LIMIT_CEIL):
     """Soft limiter: pass through below `thresh`, then a tanh knee that compresses peaks up
@@ -1052,6 +1054,9 @@ class SDR:
         self._dsp_plan = None
         self._wfm_audio_dec = None       # audio-rate decimator for WFM
         self.audio_channel_snr = None
+        self.duck = 1.0                  # Squelch turns the sound down while somebody is talking to him
+        self._ducked = 1.0
+        self._heard = (0.0, 0.0)         # (when, how loud) of the last real signal
         self._capture_signature = None   # hardware config the running rtl_sdr was started with
         self.active = False
         self.status_reason = "No RTL-SDR device or tools"
@@ -3472,7 +3477,8 @@ class SDR:
                     self.recording_error = f"Audio recording stopped: {exc}"
                     if self.audio_recorder is rec:
                         self.stop_audio_recording()
-            pcm = pcm16.tobytes()
+            self._note_heard(pcm16)
+            pcm = self._turned_down(pcm16).tobytes()
 
             player = self.paplay_proc                    # the health check may take the player away meanwhile
             if player and player.stdin:
@@ -3486,6 +3492,29 @@ class SDR:
                     self._audio_write_since = 0.0
 
         self.demod_running = False
+
+    def _note_heard(self, pcm16):
+        """How loud a real signal is, 0 to 1. Plain noise with the squelch open is not one."""
+        snr = self.audio_channel_snr
+        if snr is None or snr < HEARD_SNR_DB:
+            return
+        level = float(np.sqrt(np.mean(np.square(pcm16[::4], dtype=np.float32)))) / 32767.0
+        if level > 0.003:
+            self._heard = (time.monotonic(), min(1.0, (level * 5) ** 0.6))
+
+    def heard_level(self, now=None):
+        """0 when no station is coming in now, otherwise how loud it is up to 1."""
+        when, level = self._heard
+        return level if self.audio_enabled and (time.monotonic() if now is None else now) - when < 0.6 else 0.0
+
+    def _turned_down(self, pcm16):
+        """The sound as it goes to the speaker, which slides to a new level so that it never clicks. Recordings are not touched."""
+        want, was = min(1.0, max(0.0, float(self.duck))), self._ducked
+        self._ducked = want
+        if want == was == 1.0:
+            return pcm16
+        slide = np.minimum(1.0, np.arange(len(pcm16), dtype=np.float32) / (0.03 * self.audio_rate))
+        return (pcm16 * (was + (want - was) * slide)).astype(np.int16)
 
     def _demod_block(self, x):
         """Turn one block of raw complex IQ (at sample_rate) into 48 kHz audio using the
@@ -3636,6 +3665,8 @@ class SDR:
             self.paplay_proc = subprocess.Popen(
                 [
                     "paplay",
+                    "--client-name=AIO v2 SDR",         # so a volume remembered for another program cannot silence it
+                    "--volume=65536",
                     "--format=s16le",
                     "--rate=48000",
                     "--channels=1",

@@ -145,6 +145,18 @@ def _stop(text):
     if re.fullmatch(r"stop|quiet|silence|shut up|"
                     r"(?:stop|turn off|switch off) (?:the )?(?:radio|music|station|audio|sound|playing|playback)", text):
         return "stop_audio", {}
+    if re.fullmatch(r"(?:turn|switch) (?:the )?(?:radio|music|station|audio|sound) off", text):
+        return "stop_audio", {}
+    return None
+
+
+def _media(text):
+    if re.fullmatch(r"(?:play|start|put on)(?: some| my| the| me some)? (?:music|media|songs?|tunes?|tracks?|something)|resume(?: the)?(?: music)?", text):
+        return "play_media", {"what": "play"}
+    if re.fullmatch(r"(?:play |skip (?:to )?)?(?:the )?next(?: track| song| one| tune)?|skip(?: this| the)?(?: track| song| one)?", text):
+        return "play_media", {"what": "next"}
+    if re.fullmatch(r"pause(?: the| my)?(?: music| media| track| song| player)?", text):
+        return "play_media", {"what": "pause"}
     return None
 
 
@@ -209,7 +221,7 @@ def parse(text, tabs=()):
     if not isinstance(text, str) or not text.strip() or len(text) > 200 or forbidden(text):
         return None
     said = tidy(text)
-    for rule in (_status, _stop, _cb, _tune, _rail):
+    for rule in (_status, _stop, _media, _cb, _tune, _rail):
         found = rule(said)
         if found:
             return found
