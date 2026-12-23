@@ -13,12 +13,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 LONGEST = 120                                               # seconds; it stops by itself after this
 RECORDER_MISSING = "Recording needs pw-record. Install it with: sudo apt install pipewire-bin"
 SPEECH_MISSING = ("Offline speech is not set up. In Media, choose a recording and press Transcribe to set it up, or run: "
                   "aiov2_ctl --dictate setup")
 TYPER_MISSING = "Typing into other windows needs wtype. Install it with: sudo apt install wtype"
+HINTS = ("Squelch, what is the battery level? Turn on GPS, LoRa, SDR or USB. Tune to 98.8 megahertz. CB channel 19. Play some jazz. "
+         "Find a radio station. What is an antenna for? Open the map.")
 NOTHING = "Nothing was heard. Check the microphone and try again."
 
 
@@ -34,6 +37,16 @@ def engine():
         return pair
     tool, model = transcribe.find_tool(), transcribe.find_model()
     return (tool, model) if tool and model else None
+
+
+def quicker(wav):
+    """Options that let the engine look at 15 seconds instead of its usual 30, which more than halves the wait."""
+    try:
+        with wave.open(wav, "rb") as sound:
+            seconds = sound.getnframes() / sound.getframerate()
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        return []
+    return ["-ac", "768", "-bs", "1", "-bo", "1"] if seconds <= 14 else []
 
 
 def clean(segments):
@@ -82,8 +95,8 @@ class Recorder:
             shutil.rmtree(self.folder, ignore_errors=True)
         self.folder = self.path = None
 
-    def text(self, pair=None, run=subprocess.run):
-        """What was said. Stops the recording first and always deletes it."""
+    def text(self, pair=None, run=subprocess.run, hints=""):
+        """What was said. Stops the recording first and always deletes it. `hints` are words that are likely."""
         from . import transcribe
         try:
             self.stop()
@@ -95,7 +108,8 @@ class Recorder:
             wav = os.path.join(self.folder, "ready.wav")
             try:
                 transcribe.prepare_wav(self.path, wav)
-                said = clean(transcribe._recognise(transcribe.build_command(*pair, wav), run, benchmark_only=True))
+                said = clean(transcribe._recognise([*transcribe.build_command(*pair, wav), *quicker(wav),
+                                                          *(["--prompt", hints] if hints else [])], run, benchmark_only=True))
             except transcribe.TranscribeError as exc:
                 raise DictateError(NOTHING if "no timestamped speech" in str(exc) or "empty" in str(exc)
                                    else str(exc)) from exc

@@ -164,6 +164,15 @@ def station_playing(win):
     return state, "a file"
 
 
+def battery_words(win):
+    """The battery in a few words, or "" when it has not been read."""
+    from . import pixel
+    percent, state, _watts = pixel.battery_summary(getattr(win, "snap", None))
+    if not isinstance(percent, (int, float)):
+        return ""
+    return f"The battery is at {percent:.0f} percent{' and charging' if state == 'CHARGING' else ''}."
+
+
 def do_status(win):
     on = [label(name) for name, state in rails(win).items() if state == "on"]
     parts = [f"The {win.current_name()} tab is open.",
@@ -172,6 +181,9 @@ def do_status(win):
     engine = sdr_engine(win)
     parts.append(f"The SDR is on {sdr_words(engine)} with its sound {'on' if engine.audio_enabled else 'off'}."
                  if engine else "The SDR is not running.")
+    battery = battery_words(win)
+    if battery:
+        parts.insert(0, battery)
     state, what = station_playing(win)
     parts.append(f"The player is playing {what}." if state and state["playing"] else "The player is not playing.")
     return result(True, " ".join(parts))

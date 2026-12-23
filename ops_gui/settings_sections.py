@@ -520,9 +520,9 @@ def build_iga(win, page, card, choices, onoff, setting, label, button):
 def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, setting, choices, extra=()):
     """`extra` holds other roots built from the same factories (the Tools tab), so the reading preset
     reaches their labels too."""
-    from PyQt6.QtCore import QSignalBlocker, Qt
+    from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
     from PyQt6.QtGui import QFont
-    from PyQt6.QtWidgets import QBoxLayout, QComboBox, QLabel
+    from PyQt6.QtWidgets import QBoxLayout, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QWidget
     from . import style
 
     scroll, lay = page()
@@ -551,15 +551,17 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
             voices[:] = voices or [narrate.Narrator()]
             voices[0].say("Narration is on.")
 
+    from ops_agent import voice
+
     from . import squelch_view
     v = card("Squelch", right)
     squelch_box = onoff(lambda on: win.set_flag(squelch_view.ON, on))
     squelch_box.setAccessibleName("Show Squelch")
     setting(v, "Show Squelch", "A small face beside the corner keys. Press it to talk or type to the uConsole. The "
-                               "microphone is on only after you press Talk.", squelch_box)
+                               "microphone is on only after you press Talk, the microphone or Conversation.", squelch_box)
     reply_box = onoff(lambda on: win.set_flag(squelch_view.VOICE, on))
     reply_box.setAccessibleName("Squelch speaks its replies")
-    setting(v, "Speak replies", "Says short answers in the robotic voice as well as showing them.", reply_box)
+    setting(v, "Speak replies", "Says short answers out loud as well as showing them.", reply_box)
     agent_box = QComboBox()
     agent_box.setAccessibleName("Assistant Squelch asks")
     for value, name in squelch_view.CHOICES:
@@ -568,7 +570,79 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     setting(v, "Assistant", "Simple requests always work offline. Automatic then tries the model on this device, "
                             "then Claude or Codex, whichever is signed in. Those two need the internet.", agent_box)
 
+    def dress_sliders():
+        """A chunky key on a slot, in the theme's colours, so it can be grabbed with the trackball."""
+        t = style.TOKENS[style.theme()]
+        for slider in sliders.values():
+            slider.setStyleSheet(
+                f"QSlider {{ min-height: 34px; background: transparent; }}"
+                f"QSlider::groove:horizontal {{ height: 8px; background: {t['field']}; border: 2px solid {t['border']}; border-radius: 0px; }}"
+                f"QSlider::sub-page:horizontal {{ background: {t['accent']}; border: 2px solid {t['border']}; border-radius: 0px; }}"
+                f"QSlider::handle:horizontal {{ width: 18px; margin: -11px 0; background: {t['btn']}; border: 2px solid {t['muted']}; "
+                f"border-radius: 0px; }}"
+                f"QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus {{ border-color: {t['accent']}; background: {t['text']}; }}")
+
+    guide_box = QLineEdit()
+    guide_box.setMaxLength(300)
+    guide_box.setPlaceholderText("Keep it short")
+    guide_box.editingFinished.connect(lambda: squelch_view.save(win, squelch_view.GUIDANCE, guide_box.text().strip()))
+    setting(v, "Guidance for Squelch", "How he should treat you, and anything he should know. It goes with each question, "
+                                       "so Claude or Codex get it too if you ask them.", guide_box)
+    sliders = {}
+    for name, title, hint in (
+            ("volume", "Voice volume", "Louder or quieter than everything else on the uConsole."),
+            ("pitch", "Voice pitch", "Lower on the left, higher on the right."),
+            ("speed", "Voice speed", "Slower on the left, quicker on the right."),
+            ("tone", "Voice tone", "Warmer on the left, brighter on the right."),
+            ("expression", "Voice expression", "Even and calm on the left, livelier on the right.")):
+        slider = sliders[name] = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setSingleStep(5)
+        slider.setPageStep(10)
+        slider.setMinimumWidth(180)
+        slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        slider.setAccessibleName(title)
+        slider.valueChanged.connect(lambda _value: save_voice.start())
+        setting(v, title, hint, slider)
+    voice_keys = QWidget()
+    voice_row = QHBoxLayout(voice_keys)
+    voice_row.setContentsMargins(0, 0, 0, 0)
+    heard = []
+
+    def keep_voice():
+        save_voice.stop()
+        for name, slider in sliders.items():
+            if slider.value() != win.settings.get("squelch_" + name, voice.SLIDERS[name]):
+                squelch_view.save(win, "squelch_" + name, slider.value())
+
+    def hear_voice():
+        keep_voice()
+        heard[:] = heard or [voice.Voice(sound=lambda: voice.settings(win.settings))]
+        heard[0].hush()
+        heard[0].say("Hello, I am Squelch. This is how I sound.")
+
+    def usual_voice():
+        for name, slider in sliders.items():
+            slider.setValue(voice.SLIDERS[name])
+        hear_voice()
+
+    save_voice = QTimer(voice_keys)
+    save_voice.setSingleShot(True)
+    save_voice.setInterval(400)
+    save_voice.timeout.connect(keep_voice)
+    for text, press in (("Listen", hear_voice), ("Reset", usual_voice)):
+        made = QPushButton(text)
+        made.clicked.connect(lambda _=False, press=press: press())
+        voice_row.addWidget(made)
+    setting(v, "Try the voice", "Reset goes back to the usual calm voice.", voice_keys)
+
     def refresh_squelch():
+        dress_sliders()
+        saved = getattr(win, "settings", None) or {}
+        guide_box.setText(str(saved.get(squelch_view.GUIDANCE) or ""))
+        for name, slider in sliders.items():
+            with QSignalBlocker(slider):
+                slider.setValue(voice.settings(saved).get(name, voice.SLIDERS[name]))
         squelch_box.setChecked(bool(win.flag(squelch_view.ON)))
         reply_box.setChecked(squelch_view.speaks(getattr(win, "settings", None)))
         with QSignalBlocker(agent_box):

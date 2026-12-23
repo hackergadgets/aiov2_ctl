@@ -1,0 +1,216 @@
+"""Listens hands-free: hears where each thing said begins and ends, and can hear a person over its own voice.
+
+The microphone goes through PipeWire's echo canceller when there is one, in a private program of its own, so the desktop's
+sound settings are never changed. Sound stays in memory and is dropped once it has been read. Nothing here needs Qt."""
+import collections
+import os
+import queue
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+
+import numpy as np
+
+from . import dictate
+
+RATE, FRAME = 16000, 320                                    # 20 ms at a time
+GAP, LONGEST, BEFORE = 45, 1500, 20                         # frames: the pause that ends a turn, the most, kept from before
+START, OVER = (6, 10), (12, 20)                             # loud frames out of the last so many, and the same while it talks
+QUIETEST, ABOVE = 55.0, 3.2                                 # the least that counts as speech, and how far over the room
+OVER_QUIETEST = 240.0                                       # over his own voice, of which the canceller leaves a trace
+SOURCE = "aio-squelch-mic"
+CONFIG = """context.properties = { log.level = 0 }
+context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
+context.modules = [
+  { name = libpipewire-module-rt flags = [ ifexists nofail ] }
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-echo-cancel args = {
+      library.name = aec/libspa-aec-webrtc
+      monitor.mode = true
+      audio.rate = 48000
+      audio.channels = 1
+      capture.props = { node.name = "aio-squelch-in" node.passive = true }
+      source.props = { node.name = "%s" node.description = "Squelch" priority.session = 0 }
+      sink.props = { node.name = "aio-squelch-ref" node.passive = true }
+  } }
+]
+"""
+
+
+def loudness(frame):
+    """(level, looks like speech) of 20 ms. Speech keeps most of its energy between 150 and 4000 Hz."""
+    samples = frame.astype(np.float64)
+    level = float(np.sqrt(np.mean(samples * samples)))
+    if level < 1:
+        return level, False
+    power = np.abs(np.fft.rfft(samples * np.hanning(len(samples)))) ** 2
+    whole = float(power[1:].sum()) or 1.0
+    return level, float(power[3:81].sum()) / whole > 0.55
+
+
+class Turns:
+    """Finds each thing said in a run of 20 ms frames. `feed` gives None, "start" or the finished samples."""
+
+    def __init__(self):
+        self.room, self.level = 20.0, 0.0
+        self.recent = collections.deque(maxlen=OVER[1])
+        self.before = collections.deque(maxlen=BEFORE + OVER[1])
+        self.said, self.quiet, self.loud = None, 0, 0
+
+    def feed(self, frame, talking=False):
+        level, speechy = loudness(frame)
+        self.level = level
+        line = max(OVER_QUIETEST, self.room * ABOVE * 1.6) if talking else max(QUIETEST, self.room * ABOVE)
+        loud = speechy and level > line
+        if self.said is None:
+            # The room is learned only while nobody talks: quickly down, slowly up.
+            # One sudden sound can only nudge it, or the first word would hide the rest of the sentence.
+            change = level - self.room
+            self.room += change * 0.2 if change < 0 else min(change, self.room / 2) * (0.01 if loud else 0.04)
+            self.recent.append(loud)
+            self.before.append(frame)
+            need, among = OVER if talking else START
+            if sum(list(self.recent)[-among:]) < need:
+                return None
+            self.said, self.quiet, self.loud = list(self.before), 0, need
+            self.recent.clear()
+            self.before.clear()
+            return "start"
+        self.said.append(frame)
+        self.loud += loud
+        self.quiet = 0 if level > line * 0.6 and speechy else self.quiet + 1
+        if self.quiet < GAP and len(self.said) < LONGEST:
+            return None
+        said, self.said = np.concatenate(self.said), None
+        return said
+
+    def drop(self):
+        self.said = None
+        self.recent.clear()
+        self.before.clear()
+
+
+def words(samples, pair=None):
+    """What was said, or "" when it was only a noise."""
+    recorder = dictate.Recorder()
+    recorder.folder = tempfile.mkdtemp(prefix="aio-dictate-")
+    recorder.path = os.path.join(recorder.folder, "speech.wav")
+    with wave.open(recorder.path, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(RATE)
+        out.writeframes(samples.astype("<i2").tobytes())
+    try:
+        return recorder.text(pair, hints=dictate.HINTS)                          # which also deletes it
+    except dictate.DictateError as exc:
+        if str(exc) == dictate.NOTHING:
+            return ""
+        raise
+
+
+class Ears:
+    """The open microphone. Puts ("start", None), ("said", samples) and ("lost", why) on `heard`.
+
+    `talking()` says whether the kit is speaking. Without the echo canceller it does not listen while that is so."""
+
+    def __init__(self, talking=lambda: False, which=shutil.which, popen=subprocess.Popen):
+        self.talking, self.which, self.popen = talking, which, popen
+        self.heard, self.turns = queue.Queue(), Turns()
+        self.proc = self.filter = self.folder = None
+        self.closed, self.clear = False, False              # clear: it can hear a person over its own voice
+        self.level = 0.0
+
+    def start(self):
+        if not self.which("parecord"):
+            raise dictate.DictateError("Conversation needs parecord. Install it with: sudo apt install pulseaudio-utils")
+        threading.Thread(target=self._listen, name="squelch-ears", daemon=True).start()
+
+    def _cancel_echo(self):
+        tool = self.which("pipewire")
+        if not tool:
+            return False
+        self.folder = tempfile.mkdtemp(prefix="aio-ears-")
+        path = os.path.join(self.folder, "ears.conf")
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(CONFIG % SOURCE)
+        self.filter = self.popen([tool, "-c", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not self.closed and self.filter.poll() is None:
+            try:
+                seen = subprocess.run([self.which("pactl") or "pactl", "list", "short", "sources"], capture_output=True,
+                                      timeout=3, check=False).stdout
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if SOURCE.encode() in seen:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _listen(self):
+        try:
+            self.clear = self._cancel_echo()
+            argv = [self.which("parecord"), "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1", "--latency-msec=20",
+                    "--client-name=AIO v2 Squelch"]
+            if self.clear:
+                argv.append("--device=" + SOURCE)
+            if self.closed:
+                return
+            self.proc = self.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            settle = 15                                     # the first moments are clicks and an unsettled canceller
+            while not self.closed:
+                raw = self.proc.stdout.read(FRAME * 2)
+                if len(raw) < FRAME * 2:
+                    break
+                if settle:
+                    settle -= 1
+                    continue
+                self._take(np.frombuffer(raw, "<i2"))
+            if not self.closed:
+                self.heard.put(("lost", "The microphone stopped. Check that one is connected."))
+        except OSError as exc:
+            self.heard.put(("lost", f"The microphone could not be opened: {type(exc).__name__}"))
+        finally:
+            self._end()
+
+    def _take(self, frame):
+        talking = bool(self.talking())
+        if talking and not self.clear:
+            self.turns.drop()
+            self.level = 0.0
+            return
+        found = self.turns.feed(frame, talking)
+        self.level = self.turns.level
+        if isinstance(found, str):
+            self.heard.put(("start", None))
+        elif found is not None:
+            self.heard.put(("said", found))
+
+    def loud(self):
+        """0 to 1, for a meter."""
+        return min(1.0, max(0.0, (self.level - self.turns.room) / 1500) ** 0.5)
+
+    def close(self):
+        self.closed = True
+        self._end()
+
+    def _end(self):
+        for proc in (self.proc, self.filter):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.send_signal(signal.SIGTERM)
+                    proc.wait(2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                except OSError:
+                    pass
+        folder, self.folder = self.folder, None
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)

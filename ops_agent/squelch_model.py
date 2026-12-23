@@ -49,7 +49,8 @@ def main(source=0, out=None, load=None):
     print(json.dumps({"ready": True}), file=out, flush=True)
     for line in feed:
         try:
-            said = answer(engine, setup["start"], json.loads(line)["question"])
+            asked = json.loads(line)
+            said = answer(engine, [*setup["start"], *asked.get("before", ())], asked["question"])
         except (ValueError, KeyError, TypeError, RuntimeError):
             said = ""
         print(json.dumps({"said": said}), file=out, flush=True)

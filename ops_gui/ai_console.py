@@ -317,6 +317,7 @@ def build(win):
             status.setText(f"{ASSISTANTS[setup['offer']]} is not signed in yet. Sign in again when you are ready.")
             setup["offer"] = None
         make_offer()
+        carry_on()
 
     def run_job(job, name, work):
         setup["busy"] = job
@@ -388,6 +389,25 @@ def build(win):
             sign_in(name)
         elif action == "start":
             launch(name, [assistants.path(name) or name])
+
+    def set_up(name):
+        """Asked for elsewhere in the app: install it or sign in to it, whichever comes next, once its state is known."""
+        setup["wanted"] = name
+        status.setText(f"Checking {ASSISTANTS[name]}...")
+        refresh()
+
+    def carry_on():
+        name = setup.get("wanted")
+        if name is None or setup["checking"] or setup["busy"] or state["running"] is not None:
+            return
+        setup["wanted"] = None
+        now = setup["states"][name]
+        if now == "ready":
+            status.setText(f"{ASSISTANTS[name]} is ready.")
+        elif now == "missing":
+            main_action(name)
+        else:
+            sign_in(name)
 
     def second_action(name):
         now = setup["states"][name]
@@ -511,6 +531,7 @@ def build(win):
         (view if state["running"] or not ready else ready[0]).setFocus()
 
     page.main_action = main_focus
+    page.set_up = set_up
     page.stop = lambda: stop(check=False)
     page.recolour = view.update
     app = QApplication.instance()

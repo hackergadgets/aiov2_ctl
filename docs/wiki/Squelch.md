@@ -2,11 +2,22 @@
 
 Squelch is a small pixel face you can talk or type to. The same voice can read kit tests aloud, and dictation types what you say into any box. Speech is turned into text on the uConsole.
 
-Everything here is off until you turn it on. The microphone listens only after you ask it to, and shows a face while it does.
+Everything here is off until you turn it on. The microphone listens only after you ask it to, and the screen says so while it does.
 
 ## Squelch
 
-Turn on **Show Squelch** in **Settings > Accessibility**, then press the face at the top right. Press **Talk** and speak, or type.
+Turn on **Show Squelch** in **Settings > Accessibility**, then press the face at the top right. There are four ways to talk to him:
+
+| Press | What it does |
+| --- | --- |
+| **Conversation** | Leaves the microphone on. Just talk: he waits for a gap, then answers |
+| **Talk**, or **F7** | Listens until you press it again, then answers |
+| The microphone in the message box | Puts your words in the box for you to check. It sends nothing |
+| The message box | Type, then press Enter |
+
+In a conversation, talk over him and he stops to listen. Say more while he is thinking and he takes both together. Say "goodbye" or press **End** to finish. The microphone also goes off when you close the view, or after two minutes of quiet. Talking over him needs PipeWire's echo canceller, which Raspberry Pi OS and Debian include. Without it he does not listen while he talks.
+
+Press **Face** to see him on his own, with a wire to each glowing port. Pixels run along a wire when something really moves through that port, in the direction it moves. Press **Chat** to bring the words back.
 
 | Say something like | What happens |
 | --- | --- |
@@ -26,7 +37,13 @@ Squelch **cannot transmit**. It never sends a mesh message or keys a radio, howe
 2. **The local model** handles ordinary wording, offline, when you have installed one.
 3. **Claude or Codex** can be asked for the rest if you have signed in to one. Your words go over the internet to that company. Squelch asks you before the first time.
 
-Choose Automatic, Local model, Claude or Codex in the same settings card. **Speak replies** turns the robotic voice on or off for short answers.
+Choose Automatic, Local model, Claude or Codex at the top of the view or in the same settings card. If your choice is not set up, he offers to take you to the right place.
+
+### His voice and your guidance
+
+**Speak replies** turns his voice on or off. **Voice volume**, **pitch**, **speed**, **tone** and **expression** change how he sounds, **Listen** plays a line, and **Reset** goes back to the usual calm voice.
+
+**Guidance for Squelch** is a line or two about how he should treat you, such as "keep it short, and call me Sam". It goes with each question, including to Claude or Codex if you ask them.
 
 An assistant gets the uConsole's own controls and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations.
 
@@ -40,7 +57,7 @@ sudo aiov2_ctl --install --only localai
 
 It is a download of about 1.2 GB, so it asks you a second time. The engine is then built on the uConsole, which took under six minutes on a CM5 and will take longer on a CM4. It needs 4 GB of memory or more.
 
-The model loads as you open Squelch, in about ten seconds. On a CM5 most answers then took one to two seconds. It leaves memory again after three minutes without a question. It is a small model, so check anything that matters.
+The model loads as you open Squelch, in about ten seconds. On a CM5 most answers then took one to two seconds. It leaves memory again after three minutes without a question. It is a small model, so check anything that matters. It cannot know the weather, the time or the news, and says so.
 
 ### Sign in to Claude or Codex
 

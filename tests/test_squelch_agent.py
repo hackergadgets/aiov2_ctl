@@ -122,7 +122,7 @@ def test_the_order_and_the_yes():
     assert "power" in sa.ask("why", sa.LOCAL, local_block="No power reading.", **how).text
     for state in ("missing", "signed-out"):
         reply = sa.ask("why", sa.CLAUDE, allowed=("claude",), **dict(how, state_of=lambda _n, s=state: s))
-        assert not reply.ok and "AI Console" in reply.text
+        assert not reply.ok and reply.setup == sa.CLAUDE
     assert "Radio silence" in sa.ask("why", sa.CLAUDE, allowed=("claude",), **dict(how, quiet=lambda: True)).text
     assert len(asked) == count
 
@@ -162,7 +162,7 @@ def test_codex_gets_only_the_kits_controls(tmp_path, monkeypatch):
     assert good.ok and good.text == "Tuned." and good.agent == sa.CODEX
     for bad in (item("command_execution"), item("file_change"), item("web_search"), item("mcp_tool_call", server="other"), item("new_kind")):
         assert "stopped it" in ask(bad, item("agent_message", text="done")).text
-    assert "sign in" in ask({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}, code=1).text
+    assert ask({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}, code=1).setup == sa.CODEX
     assert "cannot be limited" in ask(item("agent_message", text="x"), features=set()).text
 
 

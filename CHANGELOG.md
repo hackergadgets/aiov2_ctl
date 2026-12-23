@@ -2,6 +2,20 @@
 
 ## Unreleased on fork beta
 
+- **Squelch** has a full-screen view. He is drawn in your theme like the panels on Home, with a wire to every glowing port, and pixels run along a wire when something moves through that port. He listens, thinks and talks with his lips in time with the words. Press **Face** to see him alone and **Chat** to bring the words back.
+
+- I've added conversations. Press **Conversation** and just talk: Squelch waits for a gap, answers, and stops when you talk over him. Say more while he is thinking and he takes both together. The screen shows when the microphone is on, and it goes off by itself after two quiet minutes.
+
+- The message box has a microphone key. It puts your words in the box for you to check, and sends nothing.
+
+- Squelch has a calmer, louder voice of his own, with sliders for volume, pitch, speed, tone and expression in **Settings > Accessibility**. You can also write him some guidance there.
+
+- If the assistant you choose is not set up, Squelch says so and offers to take you to the right place, whether that is the local model, Claude or Codex.
+
+- Squelch remembers the last couple of things you said, so "what about on a boat?" makes sense. He no longer guesses at the weather, the time or a reading, and he tells you the battery level.
+
+- Short speech is turned into text in about half the time.
+
 - I've added a **Local AI model** to the installer and to **Settings > Features**. It downloads Qwen2.5 1.5B and builds its engine on the uConsole, so Squelch and Local chat can answer offline with no account.
 
 - Squelch understands ordinary requests much better on the local model, and answers in a second or three once it has loaded. It keeps the model ready for three minutes, then gives the memory back.

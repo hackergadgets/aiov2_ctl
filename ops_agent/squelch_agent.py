@@ -30,10 +30,10 @@ MCP = Path(__file__).resolve().parent.parent / "tools/aio-mcp.py"
 OWN = "mcp__aio__"
 # Claude Code's helpers that only end the talk or reach the MCP servers it was given.
 HARMLESS = {"EndConversation", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"}
-CLAUDE_MISSING = "Claude Code is not installed. You can set it up in the AI Console."
-SIGNED_OUT = "Claude Code is not signed in. Open it once in the AI Console and sign in."
-MISSING = {CLAUDE: CLAUDE_MISSING, CODEX: "Codex is not installed. You can set it up in the AI Console."}
-NEEDS_SIGN_IN = {CLAUDE: SIGNED_OUT, CODEX: "Codex is not signed in. Open the AI Console and sign in."}
+CLAUDE_MISSING = "Claude Code is not installed yet."
+SIGNED_OUT = "Claude Code is not signed in yet."
+MISSING = {CLAUDE: CLAUDE_MISSING, CODEX: "Codex is not installed yet."}
+NEEDS_SIGN_IN = {CLAUDE: SIGNED_OUT, CODEX: "Codex is not signed in yet."}
 
 SYSTEM = (
     "You are Squelch, the voice of AIO v2 on a ClockworkPi uConsole, a handheld computer with radios. Answer in one or "
@@ -55,9 +55,17 @@ LOCAL_EXAMPLES = (
     ("I'm in the mood for some blues", "DO: find blues stations"),
     ("what is an antenna for",
      "SAY: An antenna picks up radio waves and turns them into a signal the radio can use."),
+    ("who are you", "SAY: I am Squelch. I live in this uConsole and look after its radios."),
     ("text my brother for me", "PASS"),
+    ("tell me a joke", "SAY: Why did the radio go to school? To improve its reception."),
     ("let me hear Radio Caroline", "DO: play Radio Caroline"),
     ("restart the computer", "PASS"))
+ANY = "any"
+NO_LOCAL = "There is no AI model on this device yet."
+PASSED = "I am not sure about that one. Try another way of saying it, or choose Claude or Codex for bigger questions."
+NOBODY = ("I did not understand that, and there is no assistant set up to ask. Try something like: tune to 98.8, or: open "
+          "the map.")
+LONGEST_GUIDANCE = 300
 KEEP, KEEP_MEMORY = 180, 3 * 10 ** 6                        # seconds loaded after a question, and free kB that needs
 
 
@@ -69,6 +77,7 @@ class Reply:
     action: tuple | None = None                             # (name, args) for the app to carry out
     session: str = ""
     consent: str = ""                                       # the remote assistant that needs a yes first
+    setup: str = ""                                         # what has to be set up first: an assistant, or ANY of them
 
 
 class Job:
@@ -77,6 +86,7 @@ class Job:
     def __init__(self):
         self.stopped, self.proc, self.lock = threading.Event(), None, threading.Lock()
         self.agent = ""
+        self.earlier, self.guidance = (), ""                # [(asked, answered)] just before this, and the owner's wishes
 
     def hold(self, proc):
         with self.lock:
@@ -193,18 +203,49 @@ def local_model():
     return (key, found[0]) if found else None
 
 
-def read_local(said, question, tabs=()):
+LIVE = re.compile(r"\b(?:weather|outside|rain(?:ing)?|temperature|how (?:hot|cold|warm)|what time|the time|what day|today|tomorrow|"
+                  r"tonight|news|score|battery|charge|voltage|signal|satellites?|level)\b", re.I)
+ASKING = re.compile(r"(?:and |so |but )?(?:what|why|how|who|where|when|which|is|are|does|do|can|could|tell me|explain)\b", re.I)
+CLAIM = re.compile(r"\b(?:I|I've|I'll|I'm|done|sure|turned|switched|sent|opened|tuned)\b", re.I)
+
+
+def turns(earlier, tabs=()):
+    """The last exchanges in the local model's own form, so it can follow "and what about..."."""
+    out = []
+    for asked, answered in list(earlier)[-2:]:
+        did = squelch_words.parse(asked, tabs) is not None
+        out += [{"role": "user", "content": plain(asked, 160)},
+                {"role": "assistant", "content": f"DO: {plain(asked, 160)}" if did else f"SAY: {plain(answered, 200)}"}]
+    return out
+
+
+def framed(question, earlier=(), guidance=""):
+    """The question with what went just before it, so that "what about now" means something."""
+    before = " ".join(f"They said: {plain(a, 160)} You said: {plain(b, 160)}" for a, b in list(earlier)[-2:])
+    parts = [f"The owner's guidance: {plain(guidance, LONGEST_GUIDANCE)}"] if guidance else []
+    parts += [f"Just before this. {before}"] if before else []
+    return "\n".join([*parts, f"Now they say: {question}"]) if parts else question
+
+
+def read_local(said, question, tabs=(), earlier=()):
     """What to do with the local model's line, or None when it passed. Its words only ever go through the same rules as
     a person's, and it may not bring in a number or name that was not in the question."""
     kind, _, rest = plain(said).partition(":")
     kind, rest = kind.strip().upper(), rest.strip()
+    if LIVE.search(str(question)) and kind != "DO":
+        return None                                         # it cannot know the weather, the time or a reading, and would guess
     if kind == "SAY" and rest:
         return Reply(True, rest, LOCAL)
+    # It sometimes leaves the word SAY off a plain answer. That is taken only where nothing was asked to be done.
+    if kind not in ("SAY", "DO", "PASS") and ASKING.match(str(question).strip()) and not CLAIM.search(said) and " " in said.strip():
+        return Reply(True, plain(said).strip(), LOCAL)
     if kind != "DO" or not rest or squelch_words.forbidden(question):
         return None
     action = squelch_words.parse(rest.splitlines()[0], tabs)
     if action is None:
         return None
+    if action[0] == "status" and LIVE.search(str(question)) and not re.search(r"batter|charge", str(question), re.I):
+        return None                                         # the kit's own state is no answer to the weather
     words = squelch_words.tidy(question).split()
     numbers = {squelch_words.number(" ".join(words[a:b]))
                for a in range(len(words)) for b in range(a + 1, min(len(words), a + 8) + 1)}
@@ -213,9 +254,10 @@ def read_local(said, question, tabs=()):
     name, args = action
     if any(not any(abs(args[k] - n) < 1e-6 for n in numbers) for k in ("mhz", "channel") if k in args):
         return None
-    if not set(str(args.get("query", "")).split()) <= set(words):
+    spoken = set(words) | {word for asked, _ in list(earlier)[-2:] for word in squelch_words.tidy(asked).split()}
+    if not set(str(args.get("query", "")).split()) <= spoken:
         return None
-    if name == "rail" and (args["name"].lower() not in words or ("on" if args["on"] else "off") not in words):
+    if name == "rail" and (args["name"].lower() not in spoken or ("on" if args["on"] else "off") not in words):
         return None
     return Reply(True, "", LOCAL, action)
 
@@ -233,16 +275,18 @@ class LocalWorker:
 
     def __init__(self, argv=None):
         self.argv, self.lock, self.proc, self.key, self.lines = argv, threading.Lock(), None, None, None
+        self.guidance = ""                                  # the owner's wishes, read once with the instructions
 
     def _start(self, path, stamp):
-        if self.proc is not None and self.proc.poll() is None and self.key == (str(path), stamp):
+        key = (str(path), stamp, plain(self.guidance, LONGEST_GUIDANCE))
+        if self.proc is not None and self.proc.poll() is None and self.key == key:
             return
         self.end()
         argv = self.argv
         if argv is None:
             from ops_gui import model_check
             argv = [model_check.chat_python(), "-I", str(Path(__file__).with_name("squelch_model.py"))]
-        start = [{"role": "system", "content": LOCAL_SYSTEM}]
+        start = [{"role": "system", "content": LOCAL_SYSTEM + (f"\nThe owner's guidance: {key[2]}" if key[2] else "")}]
         for asked, said in LOCAL_EXAMPLES:
             start += [{"role": "user", "content": asked}, {"role": "assistant", "content": said}]
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -254,7 +298,7 @@ class LocalWorker:
                 lines.put(line)
             lines.put(None)
         threading.Thread(target=read, daemon=True).start()
-        self.proc, self.key, self.lines = proc, (str(path), stamp), lines
+        self.proc, self.key, self.lines = proc, key, lines
         self._send({"model": str(path), "start": start, "idle": KEEP if free_memory() >= KEEP_MEMORY else 1})
 
     def _send(self, what):
@@ -271,7 +315,7 @@ class LocalWorker:
             finally:
                 self.lock.release()
 
-    def ask(self, path, stamp, question, job, limit=LOCAL_LIMIT):
+    def ask(self, path, stamp, question, job, limit=LOCAL_LIMIT, before=()):
         """The model's line, or None."""
         with self.lock:
             end = time.monotonic() + limit
@@ -279,7 +323,7 @@ class LocalWorker:
                 try:
                     self._start(path, stamp)
                     job.hold(self.proc)
-                    self._send({"question": question})
+                    self._send({"question": question, "before": list(before)})
                     said = self._reply(job, end)
                 except OSError:
                     said = None
@@ -323,11 +367,12 @@ class LocalWorker:
 WORKER = LocalWorker()
 
 
-def warm_local():
+def warm_local(guidance=""):
     """Load the local model ahead of the first question, when there is one."""
     model = local_model()
     if model is not None:
         from ops_gui import local_chat
+        WORKER.guidance = guidance
         WORKER.warm(model[1], local_chat._model_stamp(model[1]))
 
 
@@ -336,8 +381,10 @@ def ask_local(question, job, tabs=(), model=None, worker=None):
     if model is None or job.stopped.is_set():
         return None
     from ops_gui import local_chat
-    said = (worker or WORKER).ask(model[1], local_chat._model_stamp(model[1]), question, job)
-    return read_local(said, question, tabs) if said else None
+    worker = worker or WORKER
+    worker.guidance = job.guidance
+    said = worker.ask(model[1], local_chat._model_stamp(model[1]), question, job, before=turns(job.earlier, tabs))
+    return read_local(said, question, tabs, job.earlier) if said else None
 
 
 # ---- Claude Code
@@ -405,7 +452,7 @@ class Stream:
 def ask_claude(question, job, session="", path=None, runner=run):
     path = path or where(CLAUDE)
     if not path:
-        return Reply(False, CLAUDE_MISSING, CLAUDE)
+        return Reply(False, CLAUDE_MISSING, CLAUDE, setup=CLAUDE)
     if not MCP.is_file():
         return Reply(False, "The kit's controls for assistants are missing from this copy. Update AIO v2 and try again.", CLAUDE)
     try:
@@ -428,7 +475,7 @@ def ask_claude(question, job, session="", path=None, runner=run):
         return Reply(False, "Claude Code could not be started.", CLAUDE)
     if stream.error:
         if re.search(r"log ?in|api key|authenticat", stream.text.lower()):
-            return Reply(False, SIGNED_OUT, CLAUDE)
+            return Reply(False, SIGNED_OUT, CLAUDE, setup=CLAUDE)
         return Reply(False, "Claude Code could not answer: " + (plain(stream.text, 200) or "no reason given"), CLAUDE)
     if done.code or not stream.checked or not stream.text.strip():
         return Reply(False, "Claude Code gave no answer. Squelch needs version 2.1.248 or later, so it may need updating.", CLAUDE)
@@ -502,7 +549,7 @@ class CodexStream:
 def ask_codex(question, job, session="", path=None, runner=run, features=codex_features):
     path = path or where(CODEX)
     if not path:
-        return Reply(False, MISSING[CODEX], CODEX)
+        return Reply(False, MISSING[CODEX], CODEX, setup=CODEX)
     if not MCP.is_file():
         return Reply(False, "The kit's controls for assistants are missing from this copy. Update AIO v2 and try again.", CODEX)
     known = features(path)
@@ -524,7 +571,7 @@ def ask_codex(question, job, session="", path=None, runner=run, features=codex_f
         return Reply(False, "Codex could not be started.", CODEX)
     if stream.error or done.code or not stream.text.strip():
         if re.search(r"log ?in|api key|unauthori[sz]ed|401", stream.error.lower()):
-            return Reply(False, NEEDS_SIGN_IN[CODEX], CODEX)
+            return Reply(False, NEEDS_SIGN_IN[CODEX], CODEX, setup=CODEX)
         return Reply(False, "Codex could not answer: " + (plain(stream.error, 200) or "no reason given"), CODEX)
     return Reply(True, plain(stream.text), CODEX)
 
@@ -558,7 +605,7 @@ def silenced():
 
 
 def ask(question, choice=AUTO, job=None, session="", allowed=(), local_block="", tabs=(), skip_local=False,
-        local=ask_local, claude=ask_claude, codex=ask_codex, state_of=state, quiet=silenced):
+        local=ask_local, claude=ask_claude, codex=ask_codex, state_of=state, quiet=silenced, model_of=local_model):
     """Ask, and return a Reply. A remote assistant not in `allowed` gives Reply.consent instead of being asked.
     Automatic tries the model on this device, then whichever of Claude Code and Codex is signed in."""
     question = re.sub(r"\s+", " ", str(question)).strip()[:LONGEST_QUESTION]
@@ -573,20 +620,25 @@ def ask(question, choice=AUTO, job=None, session="", allowed=(), local_block="",
         if found is not None:
             return found
     if choice == LOCAL:
-        return Reply(False, local_block or "The local model had no answer. Check that it is set up in the AI Console, or "
-                                           "choose another assistant.", LOCAL)
+        if local_block:
+            return Reply(False, local_block, LOCAL)
+        return Reply(False, PASSED, LOCAL) if model_of() else Reply(False, NO_LOCAL, LOCAL, setup=LOCAL)
     names = (choice,) if choice in (CLAUDE, CODEX) else (CLAUDE, CODEX)
     states = {name: state_of(name) for name in names}
     remote = next((name for want in ("ready", "unknown", "signed-out") for name in names if states[name] == want), None)
     if remote is None:
-        return Reply(False, MISSING[choice] if choice in MISSING else
-                     "I did not understand that, and there is no assistant set up to ask. Try something like: tune to 98.8, "
-                     "or: open the map.", names[0])
+        if choice in MISSING:
+            return Reply(False, MISSING[choice], choice, setup=choice)
+        # With a model here that passed, everything needed is set up already, so do not send anyone off to do it.
+        return Reply(False, PASSED, LOCAL) if local_block or model_of() else Reply(False, NOBODY, names[0], setup=ANY)
     if states[remote] == "signed-out":
-        return Reply(False, NEEDS_SIGN_IN[remote], remote)
+        if choice == AUTO and model_of():
+            return Reply(False, PASSED, LOCAL)
+        return Reply(False, NEEDS_SIGN_IN[remote], remote, setup=remote)
     if quiet():
         return Reply(False, f"Radio silence is on, so nothing can be sent to {NAMES[remote]}.", remote)
     if remote not in allowed:
         return Reply(False, "", remote, consent=remote)
     job.agent = remote
-    return (claude if remote == CLAUDE else codex)(question, job, session if remote == CLAUDE else "")
+    session = session if remote == CLAUDE else ""
+    return (claude if remote == CLAUDE else codex)(framed(question, () if session else job.earlier, job.guidance), job, session)

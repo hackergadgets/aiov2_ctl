@@ -8,12 +8,12 @@ from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication, QDialog
 
-from ops_agent import dictate, narrate, squelch_agent
+from ops_agent import dictate, squelch_agent, voice
 from ops_gui import app, data, dialogs, kit_face, squelch_cards, squelch_view as sv, watchlist
 
 
 class Voice:
-    def __init__(self):
+    def __init__(self, sound=None):
         self.said, self.hushed, self.closed = [], 0, False
 
     def say(self, text):
@@ -21,6 +21,9 @@ class Voice:
 
     def busy(self):
         return False
+
+    def mouth(self):
+        return "open"
 
     def hush(self):
         self.hushed += 1
@@ -78,7 +81,7 @@ def win(tmp_path, monkeypatch):
     import ops_gui
     monkeypatch.setitem(sys.modules, "ops_gui.squelch_control", control)
     monkeypatch.setattr(ops_gui, "squelch_control", control, raising=False)
-    monkeypatch.setattr(narrate, "Narrator", Voice)
+    monkeypatch.setattr(voice, "Voice", Voice)
     monkeypatch.setattr(dictate, "Recorder", Mic)
     monkeypatch.setattr(dictate, "engine", lambda: ("tool", "model"))
     Mic.made = []
@@ -267,7 +270,7 @@ def test_it_does_not_repeat_itself_and_only_speaks_up_when_slow(monkeypatch):
 def test_an_assistant_gets_a_second_try_at_a_station_and_the_first_answer_is_kept():
     from types import SimpleNamespace
     log = []
-    me = SimpleNamespace(asked="play radio shefeeld", instead="", job=None, session="", ask=lambda t: log.append(("ask", t)),
+    me = SimpleNamespace(remember=lambda text: None, asked="play radio shefeeld", instead="", job=None, session="", ask=lambda t: log.append(("ask", t)),
                          answer=lambda text, agent="": log.append(("say", text)),
                          perform=lambda name, args, agent="": log.append((name, args, agent)))
     missed = {"ok": False, "text": "No station matches that."}
