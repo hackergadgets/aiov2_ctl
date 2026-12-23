@@ -2,6 +2,14 @@
 
 ## Unreleased on fork beta
 
+- Drones that broadcast Remote ID over Wi-Fi now show too, in a new **Drones** list in Wi-Fi Survey, beside the Bluetooth ones and on the map. `aiov2_ctl --remote-id --wifi` does the same in a terminal. It only listens. (#452)
+
+- Wardrive logs fill in the RCOIs and MfgrId columns when a Passpoint network or a Bluetooth device really sent them. (#500)
+
+- The Flock camera watch saves where a possible camera was heard, in a private file, while the watch is on and the GPS has a fix. **Flock sightings** on the Map tab shows them. It is off by default, and you can delete them there, in Files or with Delete local data. (#471)
+
+- Choosing a wardrive or Bluetooth log in Files shows the nearest town to where it started, with no network, while Together is on. (#557)
+
 - The Sub-GHz survey card has a **Start** button that works, a choice of frequency, and a verdict of fixed or rolling code judged over several presses. A button held down on a rolling code remote is not called fixed. **Save report** writes a CSV with no codes or serial numbers in it. From a terminal: `aiov2_ctl --decode subghz-survey --presses 3 --report walk.csv`. (#503)
 
 - The garage and gate remotes card now names Security+ 1.0 remotes as well as KeeLoq. It only receives, and says plainly which kinds it cannot read. (#504)
