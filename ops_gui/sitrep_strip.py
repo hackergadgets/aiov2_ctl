@@ -61,6 +61,7 @@ def power_facts(win, now):
     direction = "charging" if appdata.is_charging(power) else estimate.get("state")
     hours = estimate.get("hours") if estimate.get("state") == direction else None
     return {"pct": power.get("capacity"), "estimated": appdata.battery_estimated(snap), "state": direction,
+            "source": "mains" if power.get("source") == "AC" else "battery" if appdata.on_battery(snap) else None,
             "hours": hours, "time": battery_time.duration_words(hours) if hours is not None else ""}
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- Home's Battery tile says Plugged in when the battery is full and the charger is in. It used to say On battery. (#554)
+
 - With a guide or a test's results open, the status line and the edge lights behind it hold still, so the app uses less of the processor.
 - The app clears away the small temporary folders an earlier run left in `/tmp` when it was stopped from outside.
 

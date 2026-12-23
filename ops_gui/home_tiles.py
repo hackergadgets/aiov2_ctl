@@ -13,7 +13,7 @@ VIEW_KEY = "home_feature_view"                  # settings: Home was left on the
 TABS = {"Messages": "LoRa", "Check-in": "Comms plan", "Alerts": "Decoders", "Sun": "GPS", "Battery": "Power",
         "Library": "Library", "World": "Together"}
 CHOSEN = ("Messages", "Alerts", "Sun", "Battery", "World")   # off until switched on
-ACTIVE = ("Charging", "Listening", "Unread", "Daylight")     # states drawn as on
+ACTIVE = ("Charging", "Plugged in", "Listening", "Unread", "Daylight")     # states drawn as on
 URGENT = ("In force", "Low")                                 # states drawn as a warning
 LOW_BATTERY = 20
 FILE_SECONDS = 15
@@ -62,7 +62,9 @@ def battery(facts):
     if pct is None:
         return "Idle", "No battery reading"
     state = facts.get("state")
-    word = "Charging" if state == "charging" else "Low" if pct <= LOW_BATTERY else "On battery"
+    source = facts.get("source")
+    word = ("Charging" if state == "charging" else "Low" if pct <= LOW_BATTERY else "Plugged in" if source == "mains"
+            else "On battery" if source == "battery" or state == "discharging" else "Idle")
     left = facts.get("time") or ""
     return word, f"{pct}%" + (f", {left} {'to full' if state == 'charging' else 'left'}" if left else "")
 

@@ -39,7 +39,21 @@ def test_messages_alerts_and_battery_never_claim_more_than_they_know():
     assert ht.battery({"pct": None}) == ("Idle", "No battery reading")
     assert ht.battery({"pct": 80, "state": "charging", "time": "1 h"}) == ("Charging", "80%, 1 h to full")
     assert ht.battery({"pct": 12, "state": "discharging", "time": "20 min"}) == ("Low", "12%, 20 min left")
-    assert ht.battery({"pct": 60, "state": None, "time": ""}) == ("On battery", "60%")
+    assert ht.battery({"pct": 60, "state": None, "time": ""}) == ("Idle", "60%")              # nothing says which
+    assert ht.battery({"pct": 60, "state": None, "source": "battery"}) == ("On battery", "60%")
+    assert ht.battery({"pct": 60, "state": "discharging", "time": "3 h"}) == ("On battery", "60%, 3 h left")
+    assert ht.battery({"pct": 100, "state": "idle", "source": "mains"}) == ("Plugged in", "100%")
+    assert ht.battery({"pct": 12, "state": "idle", "source": "mains"}) == ("Low", "12%")
+
+
+def test_a_full_battery_on_mains_is_not_called_on_battery():
+    from ops_gui import sitrep_strip
+    # As the uConsole reports it: full, the charger in, and next to nothing flowing.
+    power = {"source": "AC", "status": "Charging", "capacity": 100, "direction": "idle", "power_w": 0.07}
+    facts = sitrep_strip.power_facts(SimpleNamespace(snap={"power": power}), 0)
+    assert facts["source"] == "mains" and ht.battery(facts)[0] in ("Plugged in", "Charging")
+    facts = sitrep_strip.power_facts(SimpleNamespace(snap={"power": {"source": "BAT", "capacity": 60}}), 0)
+    assert facts["source"] == "battery" and ht.battery(facts) == ("On battery", "60%")
 
 
 def test_sun_says_what_comes_next():
