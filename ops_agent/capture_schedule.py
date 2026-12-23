@@ -1,10 +1,10 @@
-"""Scheduled captures (#480): time an I/Q recording, audio recording or Meteor-M weather decode.
+"""Scheduled captures (#480): time an I/Q recording, audio recording, Meteor-M weather decode or another decoder.
 
 A Schedule holds Jobs (a frequency, a start and a stop time, what to record) in a
 small JSON file in the agent's state folder, readable only by you. tick(now) says what is due: which jobs to
 start, which to stop and which were missed. The SDR tab acts on that list with the one shared receiver and
 reports back through mark_running / mark_done / mark_failed. Runner uses the existing SDR for recordings
-and an exclusively locked SatDump process for Meteor-M.
+and an exclusively locked process of its own for Meteor-M (SatDump) and the `--decode` receivers.
 
 Rules: there is one receiver, so two live jobs may not overlap; a job refused for that says which job it clashes
 with. A job whose start went by while nothing was running (the app was shut, the receiver never came up) is not
@@ -20,10 +20,10 @@ import time
 import uuid
 
 from .preferences import PREFERENCES_DIR
-from . import meteor_capture
+from . import decode_capture, meteor_capture
 
 DEFAULT_PATH = os.path.join(PREFERENCES_DIR, "capture_schedule.json")
-KINDS = ("iq", "audio", "meteor")
+KINDS = ("iq", "audio", "meteor", "decoder")
 LIVE = ("pending", "running")
 FINISHED = ("done", "missed", "failed")
 MISSED_GRACE_S = 120.0          # how late a start may still begin (the receiver can take a few seconds to come up)
@@ -47,10 +47,15 @@ class Job:
     state: str = "pending"
     path: str = None
     note: str = ""
+    decoder: str = ""           # for kind "decoder": a `--decode` kind
 
     @property
     def live(self):
         return self.state in LIVE
+
+    @property
+    def what(self):
+        return "%s %.3f MHz" % (self.label, self.freq_mhz) if self.freq_mhz else self.label
 
     def overlaps(self, other):
         return self.start_ts < other.stop_ts and other.start_ts < self.stop_ts
@@ -61,7 +66,7 @@ class Job:
             raise ScheduleError("Invalid schedule entry.")
         names = {f.name for f in fields(cls)}
         job = cls(**{k: v for k, v in d.items() if k in names})
-        checked = make_job(job.kind, job.freq_mhz, job.start_ts, job.stop_ts)
+        checked = make_job(job.kind, job.freq_mhz, job.start_ts, job.stop_ts, decoder=job.decoder)
         job.freq_mhz, job.start_ts, job.stop_ts = checked.freq_mhz, checked.start_ts, checked.stop_ts
         if (not isinstance(job.id, str) or not job.id or job.state not in LIVE + FINISHED
                 or not isinstance(job.label, str) or not isinstance(job.note, str)
@@ -80,7 +85,7 @@ def new_id():
     return uuid.uuid4().hex[:8]
 
 
-def make_job(kind, freq_mhz, start_ts, stop_ts, label="", pass_id=None, job_id=None):
+def make_job(kind, freq_mhz, start_ts, stop_ts, label="", pass_id=None, job_id=None, decoder=""):
     """A validated pending Job. Raises ScheduleError with a readable reason."""
     if kind not in KINDS:
         raise ScheduleError("Unknown capture kind %r." % (kind,))
@@ -97,14 +102,23 @@ def make_job(kind, freq_mhz, start_ts, stop_ts, label="", pass_id=None, job_id=N
         time.localtime(stop_ts)
     except (OSError, OverflowError, ValueError):
         raise ScheduleError("The capture times are outside the supported date range.")
-    if not freq_mhz > 0:
+    if kind != "decoder" and not freq_mhz > 0:
         raise ScheduleError("No frequency to capture.")
     if stop_ts <= start_ts:
         raise ScheduleError("A capture must stop after it starts.")
+    if kind == "decoder":
+        try:
+            freq_mhz = decode_capture.check(decoder, freq_mhz, stop_ts - start_ts)
+        except ValueError as err:
+            raise ScheduleError(str(err))
+        label = label or decode_capture.NAMES[decoder]
+    elif decoder:
+        raise ScheduleError("Only a decoder capture names a decoder.")
     if kind == "meteor":
         if freq_mhz != meteor_capture.FREQUENCY or stop_ts - start_ts > meteor_capture.MAX_SECONDS:
             raise ScheduleError("Meteor-M uses 137.9 MHz for up to 30 minutes including padding.")
-    return Job(job_id or new_id(), kind, freq_mhz, start_ts, stop_ts, label or "%.3f MHz" % freq_mhz, pass_id)
+    return Job(job_id or new_id(), kind, freq_mhz, start_ts, stop_ts, label or "%.3f MHz" % freq_mhz, pass_id,
+               decoder=decoder)
 
 
 def jobs_from_pass(p, freq_hz, kind="iq", pad_s=PASS_PAD_S):
@@ -121,7 +135,8 @@ def describe(job, now=None):
     start = time.strftime("%a %H:%M", time.localtime(job.start_ts))
     mins = max(1, int(round((job.stop_ts - job.start_ts) / 60.0)))
     state = job.state.upper() if job.state != "pending" else "WAIT"
-    return "%s  %s  %s %.3f  %d min  %s" % (start, state, job.kind.upper(), job.freq_mhz, mins, job.label)
+    freq = " %.3f" % job.freq_mhz if job.freq_mhz else ""         # a decoder with fixed channels has none to show
+    return "%s  %s  %s%s  %d min  %s" % (start, state, job.kind.upper(), freq, mins, job.label)
 
 
 class Schedule:
@@ -299,13 +314,13 @@ class Runner:
         self._results = {}  # closed captures waiting for a confirmed save
         self.deadlines = {}
         self.block_start = False
-        self.meteor_ready = False
-        self.meteor = None
+        self.meteor_ready = False   # the receiver is powered and free for a program of its own
+        self.meteor = None          # (job, process) while SatDump or a decoder has the receiver
         self.meteor_deadline = None
 
     @staticmethod
     def recorder_for(engine, job):
-        if engine is None or job.kind == "meteor":
+        if engine is None or job.kind not in ("iq", "audio"):
             return None
         rec = engine.iq_recorder if job.kind == "iq" else engine.audio_recorder
         return rec if rec is not None and getattr(rec, "path", None) == job.path else None
@@ -317,9 +332,15 @@ class Runner:
             saved = self.schedule.get(job.id)
             code = decoder.exited()
             if self.schedule.read_error or saved != job:
-                self.stop_meteor("Schedule changed during the pass.")
+                self.stop_meteor("Schedule changed during the capture.")
             elif not self.meteor_ready:
                 self.stop_meteor("Receiver no longer available.")
+            elif job.kind == "decoder":
+                # It counts its own seconds, then closes the receiver and works through what it heard.
+                if code is not None:
+                    self.stop_meteor(decoder.reason() if code else "")
+                elif now >= job.stop_ts + decode_capture.FINISH_S or self.mono() >= self.meteor_deadline:
+                    self.stop_meteor("The decoder did not finish in time.")
             elif code is not None and code != 124:
                 self.stop_meteor("SatDump exited early (status %s)." % code)
             elif code == 124 or now >= job.stop_ts or self.mono() >= self.meteor_deadline:
@@ -336,12 +357,13 @@ class Runner:
             self._publish(job_id)
         for act in self.schedule.tick(now):
             if act.kind == "stop":
+                if act.job.kind == "decoder" and self.meteor and self.meteor[0].id == act.job.id:
+                    continue                # finishing on its own, within the limit above
                 self.finish(engine, act.job)
             elif act.kind == "missed":
-                self.notify("Capture missed", "%s %.3f MHz: %s" % (act.job.label, act.job.freq_mhz, act.job.note),
-                            "warn")
+                self.notify("Capture missed", "%s: %s" % (act.job.what, act.job.note), "warn")
             elif not self.block_start and not self.meteor:
-                if act.job.kind == "meteor":
+                if act.job.kind in ("meteor", "decoder"):
                     if self.meteor_ready and engine is None:
                         self.begin_meteor(act.job, now)
                 else:
@@ -358,10 +380,14 @@ class Runner:
         # and the external timeout has not yet reported an exit.
         deadline = self.mono() + (job.stop_ts - now)
         try:
-            decoder = meteor_capture.Meteor(job.stop_ts - now)
+            if job.kind == "decoder":
+                deadline += decode_capture.FINISH_S
+                decoder = decode_capture.Decode(job.decoder, job.freq_mhz, job.stop_ts - now)
+            else:
+                decoder = meteor_capture.Meteor(job.stop_ts - now)
         except (OSError, ValueError, RuntimeError) as err:
             self.schedule.mark_failed(job.id, str(err), expected=job)
-            self.notify("Meteor capture failed", str(err), "warn")
+            self.notify("%s failed" % self._title(job), str(err), "warn")
             return
         try:
             saved = self.schedule.mark_running(job.id, decoder.path, expected=job)
@@ -373,7 +399,11 @@ class Runner:
             decoder.stop()
             raise
         if self.say:
-            self.say("Scheduled Meteor-M decode started.")
+            self.say("Scheduled %s decode started." % ("Meteor-M" if job.kind == "meteor" else job.label))
+
+    @staticmethod
+    def _title(job):
+        return "Meteor capture" if job.kind == "meteor" else "%s capture" % job.label
 
     def stop_meteor(self, note=""):
         if not self.meteor:
@@ -384,7 +414,13 @@ class Runner:
         decoder.stop()
         if note:
             self._complete(job, replace(job, state="failed", note=note),
-                           ("Meteor capture interrupted", note, "warn"))
+                           ("%s interrupted" % self._title(job), note, "warn"))
+            return
+        if job.kind == "decoder":
+            output = decoder.heard()
+            result = "Readings saved in Files." if output else "It ran to the end and heard nothing."
+            self._complete(job, replace(job, state="done", path=decoder.path, note=result),
+                           ("%s finished" % self._title(job), result, "good" if output else "warn"))
             return
         output = meteor_capture.has_picture(decoder.path)
         if output:
@@ -468,8 +504,8 @@ class Runner:
             self.say("Scheduled capture: recording %s to %s" % (job.label, os.path.basename(path)))
 
     def finish(self, e, job, note=""):
-        if job.kind == "meteor" and self.meteor and self.meteor[0].id == job.id:
-            self.stop_meteor(note)
+        if self.meteor and self.meteor[0].id == job.id:
+            self.stop_meteor(note or ("Stopped early." if job.kind == "decoder" else ""))
             return
         if job.id in self._results:
             self._publish(job.id)

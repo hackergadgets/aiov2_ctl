@@ -277,7 +277,7 @@ def test_the_receiver_is_started_and_waited_for(qt):
 @pytest.mark.parametrize("spoil,says", [
     (lambda w: (w.names.remove("SDR"), w.snap["rails"].update(SDR="off")), "rail is off"),
     (lambda w: setattr(w.pages["SDR"].sdr, "audio_recorder", 1), "recording"),
-    (lambda w: setattr(w.pages["SDR"].capture_runner, "meteor", 1), "satellite pass"),
+    (lambda w: setattr(w.pages["SDR"].capture_runner, "meteor", 1), "scheduled capture"),
     (lambda w: setattr(w.pages["SDR"].band_test, "active", True), "test or a hunt"),
     (lambda w: w.pages.update({"Ghost hunt": SimpleNamespace(ghost_sweeping=lambda: True)}), "Ghost hunt"),
     (lambda w: w.pages.update(Satellites=SimpleNamespace(_follow=1)), "following a satellite")])

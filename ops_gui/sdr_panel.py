@@ -2843,7 +2843,7 @@ def build_panel(win, Switch):
     from PyQt6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
                                  QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
-    from ops_agent import capture_schedule
+    from ops_agent import capture_schedule, decode_capture
     from . import style
     from . import sdr_stations, waterfall_fps
 
@@ -4020,6 +4020,7 @@ def build_panel(win, Switch):
             self.kind.addItem("I/Q", "iq")
             self.kind.addItem("Audio", "audio")
             self.kind.addItem("Meteor-M", "meteor")
+            self.kind.addItem("Decoder", "decoder")
             self.kind.setAccessibleName("What to record")
             self.start_in = QSpinBox(card)
             self.start_in.setRange(0, 24 * 60)
@@ -4033,16 +4034,35 @@ def build_panel(win, Switch):
             self.length.setPrefix("for ")
             self.length.setSuffix(" min")
             self.length.setAccessibleName("Length in minutes")
+            self.wanted = self.length.value()       # kept while a choice with a shorter limit is passed over
+            self.length.valueChanged.connect(lambda value: setattr(self, "wanted", value))
+            self.decoder = QComboBox(card)
+            for key, name in sorted(decode_capture.NAMES.items(), key=lambda item: item[1].lower()):
+                self.decoder.addItem(name, key)
+            self.decoder.setAccessibleName("Which decoder")
+            self.decoder.setStyleSheet(PIXEL_16)
+            box.addWidget(self.decoder)
             add_btn = QPushButton("Add tuned", card)
             add_btn.clicked.connect(self.add_tuned)
 
             def update_kind():
-                weather = self.kind.currentData() == "meteor"
-                self.length.setMaximum(30 if weather else 240)
-                add_btn.setText("Add 137.9" if weather else "Add tuned")
-                self.status.setText("SatDump needs a free receiver and SDR power on." if weather else "")
+                kind, key = self.kind.currentData(), self.decoder.currentData()
+                weather, decoding = kind == "meteor", kind == "decoder"
+                self.decoder.setVisible(decoding)
+                wanted = self.wanted
+                self.length.setMaximum(30 if weather else decode_capture.limit_seconds(key) // 60 if decoding else 240)
+                self.length.setValue(wanted)
+                self.wanted = wanted
+                add_btn.setText("Add 137.9" if weather else "Add" if decoding else "Add tuned")
+                if decoding:
+                    where = "%g MHz" % self.decoder_mhz() if decode_capture.tunable(key) else "its own channels"
+                    self.status.setText("Uses %s. Needs a free receiver and SDR power on." % where)
+                else:
+                    self.status.setText("SatDump needs a free receiver and SDR power on." if weather else "")
 
             self.kind.currentIndexChanged.connect(update_kind)
+            self.decoder.currentIndexChanged.connect(update_kind)
+            update_kind()
             for w in (self.kind, self.start_in, self.length, add_btn):
                 w.setStyleSheet(PIXEL_16)
                 add.addWidget(w)
@@ -4122,19 +4142,32 @@ def build_panel(win, Switch):
                 return
             held.pop("sdr", None)
             p.deactivate()
-            self.status.setText("Receiver released. Keep SDR power on for the pass.")
+            self.status.setText("Receiver released. Keep SDR power on for the capture.")
+
+        def decoder_mhz(self):
+            """The tuned frequency while the SDR runs, else the decoder's usual one."""
+            e = self.panel.sdr
+            return (e.pending_freq or e.freq_mhz) if e else decode_capture.default_mhz(self.decoder.currentData())
 
         def add_tuned(self):
             e = self.panel.sdr
             weather = self.kind.currentData() == "meteor"
-            if not weather and e is None:
+            decoder = self.decoder.currentData() if self.kind.currentData() == "decoder" else ""
+            if decoder:
+                from ops_agent import cli_decode
+                missing = cli_decode.missing_tools(decoder)
+                if missing:
+                    self.status.setText("%s needs %s. Set it up in Decoders or Settings > Features first." % (
+                        self.decoder.currentText(), ", ".join(missing).replace("|", " or ")))
+                    return
+            elif not weather and e is None:
                 self.status.setText("Start the SDR first: the tuned frequency is what gets scheduled.")
                 return
             start = time.time() + self.start_in.value() * 60.0
             try:
-                freq = 137.9 if weather else e.pending_freq or e.freq_mhz
+                freq = 137.9 if weather else self.decoder_mhz() if decoder else e.pending_freq or e.freq_mhz
                 job = capture_schedule.make_job(self.kind.currentData(), freq, start,
-                                                start + self.length.value() * 60.0)
+                                                start + self.length.value() * 60.0, decoder=decoder)
                 self.panel.schedule.add(job, time.time())
             except capture_schedule.ScheduleError as err:
                 self.status.setText(str(err))
@@ -4142,7 +4175,8 @@ def build_panel(win, Switch):
             except OSError as err:
                 self.status.setText(f"Could not save the schedule: {err}")
                 return
-            self.status.setText("Scheduled. Release idle SDR before the pass." if weather else "Scheduled.")
+            self.status.setText("Scheduled. Release idle SDR before the pass." if weather else
+                                "Scheduled. Release idle SDR before it starts." if decoder else "Scheduled.")
             self.fill(keep=job.id)
 
         def keyPressEvent(self, ev):
@@ -4680,7 +4714,7 @@ def build_panel(win, Switch):
 
         def activate(self):
             if self.capture_runner.meteor:
-                self.view.message = "Scheduled Meteor-M pass in progress. Retry after it finishes."
+                self.view.message = "Scheduled capture in progress. Retry after it finishes."
                 self.retry_btn.show()
                 self.view.update()
                 return
@@ -4765,7 +4799,7 @@ def build_panel(win, Switch):
             if getattr(win, "_closing", False):
                 self.sched_timer.stop()
                 try:
-                    self.capture_runner.stop_meteor("App closed during the pass.")
+                    self.capture_runner.stop_meteor("App closed during the capture.")
                 except OSError:
                     pass
             self.timer.stop()

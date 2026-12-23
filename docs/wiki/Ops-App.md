@@ -826,6 +826,23 @@ at 137.9 MHz for at most 30 minutes including padding. Remove the job to
 stop it early. Files / Satellite passes holds any output. Finishing the
 time window does not guarantee a picture.
 
+To time a decoder, choose **Decoder** in Scheduled captures and pick one,
+such as AIS ships, NAVTEX or DAB station scan. It runs the same receiver as
+`aiov2_ctl --decode` for the length you set, then saves the readings as a
+JSON file with your SDR recordings, private to your user. The file holds what
+`--decode` would print at the end of that run, so aircraft and ships that have
+gone out of date by then are not in it. Decoders that can be tuned use the SDR's
+frequency while it is running, or their usual one, and the card shows which.
+Most can run for up to an hour. TETRA and 406 MHz beacons stop at 3 minutes,
+and RDS, Fox hunt level and Sub-GHz survey at 5.
+
+A decoder needs the receiver to itself, so use **Release idle SDR** first.
+If another program has it the job fails and says so. A tool that is not
+installed is refused when you add the job. DAB and P25 can finish before the
+stop time. A decoder may take up to a minute after it to work through what it
+heard, and the next job waits. Removing a running job or closing Ops stops it
+and frees the receiver without keeping readings. A run that heard nothing says so.
+
 ### Files vault
 
 Enable Files and install age. Choose Unlock vault and confirm a fresh passphrase.

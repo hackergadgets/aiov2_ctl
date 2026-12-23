@@ -809,6 +809,13 @@ def _missing_libraries(kind, *, load=False):
     return missing
 
 
+def missing_tools(kind, *, load=False):
+    """The programs and Python packages this kind needs and cannot find. Looks only, starts nothing."""
+    # A pipe separates interchangeable executable names in one requirement.
+    tools = [tool for tool in KINDS[kind].tools if not any(_find_tool(name) for name in tool.split("|"))]
+    return tools + _missing_libraries(kind, load=load)
+
+
 def check_tools(argv):
     """Check PATH and the local HFDL installation. No drivers, subprocesses, imports of backends or device locks."""
     as_json, args = cli_common.take_flag(argv, "--json")
@@ -821,11 +828,8 @@ def check_tools(argv):
     rows = []
     for kind in args or sorted(KINDS):
         tools = KINDS[kind].tools
-        # A pipe separates interchangeable executable names in one requirement.
-        missing = [tool for tool in tools if not any(_find_tool(name) for name in tool.split("|"))]
         tools = (*tools, *("python3-" + name for name in _libraries(kind)))
-        missing.extend(_missing_libraries(kind, load=verify))
-        rows.append({"kind": kind, "tools": tools, "missing": missing})
+        rows.append({"kind": kind, "tools": tools, "missing": missing_tools(kind, load=verify)})
     if as_json:
         print(json.dumps(rows, indent=2))
     else:
@@ -932,3 +936,7 @@ def main(argv):
         return EXIT_ERROR
     print(format_output(kind, readings, as_json))
     return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
