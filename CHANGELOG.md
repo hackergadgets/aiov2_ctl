@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- **Tools > Room check** walks you through a room: Wi-Fi, Bluetooth, trackers, radio carriers and the network. It ends with a private report of what is worth a look, and why. (#475)
+
+- Bluetooth has a **Trackers** list: item trackers near you, whether each one says it is away from its owner, how long it has stayed, and what to do. It only listens, and it is not proof. (#474)
+
 - Settings > Platform: the iPhone charging and phone tether switches offer to start their service, as the Power page does. Before, they only saved the setting. (#510, #511)
 
 - Bluetooth: with the USB rail off, Home, Shortcuts and the Tool index offer to turn it on, and ask first. (#525)
