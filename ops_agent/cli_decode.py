@@ -336,7 +336,8 @@ class AdsbReceiver:
             argv = _for_receiver(["readsb", "--quiet", "--device-type", "rtlsdr"])
             if self.feeding:
                 env = {**os.environ, "RECEIVER_OPTIONS": shlex.join(argv[1:]), "DECODER_OPTIONS": "", "NET_OPTIONS": "",
-                       "JSON_OPTIONS": "", ctl.ADSB_PRIVATE_ENV: self._folder.name}
+                       "JSON_OPTIONS": "", ctl.ADSB_PRIVATE_ENV: self._folder.name,
+                       ctl.ADSB_STARTER_ENV: str(os.getpid())}
                 self._proc = subprocess.Popen([sys.executable, "-B", ctl.__file__, "--adsb-feed"], env=env, text=True,
                                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                               stderr=subprocess.STDOUT)

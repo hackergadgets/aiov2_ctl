@@ -19,8 +19,8 @@ STEPS = (
     ("trackers", "Trackers", "Uses what the Bluetooth walk heard: item trackers that say they are away from their owner."),
     ("radio", "Radio carriers", "The SDR sweeps the FM, PMR446, 433 and 868 MHz bands four times. A steady carrier "
      "only stands out against another look, so take one in another room first, or use one saved earlier."),
-    ("wired", "Network", "Reads the devices this uConsole already knows on its network. Nothing is sent. A network "
-     "you share with a hidden camera would list it."),
+    ("wired", "Network", "Reads the devices this uConsole has already talked to on its network, often only the router. "
+     "Nothing is sent. A camera on the same network may not be listed."),
 )
 STEP_KEYS = tuple(s[0] for s in STEPS)
 TITLES = {key: title for key, title, _ in STEPS}
@@ -39,6 +39,7 @@ CAMERA_MAKERS = (
     (r"^wyze", "Wyze", "wyze.com"), (r"^gopro", "GoPro", "gopro.com"),
 )
 
+WIRED_LIMIT = "Only devices this uConsole has talked to are known, so a camera may be missing."
 LEGS = ("in", "out", "back")
 LEG_SECONDS = 60
 SETTLE = 10                 # the first seconds of a leg still hold what was heard on the way

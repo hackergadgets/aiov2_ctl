@@ -530,8 +530,8 @@ class Recorder:
     def __init__(self, session, run=None, clock=time.time, sleep=time.sleep, position=lambda: None,
                  interval=10.0):
         self.session = session
-        self.run = run or (lambda argv, timeout: subprocess.run(dongles.with_device(argv), capture_output=True, text=True,
-                                                                timeout=timeout))
+        self.run = run or self._sweep
+        self.proc, self.proc_lock = None, threading.RLock()     # stop() may come from a signal in the same thread
         self.clock, self.sleep, self.position = clock, sleep, position
         self.interval = max(1.0, float(interval))
         self.passes = 0
@@ -542,6 +542,25 @@ class Recorder:
     def stop(self):
         self.stopped = True
         self.wake.set()
+        with self.proc_lock:
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.terminate()           # it lets go of the dongle by itself
+
+    def _sweep(self, argv, timeout):
+        with self.proc_lock:
+            if self.stopped:
+                raise OSError('stopped')
+            proc = self.proc = subprocess.Popen(dongles.with_device(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                                text=True)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+        finally:
+            self.proc = None
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
     def one_pass(self):
         s = self.session

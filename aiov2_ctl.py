@@ -2205,6 +2205,7 @@ FEED_STALL_S = 90                   # no samples for this long is a stuck tuner
 # Names a folder when an ordinary user's timed decode or Decoders card runs the feed: it then brings its own readsb,
 # which writes aircraft.json there, and it goes when the program that started it goes.
 ADSB_PRIVATE_ENV = "AIOV2_ADSB_PRIVATE"
+ADSB_STARTER_ENV = "AIOV2_ADSB_STARTER"
 FEED_MESSAGE = re.compile(rb"\*(?:[0-9a-f]{14}|[0-9a-f]{28});")
 
 
@@ -2483,6 +2484,8 @@ def adsb_feed_command() -> int:
         say(f"The ADS-B feed cannot start: {exc}.")
         return FEED_BAD_OPTION
     folder, starter = os.environ.get(ADSB_PRIVATE_ENV, ""), os.getppid()
+    if folder and os.environ.get(ADSB_STARTER_ENV, str(starter)) != str(starter):
+        return 0                                    # killed while this was still loading, so nobody would end it
     server: subprocess.Popen | None = None
     stopping: list[int] = []
     previous = {s: signal.signal(s, lambda number, frame: stopping.append(number))
@@ -4204,9 +4207,11 @@ def flipper_check_app(local: str, category: str) -> tuple[str, bytes]:
     return f"/ext/apps/{category}/{name}", data
 
 
-def flipper_install(cli: FlipperCli, local: str, category: str = "Tools", force: bool = False) -> str:
+def flipper_install(cli: FlipperCli, local: str, category: str = "Tools", force: bool = False,
+                    checked: tuple[str, bytes] | None = None) -> str:
+    """`checked` is what flipper_check_app gave, so the bytes looked at are the ones sent."""
     import hashlib
-    remote, data = flipper_check_app(local, category)
+    remote, data = checked or flipper_check_app(local, category)
     folder = remote.rsplit("/", 1)[0]
     with FlipperRpc(cli) as rpc:
         if not rpc.exists(folder):
@@ -8865,7 +8870,8 @@ def flipper_check_api(app: tuple[int, int, int], flipper: tuple[int, int, int]) 
 
 
 def flipper_install_checked(port: str | None, local: str, category: str, pin: str | None, force: bool) -> None:
-    _remote, data = flipper_check_app(local, category)
+    checked = flipper_check_app(local, category)
+    data = checked[1]
     digest = hashlib.sha256(data).hexdigest()
     if pin and pin.lower() != digest:
         raise FlipperError(f"The checksum does not match, so nothing was installed. This file is {digest}.")
@@ -8876,7 +8882,7 @@ def flipper_install_checked(port: str | None, local: str, category: str, pin: st
         print(f"Built for: firmware API {built[0]}.{built[1]}, target f{built[2]}")
         if note:
             print(note)
-        flipper_install(cli, local, category, force)
+        flipper_install(cli, local, category, force, checked)
 
 
 def flipper_catalogue_get(path: str, limit: int) -> bytes:

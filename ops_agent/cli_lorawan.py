@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 from . import cli_common, lora_probe, lorawan
@@ -102,13 +103,13 @@ class Watcher:
 
 
 def give_back(ctl, owner, lock, say=print):
-    """Start the mesh a killed listener left stopped, unless the radio is off, silenced or somebody else's by now."""
+    """Start the mesh a killed listener left stopped, unless the radio is off, silenced or somebody else's by now.
+    None while another part of the kit has the radio: a listener started since does not know the mesh was running."""
     gpio = ctl.GpioController
     if gpio._service_active(SERVICE) is not False:
         return 0
     if not lock.take():
-        say("Another part of the kit has the LoRa radio, so Meshtastic was left stopped.")
-        return 0
+        return None
     try:
         stacks = ctl.lora_stacks()
         if ctl.radio_silence_status()["engaged"]:
@@ -132,7 +133,10 @@ def watch(pid, began, owner, ctl=None, lock=None, sleep=time.sleep, alive=starte
     while alive(pid) == began:
         sleep(2)
     sleep(2)                                # a stop it had just asked for finishes first
-    return give_back(ctl or controller(), owner, lock or RadioLock())
+    ctl, lock = ctl or controller(), lock or RadioLock()
+    while (code := give_back(ctl, owner, lock)) is None:
+        sleep(5)
+    return code
 
 
 @contextlib.contextmanager
@@ -176,6 +180,7 @@ def borrowed(ctl, yes, lock, say, sleep=time.sleep, watcher=None):
             if gpio.set_gpio(pin, True) != 0:
                 raise ListenError("The LoRa rail could not be switched on")
             sleep(0.5)
+        heed()
         yield lambda: not mesh_up()
     finally:
         held = {}
@@ -261,17 +266,31 @@ def run(opts, tell, say, ctl=None, lock=None, output=command_output, receiver=lo
         clock=time.monotonic):
     with borrowed(ctl or controller(), opts["yes"], lock or RadioLock(), say, sleep) as ours, \
             lora_probe.out_of_reset(output, sleep, restart=True, ours=ours):
+        def still():
+            heed()
+            return ours()
         sleep(0.05)
         radio = receiver(sleep=sleep)
         try:
             radio.start()
-            listen(opts, radio, tell, ours, clock, sleep)
+            listen(opts, radio, tell, still, clock, sleep)
         finally:
             radio.close(quiet=ours())
 
 
+asked = threading.Event()
+
+
 def stop(*_):
+    asked.set()
     raise KeyboardInterrupt
+
+
+def heed():
+    """Stop now if a stop was asked for. While a command runs through sudo, subprocess may not end it, and the
+    OSError that gives takes the place of the KeyboardInterrupt."""
+    if asked.is_set():
+        raise KeyboardInterrupt
 
 
 def main(argv, **deps):
@@ -308,9 +327,11 @@ def main(argv, **deps):
         with contextlib.suppress(OSError, ValueError):
             tell("note", text=words) if live else print(words, file=sys.stderr, flush=True)
 
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    asked.clear()
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         with contextlib.suppress(ValueError):
-            signal.signal(number, stop)
+            if number != signal.SIGINT or signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, stop)
     if text:
         print(lorawan.coverage(opts["slots"]))
     code = EXIT_OK

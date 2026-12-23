@@ -1153,9 +1153,11 @@ def flipper_check_app(local: str, category: str) -> tuple[str, bytes]:
     return f"/ext/apps/{category}/{name}", data
 
 
-def flipper_install(cli: FlipperCli, local: str, category: str = "Tools", force: bool = False) -> str:
+def flipper_install(cli: FlipperCli, local: str, category: str = "Tools", force: bool = False,
+                    checked: tuple[str, bytes] | None = None) -> str:
+    """`checked` is what flipper_check_app gave, so the bytes looked at are the ones sent."""
     import hashlib
-    remote, data = flipper_check_app(local, category)
+    remote, data = checked or flipper_check_app(local, category)
     folder = remote.rsplit("/", 1)[0]
     with FlipperRpc(cli) as rpc:
         if not rpc.exists(folder):

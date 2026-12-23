@@ -44,14 +44,19 @@ def keep_look(look, path=None):
 
 
 def take_look(where, begin=lambda rec: None, say=lambda text: None, recorder=occupancy.Recorder,
-              lock=occupancy.take_lock, present=dongles.present):
+              lock=occupancy.take_lock, present=dongles.present, patience=0.0):
     """(look, '') or (None, why). Runs on a thread: a few short receive-only passes over each band."""
     if not present():
         return None, NO_SDR
-    try:
-        held = lock()
-    except OSError:
-        return None, "The SDR is in use by another screen. Stop it there, then try again."
+    until = time.monotonic() + patience             # our own sweep, stopped a moment ago, is still letting go
+    while True:
+        try:
+            held = lock()
+            break
+        except OSError:
+            if time.monotonic() >= until:
+                return None, "The SDR is in use by another screen. Stop it there, then try again."
+            time.sleep(0.1)
     sessions = {}
     try:
         for key in rs.SWEEP_BANDS:
@@ -487,7 +492,7 @@ def build(win):
                 return stopped() == run                 # Stop pressed between two bands
 
             def task():
-                look, why = take_look(where, begin, lambda text: self.saying.emit(run, text))
+                look, why = take_look(where, begin, lambda text: self.saying.emit(run, text), patience=5.0)
                 if look is None or stopped() != run:
                     return None, why or "Stopped.", None, True
                 return (look, "", *keep_look(look))
@@ -529,7 +534,7 @@ def build(win):
                     self.leave_out("wired", "This uConsole knows no devices on a network. Join the room's network first.")
                 else:
                     many = f"{len(rows)} device{'s' if len(rows) != 1 else ''}"
-                    self.finish("wired", f"{many} known. " + count_text(len(found), "from a camera maker"), found)
+                    self.finish("wired", f"{many} known. " + count_text(len(found), "from a camera maker") + " " + rs.WIRED_LIMIT, found)
 
             self.work("wired", task, then)
 

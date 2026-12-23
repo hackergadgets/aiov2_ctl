@@ -1200,9 +1200,10 @@ class WebAccess:
             return
         self.window.open_for(secs)
         self.reconcile() if wait else self._later()
-        if not self._watch or not self._watch.is_alive():
-            self._stop.clear()
-            self._watch = threading.Thread(target=self._loop, name="webaccess-watch", daemon=True)
+        if not self._watch or not self._watch.is_alive() or self._stop.is_set():
+            # A watcher told to stop may still be busy, so it keeps its own word to stop and a new one takes over.
+            self._stop = threading.Event()
+            self._watch = threading.Thread(target=self._loop, args=(self._stop,), name="webaccess-watch", daemon=True)
             self._watch.start()
 
     def close(self):
@@ -1216,8 +1217,8 @@ class WebAccess:
             self.pairing.code = None
         self.notify_code()
 
-    def _loop(self):
-        while not self._stop.wait(5):
+    def _loop(self, stop):
+        while not stop.wait(5):
             if not self.window.is_open():
                 self.close()
                 return

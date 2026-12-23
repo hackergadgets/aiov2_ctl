@@ -14,6 +14,7 @@ the Spectral palette when the Spectral skin is on, so the cards look right in bo
 the look is switched. British English throughout; receive only, nothing here transmits.
 """
 import shutil
+import time
 from collections import namedtuple
 
 TAB = "Decoders"
@@ -235,9 +236,24 @@ NON_RECEIVERS = RECORDING | {"adsb", "p25dmr", "remotes"}
 
 
 def holds_receiver(card):
-    """Whether a running card has the SDR dongle. ADS-B has it only when readsb.service does not."""
-    return card.running() and (card.spec.key not in NON_RECEIVERS or getattr(
-        getattr(card, "adapter", None), "receiving", False))
+    """Whether a card has the SDR dongle. ADS-B has it only when readsb.service does not, and until it has let go."""
+    receiving = getattr(getattr(card, "adapter", None), "receiving", False)
+    if card.spec.key == "adsb":
+        return receiving is True
+    return card.running() and (card.spec.key not in NON_RECEIVERS or receiving)
+
+
+LET_GO_S = 8.0
+
+
+def wait_let_go(cards, meanwhile=time.sleep, seconds=LET_GO_S):
+    """Wait for an ADS-B card's receiver to be given back. meanwhile(seconds) passes the time between looks."""
+    until = time.monotonic() + seconds
+    while any(card.spec.key == "adsb" and holds_receiver(card) for card in cards):
+        if time.monotonic() >= until:
+            return False
+        meanwhile(0.02)
+    return True
 
 
 MAX_LINES = 200
@@ -1448,6 +1464,18 @@ def build_panel(win, Switch=None):
                     active[getattr(win, "res_held", {}).get("sdr", "SDR")] = engine if engine is not None else panel
             return active
 
+        def pump(seconds):
+            QApplication.processEvents()
+            time.sleep(seconds)
+
+        confirming = True
+        try:
+            # One that was stopped a moment ago is not something to take over from.
+            wait_let_go([other for other in cards if other is not card and not other.running()], pump)
+        finally:
+            confirming = False
+        if getattr(win, "_closing", False) is True or current_name() != tab:
+            return "Take-over cancelled."
         before = owners()
         if not before:
             return ""
@@ -1461,6 +1489,7 @@ def build_panel(win, Switch=None):
             for other in cards:
                 if other.adapter is before[holder]:
                     other.stop()
+                    wait_let_go([other], pump)
                     return
             # The shared SDR lifecycle also stops its audio, scan and recordings.
             win.sdr_off()

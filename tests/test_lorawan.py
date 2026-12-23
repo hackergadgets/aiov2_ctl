@@ -231,6 +231,7 @@ def watcher(monkeypatch):
             self.did.append("stop")
     Fake.did.clear()
     monkeypatch.setattr(cl, "Watcher", Fake)
+    cl.asked.clear()                        # one process listens once; a test run is one process
     return Fake
 
 
@@ -566,10 +567,19 @@ def test_what_the_watcher_does_once_the_listener_has_gone(facts, owner, did):
     assert kit.did == did and seen == []
 
 
-def test_the_watcher_leaves_a_taken_radio_alone_and_says_a_failed_start(capsys):
-    kit = Kit(mesh=False)
-    assert cl.watch(5, "7", "meshtastic", kit, mock.Mock(take=lambda: False), lambda s: None, lambda pid: None) == 0
+def test_the_watcher_waits_for_a_listener_started_since(capsys):
+    """The second one found no mesh running, so it starts none after. Only the first one's watcher knows."""
+    kit, free, naps = Kit(mesh=False), [False, False, True], []
+    lock = mock.Mock(take=lambda: free.pop(0))
+    assert cl.watch(5, "7", "meshtastic", kit, lock, naps.append, lambda pid: None) == 0
+    assert kit.did == ["start"] and naps == [2, 5, 5]
+    kit, free = Kit(mesh=False), [False, True]
+    kit.silent = True                                           # what is so by then still counts
+    assert cl.watch(5, "7", "meshtastic", kit, mock.Mock(take=lambda: free.pop(0)), naps.append, lambda pid: None) == 0
     assert kit.did == []
+
+
+def test_the_watcher_says_a_failed_start(capsys):
     monkey = Kit(mesh=False)
     monkey._run_service = lambda *_: 1
     lock = mock.Mock(take=mock.Mock(return_value=True))

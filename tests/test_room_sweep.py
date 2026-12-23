@@ -266,7 +266,7 @@ def test_a_scan_that_dies_or_is_stopped_can_be_done_again(page):
 def test_the_radio_look_compares_and_is_kept_privately(page, monkeypatch):
     from ops_gui import room_sweep_page as rp
     looks = [rs.make_look({"ism433": session()}, "another room", 1), rs.make_look({"ism433": session(carriers=[(50, 30)])}, "here", 2)]
-    monkeypatch.setattr(rp, "take_look", lambda where, *a: (looks.pop(0), ""))
+    monkeypatch.setattr(rp, "take_look", lambda where, *a, **k: (looks.pop(0), ""))
     page.pick("radio")
     page.other.click()
     settle(page)

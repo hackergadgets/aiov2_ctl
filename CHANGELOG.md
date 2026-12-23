@@ -2,6 +2,14 @@
 
 ## Unreleased on fork beta
 
+- LoRaWAN: Stop pressed in the moment while Meshtastic is being paused is now always kept, even if the system command that pauses it swallows the request.
+- Room check's Network step now says what it really knows: the devices this uConsole has already talked to, often only the router. A camera on the same network may not be listed. The report says so too.
+- Room check and Spectrum occupancy: Stop ends the sweep that is running instead of waiting for it, so starting again no longer blames another screen.
+- Taking the dongle from the aircraft card, or going from it to the SDR tab, waits for it to let go. It used to say the radio was still in use.
+- LoRaWAN: if a listener is killed outright and another is started straight away, Meshtastic now comes back once the second one ends. It used to stay stopped.
+- Web access: turning it off and on again quickly could leave the "off" page being served after the time ran out. It never showed any status. The page now goes when it should.
+- Aircraft decoding on a readsb without RTL-SDR support no longer keeps the dongle if the program that started it is killed in its first second.
+- Installing a Flipper app sends exactly the bytes whose checksum was checked, even if the file changes in between.
 - Switching the USB rail on no longer says the internal card is missing. The card takes just over a second to appear and the check looked straight away.
 
 - The Ops app uses less of the processor while it sits there. It asks `aiov2_ctl` for a status every few seconds, and Python read the whole program afresh each time. The app now keeps a compiled copy in your own cache.

@@ -168,12 +168,12 @@ def test_real_start_button_and_cli_share_the_lock(tmp_path, monkeypatch):
     entered = threading.Event()
     gate = threading.Event()
 
-    def run(*args, **kwargs):
+    def sweep(recorder, argv, timeout):
         entered.set()
         gate.wait(4)
         return types.SimpleNamespace(stdout='', stderr='no data')
 
-    monkeypatch.setattr(occ.subprocess, 'run', run)
+    monkeypatch.setattr(occ.Recorder, '_sweep', sweep)
     panel = OccupancyPanel(folder=tmp_path)
     panel.start_btn.click()
     try:

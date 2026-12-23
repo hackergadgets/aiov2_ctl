@@ -4733,6 +4733,8 @@ def build_panel(win, Switch):
                     # The engine resolves NumPy here even if another panel imported
                     # its helpers first. A missing dependency follows the GUI error path.
                     from ops_agent.sdr import SDR
+                    from .decoders_panel import wait_let_go
+                    wait_let_go(getattr(win.pages.get("Decoders"), "cards", ()))    # leaving that tab stops it
                     engine = SDR()
                 except Exception as e:      # missing numpy, no tools, anything else
                     engine = e

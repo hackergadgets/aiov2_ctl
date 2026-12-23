@@ -43,6 +43,7 @@ FEED_STALL_S = 90                   # no samples for this long is a stuck tuner
 # Names a folder when an ordinary user's timed decode or Decoders card runs the feed: it then brings its own readsb,
 # which writes aircraft.json there, and it goes when the program that started it goes.
 ADSB_PRIVATE_ENV = "AIOV2_ADSB_PRIVATE"
+ADSB_STARTER_ENV = "AIOV2_ADSB_STARTER"
 FEED_MESSAGE = re.compile(rb"\*(?:[0-9a-f]{14}|[0-9a-f]{28});")
 
 
@@ -327,6 +328,8 @@ def adsb_feed_command() -> int:
         say(f"The ADS-B feed cannot start: {exc}.")
         return FEED_BAD_OPTION
     folder, starter = os.environ.get(ADSB_PRIVATE_ENV, ""), os.getppid()
+    if folder and os.environ.get(ADSB_STARTER_ENV, str(starter)) != str(starter):
+        return 0                                    # killed while this was still loading, so nobody would end it
     server: subprocess.Popen | None = None
     stopping: list[int] = []
     previous = {s: signal.signal(s, lambda number, frame: stopping.append(number))

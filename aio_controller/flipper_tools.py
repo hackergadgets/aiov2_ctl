@@ -251,7 +251,8 @@ def flipper_check_api(app: tuple[int, int, int], flipper: tuple[int, int, int]) 
 
 
 def flipper_install_checked(port: str | None, local: str, category: str, pin: str | None, force: bool) -> None:
-    _remote, data = flipper_check_app(local, category)
+    checked = flipper_check_app(local, category)
+    data = checked[1]
     digest = hashlib.sha256(data).hexdigest()
     if pin and pin.lower() != digest:
         raise FlipperError(f"The checksum does not match, so nothing was installed. This file is {digest}.")
@@ -262,7 +263,7 @@ def flipper_install_checked(port: str | None, local: str, category: str, pin: st
         print(f"Built for: firmware API {built[0]}.{built[1]}, target f{built[2]}")
         if note:
             print(note)
-        flipper_install(cli, local, category, force)
+        flipper_install(cli, local, category, force, checked)
 
 
 def flipper_catalogue_get(path: str, limit: int) -> bytes:

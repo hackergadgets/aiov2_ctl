@@ -599,7 +599,7 @@ An opt-in status page a paired phone can reach over the local network. I can sep
 2. **Bluetooth walk.** Carry the uConsole. Listen in the room, walk out, then come back, a minute each. A device that fades by 10 dB or more outside and returns with you is listed. Televisions, speakers and lights do the same.
 3. **Trackers.** Uses the same walk to list trackers that say they are away from their owner. See [Trackers near me](Wi-Fi-and-Bluetooth#trackers-near-me).
 4. **Radio carriers.** The SDR sweeps the FM, PMR446, 433 MHz and 868 MHz bands. A carrier is listed only when it is steady and at least 10 dB stronger than in another look (20 dB on the FM band, where stations fade), so press **Look in another room first**, or compare with one kept from before. The last five looks are kept on the uConsole. Fox hunt on the SDR tab helps you walk towards one.
-5. **Network.** Reads the devices the uConsole already knows on its network and lists camera makers. Nothing is sent. Join the room's network first.
+5. **Network.** Reads the devices the uConsole has already talked to on its network and lists camera makers. That is often only the router, so a camera on the same network may not be listed. Nothing is sent. Join the room's network first.
 
 The one minute, 10 dB and half-of-the-passes figures are my own working figures, not a standard.
 
