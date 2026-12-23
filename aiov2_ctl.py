@@ -22136,6 +22136,37 @@ def _wifi_active_status(as_json=False):
     return 0
 
 
+def _wifi_active_left(wa, wait=3.0):
+    """The child tools still running after the kill, looked for until they are gone or `wait` is up. A tool that
+    cannot be looked for counts as running: a stop is only a stop when it was seen."""
+    end = time.monotonic() + wait
+    while True:
+        left = []
+        for tool in wa.CHILD_TOOLS:
+            try:
+                code = call_command(["pgrep", "-x", tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                code = 0
+            if code != 1:
+                left.append(tool)
+        if not left or time.monotonic() >= end:
+            return left
+        time.sleep(0.2)
+
+
+def _wifi_active_managed(iface):
+    """True when the radio is back in managed mode, None when there is no such radio, False when it is not or the
+    question got no answer."""
+    if not os.path.isdir(os.path.join("/sys/class/net", iface)):
+        return None
+    try:
+        out = subprocess.run([shutil.which("iw") or "iw", "dev", iface, "info"], capture_output=True, text=True, check=False,
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(re.search(r"^\s*type managed\s*$", out, re.M))
+
+
 def _wifi_active_stop(wa):
     if os.geteuid() != 0:
         rerun_with_sudo(["--wifi-active", "stop"])
@@ -22148,9 +22179,24 @@ def _wifi_active_stop(wa):
             except OSError:
                 pass
     monitor_restore(iface)
-    print(wa.restore_note(iface) if wa is not None
-          else f"{iface} put back to managed mode. Nothing is transmitting.")
-    return 0
+    if wa is None:
+        print("STOP NOT CONFIRMED: the list of tools to stop could not be read. Restart the uConsole to be sure.")
+        return 1
+    left, managed = _wifi_active_left(wa), _wifi_active_managed(iface)
+    print(wa.stop_note(iface, left, managed))
+    return 1 if left or managed is False else 0
+
+
+def _wifi_active_refusal(wa, who, sub, target, reason):
+    """Keep a private line for a run that was refused, beside the runs that were not."""
+    started = time.time()
+    try:
+        _path, log = wa.open_log(os.path.join(wifi_active_home(who.pw_dir), "captures"), started)
+        with log:
+            log.write(wa.log_header_line(started, target or "", sub, "") + "\n")
+            log.write(wa.log_event_line("refused", reason=reason) + "\n")
+    except OSError as exc:
+        print(f"The refusal could not be written to the run log ({exc.strerror or exc}).")
 
 
 def _wifi_active_build(wa, mode, opts, home):
@@ -22235,6 +22281,7 @@ def wifi_active_command(args):
     conflict = wa.sdr_conflict(bool(GpioController.get_gpio(GPIO_MAP["SDR"])))
     if conflict:
         print("Refused: " + conflict)
+        _wifi_active_refusal(wa, who, sub, opts["target"], conflict)
         return 1
     power = Telemetry.power_summary()
     ok, warning, reason = wa.tx_allowed(power, mode=sub)
@@ -22242,11 +22289,13 @@ def wifi_active_command(args):
         print("Warning: " + warning)
     if not ok:
         print("Refused: " + reason)
+        _wifi_active_refusal(wa, who, sub, opts["target"], reason)
         return 1
     try:
         argv = _wifi_active_build(wa, sub, opts, who.pw_dir)
     except wa.Refused as exc:
         print("Refused: " + str(exc))
+        _wifi_active_refusal(wa, who, sub, opts["target"], str(exc))
         return 1
     started = time.time()
     caps = os.path.join(wifi_active_home(who.pw_dir), "captures")
@@ -22258,6 +22307,15 @@ def wifi_active_command(args):
     except OSError as exc:
         print(f"Could not open the run log ({exc}); refusing so nothing runs unlogged.")
         return 1
+
+    def note(kind, **fields):
+        """A line in the run log. One that cannot be written is said out loud and never stops the clean-up."""
+        try:
+            log.write(wa.log_event_line(kind, **fields) + "\n")
+            log.flush()
+        except (OSError, ValueError) as exc:
+            print(f"The run log could not be written ({exc}).")
+
     print("Authorised run. " + wa.AUTHORISED_USE_NOTICE)
     print("$ " + " ".join(argv))
     rc = 1
@@ -22265,17 +22323,21 @@ def wifi_active_command(args):
         rc = call_command(argv)
     except OSError as exc:
         print(f"Could not run the tool: {exc}")
-        try:
-            log.write(wa.log_event_line("error", message=str(exc)) + "\n")
-        except OSError:
-            pass
+        note("error", message=str(exc))
     finally:
         try:
-            log.write(wa.log_event_line("stop", exit=rc) + "\n")
-            log.close()
-        except OSError:
-            pass
-        monitor_restore(MONITOR_IFACE)      # a transmit mode always leaves the radio managed and silent
+            note("stop", exit=rc)
+        finally:
+            monitor_restore(MONITOR_IFACE)      # a transmit mode always leaves the radio managed and silent
+            restored = _wifi_active_managed(MONITOR_IFACE)
+            note("cleanup", restored=restored)
+            if restored is False:
+                print(f"{MONITOR_IFACE} did not go back to managed mode. Run: sudo aiov2_ctl --wifi-active stop")
+                rc = rc or 1
+            try:
+                log.close()
+            except OSError as exc:
+                print(f"The run log could not be finished ({exc.strerror or exc}).")
     return rc
 
 

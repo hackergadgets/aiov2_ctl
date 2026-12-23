@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- Wi-Fi+: **HARD KILL** now checks that every tool has really stopped and that the radio is back in managed mode before it says so. If it cannot confirm that, it says **STOP NOT CONFIRMED** and nothing else can be started until a stop works. Closing the app no longer cuts the stop short. (#295)
+
+- Wi-Fi+: a tool that fails to start or crashes no longer leaves the page stuck. The run log now records refusals and the clean-up, and you are told if it cannot be written. (#297)
+
 - The kit test now covers what you plug in. **Settings > Debug > Test the kit** has a check each for a Flipper, an iPhone or iPad, an Android phone, and other devices such as drives, microphones, cameras, network adapters, serial boards, gamepads, keyboards and mice. `aiov2_ctl --kit-test flipper` does the same, and `iphone`, `android` and `devices` work too. They only read: nothing is paired, mounted, written or sent.
 
 - The first time you plug in a kind of device, the app offers to test it. It asks once for each kind, and you can switch it off in **Settings > Notifications**.

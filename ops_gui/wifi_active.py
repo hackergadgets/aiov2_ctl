@@ -659,8 +659,15 @@ def kill_steps(iface=AIR_IFACE):
     return steps
 
 
-def restore_note(iface=AIR_IFACE):
-    return f"Every child tool was stopped and {iface} was put back to managed mode. Nothing is transmitting."
+def stop_note(iface=AIR_IFACE, left=(), managed=True):
+    """What the stop really did. `left` is every tool still running, `managed` is None when there is no such radio."""
+    wrong = ([f"still running: {', '.join(left)}"] if left else []) + (
+        [f"{iface} is not back in managed mode"] if managed is False else [])
+    if wrong:
+        return ("STOP NOT CONFIRMED: " + "; ".join(wrong) + ". Press HARD KILL again. If it stays like this, switch the USB "
+                "rail off to cut the radio's power.")
+    radio = f"{iface} is back in managed mode" if managed else f"there is no {iface} to restore"
+    return f"Stopped and checked: no tool is running and {radio}. Nothing is transmitting."
 
 
 # ---- the controller command the GUI runs (pure, so it is tested too) ---------------------------------------
@@ -687,6 +694,11 @@ def controller_cmd(sub, target=None, authorised=False, extra=None, target_kind=N
         cmd += ["--authorised", "--target", norm_mac(t) or t, "--target-kind", target_kind]
     cmd += list(extra or [])
     return cmd
+
+
+STOP_CMD = ["sudo", "-n", "aiov2_ctl", "--wifi-active", "stop"]
+STOP_SECONDS = 25                   # the controller's own looks take a few seconds, more on a busy uConsole
+OUTPUT_LINES = 2000
 
 
 def mode_label(mode):
@@ -720,12 +732,13 @@ def build(win):
     """The Wi-Fi+ page. Qt is imported here; what to show and what to run is decided by the plain functions
     above. The tab never drives a radio itself: it asks the controller (aiov2_ctl --wifi-active ...), which
     re-checks the whole gating chain as root. The HARD KILL is always visible."""
-    from PyQt6.QtCore import Qt, QProcess
+    from PyQt6.QtCore import Qt, QProcess, QTimer
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                  QPlainTextEdit, QVBoxLayout, QWidget)
     from . import style
 
-    st = {"auth": {"affirmed": False, "target": "", "target_kind": "bssid"}, "proc": None}
+    st = {"auth": {"affirmed": False, "target": "", "target_kind": "bssid"}, "proc": None,
+          "stop": "", "stopper": None}              # stop: "" ready, "stopping", or "failed" until a stop is confirmed
 
     page = QWidget()
     root = QVBoxLayout(page)
@@ -763,6 +776,7 @@ def build(win):
 
     out = QPlainTextEdit()
     out.setReadOnly(True)
+    out.setMaximumBlockCount(OUTPUT_LINES)
     out.setFont(style.pixel_font(16))
     root.addWidget(out, 1)
 
@@ -781,28 +795,60 @@ def build(win):
     def sync_auth():
         st["auth"] = {"affirmed": affirm.isChecked(), "target": target.text(),
                       "target_kind": kind.currentData()}
-        ready = authorisation_ok(st["auth"])
+        ready = authorisation_ok(st["auth"]) and not st["stop"]
         for mode, b in buttons.items():
             b.setEnabled(ready)
+        if st["stop"]:
+            status.setText("Stopping everything and checking..." if st["stop"] == "stopping" else
+                           "STOP NOT CONFIRMED. Something may still be transmitting. Press HARD KILL again.")
+            return
         status.setText(("Authorised for this run. Target: " + st["auth"]["target"].strip()) if ready
                        else "Not authorised yet: name one specific target and affirm the acknowledgement.")
+
+    def launch(cmd, finished):
+        """Start a command. finished(words, code) comes exactly once, however it ends: `code` is None when it never
+        started or crashed."""
+        proc = QProcess(page)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        over = []
+
+        def read():
+            text = bytes(proc.readAll()).decode("utf-8", "replace").rstrip()
+            if text:
+                say(text)
+
+        def end(words, code):
+            if over:
+                return
+            over.append(True)
+            read()
+            finished(words, code)
+            proc.deleteLater()
+
+        def ended(code, how):
+            fell = how == QProcess.ExitStatus.CrashExit
+            end("stopped before it finished" if fell else f"finished, exit code {code}", None if fell else code)
+
+        proc.readyRead.connect(read)
+        proc.finished.connect(ended)
+        proc.errorOccurred.connect(lambda error: end("could not be started", None)
+                                   if error == QProcess.ProcessError.FailedToStart else None)
+        say("$ " + " ".join(cmd))
+        proc.start(cmd[0], cmd[1:])
+        return proc, lambda: bool(over)
 
     def run_cmd(cmd, note=""):
         if st["proc"] is not None:
             from . import dialogs
             dialogs.alert(page, "Something is already running. Use HARD KILL to stop it first.", TAB)
             return
-        proc = QProcess(page)
-        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        proc.readyRead.connect(lambda: say(bytes(proc.readAll()).decode("utf-8", "replace").rstrip()))
 
-        def done(*_):
-            say(f"[{note or cmd[4] if len(cmd) > 4 else 'command'} finished]")
+        def done(words, _code):
+            say(f"[{note or 'command'} {words}]")
             st["proc"] = None
-        proc.finished.connect(done)
-        say("$ " + " ".join(cmd))
-        st["proc"] = proc
-        proc.start(cmd[0], cmd[1:])
+        proc, over = launch(cmd, done)
+        if not over():
+            st["proc"] = proc
 
     def start_mode(mode):
         sync_auth()
@@ -822,19 +868,38 @@ def build(win):
         run_cmd(cmd, note=mode)
 
     def hard_kill():
-        # Does not go through run_cmd's busy check: the whole point is to stop whatever is running.
-        if st["proc"] is not None:
-            try:
-                st["proc"].kill()
-            except Exception:
-                pass
-            st["proc"] = None
-        proc = QProcess(page)
-        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        proc.readyRead.connect(lambda: say(bytes(proc.readAll()).decode("utf-8", "replace").rstrip()))
-        say("$ sudo -n aiov2_ctl --wifi-active stop")
-        proc.start("sudo", ["-n", "aiov2_ctl", "--wifi-active", "stop"])
-        say(restore_note())
+        # Does not go through run_cmd's busy check: the whole point is to stop whatever is running. The controller
+        # stops the tools as root. The run then ends by itself and is let go of in done().
+        if st["stop"] == "stopping":
+            return
+        st["stop"] = "stopping"
+        turn = st["turn"] = st.get("turn", 0) + 1
+        sync_auth()
+
+        def settled(words, code):
+            if st["turn"] != turn or st["stop"] != "stopping":
+                return
+            deadline.stop()
+            st["stopper"] = None
+            st["stop"] = "" if code == 0 else "failed"
+            if code != 0:
+                say(f"[stop {words}] STOP NOT CONFIRMED.")
+            sync_auth()
+
+        deadline.start(STOP_SECONDS * 1000)
+        proc, over = launch(STOP_CMD, settled)
+        if not over():
+            st["stopper"] = proc
+
+    def too_long():
+        if st["stop"] == "stopping":
+            st["stop"], st["stopper"] = "failed", None
+            say(f"[stop gave no answer in {STOP_SECONDS} seconds] STOP NOT CONFIRMED.")
+            sync_auth()
+
+    deadline = QTimer(page)
+    deadline.setSingleShot(True)
+    deadline.timeout.connect(too_long)
 
     kind.currentIndexChanged.connect(lambda _=0: sync_auth())
     target.textChanged.connect(lambda _="": sync_auth())
@@ -844,11 +909,9 @@ def build(win):
     kill.clicked.connect(hard_kill)
 
     def stop():
-        # Called by the window's closeEvent (app.closing_listeners): always leave the radio silent.
-        try:
-            hard_kill()
-        except Exception:
-            pass
+        # Called by the window's closeEvent (app.closing_listeners): always leave the radio silent. It runs on its own,
+        # because a child of this page would be killed halfway when the page goes.
+        QProcess.startDetached(STOP_CMD[0], STOP_CMD[1:])
 
     page.stop = stop
     sync_auth()
