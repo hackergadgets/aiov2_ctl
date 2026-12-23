@@ -70,7 +70,7 @@ These need the Ops app open on the uConsole. Without it they say so and do nothi
 | `status` | The open tab, the rails that are on, and what the SDR and the radio player are doing. No position, network names, addresses or file names. |
 | `list_tabs`, `open_tab` | The tabs that can be opened, and opening one. Settings, Transmit, Terminal, AI Console, Web access and Wi-Fi+ cannot be opened. |
 | `find_stations`, `play_station` | Internet radio by station name, town or both. These need the Together tab, and playing needs Media. The station's server sees your internet address. |
-| `play_media` | Plays the person's own music in the Media tab. `what` is `play`, `next` or `pause`. The answer never names a file. |
+| `play_media` | Plays the person's own music or one of their videos. `what` is `play`, `next`, `pause` or `video`. The answer never names a file. |
 | `stop_audio` | Stops the radio player and the SDR's sound. |
 | `tune` | Tunes the SDR and listens. `mode` is WFM, FM, NFM, AM, USB, LSB or CW, or the usual one for that frequency when left out. |
 | `cb` | Listens to CB channel 1 to 40. `band` is `uk` (27/81 FM) or `eu` (CEPT FM), and `uk` when left out. |

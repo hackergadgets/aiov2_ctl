@@ -27,6 +27,7 @@ Press **Face** to see him on his own, with a wire to each glowing port. Pixels r
 | "play BBC Radio Sheffield" | plays that station over the internet |
 | "find jazz stations" | lists internet radio stations |
 | "play some music", "next track", "pause" | works your own files in the Media tab |
+| "play one of my videos" | plays a film from Videos or Downloads. In his view it pops out over him and he still listens |
 | "stop" or "turn off the radio" | stops the sound |
 | "what can the radios hear" | says what each radio is picking up, as counts |
 | "what Bluetooth devices are nearby" | names the ones already heard. "Wi-Fi networks" works too. It starts no scan |

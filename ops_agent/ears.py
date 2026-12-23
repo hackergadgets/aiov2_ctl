@@ -128,7 +128,7 @@ class Ears:
         self.closed, self.clear = False, False              # clear: it can hear a person over its own voice
         self.level = 0.0
         self.plain = None                                   # the last frames of the microphone itself
-        self.second, self.over_him = None, False
+        self.second, self.over_him, self.since = None, False, 0     # since: frames since he last made a sound
 
     def start(self):
         if not self.which("parecord"):
@@ -197,9 +197,15 @@ class Ears:
     def _best(self, samples):
         """The same moments from the plain microphone, unless his own voice is in them."""
         frames = len(samples) // FRAME
-        if self.over_him or not self.plain or len(self.plain) < frames:
+        if not self.plain or len(self.plain) < frames:
             return samples
-        return np.concatenate(list(self.plain)[-frames:])
+        kept = list(self.plain)[-frames:]
+        if self.over_him:                                   # only what came once he had stopped, if that holds any words
+            kept = kept[max(0, frames - self.since - 5):]
+            loud = sum(speechy and level > QUIETEST for level, speechy in map(loudness, kept))
+            if loud < START[0] or self.since >= frames:
+                return samples
+        return np.concatenate(kept)
 
     def speaking(self):
         """Whether somebody is in the middle of saying something."""
@@ -207,6 +213,7 @@ class Ears:
 
     def _take(self, frame):
         talking = bool(self.talking())
+        self.since = 0 if talking else self.since + 1
         if talking and not self.clear:
             self.turns.drop()
             self.level = 0.0

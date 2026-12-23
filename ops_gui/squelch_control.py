@@ -15,6 +15,7 @@ from ops_agent.toolbox import problem
 
 REQUEST = "squelch"
 MAX_REQUEST = 4096
+HISS = .03                                  # the SDR's level in a conversation when no station is coming in
 WAKE_S = 4                                  # from the SDR's power coming on until its receiver answers
 ANSWER_S = 150                              # how long a caller outside waits: a question may be on the screen
 
@@ -230,8 +231,9 @@ def hush_sdr(win):
 def duck(win, part):
     """Turn the kit's own sound down to this part of its level, or back up with 1. Nothing is saved."""
     engine = sdr_engine(win)
-    if engine is not None:
-        engine.duck = part
+    if engine is not None:                                  # hiss is as loud as a voice and worth nothing, so it goes lower
+        hiss = part < 1 and getattr(engine, "heard_level", lambda: 1)() == 0
+        engine.duck = min(part, HISS) if hiss else part
     change = getattr(win.pages.get("Media"), "duck", None)
     if change is not None:
         change(part)
@@ -241,8 +243,19 @@ def hush_player(win):
     state, _ = station_playing(win)
     if not state or not state["playing"]:
         return False
-    win.pages["Media"].stop_playback()
+    page = win.pages["Media"]
+    page.stop_playback()
+    getattr(page, "pip_stop", lambda: None)()               # a film's own frame goes with it
     return True
+
+
+def still_on(win, kind):
+    """Whether what a card is about is still playing."""
+    if kind == "sdr":
+        engine = sdr_engine(win)
+        return engine is not None and bool(engine.audio_enabled)
+    state, _ = station_playing(win)
+    return bool(state and state["playing"])
 
 
 def do_stop_audio(win):
@@ -267,11 +280,14 @@ def later_play_media(win, finish, what="play"):
         return finish(result(True, "Paused." if playing else "The player was not playing."))
     if engine is not None and engine.audio_enabled and recording(engine):
         return finish(refused(RECORDING))
+    was, view = win.current_name(), opened(win)
     if "Media" in win.names:
         win.goto(win.names.index("Media"))
     page = win.pages.get("Media")
     if not hasattr(page, "play_next"):
         return finish(refused("The Media tab cannot play here."))
+    if what == "video":
+        return play_video(win, finish, page, was, view)
     own = bool(state) and not str(state["path"]).startswith(("http://", "https://"))
     if own and playing and what == "play":
         return finish(result(True, "Your music is already playing."))
@@ -280,6 +296,8 @@ def later_play_media(win, finish, what="play"):
         page.toggle()
     else:
         page.play_next()
+    if view is not None:
+        win.goto(win.names.index(was) if was in win.names else 0)
     player = page.player
 
     def told():
@@ -289,6 +307,31 @@ def later_play_media(win, finish, what="play"):
             return finish(refused("That track could not be played."))
         finish(result(True, "Playing the next track." if what == "next" else "Playing your music.", "radio", "Media", "Your music", "audio"))
     wait(win, lambda: station_playing(win)[0] is None or player.error() != player.Error.NoError or player.position() > 0, told, 6)
+
+
+def opened(win):
+    from . import squelch_view
+    return squelch_view.opened(win)
+
+
+def play_video(win, finish, page, was, view):
+    """In Squelch's view the film pops out over him, so that he still listens. Otherwise it plays in the Media tab."""
+    hush_sdr(win)
+    if not page.play_video():
+        return finish(refused("There are no videos in your Videos or Downloads folders."))
+    if view is not None:
+        page.pip_use(lambda: view.film_room() if view.isVisible() else None)
+        win.goto(next((win.names.index(name) for name in (was, "Home") if name in win.names and name != "Media"), 0))
+        page.pip_start()
+        view.stay_on_top(force=True)
+    player = page.player
+
+    def told():
+        if player.error() != player.Error.NoError:
+            page.pip_stop()
+            return finish(refused("That video could not be played."))
+        finish(result(True, "Playing your video.", "radio", "Media", "Your video", "audio"))
+    wait(win, lambda: player.error() != player.Error.NoError or player.position() > 0, told, 8)
 
 
 # ---- stations: the lookup and the checks are Together's
@@ -499,7 +542,7 @@ def listen(win, engine, mhz, name):
         engine.start_audio(mhz)
     engine.dirty = True
     where = f"{shown(mhz)} {engine.modulation}"
-    text = f"Tuned to {name + ', ' if name else ''}{where}."
+    text = f"Tuned to {name or where}."
     if not engine.audio_enabled:
         text += " The sound did not start."
     return result(True, text, "sdr", name or shown(mhz), where if name else engine.modulation, "sdr")
@@ -644,6 +687,7 @@ def agreed(win, question):
 
 
 def later_rail(win, finish, name, on):
+    from . import data
     word = "on" if on else "off"
     view, asked = aloud(win), ask_rail(win, name, on)
     if isinstance(asked, dict):
@@ -659,7 +703,8 @@ def later_rail(win, finish, name, on):
         if isinstance(now, dict):
             return finish(now)
         settle_rail(win, finish, name, word, now[2]())
-    question = asked[0].replace(f"Squelch wants to turn the {label(name)} rail {word}.", "").replace("Allow it?", "").strip()
+    notes = asked[0] if name != "SDR" else asked[0].replace(data.rail_warning(name, on, win.snap), "")     # he knows what the SDR is
+    question = notes.replace(f"Squelch wants to turn the {label(name)} rail {word}.", "").replace("Allow it?", "").strip()
     view.ask_aloud(f"{question} Shall I turn the {label(name)} rail {word}?".strip(), guarded(win, answered))
 
 

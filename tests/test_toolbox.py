@@ -110,7 +110,7 @@ def test_the_local_model_cannot_be_turned_by_a_name():
 
 def test_the_view_shows_names_but_never_keeps_them_for_the_next_question():
     said, kept = [], []
-    view = SimpleNamespace(asked="what bluetooth devices are nearby", instead="", win=None, remember=kept.append,
+    view = SimpleNamespace(next=[], asked="what bluetooth devices are nearby", instead="", win=None, remember=kept.append,
                            answer=lambda text, agent: said.append(text))
     squelch_view.View.did(view, {"ok": True, "text": f"Names: {EVIL}", "card": None}, "nearby", "")
     assert said and kept == []

@@ -580,3 +580,31 @@ def test_his_mouth_and_the_waterfall_follow_the_radio():
     assert view.receive() and view.fall is None
     for bad in (None, [], "no", [float("nan")] * 50):
         assert head.line_of(bad) is None
+
+
+def test_two_requests_in_one_breath_are_both_done(win, chat):  # noqa: F811
+    say(chat, "Can you turn on the SDR and tune to channel 19 please?")
+    assert settle(lambda: len(win.did) == 2 and chat.phase == "idle")
+    assert win.did == [("rail", {"name": "SDR", "on": True}), ("cb", {"channel": 19})] and chat.lines[-1].text() == "Did cb."
+
+
+def test_an_answer_given_as_he_finishes_is_read_from_the_plain_microphone():
+    listener, talking = ears.Ears(lambda: talking[0]), [True]
+    listener.clear, listener.plain = True, __import__("collections").deque(maxlen=2000)
+    sound = np.concatenate([room(1), speech(1), room(1.5)])
+    marked = np.concatenate([np.full(16000, 900), speech(1, 1999), np.zeros(24000)]).astype("<i2")
+    for at in range(0, len(sound) - ears.FRAME, ears.FRAME):
+        listener.plain.append(marked[at:at + ears.FRAME])
+        listener._take(sound[at:at + ears.FRAME])
+        talking[0] = talking[0] and listener.heard.empty()                # he stops as soon as somebody speaks
+    assert listener.heard.get()[0] == "start"
+    samples = listener.heard.get()[1]
+    assert not (samples == 900).any() and np.abs(samples).max() > 1500
+
+
+def test_a_film_has_room_between_the_cards_and_the_keys(win, chat):  # noqa: F811
+    for size in ((1280, 720), (1280, 480)):
+        win.resize(*size)
+        QApplication.processEvents()
+        room = chat.film_room()
+        assert chat.rect().contains(room) and room.top() > 82 and room.height() >= 280 and room.bottom() < chat.height() - 84

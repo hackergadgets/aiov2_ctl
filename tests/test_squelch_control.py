@@ -249,8 +249,8 @@ def test_tune_and_cb(qt):
     assert engine.audio_enabled and not win.playing["playing"]
     assert got["card"] == {"kind": "sdr", "title": "27.60125 MHz", "detail": "AM", "port": "sdr"} and win.now == "Home"
     assert ask(qt, win, "tune", mhz=98.8)["text"] == "Tuned to 98.8 MHz WFM."
-    assert ask(qt, win, "cb", channel=19)["text"] == "Tuned to UK CB channel 19, 27.78125 MHz NFM."
-    assert ask(qt, win, "cb", channel=19, band="eu")["text"] == "Tuned to EU CB channel 19, 27.185 MHz NFM."
+    assert ask(qt, win, "cb", channel=19)["text"] == "Tuned to UK CB channel 19."
+    assert ask(qt, win, "cb", channel=19, band="eu")["text"] == "Tuned to EU CB channel 19."
     assert "only tune from 24" in ask(qt, win, "tune", mhz=7.1)["text"]
 
 
@@ -489,7 +489,7 @@ def test_in_the_real_window(qt, offline_layout, tmp_path, monkeypatch):
         engine.stop_audio = lambda: setattr(engine, "audio_enabled", False)
         panel.sdr = win.sdr = engine
         win.res_held["sdr"] = "SDR"
-        assert ask(qt, win, "cb", channel=1, band="eu")["text"] == "Tuned to EU CB channel 1, 26.965 MHz NFM."
+        assert ask(qt, win, "cb", channel=1, band="eu")["text"] == "Tuned to EU CB channel 1."
         assert ask(qt, win, "tune", mhz=118.5)["text"] == "Tuned to 118.5 MHz AM."
         assert "118.5 MHz AM with its sound on" in sq.run(win, "status", {})["text"]
         assert sq.run(win, "open_tab", {"tab": "help"})["ok"] and win.current_name() == "Help"
@@ -628,3 +628,43 @@ def test_the_sound_is_turned_down_and_back_up_without_saving_it():
     sq.duck(win, .1)
     sq.duck(win, 1.0)
     assert set_to == [.1, 1.0] and win.pages["SDR"].sdr.duck == 1.0
+
+
+def test_one_of_the_persons_videos_plays_over_him_or_in_its_tab(qt):
+    for talking in (False, True):
+        win, did = Win(), []
+        page = win.pages["Media"]
+        page.play_next = lambda: None
+        page.play_video = lambda w=win: setattr(w, "playing", {"path": "/home/me/Private film.mp4", "tags": None, "playing": True}) or True
+        page.pip_use, page.pip_start, page.pip_stop = did.append, lambda d=did: d.append("out"), lambda d=did: d.append("in")
+        if talking:
+            view = Talking(win, True)
+            view.film_room, view.stay_on_top = lambda: "room", lambda force: None
+        got = ask(qt, win, "play_media", what="video")
+        assert got["text"] == "Playing your video." and "Private" not in json.dumps(got)
+        if talking:
+            assert win.now == "Home" and did[1] == "out" and did[0]() == "room"
+        else:
+            assert win.now == "Media" and did == []
+        assert sq.still_on(win, "radio") and sq.run(win, "stop_audio", {})["ok"] and did[-1] == "in" and not sq.still_on(win, "radio")
+    page.play_video = lambda: False
+    assert "no videos" in ask(qt, win, "play_media", what="video")["text"]
+
+
+def test_hiss_is_turned_down_further_than_a_station():
+    win = Win()
+    engine = win.pages["SDR"].sdr
+    for heard, want in ((0, sq.HISS), (.5, .15)):
+        engine.heard_level = lambda level=heard: level
+        sq.duck(win, .15)
+        assert engine.duck == want
+    engine.heard_level = lambda: 0
+    sq.duck(win, 1.0)
+    assert engine.duck == 1.0
+
+
+def test_switching_the_sdr_off_is_a_short_question(qt):
+    win = Win()
+    view = Talking(win, False)
+    ask(qt, win, "rail", name="SDR", on=False)
+    assert view.heard == ["Shall I turn the SDR rail off?"]

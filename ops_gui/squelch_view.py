@@ -43,7 +43,7 @@ NO = re.compile(r"\b(?:no|nope|nah|not|don't|do not|cancel|stop|leave it|never ?
 YES = re.compile(r"(?:squelch )?(?:yes|yeah|yep|yup|yea|aye|sure|ok|okay|please do|go ahead|go on|go for it|do it|allow it|that's fine|"
                  r"of course|absolutely|definitely|please)\b.{0,40}")
 WAIT_S = 25                                                 # for a spoken yes or no
-TALKED_OVER, IN_CHAT = .1, .15                              # the radio's level while somebody talks, and while he listens for it
+TALKED_OVER, HIS_TURN, IN_CHAT = 0.0, .1, .15               # the radio's level while a person talks, while he does, and between
 SPEECH = "speech"
 SETUP_NAMES = {SPEECH: "speech", squelch_agent.LOCAL: "the local model", squelch_agent.CLAUDE: "Claude Code", squelch_agent.CODEX: "Codex"}
 WHERE = {SPEECH: "Media has a Transcribe key that sets it up. It stays on this device.",
@@ -324,6 +324,7 @@ class View(QWidget):
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.tick)
         self.checked = 0.0
+        self.next = []                                      # the rest of a request with two parts
         self.pending, self.by_voice = None, False           # a yes or no being waited for: [then, until, asked twice]
         self.make_room()
         QApplication.instance().focusChanged.connect(self.mark)
@@ -738,7 +739,7 @@ class View(QWidget):
         elif self.pending is not None:
             part = 0.0
         else:
-            part = TALKED_OVER if self.ears.speaking() or self.talking() else IN_CHAT
+            part = TALKED_OVER if self.ears.speaking() else HIS_TURN if self.talking() else IN_CHAT
         from . import squelch_control
         change = getattr(squelch_control, "duck", None)
         if change is not None:
@@ -824,7 +825,7 @@ class View(QWidget):
         elif self.phase == "asking":
             before = self.asked
             self.halt()
-            if ENOUGH.fullmatch(bare) or squelch_words.parse(text, getattr(self.win, "names", ())) is not None:
+            if ENOUGH.fullmatch(bare) or squelch_words.parse_all(text, getattr(self.win, "names", ())):
                 self.submit(text, spoken=True) if not ENOUGH.fullmatch(bare) else self.add("You", text)
             else:                                           # more about the same thing, so ask it all together
                 self.hush()
@@ -846,12 +847,13 @@ class View(QWidget):
         self.by_voice = spoken
         self.stirred = time.monotonic()
         self.add("You", text)
-        self.asked, self.instead = text, ""
-        action = squelch_words.parse(text, getattr(self.win, "names", ()))
-        if action is None:
+        self.asked, self.instead, self.next = text, "", []
+        actions = squelch_words.parse_all(text, getattr(self.win, "names", ()))
+        if not actions:
             self.ask(text)
             return
-        self.perform(*action)
+        self.next = actions[1:]
+        self.perform(*actions[0])
 
     def perform(self, name, args, agent=""):
         self.phase, turn = "asking", self.turn
@@ -940,6 +942,11 @@ class View(QWidget):
             self.instead = str(result.get("text") or "That did not work.")
             self.ask(self.asked)                            # perhaps a word was misheard, which an assistant can put right
             return
+        if result.get("ok") and self.next and not agent:    # the second half of what was asked
+            if result.get("card"):
+                squelch_cards.show(self.win, result["card"])
+            self.perform(*self.next.pop(0))
+            return
         text = str(result.get("text") or ("Done." if result.get("ok") else "That did not work."))
         if name == "status" and re.search(r"batter|charge", self.asked, re.I) and "battery" in text:
             text = text.split(". ")[0].rstrip(".") + "."    # only what was asked about
@@ -972,6 +979,7 @@ class View(QWidget):
 
     def halt(self):
         """Give up on the question being asked, and on nothing else."""
+        self.next = []
         self.answered(None)
         self.turn += 1
         if self.job is not None:
@@ -1055,7 +1063,17 @@ class View(QWidget):
         drawer = getattr(self.win, "nowplaying", None)
         if force or drawer in kids and drawer.isVisible() and kids.index(drawer) > kids.index(self):
             self.raise_()
+            film = (getattr(self.win, "pages", None) or {}).get("Media")
+            if getattr(film, "pip_active", lambda: False)():
+                film.pip_raise()
             squelch_cards.deck(self.win).settle()
+
+    def film_room(self):
+        """Where a film plays while he listens: over him, clear of the cards, the words and the keys."""
+        top, bottom = 92, self.height() - (170 if self.height() >= 600 else 98)
+        high = max(120, bottom - top)
+        wide = min(self.width() - 2 * MARGIN, high * 16 // 9)
+        return QRect((self.width() - wide) // 2, top, wide, high)
 
     def controls(self):
         found = [self.chat_key, self.talk_key, self.stop_key, self.picker, self.voice_key, self.face_key, self.close_key, self.scroll,

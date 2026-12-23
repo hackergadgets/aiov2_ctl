@@ -28,6 +28,8 @@ from ops_agent.squelch_words import number, parse
     ("open the map", ("open_tab", {"tab": "Map"})), ("show me the wi-fi page", ("open_tab", {"tab": "Wi-Fi"})),
     ("turn on GPS", ("rail", {"name": "GPS", "on": True})), ("switch the g p s off", ("rail", {"name": "GPS", "on": False})),
     ("play some music", ("play_media", {"what": "play"})), ("play media", ("play_media", {"what": "play"})),
+    ("play one of my videos", ("play_media", {"what": "video"})), ("Can you play a video?", ("play_media", {"what": "video"})),
+    ("stop the video", ("stop_audio", {})), ("tune to channel 19 please", ("cb", {"channel": 19})),
     ("next track", ("play_media", {"what": "next"})), ("skip this song", ("play_media", {"what": "next"})),
     ("pause the music", ("play_media", {"what": "pause"})), ("turn the radio off", ("stop_audio", {})),
     ("turn off laura", ("rail", {"name": "LORA", "on": False})),
@@ -64,3 +66,13 @@ def test_names_on_the_screen_can_be_opened():
 def test_numbers():
     assert [number(w) for w in ("ninety eight point eight", "one nine", "twenty seven decimal seven eight", "ate", "point five", "ninety ten", "4 45")] == \
         ["98.8", "19", "27.78", "8", None, None, None]
+
+
+@pytest.mark.parametrize(("said", "want"), [
+    ("Can you turn on the SDR and tune to channel 19 please?", [("rail", {"name": "SDR", "on": True}), ("cb", {"channel": 19})]),
+    ("Can you stop the music and play one of my videos?", [("stop_audio", {}), ("play_media", {"what": "video"})]),
+    ("tune to 98.8", [("tune", {"mhz": 98.8})]), ("open the map and play some music", []), ("stop the music and dance", []),
+    ("turn on GPS and send a message", []), ("tune to 98.8 and then 99.1 and then stop", []), (None, []), ("", [])])
+def test_two_clear_requests_in_one_breath(said, want):
+    from ops_agent.squelch_words import parse_all
+    assert parse_all(said) == want

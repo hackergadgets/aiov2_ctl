@@ -1602,6 +1602,15 @@ def build(win):
         player.play()
         on_state(player.playbackState())
 
+    def play_video():
+        """Play a film from the library, a different one each time when there are several. False when there are none."""
+        films = [e["path"] for e in order if e["kind"] == "video"]
+        if not films:
+            return False
+        at = films.index(state["path"]) + 1 if state["path"] in films else 0
+        play_path(films[at % len(films)])
+        return True
+
     def selected_path():
         """The path of the file the highlight is on, or None when the highlight is on a heading or nothing."""
         item = side.currentItem()
@@ -2469,7 +2478,14 @@ def build(win):
     pip_lay.addLayout(pip_bar)
     pip_state = {"active": False}
 
+    pip_room = [lambda: None]                              # Squelch's view gives the film a larger place while it is open
+
     def pip_reposition():
+        room = pip_room[0]()
+        if room is not None:
+            pip.setFixedSize(room.size())
+            pip.move(room.topLeft())
+            return
         w, h = 240, 150
         try:
             pw, ph = win.width(), win.height()
@@ -2537,6 +2553,9 @@ def build(win):
     # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
     box.duck = duck
+    box.play_video = play_video
+    box.pip_raise = pip.raise_
+    box.pip_use = lambda room: pip_room.__setitem__(0, room)
     box.play_stream = play_stream
     box.stop_playback = player.stop
     box.play_next = lambda: jump(1)

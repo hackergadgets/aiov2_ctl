@@ -129,6 +129,8 @@ def _cb(text):
     found = re.fullmatch(r"(?:(?:tune to|tune|go to|listen to|listen on|put on|open|play|set) )?(?:the )?"
                          rf"(?:({bands}) )?cb(?: radio)?(?: on)?(?: channel| number)? (.+?)"
                          rf"(?: (?:on )?(?:the )?({bands})(?: band)?)?", text)
+    if not found:                                           # "tune to channel 19" can only be CB on this receiver
+        found = re.fullmatch(r"(?:tune|go|listen) to()(?: the)? channel (.+?)()", text)
     value = number(found[2]) if found else None
     if value is None or "." in value or not 1 <= int(value) <= 40:
         return None
@@ -143,7 +145,7 @@ def _stop(text):
                     r"stop (?:the )?sdr|stop (?:listening|tuning|receiving)", text):
         return "stop_sdr", {}
     if re.fullmatch(r"stop|quiet|silence|shut up|"
-                    r"(?:stop|turn off|switch off) (?:the )?(?:radio|music|station|audio|sound|playing|playback)", text):
+                    r"(?:stop|turn off|switch off) (?:the |my )?(?:radio|music|station|audio|sound|playing|playback|videos?|film|movie)", text):
         return "stop_audio", {}
     if re.fullmatch(r"(?:turn|switch) (?:the )?(?:radio|music|station|audio|sound) off", text):
         return "stop_audio", {}
@@ -151,6 +153,9 @@ def _stop(text):
 
 
 def _media(text):
+    if re.fullmatch(r"(?:play|start|put on|show|watch)(?: me)?(?: some| my| the| a| another| one of my| one of the| any)? (?:videos?|films?|movies?)(?: of mine)?",
+                    text):
+        return "play_media", {"what": "video"}
     if re.fullmatch(r"(?:play|start|put on)(?: some| my| the| me some)? (?:music|media|songs?|tunes?|tracks?|something)|resume(?: the)?(?: music)?", text):
         return "play_media", {"what": "play"}
     if re.fullmatch(r"(?:play |skip (?:to )?)?(?:the )?next(?: track| song| one| tune)?|skip(?: this| the)?(?: track| song| one)?", text):
@@ -226,3 +231,19 @@ def parse(text, tabs=()):
         if found:
             return found
     return _tab(said, tabs) or _station(said)
+
+
+def parse_all(text, tabs=()):
+    """[(action, arguments), ...] for one request, or two joined by "and" or "then" when each half is quite clear. Else []."""
+    one = parse(text, tabs)
+    if one is not None:
+        return [one]
+    if not isinstance(text, str) or len(text) > 200 or forbidden(text):
+        return []
+    halves = re.split(r",? (?:and then|and also|and|then) ", re.sub(r"[.!?]+\s*$", "", text.strip()), flags=re.I)
+    if len(halves) != 2:
+        return []
+    found = [parse(half, tabs) for half in halves]
+    if None in found or found[0][0] == "open_tab":          # opening a tab ends his view, so it can only come last
+        return []
+    return found

@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- Squelch: "play one of my videos" plays a film from your Videos or Downloads folder. In his view it pops out over him, so he still hears you. "Stop the video" ends it.
+- Squelch does both halves of a clear request such as "turn on the SDR and tune to channel 19", with no internet.
+- Squelch: hiss from an empty channel is turned right down in a conversation, and any sound the kit plays goes quiet while you speak. A yes said just as he finishes a question is heard properly.
+- Squelch: an assistant no longer asks before the rail question, so you are asked once. The spoken question for the SDR is shorter, and so is the answer for a CB channel.
+- Squelch's Stop cards go by themselves once what they stop has ended.
+
 - Squelch hears you over a radio. While a conversation is on, the SDR and the Media player turn down, and dip further as you speak. A quiet microphone is brought up by itself. Your chosen volume comes back when you end the conversation.
 - Squelch: in a conversation he asks out loud before he switches a power rail, and takes a spoken yes or no. Ask him to tune with the SDR rail off and he offers to switch it on first. He still won't turn the LoRa rail on. With no conversation on, the question is on the screen as before.
 - Squelch: Claude and Codex are told when words came through the microphone, so they can work out a misheard one, and stay quiet when it was only the radio.

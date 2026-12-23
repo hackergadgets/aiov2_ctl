@@ -1,7 +1,8 @@
 """Small cards that slide out of a port's edge glow when Squelch does something with it.
 
 `show(win, card)` takes {"kind", "title", "detail", "port"}. A radio or station card has a Stop key. A card goes by
-itself after a while; one with a Stop key stays for as long as the full Squelch view is open. Pressing a card hides it."""
+itself after a while; one with a Stop key stays for as long as the full Squelch view is
+open and what it stops is still playing. Pressing a card hides it."""
 from PyQt6 import sip
 from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect, Qt, QTimer
 from PyQt6.QtGui import QColor
@@ -56,7 +57,7 @@ class Card(QFrame):
     def __init__(self, deck, card, edge, colour):
         super().__init__(deck.win)
         self.deck, self.kind, self.port, self.edge = deck, str(card.get("kind") or ""), str(card.get("port") or ""), edge
-        self.rest, self.left, self.lane = QRect(), STAY, edge
+        self.rest, self.left, self.lane, self.age = QRect(), STAY, edge, 0
         self.live = self.kind in STOPS and card.get("detail") not in OVER
         self.setObjectName("squelchCard")
         self.setFixedSize(WIDTH, HEIGHT)
@@ -193,8 +194,19 @@ class Deck(QObject):
                                                         "bottom": self.win.height() - card.rest.top()}[card.lane])
             view.make_room(**deep)
 
+    def still_on(self, card):
+        from . import squelch_control
+        try:
+            return squelch_control.still_on(self.win, card.kind)
+        except (AttributeError, KeyError, TypeError):
+            return True                                     # it cannot be told, so the card stays
+
     def tick(self):
         for card in list(self.cards):
+            card.age += 1
+            if card.live and card.age > 5 and not self.still_on(card):
+                self.remove(card)
+                continue
             if card.live and self.view() is not None or card.underMouse():
                 continue
             card.left -= 1

@@ -72,7 +72,7 @@ def win(tmp_path, monkeypatch):
                        "rail": {"kind": "rail", "title": "GPS", "detail": "On", "port": "gps"},
                        "open_tab": {"kind": "tab", "title": "Tools", "detail": "", "port": None}}
     control = types.ModuleType("ops_gui.squelch_control")
-    control.ACTIONS = dict.fromkeys(("tune", "rail", "open_tab", "stop_sdr", "stop_audio", "status"), {})
+    control.ACTIONS = dict.fromkeys(("tune", "cb", "rail", "open_tab", "stop_sdr", "stop_audio", "status"), {})
 
     def run_async(_win, name, args, tell):
         done.append((name, args))
@@ -307,3 +307,17 @@ def test_the_words_on_every_key_are_one_size(win, monkeypatch):
         win.squelch.grab()
         keys = {k.text() for k in win.squelch.findChildren(ace_controls.DepthButton) if k.isVisible() and k.text()}
         assert len(keys) >= 3 and len({sizes[text] for text in keys if text in sizes}) == 1, sizes
+
+
+def test_a_card_goes_when_what_it_stops_has_ended(win):
+    playing = [True]
+    sys.modules["ops_gui.squelch_control"].still_on = lambda _win, _kind: playing[0]
+    view = sv.open(win)
+    view.submit("tune to 98.8")
+    assert settle(lambda: win.squelch_deck.cards)
+    for _ in range(12):
+        win.squelch_deck.tick()
+    assert win.squelch_deck.cards
+    playing[0] = False
+    win.squelch_deck.tick()
+    assert not win.squelch_deck.cards
