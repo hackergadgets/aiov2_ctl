@@ -308,7 +308,7 @@ def test_subghz_survey_cancel_reaps_child_and_releases_backend():
     started, released = Event(), Event()
     children = []
 
-    def survey(runner):
+    def survey(runner, mhz):
         try:
             runner([sys.executable, "-c", "import time; time.sleep(30)"], 35)
             return True, "Finished", []

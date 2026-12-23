@@ -91,7 +91,9 @@ def usage_text():
         [("--check-tools [KIND]", "Check tools and Python libraries without using the receiver."),
          ("--verify-imports", "With --check-tools, load the required NumPy and SciPy functions."),
          ("--seconds N", "Listen for 1 to 3600 whole seconds (default 20)."),
-         ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB or Morse.")])
+         ("--mhz MHz", "Tune RDS, VOR, fox-hunt, TETRA, DMR, SAME, EPIRB, Morse or the sub-GHz survey."),
+         ("--presses N", "subghz-survey: listen N times (2 to 10), one press each, and judge fixed or rolling."),
+         ("--report FILE", "With --presses, save the verdict as .csv or .json. No code or serial number is kept.")])
 
 
 # ---------------------------------------------------------------------------
@@ -340,12 +342,14 @@ def _dab_channels(dab, seconds):
     return channels[:keep]
 
 
-def drive_subghz_survey(seconds, as_json):
+def drive_subghz_survey(seconds, as_json, mhz=None, presses=None, report=None):
+    """One window's classifications, or with `presses` one verdict judged over that many windows."""
     from . import subghz_survey
     _require_tool("rtl_433", "apt install rtl-433")
+    session = subghz_survey.Survey()
     helper = _acquire_dongle()
     try:
-        mhz = getattr(subghz_survey, "DEFAULT_MHZ", 433.92)
+        mhz = mhz or subghz_survey.DEFAULT_MHZ
         def run(argv, timeout):
             try:
                 result = subprocess.run(dongles.with_device(argv), timeout=timeout, capture_output=True, text=True)
@@ -355,9 +359,23 @@ def drive_subghz_survey(seconds, as_json):
                 raise DecodeError("rtl_433 analyser exited with status %d" % result.returncode)
             return result.stdout + "\n" + result.stderr
 
-        records = subghz_survey.run_analyzer(mhz=mhz, secs=seconds, runner=run)
+        for n in range(1, (presses or 0) + 1):
+            print("Press %d of %d: press the button once now, then release it. Listening for %d s."
+                  % (n, presses, seconds), file=sys.stderr, flush=True)
+            counted, words = session.add_window(subghz_survey.run_analyzer(mhz=mhz, secs=seconds, runner=run))
+            print("Heard." if counted else words, file=sys.stderr, flush=True)
+        if not presses:
+            records = subghz_survey.run_analyzer(mhz=mhz, secs=seconds, runner=run)
     finally:
         helper._drop_lock()
+    if presses:
+        verdicts = session.verdicts()
+        if report:
+            if not verdicts:
+                raise DecodeError("No remote was read, so no report was written")
+            subghz_survey.export_report(verdicts, report)
+            print("Report saved to %s" % report, file=sys.stderr)
+        return subghz_survey.report_rows(verdicts)
     # A survey reports the signal classification without the raw frame or identifiers.
     public = ("mhz", "modulation", "family", "confidence", "bits", "pulses", "rssi", "snr")
     return [{key: rec[key] for key in public if key in rec} for rec in records]
@@ -692,6 +710,7 @@ _DEFAULT_FREQ_HZ = {
     "same": 162_400_000,       # NOAA weather radio SAME/EAS
     "epirb": 406_025_000,      # Cospas-Sarsat distress beacons
     "rds": 98_000_000,         # mid FM broadcast band
+    "subghz-survey": 433_920_000,
 }
 
 
@@ -790,6 +809,13 @@ def _missing_libraries(kind, *, load=False):
     return missing
 
 
+def missing_tools(kind, *, load=False):
+    """The programs and Python packages this kind needs and cannot find. Looks only, starts nothing."""
+    # A pipe separates interchangeable executable names in one requirement.
+    tools = [tool for tool in KINDS[kind].tools if not any(_find_tool(name) for name in tool.split("|"))]
+    return tools + _missing_libraries(kind, load=load)
+
+
 def check_tools(argv):
     """Check PATH and the local HFDL installation. No drivers, subprocesses, imports of backends or device locks."""
     as_json, args = cli_common.take_flag(argv, "--json")
@@ -802,11 +828,8 @@ def check_tools(argv):
     rows = []
     for kind in args or sorted(KINDS):
         tools = KINDS[kind].tools
-        # A pipe separates interchangeable executable names in one requirement.
-        missing = [tool for tool in tools if not any(_find_tool(name) for name in tool.split("|"))]
         tools = (*tools, *("python3-" + name for name in _libraries(kind)))
-        missing.extend(_missing_libraries(kind, load=verify))
-        rows.append({"kind": kind, "tools": tools, "missing": missing})
+        rows.append({"kind": kind, "tools": tools, "missing": missing_tools(kind, load=verify)})
     if as_json:
         print(json.dumps(rows, indent=2))
     else:
@@ -823,6 +846,31 @@ def check_tools(argv):
     return EXIT_MISSING_TOOL if any(row["missing"] for row in rows) else EXIT_OK
 
 
+def _survey_options(rest):
+    """(remaining args, {"presses": N, "report": FILE}) with only what was given."""
+    found = {}
+    for name in ("presses", "report"):
+        flag = "--" + name
+        for index, arg in enumerate(rest):
+            if arg == flag or arg.startswith(flag + "="):
+                split = arg != flag
+                value = arg.split("=", 1)[1] if split else "".join(rest[index + 1:index + 2])
+                if not value or (not split and value.startswith("--")):
+                    raise DecodeError(flag + " needs a value", EXIT_USAGE)
+                del rest[index:index + (1 if split else 2)]
+                found[name] = value
+                break
+    if "presses" in found:
+        if not found["presses"].isdecimal() or not 2 <= int(found["presses"]) <= 10:
+            raise DecodeError("--presses must be a whole number from 2 to 10", EXIT_USAGE)
+        found["presses"] = int(found["presses"])
+    elif "report" in found:
+        raise DecodeError("--report needs --presses", EXIT_USAGE)
+    if not found.get("report", ".csv").lower().endswith((".csv", ".json")):
+        raise DecodeError("--report must end in .csv or .json", EXIT_USAGE)
+    return rest, found
+
+
 def main(argv):
     if any(arg in cli_common.HELP_FLAGS for arg in argv):
         print(usage_text())
@@ -830,7 +878,7 @@ def main(argv):
     try:
         if "--check-tools" in argv:
             return check_tools(list(argv))
-        rest = list(argv)
+        rest, extra = _survey_options(list(argv))
         mhz = None
         for index, arg in enumerate(rest):
             if arg == "--mhz" or arg.startswith("--mhz="):
@@ -852,13 +900,17 @@ def main(argv):
         kind, seconds, as_json = parse_args(rest)
         if mhz is not None and kind not in _DEFAULT_FREQ_HZ:
             raise DecodeError("--mhz is unavailable for " + kind, EXIT_USAGE)
+        if extra and kind != "subghz-survey":
+            raise DecodeError("--presses and --report are for subghz-survey", EXIT_USAGE)
+        if mhz is not None:
+            extra["mhz"] = mhz
     except DecodeError as exc:
         return cli_common.argument_error(exc, lambda message: print(message, file=sys.stderr))
     try:
         absent = _missing_libraries(kind, load=True)
         if absent:
             raise DecodeError("Missing or unusable Python packages: " + ", ".join(absent), EXIT_MISSING_TOOL)
-        readings = KINDS[kind].driver(seconds, as_json) if mhz is None else KINDS[kind].driver(seconds, as_json, mhz=mhz)
+        readings = KINDS[kind].driver(seconds, as_json, **extra)
     except DecodeError as exc:
         print(str(exc), file=sys.stderr)
         if exc.code == EXIT_MISSING_TOOL:
@@ -884,3 +936,7 @@ def main(argv):
         return EXIT_ERROR
     print(format_output(kind, readings, as_json))
     return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

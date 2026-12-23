@@ -2,7 +2,7 @@
 """Receive decoders for Security+ 1.0 and KeeLoq. The encoders below are test-only signal sources."""
 import pytest
 
-from ops_agent import remotes_rx as rx
+from ops_agent import remotes_rx as rx, subghz_survey as sg
 
 HALF, BLOCK = 20, 10
 
@@ -50,7 +50,94 @@ def _keeloq_bits(serial, button, hop, vlow=0, rpt=0):
     return lsb(hop, 32) + lsb(serial, 28) + air + str(vlow) + str(rpt)
 
 
+def _rfraw(levels):
+    """A package's timing as rtl_433 25.12 prints it (src/pulse_analyzer.c), written from that source."""
+    def bins(widths):
+        out = []
+        for w in widths:
+            if not any(abs(w - x) <= 0.2 * max(w, x) for x in out):
+                out.append(w)
+        return sorted(out)
+
+    find = lambda table, w: min(range(len(table)), key=lambda i: abs(table[i] - w))
+    pairs = [(levels[i][1], levels[i + 1][1]) for i in range(0, len(levels), 2)]
+    times, gaps = bins([w for p in pairs for w in p]), bins([g for _, g in pairs])
+    assert len(times) <= 8
+    head = b''.join(min(int(w), 65535).to_bytes(2, 'big') for w in times)
+    code = lambda p, g: 0x80 | find(times, p) << 4 | find(times, g)
+    if len(gaps) <= 2:
+        return (b'\xaa\xb1' + bytes([len(times)]) + head + bytes(code(*p) for p in pairs) + b'\x55').hex().upper()
+    groups, now = [], []
+    for p, g in pairs:
+        now.append(code(p, g))
+        if g >= gaps[min(3, len(gaps) - 1)] * 0.8:
+            groups, now = groups + [bytes(now)], []
+    groups += [bytes(now)] if now else []
+    out = []
+    for data in groups:
+        if out and out[-1][0] == data:
+            out[-1][1] += 1
+        else:
+            out.append([data, 1])
+    one = lambda data, n: b'\xaa\xb0' + bytes([len(head) + len(data) + 3, len(times), n]) + head + data + b'\x55'
+    return '+'.join(one(*x).hex().upper() for x in out)
+
+
+def analyzer_text(levels, jitter=1.0, drop=()):
+    """An rtl_433 -A run: a package for each frame, since rtl_433 ends one at a quiet this long."""
+    blocks, part = [], []
+    for on, us in levels:
+        part.append((on, us * (jitter if us < 5000 else 1)))
+        if not on and us > 5000:
+            blocks.append(part)
+            part = []
+    return '\n'.join('Detected OOK package\t@%d.0s\nGuessing modulation: No clue...\n'
+                     'view at https://triq.org/pdv/#%s' % (i, _rfraw(b)) for i, b in enumerate(blocks) if i not in drop)
+
+
 # ---- Security+ ----
+
+@pytest.mark.parametrize('jitter', [0.85, 1.0, 1.2])
+def test_secplus_from_a_survey_run(jitter):
+    fixed = 123456 * 27 + 1 * 9 + 2 * 3 + 1
+    recs = sg.analyse_text(analyzer_text(_secplus_levels(fixed, 3000, repeats=3), jitter), mhz=315.0)
+    rec, = recs                                      # six half frames, one remote
+    assert rec['family_key'] == 'secplus1' and rec['repeats'] == 'rolling' and rec['secplus']['copies'] == 3
+    assert rx.decode_capture(rec)['identity']['remote_id'] == 123456
+    assert 'counter 3000 (read only)' in rec['summary'] and 'does not replay' in rec['summary']
+
+
+def test_secplus_halves_of_two_codes_are_never_joined():
+    fixed = 42 * 27 + 9
+    text = analyzer_text(_secplus_levels(fixed, 300, 1) + _secplus_levels(fixed, 303, 1), drop=(1,))
+    rec = next(r for r in sg.analyse_text(text) if r.get('secplus'))
+    assert rec['secplus']['counter'] == 302 and rec['secplus']['copies'] == 1
+    assert 'not confirmed' in rec['summary'] and rec['confidence'] == 'possible'
+    swapped = analyzer_text(_secplus_levels(fixed, 300, 1), drop=(0,))
+    assert not any(r.get('secplus') for r in sg.analyse_text(swapped))
+
+
+def test_secplus_presses_judge_as_rolling_and_the_report_keeps_no_numbers(tmp_path):
+    fixed = 1234567 * 27 + 9
+    s = sg.Survey()
+    for counter in (7000000, 7000003):
+        ok, _ = s.add_window(sg.analyse_text(analyzer_text(_secplus_levels(fixed, counter)), mhz=390.0))
+        assert ok
+    v = s.current()
+    assert v['repeats'] == 'rolling' and v['basis'] == 'presses' and '1234567' in v['summary']
+    assert not s.add_window(sg.analyse_text(analyzer_text(_secplus_levels(9, 1))))[0]
+    text = open(sg.export_report(s.verdicts(), str(tmp_path / 'r.json'))).read()
+    assert '1234567' not in text and '70000' not in text and 'Security+ 1.0' in text
+
+
+def test_rfraw_layouts_and_damage():
+    levels = [(1, 500), (0, 1000), (1, 500), (0, 9000)]
+    assert sg.rfraw_levels('view at https://triq.org/pdv/#' + _rfraw(levels)) == levels           # B1
+    b0 = 'AAB009020201F403E88081' + '55'
+    assert sg.rfraw_levels('triq.org/pdv/#' + b0) == [(1, 500), (0, 500), (1, 500), (0, 1000)] * 2
+    for bad in ('', 'AAB1', 'AAB102', 'AAB10201F403E88F55', 'AAB10101F40055', 'ZZ', 'AAB2020055', b0[:-2] + '54'):
+        assert sg.rfraw_levels('triq.org/pdv/#' + bad) == []
+    assert sg.parse_analyzer('Guessing modulation: No clue...')['levels'] == []
 
 def test_secplus_round_trip():
     fixed = 123456 * 27 + 1 * 9 + 2 * 3 + 1       # remote 123456, id1 1, id0 2, left button
@@ -107,6 +194,7 @@ def test_keeloq_sliced_tolerates_trailing_and_preamble():
     assert rx.keeloq_from_sliced(b + '1')['serial'] == 1
     assert rx.keeloq_from_sliced('10' * 6 + b)['button'] == 8
     assert rx.keeloq_from_sliced('0101') is None
+    assert rx.keeloq_from_sliced('110010' + b) is None         # a longer frame of something else
 
 
 def test_keeloq_refuses_bad_frame():

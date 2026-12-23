@@ -385,7 +385,7 @@ def in_use(win, panel):
     if panel.bias_busy:
         return "The SDR's antenna power is changing. Try again in a moment."
     if panel.capture_runner.meteor:
-        return "The SDR is recording a satellite pass."
+        return "The SDR is busy with a scheduled capture."
     if panel.sdr is not None and recording(panel.sdr):
         return RECORDING
     if panel.band_test.active or panel.hunt.active:

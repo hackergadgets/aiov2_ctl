@@ -18,11 +18,15 @@ Improvements over the original:
     (press_verdict), the empirical answer winning, and says which one it rests on;
   * decoded serial and button next to the verdict: EV1527 ID and button, PT2262 pins, and the KeeLoq
     serial, button and battery state via ops_agent.remotes_rx;
-  * report_rows / export_report persist verdicts (JSON or CSV) for client walkthroughs;
+  * Survey holds the presses of one remote at a time in memory and judges them; a press is one listening
+    window, because a held button repeats one frame even on a rolling-code remote;
+  * report_rows / export_report persist verdicts (JSON or CSV) for client walkthroughs, with no code, serial,
+    button or counter in them;
   * run_analyzer drives rtl_433 with an argv list through an injectable runner, so tests mock it.
 
 Captures stay on the kit, under the operator's home directory. Nothing is sent anywhere.
 """
+import collections
 import csv
 import io
 import json
@@ -34,6 +38,7 @@ import time
 from ops_agent import remotes_rx
 
 from . import dongles
+from .persistence import atomic_write_text
 
 CAPDIR = os.environ.get('OPS_SUBGHZ_DIR') or os.path.join(os.path.expanduser('~'), 'Recordings', 'SubGHz')
 CAP_MAX = 500                       # the most captures kept; the oldest go first
@@ -87,6 +92,9 @@ RE_ROW = re.compile(r'^\s*\[\s*\d+\s*\]\s*\{(\d+)\}\s*([0-9a-fA-F ]*?)\s*(?::\s*
 RE_DIST = re.compile(r'^\s*\[\s*(\d+)\]\s*count:\s*(\d+),\s*width:\s*(\d+)\s*us', re.M)
 RE_SECTION = re.compile(r'^(Pulse|Gap|Pulse period|Pulse timing)\s+width\s+distribution|^(Pulse period) distribution', re.M)
 RE_RSSI = re.compile(r'RSSI:\s*(-?[\d.]+)\s*dB\s*SNR:\s*(-?[\d.]+)\s*dB')
+# rtl_433 25.12 src/pulse_analyzer.c also prints the package's pulses and gaps, as RfRaw behind a link:
+# "view at https://triq.org/pdv/#AAB1..." or several "AAB0..." groups joined by "+". Nothing here opens the link.
+RE_RFRAW = re.compile(r'triq\.org/pdv/#([0-9A-Fa-f]+(?:\+[0-9A-Fa-f]+)*)')
 RE_TOTAL = re.compile(r'Total count:\s*(\d+),\s*width:\s*([\d.]+)\s*(ms|us)')
 
 
@@ -174,6 +182,34 @@ def _dists(text):
     return out
 
 
+def rfraw_levels(text):
+    """The package's own timing: [(carrier on, microseconds), ...], or [] when rtl_433 printed none.
+
+    It prints one only when the widths fall into eight bins or fewer. The layout is rtl_433's: AA B1, the bin count,
+    each bin's width as two bytes, then a byte per pulse and gap (0x80 | pulse bin << 4 | gap bin) and 55. AA B0 is
+    the same with a length byte before the bin count and a repeat count after it."""
+    m = RE_RFRAW.search(str(text or ''))
+    out = []
+    for group in m.group(1).split('+') if m else ():
+        try:
+            b = bytes.fromhex(group)
+            at, repeats = {0xB1: (2, 1), 0xB0: (3, None)}[b[1]]
+            bins = b[at]
+            if repeats is None:
+                at += 1
+                repeats = b[at]
+            at += 1
+            widths = [b[at + 2 * i] << 8 | b[at + 2 * i + 1] for i in range(bins)]
+            data = b[at + 2 * bins:-1]
+            if b[0] != 0xAA or b[-1] != 0x55 or not all(x & 0x80 for x in data):
+                return []
+            pairs = [pair for x in data for pair in ((1, widths[x >> 4 & 7]), (0, widths[x & 7]))]
+        except (KeyError, IndexError, ValueError):
+            return []                                  # cut short or another layout: no timing is better than a guess
+        out += pairs * repeats
+    return out
+
+
 def parse_analyzer(text):
     """An `rtl_433 -A` block -> a capture record. Returns None when the text holds no analysed package.
 
@@ -209,6 +245,7 @@ def parse_analyzer(text):
     rec['rows'] = rows
     rec['bits'] = max([r['bits'] for r in rows], default=0)
     rec['dists'] = _dists(text)
+    rec['levels'] = rfraw_levels(text)
     m = RE_RSSI.search(text)
     rec['rssi'], rec['snr'] = (float(m.group(1)), float(m.group(2))) if m else (None, None)
     m = RE_TOTAL.search(text)
@@ -481,7 +518,7 @@ def list_captures(d=None, limit=200):
                 j = json.load(fh)
         except (OSError, ValueError):
             continue
-        if not isinstance(j, dict):
+        if not isinstance(j, dict) or j.get('kind') == REPORT_KIND:
             continue
         out.append({'file': n, 'label': j.get('label', ''), 'mhz': j.get('mhz'), 'bits': j.get('bits'),
                     'family': j.get('family'), 'repeats': j.get('repeats'), 'code_hex': j.get('code_hex', ''),
@@ -632,7 +669,10 @@ def analyse_text(text, mhz=DEFAULT_MHZ):
             rec['bits'] = nbits
         rec['mhz'] = float(mhz)
         out.append(assess(rec))
-    return out
+    codes = [secplus_record(r, mhz) for r in remotes_rx.read_packages([r['levels'] for r in out])]
+    if codes:                                          # the half frames themselves are not separate signals
+        out = [r for r in out if not remotes_rx._halves([r['levels']])]
+    return out + codes
 
 
 # ---------------------------------------------------------------------------
@@ -641,6 +681,10 @@ def analyse_text(text, mhz=DEFAULT_MHZ):
 
 CONFIDENCE_SCORE = {'likely': 0.8, 'possible': 0.55, 'weak': 0.3, 'none': 0.0}
 EMPIRICAL_SCORE = 0.95
+CONFLICT_SCORE = 0.5                                 # the presses say one thing and a likely timing match another
+PRESSES_WANTED = 3
+NAMED = ('keeloq', 'secplus1')                       # frames that carry the remote's own number beside the code
+REPORT_KIND = 'subghz_survey'
 PIN_BITS = {'0': '00', '1': '11', 'F': '01'}         # a PT2262 pin as its two bits (rtl_433: 01 is open)
 
 
@@ -688,15 +732,70 @@ def assess(rec):
     rec['confidence_score'] = round(max(0.0, score), 2)
     rec['basis'] = 'timing' if rec.get('family') else 'none'
     rec['decoded'] = _decoded(rec, binary)
+    rec['press_codes'] = _press_codes(rec)
     rec['summary'] = summary(rec)
     return rec
 
 
-def summary(rec):
-    s = _summary_base(rec)
+def secplus_record(reading, mhz=DEFAULT_MHZ):
+    """A Security+ 1.0 reading as a survey record, so it is judged and shown like any other remote."""
+    idn = reading['identity']
+    once = reading['copies'] == 1
+    rec = {'family': 'Security+ 1.0 (Chamberlain / LiftMaster / Craftsman)', 'family_key': 'secplus1',
+           'alternatives': [], 'repeats': 'rolling', 'confidence': 'possible' if once else 'likely', 'basis': 'timing',
+           'note': remotes_rx.SECPLUS_NOTE, 'bits': 0, 'rows': [], 'levels': [], 'flex': {}, 'fields': {},
+           'noise': False, 'mhz': float(mhz), 'secplus': reading, 'code_hex': '',
+           'press_codes': [''.join(map(str, reading['symbols']))],
+           'decoded': {'serial': str(idn['remote_id']), 'button': idn['button'], 'counter': reading['counter']}}
+    rec['confidence_score'] = CONFIDENCE_SCORE[rec['confidence']]
+    rec['summary'] = summary(rec)
+    return rec
+
+
+def _press_codes(rec):
+    """What to compare between presses: every frame as long as the best one, in the encoder's own bits.
+
+    KeeLoq is compared on its hopping half, since its repeat flag changes while the button is held. A frame of one
+    repeated bit is a preamble and is left out."""
+    key, out = rec.get('family_key'), set()
+    for row in rec.get('rows') or []:
+        b = row.get('binary') or ''
+        if key == 'keeloq':
+            r = remotes_rx.keeloq_from_sliced(b)
+            b = r['hop_hex'] if r else ''
+        elif key in ('ev1527', 'pt2262'):
+            b = x1527_chip_bits(b, rec) or (b if row['bits'] == rec.get('bits') else '')
+        elif row['bits'] != rec.get('bits'):
+            continue
+        if b and (key == 'keeloq' or len(set(b)) > 1):
+            out.add(b)
+    return sorted(out)
+
+
+def identity_words(rec):
+    """The remote and button to show beside a verdict. A fixed code's ID and button ARE the code, so only the
+    end of the ID is shown: enough to tell two remotes apart."""
     d = rec.get('decoded') or {}
-    if d.get('serial'):
-        s += ' (serial %s%s)' % (d['serial'], ', button %s' % d['button'] if d.get('button') else '')
+    if not d.get('serial'):
+        return ''
+    if rec.get('family_key') in ('ev1527', 'pt2262'):
+        return 'ID ending %s' % d['serial'][-2:]
+    words = 'serial %s' % d['serial']
+    if d.get('button'):
+        words += ', button %s' % d['button']
+    if 'counter' in d:
+        words += ', counter %d (read only)' % d['counter']
+    if 'battery_ok' in d:
+        words += ', battery %s' % ('ok' if d['battery_ok'] else 'LOW')
+    return words
+
+
+def summary(rec):
+    if rec.get('secplus'):
+        return remotes_rx.secplus_words(rec['secplus']) + '. ' + remotes_rx.SECPLUS_NOTE
+    s = _summary_base(rec)
+    if identity_words(rec):
+        s += ' (%s)' % identity_words(rec)
     if rec.get('family_key') == 'keeloq':
         s += '. ' + remotes_rx.KEELOQ_NOTE
     return s
@@ -706,10 +805,12 @@ def press_verdict(recs):
     """Several captures of the SAME button: 'fixed' when every sliced code is identical, 'rolling' when they
     differ, None when fewer than two sliced. The KeeLoq hopping half alone may differ while the serial holds,
     which is still rolling."""
-    codes = [(r or {}).get('code_hex') for r in recs or () if (r or {}).get('code_hex')]
+    codes = [set((r or {}).get('press_codes') or [(r or {}).get('code_hex')]) - {None, ''} for r in recs or ()]
+    codes = [c for c in codes if c]
     if len(codes) < 2:
         return None
-    return 'fixed' if len(set(codes)) == 1 else 'rolling'
+    # One damaged frame in a press must not turn a fixed code into a rolling one: any frame common to all will do.
+    return 'fixed' if set.intersection(*codes) else 'rolling'
 
 
 def verdict(recs, label=''):
@@ -728,38 +829,127 @@ def verdict(recs, label=''):
            'code_hex': best.get('code_hex'), 'mhz': best.get('mhz'), 'flex_spec': best.get('flex_spec', '')}
     emp = press_verdict(recs)
     if emp:
-        if out['repeats'] not in (emp, 'unknown'):
-            out['conflict'] = 'timing suggested %s, presses showed %s' % (out['repeats'], emp)
+        timing, sure = out['repeats'], out['confidence'] == 'likely'
         out.update(repeats=emp, basis='presses', confidence_score=EMPIRICAL_SCORE,
                    confidence='confirmed')
+        if timing not in (emp, 'unknown'):
+            out['conflict'] = 'timing suggested %s, presses showed %s' % (timing, emp)
+            if sure:
+                out.update(confidence='uncertain', confidence_score=CONFLICT_SCORE)
+                if timing == 'rolling':
+                    # A known rolling-code frame heard twice alike is one held press, or a remote sending again.
+                    out['repeats'] = 'unknown'
     out['replayable'] = out['repeats'] == 'fixed'
     out['finding'] = out['replayable']
-    head = '%s: %s' % (label or 'remote', out['family'] or 'unidentified encoder')
-    if out['repeats'] == 'fixed':
-        tail = 'FIXED code, replayable (a finding)'
-    elif out['repeats'] == 'rolling':
-        tail = 'rolling code, not replayable from a capture'
-    else:
-        tail = 'fixed or rolling not yet known: capture a second press'
-    d = out['decoded']
-    ser = ', serial %s button %s' % (d.get('serial'), d.get('button')) if d.get('serial') else ''
-    out['summary'] = '%s%s - %s (confidence %d%%, from %s)' % (
-        head, ser, tail, round(out['confidence_score'] * 100), out['basis'])
+    who = identity_words(out)
+    out['summary'] = '%s: %s%s: %s' % (label or 'remote', out['family'] or 'unidentified encoder',
+                                       ', ' + who if who else '', finding_words(out))
     return out
 
 
-REPORT_FIELDS = ('label', 'mhz', 'family', 'repeats', 'replayable', 'confidence', 'confidence_score', 'basis',
-                 'presses', 'serial', 'button', 'battery_ok', 'code_hex', 'flex_spec', 'summary')
+def finding_words(v):
+    """The finding on its own, with nothing in it that names the remote."""
+    if v['repeats'] == 'fixed':
+        tail = 'FIXED code, the same every press, so it can be replayed (a finding)'
+    elif v['repeats'] == 'rolling':
+        tail = 'ROLLING code, not replayable from a capture'
+    elif v.get('conflict'):
+        tail = ('not settled: a rolling-code frame was heard unchanged. Release the button fully between presses '
+                'and start again')
+    else:
+        tail = 'fixed or rolling not yet known, press again'
+    tail += '. Confidence %d%%, from %s' % (
+        round(v['confidence_score'] * 100),
+        '%d presses' % v['presses'] if v['basis'] == 'presses' else 'timing alone')
+    if v.get('conflict') and v['repeats'] != 'unknown':
+        tail += ' (%s: check it was one remote and one button)' % v['conflict']
+    return tail
+
+
+class Survey:
+    """The remotes looked at in one walkthrough, in memory only. One listening window is one press."""
+
+    def __init__(self):
+        self.done, self.presses = [], []
+        self.heard = collections.deque(maxlen=200)   # every package, for the remotes card to read
+        self.untimed = False                         # the last window's packages came with no pulse timing
+
+    def add_window(self, recs):
+        """Take one window's packages as a press of the current remote. Returns (counted, message)."""
+        self.heard.extend(recs or ())
+        self.untimed = bool(recs) and not any(r.get('levels') or r.get('secplus') for r in recs)
+        heard = [r for r in recs or () if not r.get('noise') and r.get('press_codes')]
+        if not heard:
+            return False, 'No remote read. Press the button once, closer to the antenna, and start again.'
+        if len(self.presses) == 1 and not self.presses[0].get('family') and any(r.get('family') for r in heard):
+            self.presses = []                    # press 1 was a stray signal: this is the first real one
+        count = collections.Counter(self._shape(r) for r in heard)
+        if self.presses:
+            shape = self._shape(self.presses[0])
+            heard = [r for r in heard if self._shape(r) == shape]
+            if not heard:
+                return False, ('Not counted: that was not the same kind of signal as press 1. Press the same button '
+                               'again, or choose Next remote.')
+            if shape[0] in NAMED:
+                heard = [r for r in heard if self._who(r) == self._who(self.presses[0])]
+                if not heard:
+                    return False, 'Not counted: that was another remote or button. Choose Next remote to judge it.'
+        best = max(heard, key=lambda r: (r.get('confidence_score') or 0, count[self._shape(r)]))
+        same = [r for r in heard if self._shape(r) == self._shape(best) and
+                (best.get('family_key') not in NAMED or self._who(r) == self._who(best))]
+        self.presses.append(dict(best, press_codes=sorted({c for r in same for c in r['press_codes']})))
+        n = len(self.presses)
+        if n < PRESSES_WANTED:
+            return True, 'Press %d of %d heard. Release the button, then start again and press it once more.' % (
+                n, PRESSES_WANTED)
+        return True, 'Press %d heard. Verdict below.' % n
+
+    @staticmethod
+    def _shape(rec):
+        key = rec.get('family_key')
+        # An x1527 word is 24 bits with or without its closing sync pulse; KeeLoq rows carry spare bits.
+        return key, 0 if key in ('ev1527', 'pt2262') + NAMED else rec.get('bits')
+
+    @staticmethod
+    def _who(rec):
+        d = rec.get('decoded') or {}
+        return d.get('serial'), d.get('button')
+
+    def current(self):
+        return verdict(self.presses, 'Remote %d' % (len(self.done) + 1)) if self.presses else None
+
+    def next_remote(self):
+        """Keep this remote's verdict and start on another."""
+        v = self.current()
+        if v and (v['family'] or v['presses'] > 1):
+            self.done.append(v)
+        self.presses = []
+        return v
+
+    def verdicts(self):
+        v = self.current()
+        return self.done + ([v] if v else [])
+
+
+REPORT_FIELDS = ('remote', 'mhz', 'family', 'repeats', 'replayable', 'confidence', 'confidence_score', 'basis',
+                 'presses', 'battery', 'finding')
 
 
 def report_rows(verdicts):
+    """The verdicts for a report. No code, serial, button, counter or typed label: a report gets passed on."""
     out = []
-    for v in verdicts or ():
-        d = v.get('decoded') or {}
+    for i, v in enumerate(verdicts or (), 1):
         row = {k: v.get(k) for k in REPORT_FIELDS}
-        row.update(serial=d.get('serial', ''), button=d.get('button', ''), battery_ok=d.get('battery_ok', ''))
+        ok = (v.get('decoded') or {}).get('battery_ok')
+        row.update(remote=i, battery='' if ok is None else 'ok' if ok else 'low', finding=finding_words(v))
         out.append(row)
     return out
+
+
+def save_report(verdicts, when=None):
+    """A dated CSV beside the captures, where Files lists it. Returns the path."""
+    name = time.strftime('remote-survey-%Y%m%d-%H%M%S.csv', time.localtime(when))
+    return export_report(verdicts, os.path.join(CAPDIR, name))
 
 
 def export_report(verdicts, path, fmt=None):
@@ -774,14 +964,11 @@ def export_report(verdicts, path, fmt=None):
             w.writerow({k: '' if r.get(k) is None else r.get(k) for k in REPORT_FIELDS})
         data = buf.getvalue()
     else:
-        data = json.dumps({'generated': time.time(), 'kind': 'subghz_survey', 'remotes': rows},
+        data = json.dumps({'generated': time.time(), 'kind': REPORT_KIND, 'remotes': rows},
                           indent=1, sort_keys=True)
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
-    tmp = path + '.new'
-    with open(tmp, 'w', newline='') as fh:
-        fh.write(data)
-    os.replace(tmp, path)
+    atomic_write_text(path, data, mode=0o600)
     return path
 
 

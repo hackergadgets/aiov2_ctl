@@ -153,6 +153,27 @@ A few decoders use the live SDR audio directly:
 - **Morse (CW)** is read straight from the demodulated audio and shown under the SDR waterfall when you are in CW, USB or LSB. There is nothing to switch on.
 ## Sub-GHz and remotes
 
-**Sub-GHz survey** listens on 433.92 MHz for 20 seconds using `rtl_433` and classifies the remotes it hears. **Garage and gate remotes** reads saved survey captures and identifies rolling-code (KeeLoq) remotes. Both are receive and classify tools. Neither replays a capture nor opens a remote.
+**Sub-GHz survey** uses `rtl_433` to tell whether a remote sends the same code every press (it can be replayed, which is a finding) or a rolling code. Use it on remotes you own or have been asked to check.
+
+1. Choose the frequency (433.92 MHz unless you change it) and press **Start**. It listens for 20 seconds.
+2. Press one button on the remote once, then release it. One Start counts as one press, however long you hold the button, because a held button repeats one frame even on a rolling-code remote.
+3. Press **Start** again and press the same button. Three presses are asked for. The verdict firms up from the second.
+4. **Next remote** keeps that verdict and begins another. **Save report** writes a CSV that Files lists with the sub-GHz captures.
+
+The verdict gives its confidence and says whether it rests on timing alone or on the presses. A press from a different kind of signal, or from another KeeLoq remote, is not counted. If a KeeLoq frame is heard unchanged the result is left as not settled, because the button was probably still held. If likely fixed-code timing gives different codes, the verdict says so and asks you to check it was one remote and one button.
+
+The card shows a KeeLoq remote's serial, button and battery state. For a fixed-code remote it shows only the last two characters of the ID, since the full ID and button are the code itself. The survey keeps what it hears in memory only. The report holds the frequency, encoder family, verdict, confidence, number of presses and KeeLoq battery state. It has no code, serial number or name in it.
+
+**Garage and gate remotes** names the remotes the survey has heard since Ops was opened, and any older saved captures. Use it on remotes you own or look after. Neither card replays a capture nor opens a remote.
+
+| Remote | What is read | What is not |
+|---|---|---|
+| Security+ 1.0 (Chamberlain, LiftMaster, Craftsman) | Remote number, button and counter. The counter is shown as evidence of a rolling code and nothing is done with it | Anything that would work out or send a next code |
+| KeeLoq (Microchip HCS200 and HCS300) | Serial, button and battery state | The hopping code, which is encrypted. A KeeLoq remote cannot be replayed or opened from a capture |
+| Security+ 2.0, Genie, Somfy, FAAC, BFT and others | Not named. The survey can still judge fixed or rolling when `rtl_433` slices the frames | Any number or button |
+
+For Security+ 1.0 choose 315 or 390 MHz in the survey first. The reader needs the pulse timing that `rtl_433` prints with each signal. If a run comes without it, the survey card says Security+ was not checked. The frame has no check digit, so a code heard only once is marked as not confirmed. The Security+ reader has been checked with made-up signals, not yet with a real remote on the kit.
+
+From a terminal, `aiov2_ctl --decode subghz-survey --presses 3 --seconds 10 --report walk.csv` does the same for one remote and says when to press. Add `--mhz 315` for another frequency.
 
 See [Saved Items](Saved-Items) for managing captures and [CLI Usage](CLI-Usage) for headless commands.

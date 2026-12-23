@@ -4,6 +4,8 @@ import csv
 import json
 import os
 
+import pytest
+
 from ops_agent import subghz_survey as sg
 
 BLOCK = """Detected OOK package\t@0.2s
@@ -41,7 +43,7 @@ def test_parse_and_classify_ev1527():
     assert r['repeats'] == 'fixed' and r['confidence'] == 'likely'
     assert 0 < r['confidence_score'] < 1
     assert r['decoded'] == {'serial': 'ABCDE', 'button': '5'}
-    assert 'serial ABCDE' in r['summary']
+    assert 'ID ending DE' in r['summary'] and 'ABCDE' not in r['summary']
     assert r['flex']['s'] == 320 and r['rssi'] == -0.1
 
 
@@ -54,7 +56,51 @@ def test_press_verdict_overrides_timing():
     assert 'FIXED' in v['summary'] and 'front gate' in v['summary']
     c = sg.analyse_text(_ev(format(0x12345, '020b') + '0001'))[0]
     v2 = sg.verdict([a, c])
-    assert v2['repeats'] == 'rolling' and 'conflict' in v2
+    assert v2['repeats'] == 'rolling' and 'conflict' in v2 and v2['confidence'] == 'uncertain'
+    assert 'one remote and one button' in v2['summary']
+
+
+def _keeloq(hop, serial=0x0ABCDEF, rpt='0'):
+    lsb = lambda v, n: ''.join('1' if (v >> i) & 1 else '0' for i in range(n))
+    bits = lsb(hop, 32) + lsb(serial, 28) + '0100' + '0' + rpt
+    return sg.assess({'bits': 66, 'rows': [{'bits': 66, 'hex': 'x%x' % hop, 'binary': bits}],
+                      'flex': {'m': 'OOK_PWM', 's': 400, 'l': 800}, 'modulation': ''})
+
+
+def test_a_held_rolling_remote_is_never_called_fixed():
+    held = sg.verdict([_keeloq(5), _keeloq(5, rpt='1')])
+    assert held['repeats'] == 'unknown' and not held['replayable'] and 'Release the button' in held['summary']
+    v = sg.verdict([_keeloq(5), _keeloq(9)])
+    assert v['repeats'] == 'rolling' and v['confidence'] == 'confirmed' and 'conflict' not in v
+
+
+def test_survey_judges_over_windows_and_keeps_remotes_apart():
+    s = sg.Survey()
+    assert not s.add_window([])[0] and s.current() is None
+    noise = sg.assess({'bits': 3, 'rows': [{'bits': 3, 'hex': 'a0', 'binary': '101'}], 'flex': {}})
+    assert not s.add_window([noise])[0]
+    gate = sg.analyse_text(_ev(CHIP))
+    ok, msg = s.add_window(gate + gate)
+    assert ok and 'Press 1 of 3' in msg and s.current()['basis'] == 'timing'      # one window is one press
+    # The closing sync pulse may be missed, and a damaged frame may sit beside the good one.
+    broken = sg.analyse_text(_ev(CHIP[:-1] + '0'))
+    assert s.add_window(broken + sg.analyse_text(_ev(CHIP, closing=False)))[0]
+    assert s.current()['repeats'] == 'fixed' and s.current()['presses'] == 2
+    ok, msg = s.add_window([_keeloq(1)])
+    assert not ok and 'Next remote' in msg and s.current()['presses'] == 2
+    s.next_remote()
+    s.add_window([_keeloq(1)])
+    assert not s.add_window([_keeloq(2, serial=7)])[0]
+    s.add_window([_keeloq(2)])
+    assert [v['repeats'] for v in s.verdicts()] == ['fixed', 'rolling']
+
+
+def test_a_stray_first_signal_gives_way():
+    s = sg.Survey()
+    stray = sg.assess({'bits': 9, 'rows': [{'bits': 9, 'hex': 'a080', 'binary': '101000001'}], 'flex': {}})
+    s.add_window([stray])
+    s.add_window(sg.analyse_text(_ev(CHIP)))
+    assert s.current()['family_key'] == 'ev1527' and s.current()['presses'] == 1
 
 
 def test_single_press_is_timing_only():
@@ -102,10 +148,27 @@ def test_export_report(tmp_path):
     v = sg.verdict([sg.analyse_text(_ev(CHIP))[0]] * 2, label='gate')
     j = sg.export_report([v], str(tmp_path / 'r.json'))
     data = json.load(open(j))
-    assert data['remotes'][0]['serial'] == 'ABCDE' and data['remotes'][0]['replayable'] is True
+    assert data['remotes'][0]['replayable'] is True and 'FIXED' in data['remotes'][0]['finding']
     c = sg.export_report([v], str(tmp_path / 'r.csv'))
     rows = list(csv.DictReader(open(c)))
     assert rows[0]['repeats'] == 'fixed' and rows[0]['confidence_score'] == '0.95'
+    code = sg.analyse_text(_ev(CHIP))[0]['code_hex']
+    k = sg.verdict([_keeloq(0xDEADBEEF), _keeloq(0xDEADBEF0)], label='Smith house')
+    p = sg.export_report([v, k], str(tmp_path / 'k.json'))
+    for path in (j, c, p):
+        text = open(path).read()
+        assert not any(x in text for x in ('ABCDE', 'ABCDEF', code, code.replace(' ', ''), 'gate', 'Smith', 'DEADBE'))
+        assert os.stat(path).st_mode & 0o777 == 0o600
+    with pytest.raises(OSError):
+        sg.export_report([v], '/proc/nope/r.csv')
+
+
+def test_saved_report_is_not_listed_as_a_capture(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg, 'CAPDIR', str(tmp_path / 'caps'))
+    v = sg.verdict(sg.analyse_text(_ev(CHIP)))
+    assert sg.save_report([v], when=0).endswith('.csv')
+    sg.export_report([v], str(tmp_path / 'caps' / 'r.json'))
+    assert sg.list_captures(d=sg.CAPDIR) == []
 
 
 def test_analyzer_cmd_is_receive_argv():

@@ -165,6 +165,39 @@ def read_levels(lv, tol=0.3):
     return out
 
 
+def _halves(packages):
+    """[(1 or 2, levels)] for each half code in rtl_433's packages, in the order heard.
+
+    A code goes out as two frames of twenty symbols, a 0.5 ms sync before the first and a 1.5 ms sync before the
+    second, with a quiet between long enough that rtl_433 ends a package at it."""
+    out = []
+    for levels in packages:
+        part = []
+        for on, us in list(levels or ()) + [(0, 1e6)]:
+            if on or us <= 5000:
+                part.append((on, us))
+                continue
+            if len(part) == 1 + 2 * HALF and part[0][0]:
+                which = next((n for n, ms in SYNC_MS.items() if abs(part[0][1] / 1000.0 - ms) <= 0.3 * ms), None)
+                if which:
+                    out.append((which, part))
+            part = []
+    return out
+
+
+def read_packages(packages):
+    """Security+ readings from a run's packages (a list of level lists), one for each distinct code, with how
+    many `copies` of it were heard. A second half is only joined to the first half heard just before it: halves
+    of two codes put together would still count forty symbols and read as a wrong remote."""
+    halves, found = _halves(packages), {}
+    for (a, first), (b, second) in zip(halves, halves[1:]):
+        if (a, b) != (1, 2):
+            continue
+        for r in read_levels(first + [(0, 25000)] + second):
+            found.setdefault(tuple(r['symbols']), dict(r, copies=0))['copies'] += 1
+    return list(found.values())
+
+
 def counter_steps(readings):
     """Steps between consecutive DISTINCT counters of the same remote: a list of ints. Repeats while a button
     is held carry the same counter and are skipped. Evidence only: a real remote steps by INCREMENT, but the
@@ -189,8 +222,10 @@ def secplus_words(rec):
     if not rec:
         return 'nothing read'
     idn = rec.get('identity') or identity(from_trinary(rec.get('fixed') or [0] * HALF))
-    return ('Security+ 1.0: remote %d, %s button, counter %d (read only), rolling code'
-            % (idn['remote_id'], idn['button'], rec.get('counter', 0)))
+    s = ('Security+ 1.0: remote %d, %s button, counter %d (read only), rolling code'
+         % (idn['remote_id'], idn['button'], rec.get('counter', 0)))
+    # There is no check digit in the frame, so one copy alone is not proof of a clean read.
+    return s + ' (heard once, so not confirmed)' if rec.get('copies') == 1 else s
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +278,9 @@ def keeloq_from_sliced(binary):
     b = ''.join(c for c in str(binary or '') if c in '01')
     if len(b) < KEELOQ_BITS:
         return None
+    lead = b[:-KEELOQ_BITS]
+    if len(lead) > 3 and ('00' in lead or '11' in lead):
+        return None                                    # some other long frame, not a preamble and a KeeLoq word
     cand = b[:KEELOQ_BITS] if len(b) <= KEELOQ_BITS + 3 else b[-KEELOQ_BITS:]
     try:
         return read_keeloq(cand)
@@ -263,8 +301,15 @@ def keeloq_words(r):
 
 
 def decode_capture(rec):
-    """A subghz_survey capture record -> a remotes_rx reading or None. Tries KeeLoq on the longest row."""
-    rows = (rec or {}).get('rows') or []
+    """A subghz_survey record -> a remotes_rx reading or None: Security+ from its pulse timing, else KeeLoq on
+    the longest row."""
+    rec = rec or {}
+    if rec.get('secplus'):
+        return rec['secplus']
+    got = read_packages([rec.get('levels')])
+    if got:
+        return got[0]
+    rows = rec.get('rows') or []
     if not rows:
         return None
     best = max(rows, key=lambda r: r.get('bits') or 0)
@@ -272,12 +317,13 @@ def decode_capture(rec):
 
 
 def readings_from_captures(captures, read=None):
-    """Saved subghz_survey captures (list_captures rows) -> [(file, words)] for every one KeeLoq reads (#502).
-    `read(name)` loads a full record; receive and classify only."""
+    """subghz_survey captures -> [(file, words)] for every one a reader here can name (#502, #504).
+    `read(name)` loads the full record of a saved one; a row that already holds its record is used as it is."""
     out = []
     for row in captures or []:
-        rec = read(row.get('file')) if read else row
+        rec = read(row.get('file')) if read and 'rows' not in row else row
         r = decode_capture(rec)
         if r:
-            out.append((row.get('file', ''), keeloq_words(r)))
+            words = secplus_words(r) if r['protocol'] == 'secplus1' else keeloq_words(r)
+            out.append((row.get('file', ''), words))
     return out
