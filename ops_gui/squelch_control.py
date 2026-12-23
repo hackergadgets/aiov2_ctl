@@ -556,7 +556,13 @@ def ask_rail(win, name, on):
             f"You said no, so the {label(name)} rail is still {state}.", switch)
 
 
-ASKS = {"rail": ask_rail}                                   # every tool of kind "ask", and the only way to do one
+def ask_link(win, server, tool, sends):
+    return (f"An assistant wants to use {server}, which may change something there.\n\nTool: {tool}\nIt will send: {sends}\n\n"
+            "Allow it once?", "The person at the uConsole said no.",
+            lambda: result(True, "Allowed once."))
+
+
+ASKS = {"rail": ask_rail, "link": ask_link}                                   # every tool of kind "ask", and the only way to do one
 
 
 def do_ask(win, tool, args):
@@ -718,7 +724,7 @@ def request(win, message):
         return later
 
     def tell(got):
-        if got["ok"] and asked["action"] not in READS:
+        if got["ok"] and asked["action"] not in (*READS, "link"):
             win.say(f"Squelch: {got['text']}")
             show_off(win, asked["action"], got["card"])
         later.send(json.dumps(got))

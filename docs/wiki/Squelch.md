@@ -47,7 +47,7 @@ Choose Automatic, Local model, Claude or Codex at the top of the view or in the 
 
 **Guidance for Squelch** is a line or two about how he should treat you, such as "keep it short, and call me Sam". It goes with each question, including to Claude or Codex if you ask them.
 
-An assistant gets the uConsole's own controls and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations.
+An assistant gets the uConsole's own controls, any [server of your own](#your-own-mcp-servers) that you added, and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations.
 
 What the radios can hear, and the names of devices and networks nearby, stay on the uConsole. Squelch shows them to you but does not pass them to Claude or Codex, and does not keep them for your next question.
 
@@ -70,6 +70,41 @@ The model loads as you open Squelch, in about ten seconds. On a CM5 most answers
 ### Sign in to Claude or Codex
 
 Open the **AI Console** tab. Each has a card that installs it, signs you in and starts it. See [Ops App](Ops-App).
+
+### Your own MCP servers
+
+MCP is a common way to give an assistant tools. If you run a server that speaks it, Claude and Codex can use it through Squelch: ask him about your website and he can look. None is added for you.
+
+Go to **Settings > Accessibility > Squelch**, press **Choose** beside **Your own MCP servers**, then **Add a server**. Give it a short name, then either:
+
+- a web address starting with `https://`, and its key if it needs one
+- a command that runs it, such as `ssh me@example.com mcp`. It must sign in by itself, with an SSH key for example
+
+The app tries it straight away and says how many tools it found.
+
+- Tools the server marks as only reading are used freely. **Anything else asks you on the screen every time**, and shows what will be sent.
+- What the server answers goes to Anthropic or OpenAI, whichever you asked.
+- Use its name in your question. With **Automatic** chosen, that takes the question past the local model, which cannot use these servers.
+- The list is `~/.config/aiov2_ctl/mcp-links.json`. It can hold a key, so only you can read it. If other people can, it is not used.
+
+You can also edit that file. `words` are other words that mean this server, and `reads` names tools you know only read:
+
+```json
+{
+ "version": 1,
+ "servers": [
+  {
+   "name": "myhost",
+   "title": "My Host",
+   "command": ["ssh", "-T", "-o", "BatchMode=yes", "me@example.com", "mcp"],
+   "words": ["website", "server"],
+   "reads": ["site_get_*"]
+  }
+ ]
+}
+```
+
+To try one from a terminal, go to the AIO folder and run `python3 tools/aio-mcp-link.py --check myhost`.
 
 ## Kit tests read aloud
 

@@ -676,6 +676,17 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     agent_box.currentIndexChanged.connect(lambda _index: squelch_view.save(win, squelch_view.AGENT, agent_box.currentData()))
     setting(v, "Assistant", "Simple requests always work offline. Automatic then tries the model on this device, "
                             "then Claude or Codex, whichever is signed in. Those two need the internet.", agent_box)
+    from . import mcp_links_ui
+    links_key = QPushButton("Choose")
+    links_key.clicked.connect(lambda: mcp_links_ui.manage(win, refresh_links))
+    links_said = QLabel()
+    links_said.setWordWrap(True)
+    setting(v, "Your own MCP servers", "Give Claude and Codex a server of your own to use through Squelch. You are asked "
+                                       "on the screen before anything there is changed.", links_key)
+    v.addWidget(links_said)
+
+    def refresh_links():
+        _set_text(links_said, mcp_links_ui.summary())
 
     def dress_sliders():
         """A chunky key on a slot, in the theme's colours, so it can be grabbed with the trackball."""
@@ -745,6 +756,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
     def refresh_squelch():
         dress_sliders()
+        refresh_links()
         saved = getattr(win, "settings", None) or {}
         guide_box.setText(str(saved.get(squelch_view.GUIDANCE) or ""))
         for name, slider in sliders.items():

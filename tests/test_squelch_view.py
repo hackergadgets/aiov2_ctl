@@ -283,3 +283,27 @@ def test_an_assistant_gets_a_second_try_at_a_station_and_the_first_answer_is_kep
     count = len(log)
     sv.View.did(me, missed, "play_station", "local")        # an assistant's own miss is final
     assert log[count:] == [("say", "No station matches that.")]
+
+
+def test_the_words_on_every_key_are_one_size(win, monkeypatch):
+    """A tall key used to get larger words than its neighbours in the raised looks."""
+    from ops_gui import ace_controls, style
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", True)
+    sizes, real = {}, ace_controls._label_font
+
+    def label_font(font, text, *args):
+        got = real(font, text, *args)
+        sizes[text] = got[0].pixelSize()
+        return got
+    monkeypatch.setattr(ace_controls, "_label_font", label_font)
+    monkeypatch.setattr(ace_controls, "FACE_CACHE", False)
+    win.resize(1280, 720)
+    win.set_flag("squelch_on", True)
+    sv.open(win)
+    for whole in (False, True):
+        win.squelch.fill(whole)
+        settle(seconds=.2)
+        sizes.clear()
+        win.squelch.grab()
+        keys = {k.text() for k in win.squelch.findChildren(ace_controls.DepthButton) if k.isVisible() and k.text()}
+        assert len(keys) >= 3 and len({sizes[text] for text in keys if text in sizes}) == 1, sizes

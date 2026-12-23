@@ -439,7 +439,7 @@ def _face_key(painter, rect, dpr, variant, args):
             tuple(sorted(style.TOKENS[mode].items())), style.HIGH_CONTRAST, style.SPECTRAL,
             style.FONT_OVERRIDE, tuple(style.families()), _families_key(), KEYWAY_PALETTE[mode],
             args["pressed"], args["text"], _font_key(font), args["enabled"], args["shift"],
-            args["shoulder"], args["focused"],
+            args["shoulder"], args["focused"], args["small_label"],
             None if icon is None else (icon.isNull(), icon.cacheKey()),
             None if icon_size is None else (icon_size.width(), icon_size.height()),
             bool(args["menu"]), args["circle"], args["tone"])
@@ -473,7 +473,7 @@ def _face_image(painter, rect, dpr, key, args):
 
 def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
                      font=None, enabled=True, shift=None, shoulder=None,
-                     focused=False, icon=None, icon_size=None, menu=False, circle=None, tone=None):
+                     focused=False, icon=None, icon_size=None, menu=False, circle=None, tone=None, small_label=False):
     """Draw a depth key in an existing painter, with optional animated travel in pixels.
 
     With FACE_CACHE on, the whole face is painted once into a premultiplied image per everything that
@@ -481,7 +481,8 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
     device pixel ratio) and blitted, as long as the painter allows a plain blit at a whole pixel."""
     args = dict(variant=variant or active_variant(), pressed=pressed, text=text, font=font,
                 enabled=enabled, shift=shift, shoulder=shoulder, focused=focused, icon=icon,
-                icon_size=icon_size, menu=menu, circle=circle, tone=tone if tone in TONES else None)
+                icon_size=icon_size, menu=menu, circle=circle, tone=tone if tone in TONES else None,
+                small_label=small_label)
     rect = QRectF(rect)
     # Only the crisp pixel keys: the smooth looks stack several antialiased, translucent layers per
     # edge pixel, and compositing those once rather than one by one moves a channel by up to 4.
@@ -494,7 +495,7 @@ def paint_depth_face(painter, rect, *, variant=None, pressed=False, text=None,
 
 
 def _paint_depth_face(painter, rect, *, variant, pressed, text, font, enabled, shift, shoulder,
-                      focused, icon, icon_size, menu, circle, tone=None):
+                      focused, icon, icon_size, menu, circle, tone=None, small_label=False):
     accent, _, _, _, socket = pixel_colours()
     accent = tone_colour(tone) or accent
     frame = QRectF(rect)
@@ -521,7 +522,7 @@ def _paint_depth_face(painter, rect, *, variant, pressed, text, font, enabled, s
                shift=shift, held=pressed and enabled, accent=accent, text=text, font=font,
                enabled=enabled, shoulder=shoulder, focused=focused, icon=icon,
                icon_size=icon_size, menu=menu, circle=circle,
-               fit_label=30 <= frame.height() <= COMPACT_HEIGHT)
+               fit_label=small_label or 30 <= frame.height() <= COMPACT_HEIGHT)
     painter.restore()
 
 
@@ -966,7 +967,8 @@ class DepthButton(QPushButton):
                          text=button.text(), font=button.font(), enabled=button.isEnabled(),
                          shift=shift, shoulder=shoulder, focused=button.hasFocus(),
                          icon=button.icon(), icon_size=button.iconSize(), menu=bool(button.menu()),
-                         circle=circle, tone=button.property(TONE_PROPERTY))
+                         circle=circle, tone=button.property(TONE_PROPERTY),
+                         small_label=bool(button.property("aceSmallLabel")))
         painter.end()
 
 

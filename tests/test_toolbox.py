@@ -62,15 +62,15 @@ def test_every_tool_is_typed_strict_and_short():
 
 def test_rails_ask_and_only_what_asks_can_reach_a_rail():
     asks = {name for name, tool in toolbox.TOOLS.items() if tool.kind == toolbox.ASK}
-    assert asks == set(sq.ASKS) == {"rail"}
+    assert asks == set(sq.ASKS) == {"rail", "link"}
     source = (ROOT / "ops_gui/squelch_control.py").read_text()
     assert source.count("win.ask(") == 1 and source.count("toggle_rail(") == 1
 
 
 def test_each_caller_gets_its_part_of_the_one_list():
     listed = {tool["name"] for tool in mcp.tool_list()}
-    assert listed == {name for name, tool in toolbox.TOOLS.items() if not tool.local}
-    assert set(sq.ACTIONS) == {name for name, tool in toolbox.TOOLS.items() if tool.where == toolbox.APP}
+    assert listed == {name for name, tool in toolbox.TOOLS.items() if not tool.local and not tool.gate}
+    assert set(sq.ACTIONS) == {name for name, tool in toolbox.TOOLS.items() if tool.where == toolbox.APP and not tool.gate}
     assert not {"radios", "nearby"} & listed
 
 

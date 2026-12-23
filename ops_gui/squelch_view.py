@@ -303,6 +303,7 @@ class View(QWidget):
     def key(self, text, press, width, parent=None):
         made = ace_controls.DepthButton(text, parent)
         made.setProperty("aceCompact", True)
+        made.setProperty("aceSmallLabel", True)             # every key's words the same size, whatever its height
         made.setFixedSize(width, 44)
         made.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         made.clicked.connect(lambda _=False: press())

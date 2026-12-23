@@ -36,6 +36,7 @@ class Tool:
     network: bool = False
     untrusted: bool = False                                 # its result can hold text from the air or the internet
     local: bool = False                                     # its result never goes to an outside assistant
+    gate: bool = False                                      # only for tools/aio-mcp-link.py: no assistant is offered it
 
 
 _QUERY = {"type": "string", "minLength": 2, "maxLength": 60, "description": "A station name, a town or both."}
@@ -63,6 +64,10 @@ TOOLS = {
     "rail": Tool("Ask the person at the uConsole to allow a rail to be switched. LoRa can only be turned off.",
                  _schema(["name", "on"], name={"type": "string", "enum": list(RAILS)}, on={"type": "boolean"}),
                  kind=ASK, changes=True),
+    "link": Tool("Ask the person at the uConsole to allow one use of an MCP server they added.",
+                 _schema(["server", "tool", "sends"], server={"type": "string", "minLength": 1, "maxLength": 40},
+                         tool={"type": "string", "minLength": 1, "maxLength": 100},
+                         sends={"type": "string", "minLength": 1, "maxLength": 800}), kind=ASK, gate=True),
     "radios": Tool("Say what each radio is hearing now, as counts and states. No positions, names or messages.", _schema(),
                    local=True),
     "nearby": Tool("Name the Bluetooth devices or Wi-Fi networks the app has already heard. It starts no scan.",
@@ -80,7 +85,7 @@ def find(name):
 
 def offered(where=None, outside=True):
     """The tools for an outside assistant, or with outside=False for Squelch himself."""
-    return {name: tool for name, tool in TOOLS.items() if where in (None, tool.where) and not (outside and tool.local)}
+    return {name: tool for name, tool in TOOLS.items() if where in (None, tool.where) and not tool.gate and not (outside and tool.local)}
 
 
 def wrong(key, value, rule):

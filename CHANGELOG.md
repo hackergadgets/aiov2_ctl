@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- Squelch: you can give Claude and Codex an MCP server of your own, by web address or command, in **Settings > Accessibility**. None is added for you. Tools that only read are used freely, and anything else asks on the screen first. (#218)
+- Squelch: the words on every key are the same size with the raised buttons. Send, and the keys under him in the full view, were larger.
+
 - Home's Battery tile says Plugged in when the battery is full and the charger is in. It used to say On battery. (#554)
 
 - With a guide or a test's results open, the status line and the edge lights behind it hold still, so the app uses less of the processor.
