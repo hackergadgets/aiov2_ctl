@@ -24,6 +24,7 @@ SLIPS = ((r"\b(?:sea|see|c) ?(?:be|bee|b)\b(?= (?:radio|channel|\w+$))", "cb"), 
          (r"\bu ?s ?b\b", "usb"), (r"\b(?:laura|lorra|low ra|lo ra)\b", "lora"),
          (r"\b(?:f ?m|ef em)\b", "fm"), (r"\ba m$", "am"), (r"\b(?:b b c|bee bee see)\b", "bbc"),
          (r"^(?:june|tuna|chune|tuned|turn) (?=(?:to|too|two|2) \d)", "tune "), (r"^tune in to\b", "tune to"),
+         (r"^(?:it'?s|is|s) top$", "stop"),                 # how a lone "stop" is often heard
          (r"^tune (?:too (?=\S)|(?:two|2) (?=\d))", "tune to "))
 FILLER = (r"^(?:(?:hey|hi|hello|ok|okay|right|so|well|um+|uh+|er+|erm+|please|now|just|squelch|"
           r"(?:can|could|would|will) you|i(?:'d| would) like(?: you)? to|i want(?: you)? to|let's|lets|go ahead and)\s+)+")

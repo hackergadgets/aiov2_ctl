@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- The kit test ends with its results in the middle of the window, failures first. One button is filled, the one to press: Close when nothing failed, Prepare report when something did.
+- The guided tour and the kit test use depth buttons only when Depth controls is on.
+- Squelch: a lone "stop" heard as "it's top" now stops the sound straight away.
+
 - Squelch: "play one of my videos" plays a film from your Videos or Downloads folder. In his view it pops out over him, so he still hears you. "Stop the video" ends it.
 - Squelch does both halves of a clear request such as "turn on the SDR and tune to channel 19", with no internet.
 - Squelch: hiss from an empty channel is turned right down in a conversation, and any sound the kit plays goes quiet while you speak. A yes said just as he finishes a question is heard properly.

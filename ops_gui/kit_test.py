@@ -298,10 +298,10 @@ def report_text():
 # ---- the window
 
 def make_overlay():
-    from PyQt6.QtCore import QTimer
+    from PyQt6.QtCore import QRect, Qt, QTimer
     from PyQt6.QtGui import QRegion
     from PyQt6.QtWidgets import QApplication, QProgressBar
-    from . import focusnav
+    from . import focusnav, style
     from .tour import Step, TourOverlay
 
     class KitTest(TourOverlay):
@@ -320,6 +320,7 @@ def make_overlay():
             self.presses = 0
             self.demo, self.doing = {}, ""              # the D-pad's own show, and what is happening right now
             self.phase = "test"                         # then "restore", then "done"
+            self.ended = None                           # the results, once there are some
             self.hands = hands                          # the person does the switching and the opening
             self.hands_on = False                       # it is their turn, so keys and clicks go to the app
             self.turn, self.turns, self.by_hand = "", [], False
@@ -642,9 +643,21 @@ def make_overlay():
             for r in self.results:
                 if r["state"] == "fail":
                     self.tell(f"Failed: {r['title']}. {r['detail']}")
-            self.back_button.setText("Close")
-            self.next_button.setText("Prepare report")
+            self.show_results()
             self.draw()
+
+        def show_results(self):
+            """Swap the small card for the results, in the middle of the window."""
+            from .kit_results import Results
+            for widget in (self.title, self.skip_button, self.dismiss_button, self.description, self.bar, self.nav):
+                widget.hide()
+            self.ended = Results(self.card, self.results, tally(self.results), self.early, self.saved, self.close_up, self.report)
+            self.card.layout().addWidget(self.ended)
+            self.ended.show()                               # a layout gives no room to what has not been shown
+            if getattr(self, "face", None) is not None:
+                self.card.layout().setAlignment(self.face, Qt.AlignmentFlag.AlignHCenter)
+            self.buttons, self.next_button = self.ended.buttons, self.ended.primary
+            self.ended.primary.setFocus()
 
         def press_left(self):
             self.dismiss()
@@ -659,12 +672,13 @@ def make_overlay():
                     self.voice.hush()
                 self.tell("Skipped.")
                 self.settle("skip", "Skipped by hand")
-            elif self.phase == "done":
-                self.close_up()
-                self.win.goto_settings("Debug")
-                prepare = getattr(self.win, "prepare_report", None)
-                if callable(prepare):
-                    prepare()
+
+        def report(self):
+            self.close_up()
+            self.win.goto_settings("Debug")
+            prepare = getattr(self.win, "prepare_report", None)
+            if callable(prepare):
+                prepare()
 
         def dismiss(self):
             """The close key, End and Escape: the first one ends the test, the next closes the results."""
@@ -685,12 +699,6 @@ def make_overlay():
         def describe(self):
             if self.phase in ("leaving", "restore"):
                 title, text = "Finishing", "Putting the rails back as they were."
-            elif self.phase == "done":
-                title = tally(self.results)
-                text = "\n".join(f"{WORDS[r['state']]}: {r['title']}" + (f": {r['detail']}" if r["state"] == "fail" else "")
-                                 for r in self.results)
-                if not self.saved:
-                    text += "\nThe results could not be saved."
             else:
                 check = self.checks[self.index]
                 title = f"{self.index + 1}/{len(self.checks)}  {check.title}"
@@ -702,7 +710,10 @@ def make_overlay():
                 self.refresh_geometry()
 
         def refresh_geometry(self):
-            """Sit in the bottom corner, tall enough for every line, so the page being shown stays in view."""
+            """Sit in the bottom corner, tall enough for every line, so the page being shown stays in view. The results
+            come to the middle."""
+            if self.ended is not None:
+                return self.centre()
             self.description.setMinimumHeight(0)
             super().refresh_geometry()
             room = self.card.layout().contentsMargins()
@@ -715,7 +726,33 @@ def make_overlay():
             else:
                 self.clearMask()
 
+        def centre(self):
+            from . import kit_results
+            self.setGeometry(self.win.rect())
+            self.clearMask()
+            self.spotlight = QRect()                        # the whole page is behind it now
+            t = style.TOKENS[style.theme()]
+            self.card.setStyleSheet(
+                f"QFrame#tourCard {{ background: {t['card']}; border: 2px solid {t['accent']}; }}"
+                f"QLabel {{ color: {t['text']}; background: transparent; border: none; }}")
+            room = self.card.layout().contentsMargins()
+            wide = min(kit_results.WIDTH, self.width() - 24)
+            face = getattr(self, "face", None)
+            if face is not None:                            # a short window has no height to spare for him
+                face.setVisible(self.height() >= 600)
+            spare = room.top() + room.bottom() + (face.height() + 6 if face is not None and self.height() >= 600 else 0)
+            self.card.setFixedWidth(wide)
+            self.ended.lay_out(wide - room.left() - room.right(), self.height() - 24 - spare)
+            self.card.layout().activate()
+            self.card.adjustSize()
+            self.card.move((self.width() - self.card.width()) // 2, max(0, (self.height() - self.card.height()) // 2))
+            self.raise_()
+            self.update()
+
         def draw(self):
+            if self.ended is not None:
+                self.refresh_geometry()
+                return
             busy = self.phase in ("leaving", "restore")
             self.bar.setVisible(self.phase == "test")
             for b in (self.back_button, self.next_button, self.dismiss_button):

@@ -231,13 +231,6 @@ def resolve_target(win, step):
     return rect.translated(home.mapTo(win, QPoint())).intersected(win.rect())
 
 
-class TourButton(ace_controls.DepthButton):
-    """Use the shared depth face for tour navigation in either skin."""
-
-    def paintEvent(self, event):
-        self.paint_depth(self)
-
-
 class TourCassette(QWidget):
     """Keep the painted keys and their actual hit areas the same width."""
 
@@ -247,14 +240,16 @@ class TourCassette(QWidget):
         row.setProperty("aceCassette", True)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        self.buttons = (TourButton(left), TourButton(right))
+        self.buttons = (ace_controls.DepthButton(left), ace_controls.DepthButton(right))
         for button, shoulder in zip(self.buttons, ("first", "last")):
             button._ace_shoulder = shoulder
             row.addWidget(button)
 
     def fit_labels(self):
         size_tour_keys(*self.buttons)
-        self.setFixedSize(sum(key.width() for key in self.buttons), ace_controls.COMPACT_HEIGHT)
+        gap = 0 if style.DEPTH_CONTROLS else 6              # only depth keys join into one strip
+        self.layout().setSpacing(gap)
+        self.setFixedSize(sum(key.width() for key in self.buttons) + gap, ace_controls.COMPACT_HEIGHT)
 
 
 class TourOverlay(QWidget):
@@ -283,7 +278,7 @@ class TourOverlay(QWidget):
         self.title = QLabel()
         self.title.setWordWrap(True)
         head.addWidget(self.title, 1)
-        self.skip_button = TourButton("Skip", self.card)
+        self.skip_button = ace_controls.DepthButton("Skip", self.card)
         self.dismiss_button = close_key(self.card)
         self.skip_button.setToolTip("Dismiss this tour")
         self.dismiss_button.setAccessibleName("Dismiss guided tour")
@@ -373,8 +368,9 @@ class TourOverlay(QWidget):
         painter.setClipRegion(QRegion(self.rect()).subtracted(QRegion(self.spotlight)))
         painter.fillRect(self.rect(), scrim)
         painter.setClipping(False)
-        painter.setPen(QPen(QColor(tokens["accent"]), 2))
-        painter.drawRect(self.spotlight.adjusted(0, 0, -1, -1))
+        if not self.spotlight.isEmpty():
+            painter.setPen(QPen(QColor(tokens["accent"]), 2))
+            painter.drawRect(self.spotlight.adjusted(0, 0, -1, -1))
         painter.end()
 
     def move(self, delta):

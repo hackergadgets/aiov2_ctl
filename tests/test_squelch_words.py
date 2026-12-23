@@ -29,7 +29,7 @@ from ops_agent.squelch_words import number, parse
     ("turn on GPS", ("rail", {"name": "GPS", "on": True})), ("switch the g p s off", ("rail", {"name": "GPS", "on": False})),
     ("play some music", ("play_media", {"what": "play"})), ("play media", ("play_media", {"what": "play"})),
     ("play one of my videos", ("play_media", {"what": "video"})), ("Can you play a video?", ("play_media", {"what": "video"})),
-    ("stop the video", ("stop_audio", {})), ("tune to channel 19 please", ("cb", {"channel": 19})),
+    ("It's top.", ("stop_audio", {})), ("stop the video", ("stop_audio", {})), ("tune to channel 19 please", ("cb", {"channel": 19})),
     ("next track", ("play_media", {"what": "next"})), ("skip this song", ("play_media", {"what": "next"})),
     ("pause the music", ("play_media", {"what": "pause"})), ("turn the radio off", ("stop_audio", {})),
     ("turn off laura", ("rail", {"name": "LORA", "on": False})),

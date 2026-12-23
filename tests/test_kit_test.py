@@ -220,15 +220,78 @@ def test_it_survives_its_own_tab_changes_and_comes_back(window):
     assert overlay.early is False and window.win.current_name() == "Settings"
 
 
-def test_the_whole_result_list_is_visible(window):
+def finished(window, results, size=(1280, 720)):
+    window.win.resize(*size)
     overlay = window.begin("quick")
-    overlay.phase, overlay.saved = "done", True
-    overlay.results = [{"key": str(n), "title": f"Step {n}", "state": "fail", "detail": "a long reason " * 8} for n in range(5)]
-    overlay.draw()
-    text = overlay.description
-    overlay.card.layout().activate()
-    assert text.height() >= text.heightForWidth(text.width())
-    assert overlay.rect().contains(overlay.card.geometry())
+    overlay.timer.stop()
+    overlay.phase, overlay.saved, overlay.early, overlay.results = "done", True, False, results
+    overlay.show_results()
+    overlay.draw()                                      # once only, as the app does
+    return overlay
+
+
+def made(passed=0, failed=0, skipped=0):
+    return [{"key": f"{state}{n}", "title": f"Step {n}", "state": state, "detail": "a long reason " * 8}
+            for state, many in (("pass", passed), ("fail", failed), ("skip", skipped)) for n in range(many)]
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (1280, 480)])
+@pytest.mark.parametrize("counts", [(17, 0, 0), (12, 3, 2), (0, 20, 0), (1, 0, 0)])
+def test_the_results_are_whole_and_in_the_middle(window, size, counts):
+    from PyQt6.QtWidgets import QLabel
+    overlay = finished(window, made(*counts), size)
+    card, area = overlay.card.geometry(), overlay.rect()
+    assert area.contains(card) and abs(card.center().x() - area.center().x()) <= 1 and abs(card.center().y() - area.center().y()) <= 1
+    shown = [w for w in overlay.ended.findChildren(QLabel) if w.isVisible()]
+    assert sum(w.text() in ("PASS", "FAIL", "SKIP") for w in shown) == sum(counts)
+    from PyQt6.QtCore import QPoint, QRect
+    for w in (*shown, *overlay.buttons):
+        assert overlay.card.rect().contains(QRect(w.mapTo(overlay.card, QPoint()), w.size())), w.text()
+        assert w.parentWidget().rect().contains(w.geometry()) and w.height() >= min(16, w.sizeHint().height())
+        assert not w.wordWrap() or w.height() >= w.heightForWidth(w.width()) if isinstance(w, QLabel) else True
+
+
+@pytest.mark.parametrize("depth", [False, True])
+@pytest.mark.parametrize(("failed", "press"), [(0, "Close"), (2, "Prepare report")])
+def test_one_button_is_plainly_the_one_to_press(window, monkeypatch, depth, failed, press):
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import style
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", depth)
+    overlay = finished(window, made(5, failed))
+    ended = overlay.ended
+    assert ended.primary.text() == press and QApplication.focusWidget() is ended.primary and overlay.buttons[1] is ended.primary
+    assert not overlay.dismiss_button.isVisible() and not overlay.nav.isVisible()
+    middle = [k.grab().toImage().pixelColor(12, k.height() // 2).name() for k in (ended.primary, ended.other)]
+    assert middle[0] != middle[1]
+    assert [k.height() for k in overlay.buttons] == [52, 52]
+    went = []
+    monkeypatch.setattr(window.win, "goto_settings", went.append)
+    monkeypatch.setattr(window.win, "prepare_report", lambda: went.append("made"), raising=False)
+    overlay.act("a")
+    assert window.win.tour_overlay is None and went == (["Debug", "made"] if failed else [])
+
+
+def test_the_words_at_the_end():
+    from ops_gui import kit_results as kr
+    assert kr.heading(made(3)) == "All checks passed" and kr.heading(made(3, 1)) == "1 check failed"
+    assert kr.heading(made(3, 2), True) == "2 checks failed" and kr.heading(made(3, 0, 1)) == "No checks failed"
+    assert kr.heading(made(1, 0, 4), True) == "Test ended early"
+    assert "Prepare report" in kr.advice(made(1, 1)) and "Close" in kr.advice(made(1))
+
+
+def test_depth_keys_only_when_they_are_switched_on(window, monkeypatch):
+    from ops_gui import ace_controls, style
+    drawn = []
+    monkeypatch.setattr(ace_controls, "paint_depth_face", lambda *a, **k: drawn.append(1))
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", False)
+    overlay = window.begin("quick")
+    overlay.timer.stop()
+    overlay.grab()
+    assert not drawn and overlay.nav.layout().spacing() == 6
+    monkeypatch.setattr(style, "DEPTH_CONTROLS", True)
+    overlay.refresh_geometry()
+    overlay.grab()
+    assert drawn and overlay.nav.layout().spacing() == 0
 
 
 def test_the_radio_check_reads_what_the_page_drew():
