@@ -1,17 +1,22 @@
 import ipaddress
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from types import ModuleType
+from typing import Any
 from . import CONTROLLER_PATH
 from .common import call_command, rerun_with_sudo
 from .config import GPIO_MAP
 from .devices import (
-    MONITOR_CHANNELS, MONITOR_IFACE, NET_COMMON_PORTS, SYS_NET, _MAC_RE, _net_iface_addrs,
-    _pick_iface, collect_wifi_scan, ethernet_interfaces, host_in_our_subnets, monitor_restore,
+    MONITOR_CHANNELS, MONITOR_IFACE, NET_COMMON_PORTS, SYS_NET, MonitorRecord, _MAC_RE,
+    _net_iface_addrs, _pick_iface, collect_wifi_scan, ethernet_interfaces, host_in_our_subnets, monitor_restore,
     monitor_run, net_neighbors, net_ports, net_sweep
 )
 from .gpio import GpioController
@@ -41,7 +46,7 @@ WIFI_ACTIVE_USAGE = (
 _WIFI_ACTIVE_MODES = ("recon", "handshake", "pmkid", "deauth", "wps", "evil-ap", "eap")
 
 
-def _wifi_active_import():
+def _wifi_active_import() -> ModuleType | None:
     """Locate the pure ops_gui.wifi_active module. The installed controller is a lone file, so look beside it
     (the checkout, for the app and the dev box) and then at the recorded install source."""
     import importlib
@@ -63,17 +68,17 @@ def _wifi_active_import():
     return None
 
 
-def _wifi_active_installed(state=None):
+def _wifi_active_installed(state: Mapping[str, Any] | None = None) -> bool:
     state = install_state() if state is None else state
     return feature_installed("wifi-active", state) != "no"
 
 
-def _wifi_active_switch_on(who=None):
+def _wifi_active_switch_on(who: pwd.struct_passwd | None = None) -> bool:
     who = who or invoking_user(os.environ, os.geteuid())
     return bool(who and os.path.isfile(os.path.join(wifi_active_home(who.pw_dir), "enabled")))
 
 
-def _wifi_active_status(as_json=False):
+def _wifi_active_status(as_json: bool = False) -> int:
     iface = MONITOR_IFACE
     state = install_state()
     installed = _wifi_active_installed(state)
@@ -110,7 +115,7 @@ def _wifi_active_status(as_json=False):
     return 0
 
 
-def _wifi_active_left(wa, wait=3.0):
+def _wifi_active_left(wa: ModuleType, wait: float = 3.0) -> list[str]:
     """The child tools still running after the kill, looked for until they are gone or `wait` is up. A tool that
     cannot be looked for counts as running: a stop is only a stop when it was seen."""
     end = time.monotonic() + wait
@@ -128,7 +133,7 @@ def _wifi_active_left(wa, wait=3.0):
         time.sleep(0.2)
 
 
-def _wifi_active_managed(iface):
+def _wifi_active_managed(iface: str) -> bool | None:
     """True when the radio is back in managed mode, None when there is no such radio, False when it is not or the
     question got no answer."""
     if not os.path.isdir(os.path.join("/sys/class/net", iface)):
@@ -141,7 +146,7 @@ def _wifi_active_managed(iface):
     return bool(re.search(r"^\s*type managed\s*$", out, re.M))
 
 
-def _wifi_active_stop(wa):
+def _wifi_active_stop(wa: ModuleType | None) -> int:
     if os.geteuid() != 0:
         rerun_with_sudo(["--wifi-active", "stop"])
         return 1
@@ -161,11 +166,11 @@ def _wifi_active_stop(wa):
     return 1 if left or managed is False else 0
 
 
-def _wifi_active_refusal(wa, who, sub, target, reason):
+def _wifi_active_refusal(wa: ModuleType, who: pwd.struct_passwd, sub: str, target: str | None, reason: str) -> None:
     """Keep a private line for a run that was refused, beside the runs that were not."""
     started = time.time()
     try:
-        _path, log = wa.open_log(os.path.join(wifi_active_home(who.pw_dir), "captures"), started)
+        _path, log = wa.open_log(str(Path(wifi_active_home(who.pw_dir)) / "captures"), started)
         with log:
             log.write(wa.log_header_line(started, target or "", sub, "") + "\n")
             log.write(wa.log_event_line("refused", reason=reason) + "\n")
@@ -173,13 +178,12 @@ def _wifi_active_refusal(wa, who, sub, target, reason):
         print(f"The refusal could not be written to the run log ({exc.strerror or exc}).")
 
 
-def _wifi_active_build(wa, mode, opts, home):
+def _wifi_active_build(wa: ModuleType, mode: str, opts: Mapping[str, str | bool | None], home: str) -> list[str]:
     iface = MONITOR_IFACE
     target = opts["target"]
     channel = opts.get("channel")
     client = opts.get("client")
-    prefix = os.path.join(wifi_active_home(home), "captures",
-                          f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
+    prefix = str(Path(wifi_active_home(home)) / "captures" / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
     if mode == "recon":
         return wa.airodump_recon_argv(iface, channel or 6, prefix,
                                       bssid=target if wa.norm_mac(target) else None)
@@ -201,7 +205,7 @@ def _wifi_active_build(wa, mode, opts, home):
     raise wa.Refused(f"unknown mode '{mode}'")
 
 
-def wifi_active_command(args):
+def wifi_active_command(args: Iterable[str] | None) -> int:
     args = list(args or ())
     if not args:
         print(WIFI_ACTIVE_USAGE)
@@ -272,7 +276,7 @@ def wifi_active_command(args):
         _wifi_active_refusal(wa, who, sub, opts["target"], str(exc))
         return 1
     started = time.time()
-    caps = os.path.join(wifi_active_home(who.pw_dir), "captures")
+    caps = str(Path(wifi_active_home(who.pw_dir)) / "captures")
     try:
         _path, log = wa.open_log(caps, started)
         log.write(wa.log_header_line(started, wa.require_target(auth_state), sub, wa.ACK_PROMPT) + "\n")
@@ -282,7 +286,7 @@ def wifi_active_command(args):
         print(f"Could not open the run log ({exc}); refusing so nothing runs unlogged.")
         return 1
 
-    def note(kind, **fields):
+    def note(kind: str, **fields: object) -> None:
         """A line in the run log. One that cannot be written is said out loud and never stops the clean-up."""
         try:
             log.write(wa.log_event_line(kind, **fields) + "\n")
@@ -324,7 +328,7 @@ def wifi_active_command(args):
 # attack verbs or any deauthentication path, and the sweep and port-check owner-confirmation (--yes) is left
 # intact. This is defence of your own network, never an attack on anyone else's.
 
-def _assess_module():
+def _assess_module() -> ModuleType:
     """The pure findings module, importable even from an installed copy of this script (a lone file in
     /usr/local/bin): use the same checkout-finding path the other ops_gui commands use, which also looks at
     the recorded install source, not only beside this file."""
@@ -334,7 +338,7 @@ def _assess_module():
     return mod
 
 
-def _assess_registry():
+def _assess_registry() -> dict[str, dict[str, Any]]:
     """The saved BSSID registry as a baseline (newest facts per address), or {} when it cannot be read."""
     try:
         from ops_gui import registry
@@ -345,7 +349,7 @@ def _assess_registry():
         return {}
 
 
-def _assess_my_bssids():
+def _assess_my_bssids() -> set[str]:
     """BSSIDs this machine already treats as its own: the access points it is connected to now.
 
     "My APs" default to auto-detection from what the owner's own machine is joined to; --mine adds any the
@@ -368,7 +372,7 @@ def _assess_my_bssids():
     return out
 
 
-def assess_command(args):
+def assess_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --assess posture [--mine aa:bb:cc:dd:ee:ff,...] [--json]\n"
         "       aiov2_ctl --assess devices [--iface eth0] [--yes] [--json]   (--yes adds the confirmed ARP sweep and port check)\n"
@@ -383,7 +387,7 @@ def assess_command(args):
     yes = "--yes" in args
     args = [a for a in args if a not in ("--json", "--yes")]
 
-    def take(flag, default=None):
+    def take(flag: str, default: str | None = None) -> str | None:
         if flag in args:
             i = args.index(flag)
             if i + 1 >= len(args):
@@ -538,7 +542,7 @@ def assess_command(args):
         name = iface or MONITOR_IFACE
         samples = []
 
-        def emit(rec):
+        def emit(rec: MonitorRecord) -> None:
             link = (rec.get("links") or {}).get(b)
             samples.append(link[1] if link and len(link) > 1 else None)
         try:

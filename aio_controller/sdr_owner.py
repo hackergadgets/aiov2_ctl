@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 from pathlib import Path
 import json
 import os
@@ -284,7 +285,7 @@ def sdrpp_sound_command(args: list[str]) -> int:
     return 0
 
 
-def sdr_sound_note(info=None, config: Path | None = None) -> str:
+def sdr_sound_note(info: Mapping[str, str] | None = None, config: Path | None = None) -> str:
     """What SDR++ needs on Debian 13 before it makes a sound, or "" when it is set up or does not apply."""
     from .install import read_os_release
     info = read_os_release() if info is None else info
@@ -386,7 +387,7 @@ def _sdr_start(plan: dict) -> str:
     return "" if opened.poll() is None else "SDR++ closed again straight away. Run sdrpp in a terminal to see why."
 
 
-def _sdr_wait(owner: str, blocked, tries: int = 12) -> dict:
+def _sdr_wait(owner: str, blocked: Callable[[dict], object], tries: int = 12) -> dict:
     """Read the plan again until `blocked(plan)` is empty, for up to six seconds."""
     for attempt in range(tries):
         plan = sdr_owner_plan(owner, sdr_owner_state())

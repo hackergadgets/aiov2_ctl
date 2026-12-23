@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 import collections
 import fcntl
@@ -108,7 +109,7 @@ def remove_adsb_feed(restart: bool = True) -> bool:
         Path(path).unlink(missing_ok=True)
     _move_biastee(ADSB_FEED_BIASTEE_PATH, SDR_BIASTEE_DROPIN_PATH)
     try:
-        os.rmdir(os.path.dirname(ADSB_FEED_BIASTEE_PATH))
+        Path(ADSB_FEED_BIASTEE_PATH).parent.rmdir()
     except OSError:
         pass
     _feed_systemctl("daemon-reload")
@@ -229,7 +230,7 @@ class LineSplitter:
 
 class FeedLink:
     """The connection to readsb. Messages are dropped, never kept, while there is none."""
-    def __init__(self, host: str, port: int, say=print) -> None:
+    def __init__(self, host: str, port: int, say: Callable[[str], object] = print) -> None:
         self.address, self.say = (host, port), say
         self.sock: socket.socket | None = None
         self.retry_at, self.told = 0.0, False

@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from statistics import mean
 from types import ModuleType
-from typing import BinaryIO, NotRequired
+from typing import BinaryIO, NoReturn, NotRequired
 from typing import Callable, Iterable, Iterator, Literal, Mapping, Self, Sequence, TypedDict
 from .common import call_command
 from .config import GPIO_MAP, load_config
@@ -1451,20 +1451,20 @@ class MarauderError(Exception):
 class MarauderSerial:
     """Raw line oriented serial client. One command at a time."""
 
-    def __init__(self, path):
+    def __init__(self, path: str) -> None:
         self.path = path
         self.fd = None
         self.lock_fd = None
         self._partial = b""
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.open()
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def open(self):
+    def open(self) -> None:
         try:
             self.lock_fd = acquire_device_lock(self.path)
         except (DeviceBusy, OSError) as exc:
@@ -1494,7 +1494,7 @@ class MarauderSerial:
             self.close()
             raise MarauderError(f"Could not set up {self.path}: {exc}")
 
-    def close(self):
+    def close(self) -> None:
         if self.fd is not None:
             try:
                 fcntl.ioctl(self.fd, termios.TIOCNXCL)
@@ -1507,12 +1507,12 @@ class MarauderSerial:
         release_device_lock(getattr(self, "lock_fd", None))
         self.lock_fd = None
 
-    def send(self, command):
+    def send(self, command: str) -> None:
         if "\r" in command or "\n" in command:
             raise MarauderError("Command may not contain line breaks.")
         os.write(self.fd, command.encode() + MARAUDER_EOL)
 
-    def read_lines(self, wait):
+    def read_lines(self, wait: float) -> list[str]:
         """Lines that arrive within `wait` seconds (may be empty)."""
         lines = []
         ready, _, _ = select.select([self.fd], [], [], wait)
@@ -1534,7 +1534,7 @@ class MarauderSerial:
                 lines.append(text)
         return lines
 
-    def collect(self, command, idle=1.0, limit=8.0):
+    def collect(self, command: str, idle: float = 1.0, limit: float = 8.0) -> list[str]:
         """Send a command and gather output until it goes quiet."""
         self.send(command)
         out = []
@@ -1550,21 +1550,20 @@ class MarauderSerial:
 class MarauderLog:
     """Capture log. Output can contain SSIDs and MAC addresses, so keep it private."""
 
-    def __init__(self, directory=None):
+    def __init__(self, directory: str | os.PathLike[str] | None = None) -> None:
         directory = directory or MARAUDER_LOG_DIR
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        self.path = os.path.join(
-            directory, time.strftime("marauder-%Y%m%d-%H%M%S.log"))
+        self.path = str(Path(directory) / time.strftime("marauder-%Y%m%d-%H%M%S.log"))
         self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 
-    def write(self, line):
+    def write(self, line: str) -> None:
         os.write(self.fd, (line + "\n").encode())
 
-    def close(self):
+    def close(self) -> None:
         os.close(self.fd)
 
 
-def _marauder_port(explicit=None):
+def _marauder_port(explicit: str | None = None) -> tuple[str, str | None]:
     if explicit:
         return explicit, None
     devices = [d for d in detect_companions() if d["tty"]]
@@ -1584,7 +1583,8 @@ def _marauder_port(explicit=None):
     )
 
 
-def marauder_scan(ser, mode, seconds, log, say=print):
+def marauder_scan(ser: MarauderSerial, mode: str, seconds: float, log: "MarauderLog | _NullLog",
+                  say: Callable[[str], object] = print) -> None:
     """Run a passive scan, stream and log what comes back, always stop it."""
     command = MARAUDER_SCAN_MODES[mode]
     ser.send(command)
@@ -1612,7 +1612,7 @@ def marauder_scan(ser, mode, seconds, log, say=print):
         raise MarauderError(f"This board cannot do '{mode}' (it said: not supported). The Flipper Wi-Fi board has no Bluetooth.")
 
 
-def marauder_command(args):
+def marauder_command(args: Iterable[str]) -> int:
     args = list(args)
     as_json = "--json" in args
     args = [a for a in args if a != "--json"]
@@ -1738,6 +1738,22 @@ class WifiRadioInfo(TypedDict):
     up: bool
 
 
+class WifiNetwork(TypedDict):
+    ssid: str
+    bssid: str
+    channel: int
+    freq_mhz: int
+    signal_dbm: int
+    security: str
+    radio: str
+
+
+class WifiScan(TypedDict):
+    radios: list[WifiRadioInfo]
+    networks: list[WifiNetwork]
+    scanned_at: str
+
+
 def _wifi_driver_info(iface: str, base: str | os.PathLike[str] = SYS_NET) -> tuple[str, str, tuple[str, str] | None]:
     """(driver, bus, usb_id) for a network interface, from sysfs only."""
     from .install import read_sysfs
@@ -1843,7 +1859,7 @@ def wifi_security_label(raw: str | None) -> str:
     return "/".join(raw.split())
 
 
-def parse_nmcli_wifi_list(text, radio):
+def parse_nmcli_wifi_list(text: str | None, radio: str) -> list[WifiNetwork]:
     """Parse 'nmcli -t -f BSSID,SSID,CHAN,FREQ,SIGNAL,SECURITY dev wifi list'.
 
     NetworkManager reports signal as 0-100, not dBm. It derives that figure
@@ -1868,7 +1884,7 @@ def parse_nmcli_wifi_list(text, radio):
     return networks
 
 
-def parse_marauder_aps(lines, radio=FLIPPER_RADIO):
+def parse_marauder_aps(lines: Iterable[str], radio: str = FLIPPER_RADIO) -> list[WifiNetwork]:
     """Parse Marauder 'list -a' lines such as '[0][CH:6] HomeNet -50'.
 
     The list carries no BSSID, so that field is empty, and no frequency is
@@ -1889,7 +1905,7 @@ def parse_marauder_aps(lines, radio=FLIPPER_RADIO):
     return networks
 
 
-def dedupe_wifi_networks(networks):
+def dedupe_wifi_networks(networks: Iterable[WifiNetwork]) -> list[WifiNetwork]:
     """One entry per (network, radio) pair, keeping the strongest reading."""
     best = {}
     for n in networks:
@@ -1899,7 +1915,7 @@ def dedupe_wifi_networks(networks):
     return sorted(best.values(), key=lambda n: n["signal_dbm"], reverse=True)
 
 
-def scan_wifi_nmcli(iface):
+def scan_wifi_nmcli(iface: str) -> tuple[list[WifiNetwork], str | None]:
     """Managed mode scan via NetworkManager. Returns (networks, error or None)."""
     nmcli = shutil.which("nmcli")
     if not nmcli:
@@ -1919,11 +1935,11 @@ def scan_wifi_nmcli(iface):
 
 
 class _NullLog:
-    def write(self, line):
+    def write(self, line: str) -> None:
         pass
 
 
-def scan_wifi_flipper(seconds=WIFI_SCAN_SECONDS):
+def scan_wifi_flipper(seconds: float = WIFI_SCAN_SECONDS) -> list[WifiNetwork] | None:
     """Access points from a Flipper's Wi-Fi dev board, or None to skip silently.
 
     Never opens a port unless a Flipper is on the USB bus and the board answers.
@@ -1955,7 +1971,7 @@ def flipper_board_radio() -> WifiRadioInfo | None:
     return {"name": FLIPPER_RADIO, "kind": FLIPPER_RADIO, "driver": "marauder", "up": True}
 
 
-def collect_wifi_scan(iface=None, say=None):
+def collect_wifi_scan(iface: str | None = None, say: Callable[[str], object] | None = None) -> WifiScan:
     """Scan every available radio. Returns the documented JSON structure."""
     radios = detect_wifi_radios()
     networks = []
@@ -1988,7 +2004,7 @@ def format_wifi_radios(radios: Sequence[WifiRadioInfo]) -> str:
     return "\n".join(rows)
 
 
-def format_wifi_networks(networks):
+def format_wifi_networks(networks: Sequence[WifiNetwork]) -> str:
     if not networks:
         return "No networks found."
     rows = [f"{'SIGNAL':>6}  {'CH':>3}  {'RADIO':<9} {'SECURITY':<14} SSID"]
@@ -1998,13 +2014,13 @@ def format_wifi_networks(networks):
     return "\n".join(rows)
 
 
-def save_wifi_scan(data, directory=None):
+def save_wifi_scan(data: WifiScan, directory: str | None = None) -> str:
     """Write a scan as JSON. Folder 0700, file 0600, never overwrites."""
     directory = directory or CAPTURES_DIR
     os.makedirs(directory, mode=0o700, exist_ok=True)
     stamp = time.strftime("wifi-scan-%Y%m%d-%H%M%S")
     for n in range(100):
-        path = os.path.join(directory, stamp + (f"-{n}" if n else "") + ".json")
+        path = str(Path(directory) / (stamp + (f"-{n}" if n else "") + ".json"))
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -2016,7 +2032,7 @@ def save_wifi_scan(data, directory=None):
     raise OSError("Could not find a free file name in " + directory)
 
 
-def wifi_command(args):
+def wifi_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --wifi radios [--json]\n"
         "       aiov2_ctl --wifi scan [--iface wlan0|wlan1] [--json] [--save]\n"
@@ -2098,7 +2114,7 @@ MAKERS_PATH = None                # the bundled maker list; None means ops_agent
 _MACMAKERS = {}
 
 
-def is_private_ip(text):
+def is_private_ip(text: str) -> bool:
     try:
         ip = ipaddress.ip_address(text)
     except ValueError:
@@ -2137,6 +2153,20 @@ class WiredLinkInfo(TypedDict):
     driver: str
 
 
+class WiredStatus(WiredLinkInfo):
+    addresses: list[str]
+    hint: str
+
+
+class WiredHost(TypedDict):
+    mac: str
+    ip: str
+    name: str
+    via: str
+    packets: int
+    vendor: str
+
+
 def link_info(name: str, base: str | os.PathLike[str] = SYS_NET) -> WiredLinkInfo:
     """Link facts for one interface from sysfs: up or down, carrier, speed, duplex, address and driver."""
     from .install import read_sysfs
@@ -2167,7 +2197,7 @@ def parse_ip_addr4(text: str | None) -> list[tuple[str, int]]:
     return out
 
 
-def parse_ip_neigh(text):
+def parse_ip_neigh(text: str | None) -> list[dict[str, str]]:
     """[{ip, mac, state, dev}] from `ip -4 neigh`, skipping entries with no address."""
     out = []
     for line in (text or "").splitlines():
@@ -2219,11 +2249,11 @@ def oui_vendor(mac: object, path: str | os.PathLike[str] = OUI_PATH) -> str:
     return "" if name == "IEEE Registration Authority" else name
 
 
-def _mac(b):
+def _mac(b: bytes) -> str:
     return ":".join(f"{x:02x}" for x in b)
 
 
-def _dns_name(data, off, depth=0):
+def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
     """A DNS name starting at `off`, following compression pointers a few times. (name, next offset)."""
     labels, jumped, end = [], False, off
     for _ in range(40):
@@ -2245,7 +2275,7 @@ def _dns_name(data, off, depth=0):
     return ".".join(labels), end
 
 
-def parse_frame(raw):
+def parse_frame(raw: bytes) -> dict[str, str] | None:
     """What a captured Ethernet frame tells us about a host, as {mac, ip, name, proto}, or None.
 
     Understands ARP, LLDP, mDNS (names the host announces) and DHCP (the host's own name for itself)."""
@@ -2308,10 +2338,10 @@ def parse_frame(raw):
 class HostTable:
     """Hosts seen on the wire, one per MAC address, with everything learned about each."""
 
-    def __init__(self, own_macs=()):
+    def __init__(self, own_macs: Iterable[str] = ()) -> None:
         self.hosts, self.own = {}, {m.lower() for m in own_macs}
 
-    def see(self, obs, now=None):
+    def see(self, obs: Mapping[str, str] | None, now: float | None = None) -> None:
         if not obs or not obs.get("mac") or obs["mac"] in self.own or obs["mac"] == "ff:ff:ff:ff:ff:ff":
             return
         h = self.hosts.setdefault(obs["mac"], {"mac": obs["mac"], "ips": [], "names": [], "protos": [], "count": 0})
@@ -2322,7 +2352,7 @@ class HostTable:
             if val and val not in h[field]:
                 h[field].append(val)
 
-    def rows(self):
+    def rows(self) -> list[WiredHost]:
         out = []
         for h in self.hosts.values():
             out.append({"mac": h["mac"], "ip": ", ".join(h["ips"]), "name": ", ".join(h["names"]),
@@ -2330,7 +2360,7 @@ class HostTable:
         return sorted(out, key=lambda r: (ipaddress.ip_address(r["ip"].split(", ")[0]) if r["ip"] else ipaddress.ip_address("255.255.255.255"), r["mac"]))
 
 
-def sweep_targets(address, prefix, limit=NET_SWEEP_LIMIT):
+def sweep_targets(address: str, prefix: int, limit: int = NET_SWEEP_LIMIT) -> list[str]:
     """The host addresses an ARP sweep of this subnet would ask about, or [] when it is not allowed:
     only private ranges, at most `limit` hosts, never our own address."""
     if not is_private_ip(address):
@@ -2341,14 +2371,14 @@ def sweep_targets(address, prefix, limit=NET_SWEEP_LIMIT):
     return [str(h) for h in net.hosts() if str(h) != address]
 
 
-def arp_request(src_mac, src_ip, target_ip):
+def arp_request(src_mac: str, src_ip: str, target_ip: str) -> bytes:
     """A raw ARP 'who has' frame, the same thing any computer sends before talking to a neighbour."""
     mac = bytes(int(x, 16) for x in src_mac.split(":"))
     return (b"\xff" * 6 + mac + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1) + mac +
             socket.inet_aton(src_ip) + b"\x00" * 6 + socket.inet_aton(target_ip))
 
 
-def parse_ports(text):
+def parse_ports(text: str | None) -> list[int] | None:
     """A sorted list of ports from '22,80,8000-8010', or None when it is not valid or too long."""
     ports = set()
     try:
@@ -2366,7 +2396,7 @@ def parse_ports(text):
     return sorted(ports)
 
 
-def host_in_our_subnets(host, subnets):
+def host_in_our_subnets(host: str, subnets: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> bool:
     """True only when `host` is a private address inside one of our own interface subnets."""
     if not is_private_ip(host):
         return False
@@ -2374,7 +2404,7 @@ def host_in_our_subnets(host, subnets):
     return any(ip in net for net in subnets)
 
 
-def _net_iface_addrs(name):
+def _net_iface_addrs(name: str) -> list[tuple[str, int]]:
     try:
         out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name], capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
@@ -2382,7 +2412,7 @@ def _net_iface_addrs(name):
     return parse_ip_addr4(out)
 
 
-def net_status():
+def net_status() -> list[WiredStatus]:
     """Every wired interface: link, speed, addresses, and a plain next step when there is no cable."""
     rows = []
     for name in ethernet_interfaces():
@@ -2393,7 +2423,7 @@ def net_status():
     return rows
 
 
-def net_neighbors(dev=None):
+def net_neighbors(dev: str | None = None) -> list[dict[str, str]]:
     try:
         out = subprocess.run(["ip", "-4", "neigh"], capture_output=True, text=True, check=False, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
@@ -2404,7 +2434,7 @@ def net_neighbors(dev=None):
     return [r for r in rows if not dev or r["dev"] == dev]
 
 
-def _pick_iface(iface):
+def _pick_iface(iface: str | None) -> str:
     names = ethernet_interfaces()
     if iface:
         if iface not in names:
@@ -2416,7 +2446,7 @@ def _pick_iface(iface):
     raise OSError("No wired interface has a link. Plug in a cable (or pass --iface).")
 
 
-def net_listen(iface, seconds, say=print):
+def net_listen(iface: str, seconds: float, say: Callable[[str], object] = print) -> list[WiredHost]:
     """Listen without sending anything and return the hosts that announced themselves. Needs root."""
     try:
         sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
@@ -2439,7 +2469,7 @@ def net_listen(iface, seconds, say=print):
     return table.rows()
 
 
-def net_sweep(iface, say=print):
+def net_sweep(iface: str, say: Callable[[str], object] = print) -> list[WiredHost]:
     """Ask every address on our own subnet 'who has it?' with ARP, at a gentle rate, and return who answers."""
     addrs = _net_iface_addrs(iface)
     if not addrs:
@@ -2480,11 +2510,11 @@ def net_sweep(iface, say=print):
     return table.rows()
 
 
-def net_ports(host, ports):
+def net_ports(host: str, ports: Iterable[int]) -> list[int]:
     """Which of `ports` accept a normal TCP connection on a host in our own subnet. Needs no root."""
     from concurrent.futures import ThreadPoolExecutor
 
-    def probe(port):
+    def probe(port: int) -> int | None:
         try:
             with socket.create_connection((host, port), timeout=0.6):
                 return port
@@ -2494,7 +2524,7 @@ def net_ports(host, ports):
         return [p for p in pool.map(probe, ports) if p]
 
 
-def net_command(args):
+def net_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --net status [--json]\n"
         "       aiov2_ctl --net neighbors [--json]\n"
@@ -2509,7 +2539,7 @@ def net_command(args):
     yes = "--yes" in args
     args = [a for a in args if a not in ("--json", "--yes")]
 
-    def take(flag, default=None):
+    def take(flag: str, default: str | None = None) -> str | None:
         if flag in args:
             i = args.index(flag)
             if i + 1 >= len(args):
@@ -2529,7 +2559,7 @@ def net_command(args):
         return 1
     sub, rest = args[0], args[1:]
 
-    def show(rows, header, empty):
+    def show(rows: Sequence[Mapping[str, object]], header: str, empty: str) -> None:
         if as_json:
             print(json.dumps(rows, indent=2))
         elif not rows:
@@ -2607,13 +2637,13 @@ _MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 SYSTEM_PACKAGES = {"iw": "/usr/sbin/iw"}      # apt package -> a file it provides
 
 
-def radiotap_info(raw):
+def radiotap_info(raw: bytes) -> tuple[int | None, bool, int] | None:
     """(signal_dbm or None, bad_checksum, header_length) from a radiotap header, or None if it is not one."""
     got = radiotap_fields(raw)
     return got[:3] if got else None
 
 
-def radiotap_fields(raw):
+def radiotap_fields(raw: bytes) -> tuple[int | None, bool, int, int | None] | None:
     """(signal_dbm or None, bad_checksum, header_length, freq_mhz or None) from a radiotap header, or None."""
     if len(raw) < 8 or raw[0] != 0:
         return None
@@ -2644,7 +2674,7 @@ def radiotap_fields(raw):
     return signal, bool(flags & 0x40), length, freq
 
 
-def monitor_frame(raw):
+def monitor_frame(raw: bytes) -> tuple[str, int] | None:
     """(transmitter MAC, signal dBm) for a good frame that carries both, else None."""
     info = radiotap_info(raw)
     if not info or info[0] is None or info[1]:
@@ -2663,7 +2693,15 @@ def monitor_frame(raw):
 MONITOR_READINGS_PER_LINK = 40
 
 
-def monitor_summary(seen, now, only=None):
+class MonitorRecord(TypedDict):
+    t: float
+    frames: int
+    rssi: float | None
+    links: dict[str, list[float | list[list[float]]]]  # sender -> [frames, average dBm, [[seconds, dBm], ...]]
+
+
+def monitor_summary(seen: Sequence[tuple[str, int] | tuple[str, int, float]], now: float,
+                    only: str | None = None) -> MonitorRecord:
     """One second of readings as a record the Sense page can read.
 
     `seen` holds (mac, dbm) pairs, or (mac, dbm, time) triples. With times, each sender also gets its individual
@@ -2701,15 +2739,15 @@ def monitor_summary(seen, now, only=None):
     }
 
 
-def _tool(name):
+def _tool(name: str) -> str | None:
     return shutil.which(name) or shutil.which(name, path="/usr/sbin:/sbin:/usr/bin:/bin")
 
 
-def _monitor_cmd(*cmd, check=True):
+def _monitor_cmd(*cmd: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(list(cmd), check=check, capture_output=True, text=True, timeout=15)
 
 
-def monitor_restore(iface):
+def monitor_restore(iface: str) -> None:
     """Put the radio back the way NetworkManager expects it. Safe to run any time."""
     ip, iw = _tool("ip"), _tool("iw")
     if iw and ip:
@@ -2723,7 +2761,7 @@ def monitor_restore(iface):
 _RADIO_OWNED = {}                    # iface -> lock held by this process for as long as it listens
 
 
-def own_radio(iface, acquire=None):
+def own_radio(iface: str, acquire: Callable[..., int] | None = None) -> int:
     """Make this process the one listener on a radio, or refuse. Survey and Sense both put the internal radio
     into monitor mode; two at once fought over its channel and one's clean-up pulled the radio from under the
     other. The claim is a lock held until this process ends, however it ends, so a crash never leaves the radio
@@ -2737,7 +2775,7 @@ def own_radio(iface, acquire=None):
     return _RADIO_OWNED[iface]
 
 
-def monitor_check(iface):
+def monitor_check(iface: str) -> None:
     """Refuse before touching anything: needs iw, a real Wi-Fi interface, one that is not connected, and one
     that nothing else is already listening on."""
     iw, ip = _tool("iw"), _tool("ip")
@@ -2751,7 +2789,7 @@ def monitor_check(iface):
     own_radio(iface)
 
 
-def monitor_setup(iface, channel):
+def monitor_setup(iface: str, channel: int) -> socket.socket:
     """Put the radio in monitor mode on a channel and return a raw socket reading it. The caller must restore."""
     iw, ip = _tool("iw"), _tool("ip")
     if _tool("nmcli"):
@@ -2766,7 +2804,8 @@ def monitor_setup(iface, channel):
     return sock
 
 
-def monitor_run(iface, channel, seconds, emit, only=None):
+def monitor_run(iface: str, channel: int, seconds: float, emit: Callable[[MonitorRecord], object],
+                only: str | None = None) -> None:
     """Listen on one channel for `seconds`, calling emit(record) every second. Restores the radio afterwards.
     `only` is one sender's address that is always reported in full when heard."""
     import signal
@@ -2774,7 +2813,7 @@ def monitor_run(iface, channel, seconds, emit, only=None):
         raise OSError("Monitor mode needs root: run it as 'sudo aiov2_ctl --wifi-listen'.")
     monitor_check(iface)
 
-    def stop(_sig, _frm):
+    def stop(_sig: int, _frm: object) -> NoReturn:
         raise KeyboardInterrupt
     old = signal.signal(signal.SIGTERM, stop)
     sock = None
@@ -2803,7 +2842,7 @@ def monitor_run(iface, channel, seconds, emit, only=None):
         signal.signal(signal.SIGTERM, old)
 
 
-def monitor_command(args):
+def monitor_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --wifi-listen [--iface wlan1] [--channel 6] [--seconds 3600] [--only aa:bb:cc:dd:ee:ff|-] [--json]   (passive, needs root)\n"
         "       aiov2_ctl --wifi-listen --restore [--iface wlan1]                                  (put the radio back to normal)\n"
@@ -2851,7 +2890,7 @@ def monitor_command(args):
             print(f"{iface} put back to normal.")
             return 0
 
-        def emit(rec):
+        def emit(rec: MonitorRecord) -> None:
             if as_json:
                 print(json.dumps(rec), flush=True)
             else:
@@ -2878,7 +2917,83 @@ DEAUTH_WINDOW, DEAUTH_ALERT = 5.0, 10
 _SURVEY_SUBTYPES = {8: "beacon", 5: "proberesp", 4: "probereq", 12: "deauth", 10: "disassoc"}
 
 
-def freq_to_channel(freq):
+class Dot11Info(TypedDict, total=False):
+    kind: str
+    tx: str
+    bssid: str
+    sta: str
+    ssid: str
+    channel: int | None
+    security: str
+    wps: bool
+    rcoi: list[str]
+    a: str
+    b: str
+    src: str
+    dst: str
+
+
+class ChannelActivity(TypedDict):
+    frames: int
+    bytes: int
+    seconds: float
+    per_second: float | None
+    note: NotRequired[str]
+
+
+class SurveyAccessPoint(TypedDict):
+    bssid: str
+    ssid: str
+    channel: int | None
+    security: str
+    rssi: float
+    beacons: int
+    first: float
+    last: float
+    rcoi: NotRequired[list[str]]
+
+
+class SurveyStation(TypedDict):
+    mac: str
+    bssid: str
+    rssi: float | None
+    frames: int
+    last: float
+
+
+class SurveyProbe(TypedDict):
+    mac: str
+    ssids: list[str]
+    count: int
+    rssi: float
+    last: float
+
+
+class SurveyDeauth(TypedDict):
+    bssid: str
+    frames: int
+    total: int
+
+
+class SurveyRemoteId(TypedDict):
+    addr: str
+    elements: str
+    rssi: int
+    last: float
+
+
+class SurveySnapshot(TypedDict):
+    t: float
+    channel: int | None
+    aps: list[SurveyAccessPoint]
+    stations: list[SurveyStation]
+    probes: list[SurveyProbe]
+    deauth: list[SurveyDeauth]
+    remote_id: list[SurveyRemoteId]
+    channels: dict[str, ChannelActivity]
+
+
+def freq_to_channel(freq: int | None) -> int | None:
     if not freq:
         return None
     if freq == 2484:
@@ -2890,11 +3005,11 @@ def freq_to_channel(freq):
     return None
 
 
-def _mac(b):
+def _mac(b: bytes) -> str:
     return ":".join(f"{x:02x}" for x in b)
 
 
-def _ies(buf):
+def _ies(buf: bytes) -> dict[int | str, bytes | bool]:
     """{element id: first body} for a run of information elements (stops quietly at anything malformed)."""
     out, pos = {}, 0
     while pos + 2 <= len(buf):
@@ -2910,7 +3025,7 @@ def _ies(buf):
     return out
 
 
-def roaming_consortiums(body):
+def roaming_consortiums(body: bytes) -> list[str]:
     """The organisation identifiers in a Roaming Consortium element (ID 111), as upper case hex: a count of the
     ones only ANQP lists, the lengths of the first two in one byte, then up to three identifiers. Laid out as
     hostapd writes it (hostapd_eid_roaming_consortium). Ones that are not 3 or 5 bytes long are left out."""
@@ -2931,7 +3046,7 @@ _NAN_RID_SERVICE = b"\x88\x69\x19\x9d\x92\x09"      # the hash of "org.opendrone
 REMOTE_ID_KEEP, REMOTE_ID_ROWS = 120.0, 64
 
 
-def remote_id_elements(raw, off):
+def remote_id_elements(raw: bytes, off: int) -> bytes:
     """The Remote ID vendor elements in one 802.11 frame, or b"" when it has none. A NAN frame carries the same
     counter and message pack in another wrapper, so it is handed back in the beacon's form and one parser
     (ops_agent.remoteid) reads both. Only these bytes are kept: nothing else in the frame is passed on."""
@@ -2963,7 +3078,7 @@ def remote_id_elements(raw, off):
     return b""
 
 
-def security_of(capability, ies):
+def security_of(capability: int, ies: dict[int | str, bytes | bool]) -> str:
     rsn = ies.get(48)
     if rsn is not None:
         akms = set()
@@ -2991,7 +3106,7 @@ def security_of(capability, ies):
     return "WEP" if capability & 0x10 else "Open"
 
 
-def parse_dot11(raw, off):
+def parse_dot11(raw: bytes, off: int) -> Dot11Info | None:
     """What a frame says about who is around, or None. Never reads past the header unless it must.
 
     Every result that names a sender carries "tx", the transmitter address (address 2). The signal strength in
@@ -3054,7 +3169,7 @@ def parse_dot11(raw, off):
     return None
 
 
-def channel_activity(counts, dwell):
+def channel_activity(counts: Mapping[int, Mapping[str, int]], dwell: Mapping[int, float]) -> dict[int, ChannelActivity]:
     """{channel: activity} from frame counts and the seconds each channel was actually listened to.
 
     Channels are listened to for different lengths of time (a failed channel change, or the report cycle, can
@@ -3078,16 +3193,16 @@ class Survey:
     """The tables a survey fills in. Feed it frames with see(); say how long each channel was listened to with
     listened(); read it with snapshot()."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.aps, self.stations, self.probes, self.deauth, self.channels = {}, {}, {}, {}, {}
         self.dwell, self.remote_id = {}, {}
 
-    def listened(self, channel, seconds):
+    def listened(self, channel: int | None, seconds: float) -> None:
         """Add `seconds` of actual listening on `channel` (only time the radio was really tuned there)."""
         if channel is not None and seconds > 0:
             self.dwell[channel] = self.dwell.get(channel, 0.0) + seconds
 
-    def see(self, raw, now):
+    def see(self, raw: bytes, now: float) -> Dot11Info | None:
         fields = radiotap_fields(raw)
         if not fields or fields[1]:
             return None
@@ -3153,7 +3268,7 @@ class Survey:
             d["last"] = now
         return info
 
-    def snapshot(self, now, channel=None):
+    def snapshot(self, now: float, channel: int | None = None) -> SurveySnapshot:
         aps = sorted(self.aps.items(), key=lambda kv: -kv[1]["rssi"])[:SURVEY_ROWS]
         stas = sorted(self.stations.items(), key=lambda kv: -kv[1]["last"])[:SURVEY_ROWS]
         probes = sorted(self.probes.items(), key=lambda kv: -kv[1]["last"])[:SURVEY_ROWS]
@@ -3184,7 +3299,7 @@ _KEEP_REASON = (10, 12)            # disassociation, deauthentication: the heade
 _EAPOL_SNAP = b"\xaa\xaa\x03\x00\x00\x00\x88\x8e"
 
 
-def _mesh_control_len(frame, at):
+def _mesh_control_len(frame: bytes, at: int) -> int | None:
     """The length of the 802.11s mesh control field starting at `at` (6, 12 or 18 bytes), or None when it cannot
     be read or uses the reserved address-extension value."""
     if len(frame) <= at or frame[at] & 3 == 3:
@@ -3192,7 +3307,7 @@ def _mesh_control_len(frame, at):
     return 6 + 6 * (frame[at] & 3)
 
 
-def _carries_eapol(frame, hdr, amsdu, mesh):
+def _carries_eapol(frame: bytes, hdr: int, amsdu: bool, mesh: bool) -> bool:
     """Whether the unprotected data frame body after `hdr` carries EAPOL, or might: in doubt, True.
 
     A plain body starts with its LLC/SNAP. An 802.11s mesh data frame has a mesh control field first. An A-MSDU
@@ -3221,7 +3336,7 @@ def _carries_eapol(frame, hdr, amsdu, mesh):
     return False
 
 
-def capture_keep(frame):
+def capture_keep(frame: bytes) -> bytes | None:
     """The part of one 802.11 frame (without radiotap) that may be written to a capture file, or None to drop it.
 
     Beacons, probe requests and probe responses are kept whole, as they are what lists networks and devices.
@@ -3265,7 +3380,8 @@ PCAP_FILE_CAP = 512 * 1024 * 1024        # a single survey capture stops growing
 PCAP_FREE_RESERVE = 200 * 1024 * 1024    # and stops while the disk's free space would fall below this
 
 
-def capture_room(written, add, free, cap=PCAP_FILE_CAP, reserve=PCAP_FREE_RESERVE):
+def capture_room(written: int, add: int, free: int | None, cap: int | None = PCAP_FILE_CAP,
+                 reserve: int = PCAP_FREE_RESERVE) -> bool:
     """True when `add` more bytes may be written to a capture: it stays within the byte `cap`, and the disk keeps
     at least `reserve` free afterwards. `free` None means the free space is unknown, so only the cap is checked;
     `cap` None means no byte cap. This is how a timed survey stops recording cleanly, keeping the valid capture
@@ -3286,7 +3402,8 @@ class PcapWriter:
 
     SNAPLEN = 4096
 
-    def __init__(self, path, owner=None, dir_fd=None, cap=PCAP_FILE_CAP, reserve=PCAP_FREE_RESERVE):
+    def __init__(self, path: str | os.PathLike[str], owner: pwd.struct_passwd | None = None, dir_fd: int | None = None,
+                 cap: int | None = PCAP_FILE_CAP, reserve: int = PCAP_FREE_RESERVE) -> None:
         self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
         if owner:
             try:
@@ -3297,7 +3414,7 @@ class PcapWriter:
         os.write(self.fd, header)
         self.cap, self.reserve, self.written, self.full = cap, reserve, len(header), False
 
-    def _free(self):
+    def _free(self) -> int | None:
         """Bytes free on the filesystem this capture is on, or None when it cannot be read."""
         try:
             st = os.fstatvfs(self.fd)
@@ -3305,7 +3422,7 @@ class PcapWriter:
         except OSError:
             return None
 
-    def write(self, raw, now):
+    def write(self, raw: bytes, now: float) -> bool:
         """Write what capture_keep allows of one radiotap frame. A frame whose radiotap header cannot be read is
         not written at all, and nothing is written once the capture is full. Returns True if anything was
         written."""
@@ -3326,11 +3443,11 @@ class PcapWriter:
         self.written += len(packet)
         return True
 
-    def close(self):
+    def close(self) -> None:
         os.close(self.fd)
 
 
-def _survey_owner():
+def _survey_owner() -> pwd.struct_passwd | None:
     """The user who ran sudo, so a capture file ends up in their own folder and belongs to them."""
     name = os.environ.get("SUDO_USER")
     if not name or os.geteuid() != 0:
@@ -3341,7 +3458,7 @@ def _survey_owner():
         return None
 
 
-def capture_folder_fd(folder, owner=None):
+def capture_folder_fd(folder: str | os.PathLike[str], owner: pwd.struct_passwd | None = None) -> int:
     """Open the capture folder, making it if need be, and return it as an open folder for files to be created in.
 
     Root makes this folder inside the calling user's home. Changing its owner by name would follow a link put
@@ -3369,7 +3486,7 @@ def capture_folder_fd(folder, owner=None):
     return dfd
 
 
-def survey_run(iface, band, seconds, emit, pcap=False):
+def survey_run(iface: str, band: str, seconds: float, emit: Callable[[SurveySnapshot], object], pcap: bool = False) -> None:
     import signal
     if os.geteuid() != 0:
         raise OSError("Surveying needs root: run it as 'sudo aiov2_ctl --wifi-survey'.")
@@ -3379,14 +3496,14 @@ def survey_run(iface, band, seconds, emit, pcap=False):
     writer, survey = None, Survey()
     if pcap:
         home = owner.pw_dir if owner else os.path.expanduser("~")
-        folder = os.path.join(home, "aiov2-captures")
+        folder = str(Path(home) / "aiov2-captures")
         dfd = capture_folder_fd(folder, owner)
         try:
             writer = PcapWriter(time.strftime("survey-%Y%m%d-%H%M%S.pcap"), owner, dir_fd=dfd)
         finally:
             os.close(dfd)
 
-    def stop(_sig, _frm):
+    def stop(_sig: int, _frm: object) -> NoReturn:
         raise KeyboardInterrupt
     old = signal.signal(signal.SIGTERM, stop)
     sock = None
@@ -3446,7 +3563,7 @@ def survey_run(iface, band, seconds, emit, pcap=False):
         signal.signal(signal.SIGTERM, old)
 
 
-def survey_command(args):
+def survey_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --wifi-survey [--iface wlan1] [--band 2g|5g|all] [--seconds 3600] [--pcap] [--json]   (passive, needs root)\n"
         "Hops between channels and lists the access points, stations, probe requests, deauthentication floods and\n"
@@ -3472,7 +3589,7 @@ def survey_command(args):
         print(usage)
         return 1
 
-    def emit(snap):
+    def emit(snap: SurveySnapshot) -> None:
         if as_json:
             print(json.dumps(snap), flush=True)
         else:
@@ -3524,12 +3641,12 @@ BT_SERVICES = {
 }
 
 
-def bt_cmd(opcode, params=b""):
+def bt_cmd(opcode: int, params: bytes = b"") -> bytes:
     """One HCI command packet."""
     return struct.pack("<BHB", 0x01, opcode, len(params)) + params
 
 
-def bt_scan_commands(extended, enable):
+def bt_scan_commands(extended: bool, enable: bool) -> list[bytes]:
     """The (parameters, enable) command packets for passive scanning, or just the one that switches it off."""
     if extended:
         on = bt_cmd(BT_OP_EXT_SCAN_ENABLE, struct.pack("<BBHH", 1 if enable else 0, 0, 0, 0))
@@ -3822,7 +3939,7 @@ class BtScan:
                                           advertisements=list(d.get("advertisements", ()))) for d in rows]}
 
 
-def _bt_wait(sock, opcode, timeout=2.0):
+def _bt_wait(sock: socket.socket, opcode: int, timeout: float = 2.0) -> int | None:
     """The status the controller gives for one command, feeding nothing else on. None if it never answers."""
     import select
     end = time.time() + timeout
@@ -3836,7 +3953,7 @@ def _bt_wait(sock, opcode, timeout=2.0):
     return None
 
 
-def _bt_send(sock, packet):
+def _bt_send(sock: socket.socket, packet: bytes) -> int | None:
     sock.send(packet)
     return _bt_wait(sock, struct.unpack_from("<H", packet, 1)[0])
 
@@ -3878,18 +3995,18 @@ class BtScanBusy:
         return False
 
 
-def bt_scan_run(adapter, seconds, emit):
+def bt_scan_run(adapter: str, seconds: float, emit: Callable[[BtSnapshot], object]) -> None:
     if os.geteuid() != 0:
         raise OSError("Bluetooth scanning needs root: run it as 'sudo aiov2_ctl --bt-scan'.")
     import fcntl
-    os.makedirs(os.path.dirname(BT_PHONE_LOCK), exist_ok=True)
+    Path(BT_PHONE_LOCK).parent.mkdir(parents=True, exist_ok=True)
     with open(BT_PHONE_LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with BtScanBusy():
             return _bt_scan_run(adapter, seconds, emit)
 
 
-def _bt_scan_run(adapter, seconds, emit):
+def _bt_scan_run(adapter: str, seconds: float, emit: Callable[[BtSnapshot], object]) -> None:
     import select
     import signal
     import socket
@@ -3898,7 +4015,7 @@ def _bt_scan_run(adapter, seconds, emit):
     if not os.path.isdir(f"/sys/class/bluetooth/{adapter}"):
         raise OSError(f"No Bluetooth adapter {adapter}. The internal card needs the USB rail on.")
 
-    def stop(_sig, _frm):
+    def stop(_sig: int, _frm: object) -> NoReturn:
         raise KeyboardInterrupt
     old = signal.signal(signal.SIGTERM, stop)
     sock, mode = None, None
@@ -3950,7 +4067,7 @@ def _bt_scan_run(adapter, seconds, emit):
         signal.signal(signal.SIGTERM, old)
 
 
-def bt_command(args):
+def bt_command(args: Iterable[str]) -> int:
     usage = (
         "Usage: aiov2_ctl --bt-scan [--adapter hci1] [--seconds 30] [--json]   (passive, needs root)\n"
         "Lists the Bluetooth Low Energy devices advertising nearby: name, address, maker and signal strength.\n"
@@ -3977,7 +4094,7 @@ def bt_command(args):
         return 1
     final = {}
 
-    def emit(snap):
+    def emit(snap: BtSnapshot) -> None:
         final.clear()
         final.update(snap)
         if as_json:

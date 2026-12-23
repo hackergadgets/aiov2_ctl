@@ -1,4 +1,7 @@
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import TypedDict
+import socket
 import sys
 import time
 import subprocess
@@ -173,7 +176,8 @@ def lora_owner(config: dict[str, object] | None = None) -> str:
     return value if isinstance(value, str) and value in LORA_OWNERS else "meshtastic"
 
 
-def _sudo_user_config(environ=None, euid=None, home_of=None) -> dict[str, object]:
+def _sudo_user_config(environ: Mapping[str, str] | None = None, euid: int | None = None,
+                      home_of: Callable[[str], str] | None = None) -> dict[str, object]:
     """Under sudo, the settings of the user who ran it. A choice saved without root lands in that user's own
     settings, and the app switches rails through sudo, so root has to look there or it would start meshtasticd
     on a radio that was handed to something else. Only the owner name is ever taken from it, from a fixed list."""
@@ -186,7 +190,7 @@ def _sudo_user_config(environ=None, euid=None, home_of=None) -> dict[str, object
         return {}
     try:
         home = (home_of or (lambda name: pwd.getpwnam(name).pw_dir))(user)
-        with open(os.path.join(home, ".config", "aiov2_ctl", "config.json")) as f:
+        with open(Path(home) / ".config" / "aiov2_ctl" / "config.json") as f:
             data = json.load(f)
     except (KeyError, OSError, ValueError):
         return {}
@@ -201,7 +205,8 @@ def _quiet_ok(argv: list[str]) -> bool:
         return False
 
 
-def lora_stacks(ok=_quiet_ok, which=None, exists=None) -> dict[str, dict[str, bool]]:
+def lora_stacks(ok: Callable[[list[str]], bool] = _quiet_ok, which: Callable[[str], str | None] | None = None,
+                exists: Callable[[str], bool] | None = None) -> dict[str, dict[str, bool]]:
     """{'meshtastic' | 'meshcore' | 'reticulum': {'installed': bool, 'running': bool}}. Read only.
 
     Meshtastic is its service. MeshCore is the uConsole MeshCore console (meshcore-console), seen by its
@@ -324,7 +329,7 @@ def gps_systems_choice(config: dict[str, object] | None = None) -> str | None:
     return value if isinstance(value, str) and value in GPS_SYSTEMS else None
 
 
-def gps_systems_heard(lines) -> str | None:
+def gps_systems_heard(lines: Iterable[str]) -> str | None:
     """Which choice these receiver lines belong to, going by who the satellites in view reports are about."""
     seen = {line[1:3] for line in lines if line[3:6] == "GSV"}
     if seen & {"BD", "GB"}:
@@ -332,18 +337,18 @@ def gps_systems_heard(lines) -> str | None:
     return "glonass" if "GL" in seen else None
 
 
-def gps_systems_talk(choice: str | None, wait: float = 25.0, settle: float = 12.0, connect=None,
-                     clock=time.monotonic) -> tuple[str | None, str | None]:
+def gps_systems_talk(choice: str | None, wait: float = 25.0, settle: float = 12.0,
+                     connect: Callable[..., socket.socket] | None = None,
+                     clock: Callable[[], float] = time.monotonic) -> tuple[str | None, str | None]:
     """Listen through gpsd, send `choice` if it is given and different, and listen again.
     Returns (systems heard, None) or (systems heard, what went wrong). Never prints or keeps a position."""
-    import socket
     try:
         conn = (connect or socket.create_connection)(("127.0.0.1", 2947), timeout=2)
     except OSError:
         return None, "gpsd is not running, and this goes through gpsd"
     pending = b""
 
-    def listen(until, done):
+    def listen(until: float, done: Callable[[list[str]], object]) -> list[str]:
         nonlocal pending
         lines: list[str] = []
         while clock() < until and not done(lines):
@@ -384,12 +389,12 @@ def gps_systems_talk(choice: str | None, wait: float = 25.0, settle: float = 12.
 GPS_BAUD = 9600                     # what the board's receiver talks at from power on
 
 
-def gps_help_gpsd(tries: int = 4, connect=None, clock=time.monotonic) -> bool | None:
+def gps_help_gpsd(tries: int = 4, connect: Callable[..., socket.socket] | None = None,
+                  clock: Callable[[], float] = time.monotonic) -> bool | None:
     """After the GPS rail comes on: if gpsd does not hear the receiver at once, tell gpsd the speed.
 
     With the rail off gpsd keeps guessing at a silent port, and was seen to stay lost for over half a minute after
     power came back. Told the speed, it heard the receiver in about a second. True when heard, None without gpsd."""
-    import socket
     try:
         conn = (connect or socket.create_connection)(("127.0.0.1", 2947), timeout=2)
     except OSError:
