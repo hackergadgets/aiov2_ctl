@@ -26,10 +26,18 @@ def _rails(win):
     return dongles.rails_for_radio((getattr(win, "snap", None) or {}).get("rails"))
 
 
-def open_tab(win, name, then=None, later=None):
-    """Go to a tab by name. A GPS, LoRa, SDR or Radio tab hidden only because its rail is off is offered through
-    the usual rail question; after a yes the tab opens as soon as the rail is up (resume_pending_tab). `then`
-    runs once the tab is showing. True when the tab opened or is on its way."""
+def _question(rail, text, note=""):
+    """The usual question. For the USB rail it also says what switching it can drop."""
+    if rail == "USB":
+        text = f"{text} {USB_DROPS}"
+    return f"{note} {text}" if note else text
+
+
+def open_tab(win, name, then=None, later=None, note=None):
+    """Go to a tab by name. A GPS, LoRa, SDR, Radio or Bluetooth tab hidden only because its rail is off is offered
+    through the usual rail question; after a yes the tab opens as soon as the rail is up (resume_pending_tab). `then`
+    runs once the tab is showing. `note(rail)` gives any extra caution (the brown-out one). True when the tab opened
+    or is on its way."""
     offer = resources.tab_offer(name, win.names, _rails(win))
     if offer["kind"] == "open":
         win.goto(offer["index"])
@@ -41,7 +49,7 @@ def open_tab(win, name, then=None, later=None):
     if (offer["kind"] != "rail_on" or win.rail_busy
             or (name == "Radio" and not win.settings.get("radio_tab"))):
         return False
-    if not win.ask(offer["text"]):
+    if not win.ask(_question(offer["rail"], offer["text"], note(offer["rail"]) if note else "")):
         return False
     # The question runs a nested event loop: the rail may have changed under it.
     if win.rail_busy or _rails(win).get(offer["rail"]) != "off":
@@ -53,7 +61,10 @@ def open_tab(win, name, then=None, later=None):
     def expire():
         if getattr(win, "pending_tab", None) is request:
             win.pending_tab = None
-            win.say(f"{offer['label']} power did not become ready. Try again.")
+            if _rails(win).get(offer["rail"]) == "on":
+                win.say(f"The {offer['label']} rail is on, but the {name} tab did not appear.")
+            else:
+                win.say(f"{offer['label']} power did not become ready. Try again.")
 
     if later is not None:
         later(WAIT_MS, expire)
@@ -63,7 +74,7 @@ def open_tab(win, name, then=None, later=None):
 def resume_pending_tab(win, later=None):
     """Finish a confirmed open_tab once the rail is up and its tab has appeared. Called after each tab rebuild."""
     request = getattr(win, "pending_tab", None)
-    if request is None or request[0] not in win.names:
+    if not isinstance(request, tuple) or request[0] not in win.names:
         return False
     win.pending_tab = None
     if later is not None:
@@ -82,10 +93,7 @@ def offer_rail(win, consumer, rail, required=True, note=""):
     kind, text = resources.rail_offer(consumer, rail, _rails(win), win.rail_busy)
     if kind != "ask":
         return text
-    if rail == "USB":
-        text = f"{text} {USB_DROPS}"
-    if note:
-        text = f"{note} {text}"
+    text = _question(rail, text, note)
     label = resources.RAIL_LABEL.get(rail, rail)
     if not win.ask(text):
         return f"{consumer} needs the {label} rail on." if required else ""

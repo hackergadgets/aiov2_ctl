@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import data as appdata, flipper_session, home_awareness, home_tiles, pixel, runtime, sitrep_strip, slideswitch, statusbar
+from . import data as appdata, flipper_session, home_awareness, home_tiles, pixel, resources, runtime, sitrep_strip, slideswitch, statusbar
 
 SLOW_SECONDS = 10
 
@@ -287,8 +287,9 @@ def shown_tile_names(names, hidden):
 
 
 def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_count=None,
-                  seeker=None, passes=(), now=0):
-    """Immutable (tab, state, summary) records from held readings, in display order."""
+                  seeker=None, passes=(), now=0, bluetooth_off=False):
+    """Immutable (tab, state, summary) records from held readings, in display order. `bluetooth_off` keeps the
+    Bluetooth tile while its tab is hidden because the USB rail is off: pressing it asks for the rail."""
     def reading(key):
         record = radio.get(key) or {}
         return record.get("state", "idle"), record.get("data") or {}
@@ -305,7 +306,8 @@ def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_co
     else:
         tiles.append(("Wi-Fi", "Idle", count(wifi_count, "network") if wifi_count is not None else "Ready to scan"))
     state, bt = reading("bt")
-    tiles.append(("Bluetooth", "Running" if state == "active" else "Idle",
+    tiles.append(("Bluetooth", "Off", "The USB rail is off") if bluetooth_off else
+                 ("Bluetooth", "Running" if state == "active" else "Idle",
                   count(bt.get("heard_count"), "device") if state == "active" else "Ready to scan"))
     state, _ = reading("mesh")
     tiles.append(("LoRa", "Running" if state == "active" else state.capitalize(),
@@ -672,8 +674,11 @@ def build_panel(win):
                     if radio["mesh"]["state"] == "active" and engine is not None:
                         with engine.lock:
                             mesh_count = len(engine.node_info)
+                    off = resources.tab_offer("Bluetooth", names, snap.get("rails"))["kind"] == "rail_on"
                     tiles = feature_tiles(
-                        radio, shown_tile_names(names, (getattr(win, "settings", None) or {}).get(HIDDEN_TILES_KEY)),
+                        radio, shown_tile_names((*names, "Bluetooth") if off else names,
+                                                (getattr(win, "settings", None) or {}).get(HIDDEN_TILES_KEY)),
+                        bluetooth_off=off,
                         wifi_scanning=getattr(getattr(win, "wifi_panel", None), "running", False),
                         wifi_count=wifi[0] if wifi else None, mesh_count=mesh_count,
                         seeker=getattr(pages.get("SDR"), "seeker", None),
@@ -1425,6 +1430,8 @@ def build_panel(win):
                     tab = home_tiles.tab_for(self.tiles[n][0])
                     if tab in getattr(win, "names", ()):
                         win.goto(win.names.index(tab))
+                    elif tab == "Bluetooth":
+                        win.open_tab(tab)           # hidden with its rail off: asks the usual rail question
                 return
             if kind == "interface":
                 if not self.tiles_view:

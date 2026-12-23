@@ -288,12 +288,12 @@ def plan(target_consumer, target_needs, held, background_users,
 
 # ---- offering a rail from the place that needs it
 #
-# The GPS, LoRa, SDR and Radio tabs only exist while their rail is on, so a link to one of them (a shortcut, a
-# Tool index row, a saved favourite) has nowhere to go while the rail is off. Rather than a dead control, the
-# link asks the same question a tab move asks. Rail labels are the ones the prompts use; RAIL_KEY gives the
-# board's own name for each (data.RAILS).
-TAB_RAIL = {"GPS": "GPS", "LoRa": "LoRa", "SDR": "SDR", "Radio": "SDR"}
-RAIL_KEY = {"SDR": "SDR", "GPS": "GPS", "LoRa": "LORA"}
+# The GPS, LoRa, SDR and Radio tabs only exist while their rail is on, and Bluetooth only while the internal card is
+# there, which is on the USB rail. So a link to one of them (a shortcut, a Tool index row, a saved favourite) has nowhere
+# to go while the rail is off. Rather than a dead control, the link asks the same question a tab move asks. Rail labels
+# are the ones the prompts use; RAIL_KEY gives the board's own name for each (data.RAILS).
+TAB_RAIL = {"GPS": "GPS", "LoRa": "LoRa", "SDR": "SDR", "Radio": "SDR", "Bluetooth": "USB"}
+RAIL_KEY = {"SDR": "SDR", "GPS": "GPS", "LoRa": "LORA", "USB": "USB"}
 RAIL_LABEL = {key: label for label, key in RAIL_KEY.items()}
 
 

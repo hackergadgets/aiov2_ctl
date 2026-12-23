@@ -125,3 +125,46 @@ def test_the_view_is_remembered_and_the_tiles_open_their_tabs(offline_layout, tm
     finally:
         win.close()
         offline_layout(win)
+
+
+def test_bluetooth_stays_on_home_while_the_usb_rail_is_off_and_asks_for_it(offline_layout, tmp_path, monkeypatch):
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtWidgets import QApplication
+    from ops_gui import app, data, rail_links
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr("ops_gui.port_activity.sample", lambda *args: {})
+    qt = QApplication.instance() or QApplication([])
+    assert data.save_settings({"guided_tour_seen": True, "theme": "dark", "home_tab": True, ht.VIEW_KEY: True})
+    win = app.build_window()
+    try:
+        card, asked, switched = [False], [], []
+        win.bt_available = lambda: card[0]
+        monkeypatch.setattr(win, "ask", lambda text: (asked.append(text), len(asked) > 1)[1])
+        monkeypatch.setattr(win, "arbitrate_rail", lambda rail, on: switched.append((rail, on)))
+        win.resize(1280, 720)
+        win.show()
+        qt.processEvents()
+
+        def rail(state, at):
+            win.show_snapshot(data.SnapshotResult({"rails": {"USB": state}}, at, None))
+            home.refresh(True)
+            return {tile[0]: (i, tile[1]) for i, tile in enumerate(home.tiles)}
+
+        home = win.pages["Home"]
+        win.goto(list(win.names).index("Home"))
+        tiles = rail("off", 100)
+        assert "Bluetooth" not in win.names and tiles["Bluetooth"][1] == "Off"
+        press = ("tile", tiles["Bluetooth"][0])
+        home.activate(press)
+        assert len(asked) == 1 and rail_links.USB_DROPS in asked[0] and not switched       # no: left alone
+        home.activate(press)
+        assert switched == [("USB", True)] and win.pending_tab[0] == "Bluetooth"
+        assert "Bluetooth" not in rail("on", 101)                   # on, and the card has not been seen yet
+        assert win.pending_tab[0] == "Bluetooth"                    # still waiting: a snapshot must not drop it
+        card[0] = True
+        rail("on", 102)
+        qt.processEvents()
+        assert win.current_name() == "Bluetooth" and win.pending_tab is None
+    finally:
+        win.close()
+        offline_layout(win)

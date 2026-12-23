@@ -62,7 +62,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Wi-Fi, Tools, Everything, Credits, Help, Settings | always |
 | Home | unless you turn it off in Settings > General |
 | Shortcuts | unless you turn it off in Settings > General |
-| Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
+| Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail). With the rail off, its tile in the Home feature view, its Shortcuts tile and its Tool index entry offer to turn the rail on, and ask first |
 | Network | when the uConsole has a wired network port |
 | GPS, LoRa, SDR | while that rail is on |
 | Flipper | while a Flipper Zero is plugged in |

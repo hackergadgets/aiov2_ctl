@@ -1027,7 +1027,8 @@ def build_window(plugin_registry=None):
             """Go to a tab by name, for links from other pages (Shortcuts, the Tool index, Favourites). A tab
             hidden only because its rail is off is offered through the usual rail question (rail_links)."""
             from . import rail_links
-            return rail_links.open_tab(self, name, then, later=QTimer.singleShot)
+            return rail_links.open_tab(self, name, then, later=QTimer.singleShot,
+                                       note=lambda rail: data.rail_warning(rail, True, self.snap))
 
         def resume_pending_tab(self):
             from . import rail_links
@@ -3535,7 +3536,7 @@ def build_window(plugin_registry=None):
                 self.runtime.use_known_size(size)
             self.runtime.feed((snap or {}).get("power"))
             want = getattr(self, "pending_tab", "")
-            if want:
+            if want and isinstance(want, str):     # --tab; a tuple is a link waiting for its rail (rail_links)
                 self.pending_tab = ""
                 self.rebuild_tabs()
                 top, _, subname = want.partition("/")

@@ -19,7 +19,7 @@ TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder
         "Apps", "Windows", "Tools", "Comms plan", "Everything", "Credits", "Help", "Wiki", "Library", "Ghost hunt",
         "IGA", "Media", "Together", "Local chat")
 BROWSER = "https://all.api.radio-browser.info"              # public domain, kept by its community
-TAB_RAIL = {"GPS": "GPS", "LoRa": "LORA", "SDR": "SDR", "Radio": "SDR"}
+TAB_RAIL = {"GPS": "GPS", "LoRa": "LORA", "SDR": "SDR", "Radio": "SDR", "Bluetooth": "USB"}
 TAB_PORT = {"GPS": "gps", "LoRa": "lora", "SDR": "sdr", "Radio": "sdr", "Wi-Fi": "wifi", "Bluetooth": "bt",
             "Media": "audio"}
 RAIL_PORT = {"GPS": "gps", "LORA": "lora", "SDR": "sdr", "USB": "usb-c"}
