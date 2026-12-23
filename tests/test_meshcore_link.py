@@ -167,3 +167,50 @@ def test_conversation_sidebar_state():
     assert conversation_sidebar_state() == (False, "Show conversations")
     assert conversation_sidebar_state(True) == (True, "Hide conversations")
     assert conversation_sidebar_state(False) == (False, "Show conversations")
+
+
+def test_the_pages_fit_the_real_meshcore_session(monkeypatch):
+    """Home, the radar and the other pages call the engine by Meshtastic's names. A mock has every name, so this
+    uses the real link and engine; only the outside client library is stood in for."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QCheckBox
+    from ops_agent.meshcore_engine import MeshCoreEngine
+    from ops_gui import kit_alerts, lora_panel, radio_snapshot
+
+    heard = datetime.fromtimestamp(1700000000)
+    peer = SimpleNamespace(peer_id="abc", display_name="Alice", last_advert_time=heard, latitude=53.4, longitude=-1.5)
+    engine = MeshCoreEngine(start_threads=False)
+    engine.c, engine.active = SimpleNamespace(list_peers=lambda: [peer]), True
+    link = ml.MeshCoreLink(SimpleNamespace(engine=engine))
+    link.engine = engine
+    win = SimpleNamespace(mesh_hub=SimpleNamespace(engine=link), snap={"rails": {"LORA": "on"}}, settings={}, theme="dark")
+    assert radio_snapshot.capture(win, include=("mesh",))["mesh"]["data"]["node_info"] == {}      # before the first poll
+
+    snap = link.snapshot()
+    held = radio_snapshot.capture(win, include=("mesh",))["mesh"]
+    assert held["state"] == "active" and held["data"]["node_info"] == snap["node_info"]
+    assert held["data"]["last_rx_time"] == 1700000000
+    assert radio_snapshot.capture(win, include=("mesh",), summary=True)["mesh"]["data"]["node_info"] == {}
+    with link.lock:                                         # how Home counts the nodes for its tile
+        assert len(link.node_info) == 1
+
+    monkeypatch.setattr(kit_alerts, "load", lambda: kit_alerts.config({}))
+    switch = type("Switch", (QCheckBox,), {"show_state": lambda self, on: self.setChecked(on)})
+    panel, _, _ = lora_panel.build_panel(win, switch)
+    try:
+        page = panel.radar_page
+        page.update_from(link, snap, None)
+        assert "Alice" in page.alerts.toPlainText() and "1 km" in page.ring.text()
+        page.adjust(1)
+        page.update_from(link, link.snapshot(), None)
+        assert "2 km" in page.ring.text()
+        for _ in range(9):
+            page.adjust(1)
+        assert link.proximity_radius_km == 10.0
+    finally:
+        panel.deleteLater()
+
+    engine.active = False                                   # the radio was lost
+    assert radio_snapshot.capture(win, include=("mesh",))["mesh"]["state"] == "idle"

@@ -13,6 +13,8 @@ from . import bootstrap, companions, handoff
 from .power import debug, log
 from . import delivery, geo, nodeid
 
+PROXIMITY_RADII_KM = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
+
 
 def _pubsub():
     """The publish and subscribe bus the Meshtastic library announces packets and connection changes on, or
@@ -885,7 +887,7 @@ class LoRa:
 
     def adjust_proximity_radius(self, step):
         with self.lock:
-            radii = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0]
+            radii = PROXIMITY_RADII_KM
             try:
                 idx = min(range(len(radii)), key=lambda i: abs(radii[i] - self.proximity_radius_km))
             except ValueError:
