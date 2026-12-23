@@ -2,7 +2,7 @@
 
 ## Unreleased on fork beta
 
-- The Bluetooth scan waits and starts again when the internal card resets itself on the first command after a rest, instead of stopping with "Broken pipe".
+- The Bluetooth scan waits and starts again when the internal card resets itself as the scan starts, instead of stopping with "Broken pipe".
 
 - Flipper Zero, from the uConsole:
   - Start the USB-UART Bridge for the Wi-Fi board, copy Marauder logs and captures to your private folder, and see whether the Flipper is charging. (#22, #37)
