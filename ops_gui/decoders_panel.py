@@ -40,7 +40,7 @@ DECODERS = (
          ("rtl_fm", "direwolf"), None, None),
     Spec("adsb", "ADS-B aircraft",
          "Aircraft positions from Mode S and ADS-B.",
-         ("readsb",), None, "Shown on the Map tab, drawn over the offline cached tiles."),
+         ("readsb",), None, "Listed here. Also on the Map tab while readsb.service has the dongle."),
     Spec("wxsat", "Weather satellites",
          "Meteor-M LRPT weather-satellite passes.",
          ("satdump", "nice"), None,
@@ -232,6 +232,14 @@ def status_text(ready, missing):
 
 RECORDING = frozenset(("tetra", "epirb"))       # read and classify a saved IQ recording, picked by the user
 NON_RECEIVERS = RECORDING | {"adsb", "p25dmr", "remotes"}
+
+
+def holds_receiver(card):
+    """Whether a running card has the SDR dongle. ADS-B has it only when readsb.service does not."""
+    return card.running() and (card.spec.key not in NON_RECEIVERS or getattr(
+        getattr(card, "adapter", None), "receiving", False))
+
+
 MAX_LINES = 200
 AIR_WEATHER = ("acars", "vdl2", "sonde", "pager", "wxsat")
 RUNNABLE = AIR_WEATHER + ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr",
@@ -431,30 +439,82 @@ def _kw(popen, run):
     return kw
 
 
-class AdsbAdapter(_Adapter):
-    """readsb owns its own dongle as a service, so this reads its aircraft.json. Fails closed when the file is
-    absent (readsb not running) rather than claiming anything is heard."""
+class AdsbRun:
+    """A receiver of our own (cli_decode.AdsbReceiver), started, watched and ended on its own thread."""
 
-    def __init__(self, path=None, read=None):
+    def __init__(self, make):
+        import threading
+        self.make, self.path, self.from_service, self.error, self.done = make, None, False, "", False
+        self.end = threading.Event()
+        self.thread = threading.Thread(target=self._work, daemon=True)
+        self.thread.start()
+
+    def _work(self):
+        receiver = None
+        try:
+            receiver = self.make()
+            receiver.start()
+            self.from_service, self.path = receiver.from_service, receiver.path
+            while not self.end.wait(0.5):
+                receiver.check()
+        except Exception as exc:                # said on the card
+            self.error = str(exc)[:200] or "The receiver stopped."
+        finally:
+            try:
+                if receiver is not None:
+                    receiver.stop()
+            except Exception as exc:
+                self.error = self.error or str(exc)[:200]
+            self.done = True
+
+
+class AdsbAdapter(_Adapter):
+    """Reads the aircraft.json of readsb.service. When there is none it listens with a readsb of its own, if one is
+    installed, and fails closed rather than claiming anything is heard."""
+
+    def __init__(self, path=None, read=None, live=None):
         super().__init__()
+        self.live, self.run = live, None
         from ops_agent import aircraft
         self.path = path or aircraft.AIRCRAFT_FILE
         self.read = read or (lambda p: open(p).read())
         self.on = False
         self._aircraft = []
 
-    def start(self, arg=None):
-        self.on = True
-        return self.poll()
+    @property
+    def receiving(self):
+        """Whether this card, not the service, has the dongle or is taking it or letting it go."""
+        return self.run is not None and not self.run.done and not self.run.from_service
+
+    def start(self, arg=None, request=None):
+        if self.run is not None and not self.run.done:
+            return (True, self.status) if self.on else (False, "Still letting go of the receiver. Try again in a moment.")
+        self.run, self.on, self._aircraft = None, True, []
+        ok, words = self.poll()
+        if ok or not (self.live or shutil.which("readsb")):
+            return ok, words
+        reason = request() if request is not None else ""
+        if reason:
+            self.status = reason
+            return False, reason
+        from ops_agent import cli_decode
+        self.run, self.on, self.status = AdsbRun(self.live or cli_decode.AdsbReceiver), True, "Starting"
+        return True, self.status
 
     def poll(self):
         from ops_agent import aircraft
         if not self.on:
             return False, "Stopped"
+        run = self.run
+        if run is not None and run.done:
+            self.on, self.status = False, run.error or "Stopped"
+            return False, self.status
         try:
-            got = aircraft.parse(self.read(self.path))
+            got = aircraft.parse(self.read(run.path or "" if run else self.path))
         except OSError:
             got = None
+        if got is None and run is not None:
+            return True, self.status            # still starting, or caught between two writes
         if got is None:
             self.on = False
             self.status = "readsb is not running (no %s)" % self.path
@@ -468,7 +528,8 @@ class AdsbAdapter(_Adapter):
         for row in got:
             if not isinstance(row.get("seen"), (int, float)) or row["seen"] < aircraft.HEARD_S:
                 self.heard("position", row)
-        self.status = "%d aircraft" % len(got)
+        ours = run is not None and not run.from_service
+        self.status = "%d aircraft, %s" % (len(got), "heard by this card" if ours else "from readsb.service")
         return True, self.status
 
     def running(self):
@@ -476,6 +537,8 @@ class AdsbAdapter(_Adapter):
 
     def stop(self):
         self.on = False
+        if self.run is not None:
+            self.run.end.set()                  # it lets go on its own thread
         self.status = "Stopped"
 
     def positions(self):
@@ -1310,7 +1373,7 @@ def start_decoder(adapter, spec, arg=None, which=shutil.which, *, request=None):
         return False, status_text(ready, missing)
     if adapter is None:
         return False, "No runner for this decoder"
-    if isinstance(adapter, NavtexAdapter):
+    if isinstance(adapter, (NavtexAdapter, AdsbAdapter)):
         return adapter.start(arg, request=request)
     if request is not None and spec.key not in NON_RECEIVERS:
         reason = request()
@@ -1378,7 +1441,7 @@ def build_panel(win, Switch=None):
 
         def owners():
             active = {other.spec.title: other.adapter for other in cards
-                      if other is not card and other.spec.key not in NON_RECEIVERS and other.running()}
+                      if other is not card and holds_receiver(other)}
             if panel is not None:
                 engine = panel.sdr
                 if engine is not None or panel.starting or panel.bias_busy:

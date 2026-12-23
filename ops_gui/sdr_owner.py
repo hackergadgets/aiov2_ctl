@@ -134,12 +134,13 @@ def choose(win, owner, done=None, ask_with=ask_controller, background=None, soun
 
 def radio_on(win, owner=""):
     """Whether this app has a receiver going, other than the decoder that was chosen."""
-    from .decoders_panel import NON_RECEIVERS
+    from .decoders_panel import holds_receiver
     pages = getattr(win, "pages", None) or {}
     panel = pages.get("SDR")
     if panel is not None and (panel.sdr is not None or panel.starting):
         return True
-    return any(card.running() and card.spec.key != owner and card.spec.key not in NON_RECEIVERS
+    # The ADS-B card's own receiver is not the readsb service that "adsb" stands for.
+    return any(holds_receiver(card) and (card.spec.key != owner or owner == "adsb")
                for card in getattr(pages.get("Decoders"), "cards", ()))
 
 

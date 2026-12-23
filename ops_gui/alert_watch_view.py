@@ -82,12 +82,12 @@ class AlertWatch:
 
     def holder(self):
         """What else has the receiver, in words, or ""."""
-        from .decoders_panel import NON_RECEIVERS
+        from .decoders_panel import holds_receiver
         panel = getattr(self.win, "pages", {}).get("SDR")
         if getattr(panel, "sdr", None) is not None:
             return "%s is using the receiver." % getattr(self.win, "res_held", {}).get("sdr", "SDR")
         for card in self.cards():
-            if card.spec.key not in FEEDS and card.spec.key not in NON_RECEIVERS and card.running():
+            if card.spec.key not in FEEDS and holds_receiver(card):
                 return f"{card.spec.title} is using the receiver."
         return ""
 

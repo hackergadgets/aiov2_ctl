@@ -161,6 +161,8 @@ Debian 13 builds `readsb` without RTL-SDR support. On its own it stops at once w
 - The bias tee setting above follows whichever service opens the dongle.
 - If a later `readsb` can read the dongle itself, the next install or update takes the feed away.
 
+`aiov2_ctl --decode adsb`, a scheduled ADS-B decode and the ADS-B card on the Decoders tab work on Debian 13 too, without the service and without `sudo`. They need `rtl_sdr`. For as long as they listen they run the same feed with a `readsb` of their own, on a free port that only this machine can reach and in a folder that is removed afterwards. If `readsb.service` already has the dongle they read its aircraft instead and say so: with `--json` each one has `"heard_by": "readsb.service"`.
+
 To set it up on a system that already has `readsb`:
 
 ```bash

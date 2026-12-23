@@ -19,6 +19,7 @@ The pure parts here (argument parsing and the
 text/JSON formatting) are covered by tests with the backend faked; see tests/test_cli_decode.py.
 """
 
+import contextlib
 import importlib.util
 import json
 import math
@@ -26,7 +27,9 @@ import math
 from . import cli_common, dongles
 import os
 import select
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -293,31 +296,136 @@ def _for_receiver(argv):
         raise DecodeError(str(exc)) from exc
 
 
-def drive_adsb(seconds, as_json):
-    from . import aircraft, maplayer, sdr
-    _require_tool("readsb", "install readsb")
-    helper = _acquire_dongle()
-    try:
-        with tempfile.TemporaryDirectory(prefix="adsb-") as directory:
-            path = os.path.join(directory, "aircraft.json")
-            store = maplayer.TrackStore()
-            proc = subprocess.Popen(
-                _for_receiver(["readsb", "--quiet", "--device-type", "rtlsdr",
-                               "--write-json", directory, "--write-json-every", "1"]),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def _controller():
+    from ops_gui import battery_guard
+    return battery_guard.controller()
+
+
+class AdsbReceiver:
+    """Aircraft for one listener until stop(): the ones readsb.service hears when it has the dongle, else a readsb of
+    our own. One built without RTL-SDR support, as Debian 13's is, is fed by the controller's --adsb-feed. No root."""
+
+    STALE_S = 15            # aircraft.json is written about once a second
+
+    def __init__(self, controller=_controller):
+        self.controller = controller
+        self.path = None
+        self.from_service = self.feeding = False
+        self._helper = self._folder = self._proc = None
+
+    def _service_has_dongle(self, ctl, path):
+        if ctl is None or not os.access(path, os.R_OK):
+            return False
+        state = ctl.sdr_owner_state()
+        return state["readable"] and any(h["id"] == "readsb.service" for h in state["holders"])
+
+    def start(self):
+        from . import aircraft
+        _require_tool("readsb", "install readsb")
+        ctl = self.controller()
+        if self._service_has_dongle(ctl, aircraft.AIRCRAFT_FILE):
+            self.path, self.from_service = aircraft.AIRCRAFT_FILE, True
+            return
+        self.feeding = ctl is not None and not ctl.readsb_reads_rtlsdr()
+        if self.feeding:
+            _require_tool("rtl_sdr", "apt install rtl-sdr")
+        self._helper = _acquire_dongle()
+        try:
+            self._folder = tempfile.TemporaryDirectory(prefix="adsb-")
+            self.path = os.path.join(self._folder.name, "aircraft.json")
+            argv = _for_receiver(["readsb", "--quiet", "--device-type", "rtlsdr"])
+            if self.feeding:
+                env = {**os.environ, "RECEIVER_OPTIONS": shlex.join(argv[1:]), "DECODER_OPTIONS": "", "NET_OPTIONS": "",
+                       "JSON_OPTIONS": "", ctl.ADSB_PRIVATE_ENV: self._folder.name}
+                self._proc = subprocess.Popen([sys.executable, "-B", ctl.__file__, "--adsb-feed"], env=env, text=True,
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT)
+            else:
+                self._proc = subprocess.Popen(
+                    argv + ["--write-json", self._folder.name, "--write-json-every", "1"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except BaseException:
+            self.stop()
+            raise
+
+    def check(self):
+        """Raise DecodeError when it is no longer listening."""
+        if self.from_service:
             try:
-                for _ in _collect_window(seconds, POLL_S):
-                    if proc.poll() is not None:
-                        raise DecodeError("readsb exited before the capture finished. Debian 13's cannot read the "
-                                          "dongle itself: use aiov2_ctl --sdr-owner adsb --yes instead")
-                    aircraft.read_file(store, path)
+                fresh = time.time() - os.stat(self.path).st_mtime < self.STALE_S
+            except OSError:
+                fresh = False
+            if not fresh:
+                raise DecodeError("readsb.service stopped listing aircraft before the capture finished")
+        elif self._proc.poll() is not None:
+            # The feed ends with one line saying why, then what the program itself said, indented.
+            said = self._proc.stdout.read().splitlines() if self.feeding else []
+            why = [line for line in said if line and not line.startswith(" ")]
+            raise DecodeError(why[-1] if why else "readsb exited before the capture finished. Check that the dongle is "
+                              "plugged in and has power")
+
+    def wait_ready(self, seconds=15.0):
+        """Give the programs time to start, so a short capture is not spent on that."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until and not os.path.exists(self.path):
+            self.check()
+            time.sleep(0.1)
+
+    def stop(self):
+        """Safe to call twice. The feed needs a moment to let go of the dongle and end its own programs."""
+        from . import sdr
+        proc, self._proc = self._proc, None
+        folder, self._folder = self._folder, None
+        helper, self._helper = self._helper, None
+        try:
+            sdr.terminate_process(proc, 12 if self.feeding else 0.5)
+        finally:
+            try:
+                if folder is not None:
+                    folder.cleanup()
             finally:
-                sdr.terminate_process(proc)
-            if not os.path.exists(path):
-                raise DecodeError("readsb did not produce aircraft.json during capture")
-            return _track_rows(store)
+                if helper is not None:
+                    helper._drop_lock()
+
+
+def _set_signals(handler, *numbers):
+    """Set a handler for signals that are not being ignored, and return the old ones. Nothing off the main thread."""
+    old = {}
+    for number in numbers:
+        if signal.getsignal(number) != signal.SIG_IGN:
+            with contextlib.suppress(ValueError):
+                old[number] = signal.signal(number, handler)
+    return old
+
+
+def _interrupted(*_):
+    raise KeyboardInterrupt
+
+
+def drive_adsb(seconds, as_json, make=AdsbReceiver):
+    from . import aircraft, maplayer
+    store = maplayer.TrackStore()
+    receiver = make()
+    before = _set_signals(_interrupted, signal.SIGTERM, signal.SIGHUP)
+    try:
+        receiver.start()
+        if receiver.from_service:
+            print("readsb.service has the dongle, so these are the aircraft it hears.", file=sys.stderr, flush=True)
+        receiver.wait_ready()
+        for _ in _collect_window(seconds, POLL_S):
+            receiver.check()
+            aircraft.read_file(store, receiver.path)
+        if not os.path.exists(receiver.path):
+            raise DecodeError("readsb did not produce aircraft.json during capture")
     finally:
-        helper._drop_lock()
+        ignored = _set_signals(signal.SIG_IGN, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        try:
+            receiver.stop()
+        finally:
+            for number, handler in {**ignored, **before}.items():
+                signal.signal(number, handler)
+    rows = _track_rows(store)
+    return [{**row, "heard_by": "readsb.service"} for row in rows] if receiver.from_service else rows
 
 
 def drive_dab(seconds, as_json):

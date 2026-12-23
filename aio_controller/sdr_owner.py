@@ -79,7 +79,8 @@ def sdr_holders(units: dict[str, tuple[bool, str] | None], processes: list[dict]
     # A readsb that cannot read the dongle has it read by its own feed service, which starts and stops with it.
     feed = units.get(ADSB_FEED_SERVICE)
     fed = feed is not None and feed[1] in ("active", "activating", "reloading")
-    feeders = {p["pid"] for p in processes if "--adsb-feed" in p["args"][:4]}
+    # The app and --decode run a feed of their own too, which is not the service's.
+    feeders = {p["pid"] for p in processes if "--adsb-feed" in p["args"][:4] and not _sdr_app_started(p, by_pid)}
     for owner, unit in SDR_OWNER_UNITS.items():
         state = units.get(unit)
         # A service that keeps failing on a busy dongle sits in "activating" and would grab it once it is free.
