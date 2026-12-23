@@ -22,7 +22,7 @@ from unittest import mock
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from ops_gui import ai_console, app, data, skin, spectral_style, style
 from tests._settle import close_window, settle
@@ -150,6 +150,23 @@ class WindowWiring(unittest.TestCase):
             rescan.assert_called_once()
         with mock.patch.object(self.win, "dec_widget", None):
             self.win.apps_package_done("install", None, "")
+
+    def test_clear_measurements_on_the_real_window(self):
+        from PyQt6.QtWidgets import QPushButton
+        faults = []
+        with TemporaryDirectory() as folder:
+            path = os.path.join(folder, "rail-power.json")
+            with mock.patch.object(data, "rail_cache_path", return_value=path), \
+                 mock.patch.object(self.win, "ask", return_value=True), \
+                 mock.patch.object(sys, "excepthook", lambda *fault: faults.append(fault)):
+                data.save_rail_power("GPS", {"delta": 0.2, "source": "battery"}, "today")
+                for button in self.win.pages["Settings"].findChildren(QPushButton):
+                    if button.text() == "Clear" and "measurement" in \
+                             " ".join(w.text() for w in button.parentWidget().findChildren(QLabel)):
+                        button.click()
+                self.assertFalse(os.path.exists(path))
+        self.assertEqual(faults, [])
+        self.assertEqual(self.win.rail_cache, {})
 
     # Finding 2: sdr_sync mirrors the live GPS engine onto win.gps for the Satellites tab.
     def test_sdr_sync_mirrors_the_live_gps_engine_onto_win_gps(self):

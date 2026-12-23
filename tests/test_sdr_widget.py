@@ -62,5 +62,29 @@ class SDRWidgetTests(unittest.TestCase):
         self.assertIn("paplay not found", render_text(w))
 
 
+class BandwidthKeys(unittest.TestCase):
+    """The console's bandwidth keys on the real receiver. Read from the source, so textual is not needed."""
+
+    def test_a_new_width_reaches_the_channel_filter(self):
+        import ast
+        from pathlib import Path
+        from types import SimpleNamespace
+        from ops_agent.sdr import SDR
+        tree = ast.parse((Path(__file__).parents[1] / "ops_agent" / "ui.py").read_text(encoding="utf-8"))
+        names = {"debug": lambda *_: None, "log": lambda *_: None}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in ("action_bw_up", "action_bw_down"):
+                exec(compile(ast.Module([node], []), "ui.py", "exec"), names)
+        radio = SDR()
+        radio.active = True
+        radio.set_modulation("NFM", 12)
+        app = SimpleNamespace(_require=lambda _rail: True, sdr=radio, sdr_bandwidth=0)
+        for action, khz in (("action_bw_up", 13), ("action_bw_down", 12)):
+            radio._build_audio_dsp()                          # the filter of the audio that is playing
+            names[action](app)
+            self.assertIsNone(radio._dsp)                     # dropped, so the next block uses the new width
+            self.assertEqual((radio.if_bw_khz, radio.mode_bw_khz["NFM"], app.sdr_bandwidth), (khz, khz, khz / 1000))
+
+
 if __name__ == "__main__":
     unittest.main()

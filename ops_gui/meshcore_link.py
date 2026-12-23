@@ -7,10 +7,11 @@ Nothing here touches Qt. connect() and close() run the MeshSwitch, so they are c
 never the Qt event thread. Sending goes through the engine, which refuses until allow_sending is set: the tab sets
 it from its own Allow sending switch, and it starts off.
 """
+import copy
 import threading
 from datetime import datetime
 
-from ops_agent import meshcore_engine
+from ops_agent import lora, meshcore_engine
 
 MESHCORE_FLAG = "meshcore"           # settings key: True puts MeshCore on the radio, otherwise Meshtastic
 ENGINE_FLAG = "meshcore_engine"      # Settings gate (#468): True offers MeshCore as a choice at all
@@ -146,6 +147,9 @@ class MeshCoreLink:
         self.allow_sending = False
         self.sent = []                        # our own sends this session, shown in the feed
         self._lock = threading.Lock()
+        # What Home, the radar and the other pages read between polls, under the Meshtastic engine's names.
+        self.lock = threading.Lock()
+        self.node_info, self.last_rx_time, self.proximity_radius_km = {}, None, 1.0
 
     # --- lifecycle (worker thread only) ---------------------------------------------------------------------
     @property
@@ -193,12 +197,27 @@ class MeshCoreLink:
         nodes = node_info(e.nodes() if e is not None else [])
         with self._lock:
             sent = list(self.sent)
-        acts = activities(list(e.messages) if e is not None else [], nodes, sent)
+        messages = list(e.messages) if e is not None else []
+        acts = activities(messages, nodes, sent)
+        with self.lock:
+            self.node_info = nodes
+            self.last_rx_time = max((t for t in [m.get("t") for m in messages] +
+                                     [n["lastHeard"] for n in nodes.values()] if t is not None), default=None)
         return {"mesh": self.mesh, "active": self.active, "connection_status": self.connection_status,
                 "activities": acts, "chat": acts, "node_info": nodes, "self_id": None,
                 "selected_channel": self.selected,
                 "configured_channels": channels(e.threads_list() if e is not None else [], self.selected),
-                "active_channels": [], "node_series": {}, "recent_alerts": [], "last_tx_status": ""}
+                "active_channels": [], "node_series": {}, "recent_alerts": [], "last_tx_status": "",
+                "proximity_radius_km": self.proximity_radius_km}
+
+    def held_readings(self, *, include_nodes=True):
+        """What the last poll left here, for the pages that must not touch the radio."""
+        with self.lock:
+            return {"active": self.active, "connection_status": self.connection_status,
+                    "last_rx_time": self.last_rx_time, "self_id": None, "last_tx_time": None,
+                    "node_info": copy.deepcopy(self.node_info) if include_nodes else {}, "recent_alerts": []}
+
+    stale_nodes = lora.LoRa.stale_nodes      # it only reads node_info, which has the same shape here
 
     def get_status(self):
         return f"MeshCore: {self.connection_status}" + ("" if self.active else " (not on the air)")
@@ -225,6 +244,12 @@ class MeshCoreLink:
 
     def update_proximity(self, *_):
         pass
+
+    def adjust_proximity_radius(self, step):
+        radii = lora.PROXIMITY_RADII_KM
+        at = radii.index(self.proximity_radius_km) + step
+        self.proximity_radius_km = radii[max(0, min(len(radii) - 1, at))]
+        return self.proximity_radius_km
 
     def jump_to_best_channel(self):
         self.selected = PUBLIC
