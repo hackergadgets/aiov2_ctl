@@ -18,7 +18,7 @@ def test_keys_unique_and_groups_used():
 def test_tabs_are_real_and_text_clean():
     for e in ti.ENTRIES:
         assert e.tab == "" or e.tab in TAB_PURPOSE, e.key
-        if e.group in ("later", "no", "pack"):
+        if e.group in ("no", "pack"):
             assert e.tab == "" and e.feature == ""
         for field in (e.name, e.aliases, e.text):
             assert not DASHES.search(field), e.key
@@ -47,7 +47,7 @@ def test_status_from_features_report():
     assert by["adsb"] == "available"
     assert by["everything"] == "builtin"
     assert by["no-jammer"] == "no"
-    assert by["later-hf"] == "later"
+    assert by["ft8"] == by["sstv"] == "builtin"        # this report does not say
     assert "wifi-active" not in ti.feature_map(report)
     assert {r["status"] for r in ti.rows()} <= set(ti.STATUS_TEXT)
 

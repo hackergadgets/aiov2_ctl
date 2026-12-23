@@ -11,11 +11,10 @@ from collections import namedtuple
 
 # Group key, title, what the group means. His "tx" group is gone: this app has one gated, audited transmit path,
 # off by default and with no transmit-capable radio fitted, so unrestricted transmit is the one "left out" entry
-# below. His "later" group is kept as "not built yet".
+# below. His "later" group is gone too: everything in it is here now.
 GROUPS = (
     ("tab", "Tabs", "A tab of its own."),
     ("inside", "Inside a tab", "A row, a mode or an action in the tab that owns it."),
-    ("later", "Not built yet", "Could be built on this kit. What it still needs is in its text."),
     ("no", "Not here", "Left out on purpose: the law, our own rules, or outside what this kit can tune."),
     ("pack", "PortaPack only", "Its own hardware, housekeeping or a game. The uConsole has a desktop for these."),
 )
@@ -27,7 +26,6 @@ STATUS_TEXT = {
     "available": "Available: add it in Settings > Features",
     "builtin": "Part of the app",
     "incomplete": "Incomplete installation. Check Settings > Features.",
-    "later": "Not built yet",
     "no": "Left out on purpose",
     "pack": "PortaPack only",
 }
@@ -196,10 +194,15 @@ _CURATED = (
        "clean-room classifier (ops_agent/dmrgate.py). Needs OP25 installed. Encrypted calls are skipped and "
        "labelled, never decoded. UK emergency services use encrypted TETRA (and are moving to ESN), so this is "
        "for clear business and amateur traffic only."),
-    _e("later-hf", "FT8, FT4 and WSPR", "ft8 ft4 wspr wsjt-x hf data", "later", "", "",
-       "Not built yet. Needs an HF-capable receiver or upconverter, and WSJT-X."),
-    _e("later-sstv", "SSTV receive", "sstv slow scan television qsstv", "later", "", "",
-       "Not built yet. Receiving pictures could go through QSSTV from the Apps tab."),
+    _e("ft8", "FT8, FT4 and WSPR", "ft8 ft4 wspr wsjt-x hf data amateur ham", "inside", "Settings", "hamradio",
+       "WSJT-X, from the optional Amateur radio programs. To hear HF it also needs an upconverter such as a Ham It Up, or "
+       "an HF receiver."),
+    _e("sstv", "SSTV receive", "sstv slow scan television pictures qsstv iss amateur ham", "inside", "Settings", "hamradio",
+       "QSSTV, from the optional Amateur radio programs, turns slow scan television sound into pictures. Play it the sound "
+       "from the SDR tab or a recording."),
+    _e("lorawan", "LoRaWAN listener", "lorawan ttn things network iot sensor devaddr", "inside", "LoRa", "mesh",
+       "Lists the LoRaWAN devices heard nearby. What they send stays encrypted. Meshtastic is paused while it listens, "
+       "after you agree."),
     _e("no-tx", "Unrestricted transmit", "tx transmit replay brute force ook jam rolling code keyfob rds tx "
        "pocsag tx sstv tx morse tx tone", "no", "", "",
        "The only transmit here is the one gated, audited builder path, locked to the radio and off by default; "
@@ -315,7 +318,7 @@ def catalogue(report=None, tabs=()):
 
 def status(entry, features=None):
     """The status key for an entry, given feature_map() output (None when the report is not to hand)."""
-    if entry.group in ("later", "no", "pack"):
+    if entry.group in ("no", "pack"):
         return entry.group
     if not entry.feature or features is None or entry.feature not in features:
         return "builtin"

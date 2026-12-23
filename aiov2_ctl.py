@@ -15385,10 +15385,10 @@ FEATURES = (
              "wireshark", "tshark"),
      "hardware": None, "needs": ("core",)},
     {"key": "hamradio", "title": "Amateur radio programs",
-     "summary": "WSJT-X, JS8Call, fldigi, Pat for Winlink, CHIRP and the KLog logbook. It only installs them: "
-                "nothing is started or set up, and transmitting in the app keeps its own switch.",
+     "summary": "WSJT-X, JS8Call, fldigi, QSSTV for pictures, Pat for Winlink, CHIRP and the KLog logbook. It only "
+                "installs them: nothing is started or set up, and transmitting in the app keeps its own switch.",
      "required": False, "default": False,
-     "apt": ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog"),
+     "apt": ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog", "qsstv"),
      "hardware": None, "needs": ("core",)},
     {"key": "library", "title": "Offline library",
      "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in Settings, "

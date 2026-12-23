@@ -4,7 +4,7 @@ details, so a person can find any feature by name or by the names other gadgets 
 
 The data and the matching live in ops_gui.tool_index (pure, no Qt): this file is only the front end over
 tool_index.rows(). Type in the box and the list narrows, best matches first, bucketed into the groups
-Tabs, Inside a tab, Not built yet, Not here and PortaPack only. Every colour and font is read live from
+Tabs, Inside a tab, Not here and PortaPack only. Every colour and font is read live from
 ops_gui.style.TOKENS for the current theme, which already carries the Spectral palette when the Spectral
 skin is on, so the list looks right in both skins and repaints when the look is switched.
 

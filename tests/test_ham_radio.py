@@ -7,7 +7,7 @@ import pytest
 import aiov2_ctl as ctl
 
 KEY = "hamradio"
-PACKAGES = ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog")
+PACKAGES = ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog", "qsstv")
 FACTS = ctl.hardware_facts(usb_ids=set(), environ={}, exists=lambda p: False, listdir=lambda p: [])
 CORE = {"exe", "completion", "rails-unit"}
 
@@ -57,9 +57,10 @@ def test_the_report_counts_only_what_this_system_can_have():
         report = ctl.features_report(st, {"features": ["core", KEY]}, FACTS)
         return next(r for r in report["features"] if r["key"] == KEY)
 
-    without = state(PACKAGES[:-1], {"klog"}, CORE)
+    rest = [p for p in PACKAGES if p != "klog"]
+    without = state(rest, {"klog"}, CORE)
     assert ctl.feature_missing(KEY, without) == [] and shown(without)["installed"]
-    lost = state(PACKAGES[:-1], (), CORE)
+    lost = state(rest, (), CORE)
     assert ctl.feature_missing(KEY, lost) == ["the package klog"]
     assert ctl.feature_installed(KEY, lost) == "partly"
 

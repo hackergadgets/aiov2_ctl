@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- The amateur radio programs include QSSTV, which turns slow scan television sound into pictures.
+
+- The Tool index lists the LoRaWAN page, and FT8 and SSTV now say how to get them. Nothing in it is marked as not built any more.
+
+- Kit modes say plainly why a mode was not applied: the Ops app has the radios, or something is using the SDR, and what to do about it. (#485)
+
 - `--decode adsb`, scheduled ADS-B decodes and the ADS-B card work on Debian 13, whose `readsb` cannot read the dongle. No service or `sudo` is needed. When `readsb.service` already has the dongle, a timed decode reads its aircraft and says so. (#513)
 
 - Radio silence, Wi-Fi and Bluetooth checks work from a plain Debian login. Its path leaves out the folder that holds `rfkill` and `iw`, so radio silence said it could not read them. (#470)

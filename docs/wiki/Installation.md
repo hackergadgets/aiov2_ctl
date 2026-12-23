@@ -60,7 +60,7 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `webtools` | Web and DNS tools for the terminal | no |
 | `passtools` | Password and hash tools for the terminal | no |
 | `wirelesstools` | Wireless and capture tools for the terminal | no |
-| `hamradio` | Amateur radio programs: WSJT-X, JS8Call, fldigi, Pat, CHIRP and KLog | no |
+| `hamradio` | Amateur radio programs: WSJT-X, JS8Call, fldigi, QSSTV, Pat, CHIRP and KLog | no |
 | `localai` | A small language model that runs on the uConsole, for Squelch and Local chat. About 1.2 GB to download, and the engine is built on the device, which takes about six minutes on a CM5 and longer on a CM4. Needs 4 GB of memory | no |
 | `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
@@ -126,7 +126,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Web and DNS tools | `nikto`, `whatweb`, `dirb`, `gobuster`, `ffuf`, `wfuzz`, `sqlmap`, `dnsrecon`, `dnsenum`, `whois` |
 | Password and hash tools | `john`, `hashcat`, `hydra`, `medusa`, `ncrack`, `cewl`, `crunch` |
 | Wireless and capture tools | `aircrack-ng`, `hcxtools`, `hcxdumptool`, `reaver`, `bully`, `wifite`, `macchanger`, `bettercap`, `wireshark`, `tshark` |
-| Amateur radio programs | `wsjtx`, `js8call`, `fldigi`, `pat`, `chirp`, `klog` |
+| Amateur radio programs | `wsjtx`, `js8call`, `fldigi`, `pat`, `chirp`, `klog`, `qsstv` |
 | Offline library | `poppler-utils`, `python3-libzim`, `kiwix-tools` |
 
 The security tools come from the system's own package sources, the same way on Debian and Kali. One that a system does not have is named in the plan and skipped, and the rest still goes in. On Debian `nikto` is in the `non-free` section, so it is skipped unless that section is enabled. Only use these tools on networks and systems you own or have permission to test. Installing the wireless group does not switch on authorised Wi-Fi testing in the app, which keeps its own switch and permission check.

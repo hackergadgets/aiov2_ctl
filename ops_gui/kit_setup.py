@@ -76,7 +76,7 @@ def _reserve(rail):
             try:
                 owner.acquire()
             except handoff.HandoffError as exc:
-                raise Refused("A radio session is open. Use Settings in that session.") from exc
+                raise Refused("The Ops app has the radios. Apply this mode in its Settings, or close the app first.") from exc
             stack.callback(owner.release)
         if rail in ("SDR", "LORA"):
             lock = meshcore_engine.RadioLock(sensors433._lock_path() if rail == "SDR" else None)
@@ -107,7 +107,7 @@ def _idle(rail):
         raise Refused("Could not check radio users.")
     if (sensors433.detect_conflicts(names)
             or set(names.splitlines()) & {"satdump", "rtl_433", "rtl_power", "welle-cli", "dablin"}):
-        raise Refused("The SDR is in use. No service was stopped.")
+        raise Refused("Something is using the SDR and was left running. Free it with aiov2_ctl --sdr-owner app, or stop it on the SDR tab.")
 
 
 def apply(action):
