@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- Power > Readings fills in again on a CM5. The RP1 chip temperature had no row on the page, so every reading after it stayed blank and an error was logged. (#546)
+
 - The doctor, `--fixes`, `--report` and the Updates page answer much sooner with many system updates waiting. Asking `apt` what it would do takes half a minute each time, so the answer is kept until the package lists, the installed packages or its settings change. Anything that installs still asks afresh.
 
 - `aiov2_ctl --meshcore engine status` works, as its help says.

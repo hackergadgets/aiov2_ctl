@@ -695,9 +695,10 @@ def build_panel(win, Switch=None):
 
             box, lay = card("READINGS")
             grid = QGridLayout()
-            self.values = {}
-            for i, (label, _) in enumerate(reading_rows({})):
-                grid.addWidget(text(label, 11, muted=True), i, 0)
+            self.values, self.value_names = {}, {}
+            for i, (label, _) in enumerate(reading_rows({"rp1_temperature_c": 0.0})):    # every row a report can have
+                self.value_names[label] = name = text(label, 11, muted=True)
+                grid.addWidget(name, i, 0)
                 v = text(NA, 11)
                 self.values[label] = v
                 grid.addWidget(v, i, 1)
@@ -1085,7 +1086,11 @@ def build_panel(win, Switch=None):
                 win.activity.add("power benchmark finished" if saved else "power benchmark save unconfirmed")
 
         def draw_report(self):
-            for label, value in reading_rows(self.report):
+            rows = reading_rows(self.report)
+            for label in self.values:
+                for part in (self.values[label], self.value_names[label]):
+                    part.setVisible(label in dict(rows))
+            for label, value in rows:
                 self.values[label].setText(value if self.report is not None else "Reading unavailable")
             self.findings.clear()
             self.findings.addItems((self.report or {}).get("findings") or [])
