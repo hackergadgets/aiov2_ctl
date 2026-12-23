@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- `aiov2_ctl --record`, `--fm` and `--calibrate` work. They stopped with an error before they reached the receiver. `--fm` also gives the station's name, what it is playing and the signal, and `--calibrate` no longer leaves its working capture in your recordings. (#512)
+
 - The LoRa tab has a **LoRaWAN** page, and there is `aiov2_ctl --lorawan`. It lists the LoRaWAN frames heard nearby: device address, network, counter, port, flags, size and signal. It only receives, and what the frames carry stays encrypted. (#478)
   - One radio hears one channel at one spreading factor at a time, and the page says how thinly it is spread. There are presets for Europe, the US, Australia, Asia, India and Korea.
   - Meshtastic is paused only after you agree, and starts again when you stop.

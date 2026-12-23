@@ -23,6 +23,7 @@ can run in a test with no screen and no dongle.
 """
 
 import json
+import os
 
 from . import cli_common
 import time as _time
@@ -144,7 +145,7 @@ def format_fm(result):
 
 def _make_engine():
     from . import sdr
-    return sdr.Sdr()
+    return sdr.SDR()
 
 
 def _require_ready(engine):
@@ -223,7 +224,14 @@ def _do_calibrate(opts, engine, sleep, clock):
         saved = engine.stop_iq_recording() or path
     finally:
         engine.shutdown()
-    iq = recorder.read_iq(saved, sample_rate=getattr(engine, "sample_rate", None))
+    try:
+        iq = recorder.read_iq(saved, sample_rate=getattr(engine, "sample_rate", None))
+    finally:
+        for name in (saved, os.path.splitext(saved)[0] + ".json"):      # a working capture, not one of the person's
+            try:
+                os.remove(name)
+            except OSError:
+                pass
     measured = ppm.pilot_error_from_iq(iq, getattr(engine, "sample_rate", None))
     result = {"mhz": opts["mhz"], "old_ppm": old_ppm, "serial": serial,
               "measured": None, "measured_hz": None, "snr_db": None, "new_ppm": old_ppm}
@@ -245,6 +253,7 @@ def _do_fm(opts, engine, sleep, clock):
         if not engine.start_scan(opts["mhz"], recenter=True, force=True):
             raise CliError("the radio would not start at that frequency")
         _tuned_or_busy(engine)
+        engine.rds_enabled = True                   # off unless asked for: this command is about the station's name
         engine.start_audio(opts["mhz"])
         if not getattr(engine, "audio_enabled", False):
             raise CliError(getattr(engine, "audio_error", None) or "audio could not start")
