@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from ops_agent import narrate
 
-from . import data, kit_face, reports, together_check
+from . import data, device_check, kit_face, reports, together_check
 
 LOW_BATTERY = 15
 FILE = "kit-test.json"
@@ -245,12 +245,16 @@ GROUPS = {
                  "of yours.", TOGETHER),
     "all": ("Everything", "All of the above, one after another. Together only when its tab is on.",
             (POWER, KEYS, SPEED, DECODERS, WIFI, *TOGETHER, GPS, SDR, LORA, USB)),
+    **device_check.groups(Check),
 }
+DEVICES = ("FLIPPER", "IPHONE", "ANDROID", "DEVICES")
 
 
 def checks_for(win, group):
     """A group's checks. Without the Together tab, Everything leaves its steps out and its own button says why once."""
     checks = GROUPS[group][2]
+    if group in DEVICES:                                    # with nothing plugged in, the first step says so once
+        return checks if device_check.is_there(win, group) else checks[:1]
     if together_check.is_on(win):
         return checks
     return checks[:1] if group == "TOGETHER" else tuple(c for c in checks if c.tab != together_check.TAB)

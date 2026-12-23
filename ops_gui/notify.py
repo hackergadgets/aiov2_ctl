@@ -28,11 +28,12 @@ SOURCES = (("mesh", "Mesh messages and check-ins"), ("nodes", "New mesh nodes he
            ("same", "SAME weather and emergency alerts"),
            ("alerts", "Alert watch: an alert, or when it stops listening"),
            ("capture", "Scheduled captures: finished, failed or missed"),
-           ("steamlink", "Steam Link streaming suggestions"))
+           ("steamlink", "Steam Link streaming suggestions"),
+           ("devices", "Offer a test the first time a device is plugged in"))
 DEFAULTS = {"toasts": True, "system": False, "mesh": True, "nodes": False, "gps": True, "rails": False, "warnings": True, "sense": False, "survey": False,
             "netsec": True, "netnew": False, "btplaces": True, "bttrackers": False, "updates": True,
             "crashes": True, "watch": True, "gnss": True, "flock": True, "same": True, "steamlink": True, "capture": True,
-            "alerts": True}
+            "alerts": True, "devices": True}
 LEVELS = ("info", "good", "warn", "hot")
 HISTORY = 60
 DEDUPE_SECONDS = 5.0

@@ -830,6 +830,7 @@ SETTINGS_SCHEMA = {
     "squelch_agent": {"kind": "str"},
     "squelch_told": {"kind": "list"},
     "squelch_full": {"kind": "bool"},
+    "device_tests_offered": {"kind": "list"},
     "squelch_guidance": {"kind": "str"},
     "squelch_volume": {"kind": "int", "min": 0, "max": 100},
     "squelch_pitch": {"kind": "int", "min": 0, "max": 100},

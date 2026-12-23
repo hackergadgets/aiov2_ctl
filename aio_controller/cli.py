@@ -146,7 +146,7 @@ USAGE:
   aiov2_ctl --crash [list|show N|latest|clear --yes] [--json]
   aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
   aiov2_ctl --app [status|restart|log [-n 200]]
-  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|all] [--yes] [--speak|--quiet]   (the Debug page's kit test, in the open Ops app)
+  aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|flipper|iphone|android|devices|all] [--yes] [--speak|--quiet]   (the Debug page's kit test, in the open Ops app)
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>

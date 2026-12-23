@@ -446,6 +446,8 @@ def build_window(plugin_registry=None):
             self.activity = drawer.ActivityLog()
             self.activity.add("app started")
             self.notifier = notify.build(self, self.settings)
+            from . import device_check
+            self.device_offers = device_check.build_offers(self)
             self.fieldlog = fieldlog.attach(self)             # writes only while Settings > Debug logging is on
             self.warn_watch, self.gps_watch, self.prev_rails = notify.WarningWatcher(), notify.GpsWatcher(), None
             self.ethernet_watch = notify.EthernetWatcher()

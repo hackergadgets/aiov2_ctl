@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- The kit test now covers what you plug in. **Settings > Debug > Test the kit** has a check each for a Flipper, an iPhone or iPad, an Android phone, and other devices such as drives, microphones, cameras, network adapters, serial boards, gamepads, keyboards and mice. `aiov2_ctl --kit-test flipper` does the same, and `iphone`, `android` and `devices` work too. They only read: nothing is paired, mounted, written or sent.
+
+- The first time you plug in a kind of device, the app offers to test it. It asks once for each kind, and you can switch it off in **Settings > Notifications**.
+
 - **Squelch** has a full-screen view. He is drawn in your theme like the panels on Home, with a wire to every glowing port, and pixels run along a wire when something moves through that port. He listens, thinks and talks with his lips in time with the words. Press **Face** to see him alone and **Chat** to bring the words back.
 
 - I've added conversations. Press **Conversation** and just talk: Squelch waits for a gap, answers, and stops when you talk over him. Say more while he is thinking and he takes both together. The screen shows when the microphone is on, and it goes off by itself after two quiet minutes.

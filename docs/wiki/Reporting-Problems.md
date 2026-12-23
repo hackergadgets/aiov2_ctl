@@ -35,9 +35,24 @@ The checks:
 - **GPS**, **Software radio** and **Internal USB** switch their rail on if it is off, look for the device, and switch it back off. I ask once before any of that.
 - **LoRa** powers the radio without starting the mesh, asks the chip whether it is there, and powers it back off. If a mesh program is already using the radio, it leaves the radio to that program.
 - **Together** opens each part of the [Together](Together) tab and checks that it answers. It looks up London and Sheffield, never your own place or position. It plays nothing and sends no signal, and puts back the place you had open. With no network, the online steps are skipped.
-- **Everything** runs the lot, with Together only when its tab is on.
+- **Everything** runs all of those, with Together only when its tab is on. What you plug in has its own checks, below.
 
-`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results. Add `--yes` to run it without a question, or `--guide` to be guided.
+### Things you plug in
+
+The first time you plug in a kind of device, the app offers to test it. Press **Test it** or **Not now**. It asks once for each kind, and **Settings > Notifications** can switch the offer off. The checks are always here too:
+
+| Check | What it looks at |
+| --- | --- |
+| **Flipper** | Firmware, battery, SD card, clock and screen. It listens on 433.92 MHz for five seconds, and looks for a Wi-Fi board |
+| **iPhone or iPad** | Whether it is charging, Personal Hotspot over USB, whether the link carries data, and a Bluetooth link you have already set up |
+| **Android phone** | USB tethering, whether the link carries data, and a Bluetooth link you have already set up |
+| **Other devices** | The speed, the driver, and whether each device is ready: drives, microphones, speakers, cameras, network adapters and serial boards. For a gamepad, keyboard or mouse, it waits for you to press something |
+
+These only read. Nothing is paired, mounted, written or set. A microphone is heard for one second and nothing is kept. For a phone, it waits up to a minute while you switch sharing on, then moves on. If nothing is plugged in, it says so.
+
+### From a terminal
+
+`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results. Add `--yes` to run it without a question, or `--guide` to be guided. The other names are `quick`, `gps`, `sdr`, `lora`, `usb`, `together`, `flipper`, `iphone`, `android` and `devices`.
 
 The test itself never transmits. It leaves the rails alone when the battery is low, and leaves the USB rail alone on a unit marked as affected by the brown-out. A step that could not run is shown as skipped, not passed.
 
