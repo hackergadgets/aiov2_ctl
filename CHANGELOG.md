@@ -2,6 +2,12 @@
 
 ## Unreleased on fork beta
 
+- The Sub-GHz survey card has a **Start** button that works, a choice of frequency, and a verdict of fixed or rolling code judged over several presses. A button held down on a rolling code remote is not called fixed. **Save report** writes a CSV with no codes or serial numbers in it. From a terminal: `aiov2_ctl --decode subghz-survey --presses 3 --report walk.csv`. (#503)
+
+- The garage and gate remotes card now names Security+ 1.0 remotes as well as KeeLoq. It only receives, and says plainly which kinds it cannot read. (#504)
+
+- Scheduled captures can run a decoder, such as AIS, NAVTEX or a DAB scan, at a set time and save its readings. (#480)
+
 - The installer has an **Open windows** group. It adds wlrctl, the small program the Windows tab needs on the uConsole's desktop. (#539)
 
 - Library: searching a Kiwix book now finds an article whose title is a single word, such as Dipole. The search library left those out. (#537)
