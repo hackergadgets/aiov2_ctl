@@ -103,6 +103,7 @@ Use `aiov2_ctl --help` for the full command list. Each of the following commands
 | `--webaccess`, `--mqtt`, `--meshcore` | Phone status access, MQTT bridge and MeshCore operations. |
 | `--csi`, `--wardrive`, `--traffic` | CSI sensing, GPS-tagged survey logging and passive traffic summaries. |
 | `--ble-adv`, `--remote-id`, `--flock` | Decode Bluetooth advertisements, receive drone Remote ID and classify possible Flock sightings. |
+| `--lorawan` | Read the open headers of LoRaWAN frames on the LoRa radio. Receive only. Pauses Meshtastic with `--yes` and starts it again after. |
 | `--transmit` | Build and validate frames or request a guarded send; defaults to a dry run. |
 
 The controller discovers battery and mains supplies by their sysfs type, preferring the original battery when present. To select different supplies explicitly, set `"power_supplies": {"battery": "battery-name", "ac": "charger-name"}` in the system JSON configuration. Names correspond to directories under `/sys/class/power_supply`. The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.

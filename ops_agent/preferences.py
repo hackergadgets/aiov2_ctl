@@ -304,9 +304,12 @@ def export_telemetry_snapshot(snapshot, local_position=None, folder=None):
         "local_position": local_position if isinstance(local_position, dict) else None,
         "telemetry": snapshot,
     }
-    folder = folder or EXPORTS_DIR
-    stem = f"mesh-telemetry-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
+    return export_private(f"mesh-telemetry-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}", payload, folder)
 
+
+def export_private(stem, payload, folder=None):
+    """Write `payload` as JSON to a new file only this user can read, and return its path (None on failure)."""
+    folder = folder or EXPORTS_DIR
     try:
         if not os.path.isdir(folder):
             os.makedirs(folder, mode=0o700, exist_ok=True)
