@@ -164,7 +164,15 @@ The verdict gives its confidence and says whether it rests on timing alone or on
 
 The card shows a KeeLoq remote's serial, button and battery state. For a fixed-code remote it shows only the last two characters of the ID, since the full ID and button are the code itself. The survey keeps what it hears in memory only. The report holds the frequency, encoder family, verdict, confidence, number of presses and KeeLoq battery state. It has no code, serial number or name in it.
 
-**Garage and gate remotes** reads saved survey captures and identifies KeeLoq remotes. Neither card replays a capture nor opens a remote.
+**Garage and gate remotes** names the remotes the survey has heard since Ops was opened, and any older saved captures. Use it on remotes you own or look after. Neither card replays a capture nor opens a remote.
+
+| Remote | What is read | What is not |
+|---|---|---|
+| Security+ 1.0 (Chamberlain, LiftMaster, Craftsman) | Remote number, button and counter. The counter is shown as evidence of a rolling code and nothing is done with it | Anything that would work out or send a next code |
+| KeeLoq (Microchip HCS200 and HCS300) | Serial, button and battery state | The hopping code, which is encrypted. A KeeLoq remote cannot be replayed or opened from a capture |
+| Security+ 2.0, Genie, Somfy, FAAC, BFT and others | Not named. The survey can still judge fixed or rolling when `rtl_433` slices the frames | Any number or button |
+
+For Security+ 1.0 choose 315 or 390 MHz in the survey first. The reader needs the pulse timing that `rtl_433` prints with each signal. If a run comes without it, the survey card says Security+ was not checked. The frame has no check digit, so a code heard only once is marked as not confirmed. The Security+ reader has been checked with made-up signals, not yet with a real remote on the kit.
 
 From a terminal, `aiov2_ctl --decode subghz-survey --presses 3 --seconds 10 --report walk.csv` does the same for one remote and says when to press. Add `--mhz 315` for another frequency.
 

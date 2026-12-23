@@ -59,6 +59,26 @@ def test_remotes_reads_saved_captures():
     a = dp.RemotesAdapter(listing=lambda: [{"file": "a.json"}], read=lambda n: {"rows": []})
     ok, msg = a.start()
     assert ok and "0 of 1" in msg
+    ok, msg = dp.RemotesAdapter(listing=lambda: []).start()
+    assert ok and "Run the sub-GHz survey first" in msg
+
+
+def test_remotes_names_what_the_survey_heard():
+    from ops_agent import subghz_survey as sg
+    from tests.test_remotes_rx import analyzer_text, _secplus_levels
+    survey = dp.SubghzAdapter(survey=lambda: (True, "2 packages heard", recs))
+    survey._background = lambda job: job()
+    recs = sg.analyse_text(analyzer_text(_secplus_levels(42 * 27 + 9, 300)), mhz=315.0)
+    survey.start(0)
+    assert "remote" in survey.lines()[0] or "Security+" in survey.lines()[0]
+    a = dp.RemotesAdapter(listing=lambda: [])
+    a.survey_heard = lambda: survey.session.heard
+    assert "1 of 1" in a.start()[1]
+    line, = a.lines()
+    assert "Security+ 1.0: remote 42, middle button, counter 300 (read only)" in line
+    recs = sg.analyse_text("Guessing modulation: No clue...")
+    survey.start(0)
+    assert any("Security+ was not checked" in text for text in survey.lines())
 
 
 def test_subghz_survey_refuses_when_lock_busy():

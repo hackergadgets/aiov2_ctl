@@ -1081,6 +1081,8 @@ class SubghzAdapter(_Adapter):
             for text in dict.fromkeys(subghz_survey.summary(r) for r in recs if not r.get("noise")):
                 self.add(text)
             counted, words = self.session.add_window(recs)
+            if self.session.untimed:
+                self.add("No usable pulse timing came with these signals, so Security+ was not checked.")
             return True, words if counted else "%s. %s" % (msg, words)
         self.status = "Listening on %g MHz for 20 seconds. Press the button once now." % self.mhz
         return self._background(job)[0], self.status
@@ -1119,19 +1121,26 @@ class SubghzAdapter(_Adapter):
 
 
 class RemotesAdapter(_Adapter):
-    """Reads the captures the sub-GHz survey saved; no radio of its own."""
+    """Names the remotes the sub-GHz survey has heard since Ops opened, and any older saved captures. No radio."""
 
     def __init__(self, listing=None, read=None):
         super().__init__()
         self.listing, self.read = listing, read
+        self.survey_heard = lambda: ()           # build_panel points this at the survey card
 
     def start(self, arg=None):
         from ops_agent import remotes_rx, subghz_survey
-        rows = (self.listing or subghz_survey.list_captures)()
+        rows = [dict(r, file="Survey") for r in self.survey_heard()]
+        rows += (self.listing or subghz_survey.list_captures)()
         got = remotes_rx.readings_from_captures(rows, read=self.read or subghz_survey.read_capture)
-        for name, words in got:
-            self.add("%s: %s" % (name, words))
-        self.status = "%d of %d saved capture%s read" % (len(got), len(rows), "" if len(rows) == 1 else "s")
+        with self._lock:
+            self._lines.clear()
+        for text in dict.fromkeys("%s: %s" % pair for pair in got):
+            self.add(text)
+        if not rows:
+            self.status = "Nothing to read yet. Run the sub-GHz survey first."
+        else:
+            self.status = "%d of %d signal%s named" % (len(got), len(rows), "" if len(rows) == 1 else "s")
         return True, self.status
 
 
@@ -1140,8 +1149,9 @@ EXTRAS = (
          "Tells a fixed-code remote from a rolling one. Press one button once for each Start, three times over.",
          ("rtl_433",), None, "Receive and classify only. Nothing here replays or transmits, and codes are not saved."),
     Spec("remotes", "Garage and gate remotes",
-         "Reads the saved survey captures and names rolling-code (KeeLoq) remotes.",
-         (), "_always", "Rolling codes cannot be replayed or opened, and this does not try."),
+         "Names the KeeLoq and Security+ 1.0 remotes the survey above has heard. For remotes you own or look after.",
+         (), "_always", "KeeLoq cannot be replayed or opened. A Security+ counter is shown as evidence only. "
+                        "Security+ 2.0 and other makes are not read."),
 )
 _CHECKS["_always"] = lambda which=None: True
 
@@ -1901,6 +1911,8 @@ def build_panel(win, Switch=None):
                         self.state.setText(self.message)
                         self.update()
                         return
+                if isinstance(self.adapter, RemotesAdapter):
+                    self.adapter.survey_heard = survey_heard
                 _, self.message = start_decoder(self.adapter, self.spec, arg,
                                                 request=lambda: request_radio(self))
                 if str(self.message or "").startswith("Not installed"):
@@ -2231,6 +2243,11 @@ def build_panel(win, Switch=None):
         ("Weather and broadcast", ("wxsat", "sonde", "same", "dab")),
         ("Digital voice and networks", ("tetra", "p25dmr")),
     )
+    def survey_heard():
+        adapter = by_key["subghz"].adapter
+        session = getattr(adapter, "session", None)
+        return list(session.heard) if session is not None else []
+
     headings = []
     more = QPushButton()
     more.setMinimumHeight(40)

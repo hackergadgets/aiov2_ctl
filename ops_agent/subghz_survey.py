@@ -92,6 +92,9 @@ RE_ROW = re.compile(r'^\s*\[\s*\d+\s*\]\s*\{(\d+)\}\s*([0-9a-fA-F ]*?)\s*(?::\s*
 RE_DIST = re.compile(r'^\s*\[\s*(\d+)\]\s*count:\s*(\d+),\s*width:\s*(\d+)\s*us', re.M)
 RE_SECTION = re.compile(r'^(Pulse|Gap|Pulse period|Pulse timing)\s+width\s+distribution|^(Pulse period) distribution', re.M)
 RE_RSSI = re.compile(r'RSSI:\s*(-?[\d.]+)\s*dB\s*SNR:\s*(-?[\d.]+)\s*dB')
+# rtl_433 25.12 src/pulse_analyzer.c also prints the package's pulses and gaps, as RfRaw behind a link:
+# "view at https://triq.org/pdv/#AAB1..." or several "AAB0..." groups joined by "+". Nothing here opens the link.
+RE_RFRAW = re.compile(r'triq\.org/pdv/#([0-9A-Fa-f]+(?:\+[0-9A-Fa-f]+)*)')
 RE_TOTAL = re.compile(r'Total count:\s*(\d+),\s*width:\s*([\d.]+)\s*(ms|us)')
 
 
@@ -179,6 +182,34 @@ def _dists(text):
     return out
 
 
+def rfraw_levels(text):
+    """The package's own timing: [(carrier on, microseconds), ...], or [] when rtl_433 printed none.
+
+    It prints one only when the widths fall into eight bins or fewer. The layout is rtl_433's: AA B1, the bin count,
+    each bin's width as two bytes, then a byte per pulse and gap (0x80 | pulse bin << 4 | gap bin) and 55. AA B0 is
+    the same with a length byte before the bin count and a repeat count after it."""
+    m = RE_RFRAW.search(str(text or ''))
+    out = []
+    for group in m.group(1).split('+') if m else ():
+        try:
+            b = bytes.fromhex(group)
+            at, repeats = {0xB1: (2, 1), 0xB0: (3, None)}[b[1]]
+            bins = b[at]
+            if repeats is None:
+                at += 1
+                repeats = b[at]
+            at += 1
+            widths = [b[at + 2 * i] << 8 | b[at + 2 * i + 1] for i in range(bins)]
+            data = b[at + 2 * bins:-1]
+            if b[0] != 0xAA or b[-1] != 0x55 or not all(x & 0x80 for x in data):
+                return []
+            pairs = [pair for x in data for pair in ((1, widths[x >> 4 & 7]), (0, widths[x & 7]))]
+        except (KeyError, IndexError, ValueError):
+            return []                                  # cut short or another layout: no timing is better than a guess
+        out += pairs * repeats
+    return out
+
+
 def parse_analyzer(text):
     """An `rtl_433 -A` block -> a capture record. Returns None when the text holds no analysed package.
 
@@ -214,6 +245,7 @@ def parse_analyzer(text):
     rec['rows'] = rows
     rec['bits'] = max([r['bits'] for r in rows], default=0)
     rec['dists'] = _dists(text)
+    rec['levels'] = rfraw_levels(text)
     m = RE_RSSI.search(text)
     rec['rssi'], rec['snr'] = (float(m.group(1)), float(m.group(2))) if m else (None, None)
     m = RE_TOTAL.search(text)
@@ -637,7 +669,10 @@ def analyse_text(text, mhz=DEFAULT_MHZ):
             rec['bits'] = nbits
         rec['mhz'] = float(mhz)
         out.append(assess(rec))
-    return out
+    codes = [secplus_record(r, mhz) for r in remotes_rx.read_packages([r['levels'] for r in out])]
+    if codes:                                          # the half frames themselves are not separate signals
+        out = [r for r in out if not remotes_rx._halves([r['levels']])]
+    return out + codes
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +683,7 @@ CONFIDENCE_SCORE = {'likely': 0.8, 'possible': 0.55, 'weak': 0.3, 'none': 0.0}
 EMPIRICAL_SCORE = 0.95
 CONFLICT_SCORE = 0.5                                 # the presses say one thing and a likely timing match another
 PRESSES_WANTED = 3
+NAMED = ('keeloq', 'secplus1')                       # frames that carry the remote's own number beside the code
 REPORT_KIND = 'subghz_survey'
 PIN_BITS = {'0': '00', '1': '11', 'F': '01'}         # a PT2262 pin as its two bits (rtl_433: 01 is open)
 
@@ -701,6 +737,21 @@ def assess(rec):
     return rec
 
 
+def secplus_record(reading, mhz=DEFAULT_MHZ):
+    """A Security+ 1.0 reading as a survey record, so it is judged and shown like any other remote."""
+    idn = reading['identity']
+    once = reading['copies'] == 1
+    rec = {'family': 'Security+ 1.0 (Chamberlain / LiftMaster / Craftsman)', 'family_key': 'secplus1',
+           'alternatives': [], 'repeats': 'rolling', 'confidence': 'possible' if once else 'likely', 'basis': 'timing',
+           'note': remotes_rx.SECPLUS_NOTE, 'bits': 0, 'rows': [], 'levels': [], 'flex': {}, 'fields': {},
+           'noise': False, 'mhz': float(mhz), 'secplus': reading, 'code_hex': '',
+           'press_codes': [''.join(map(str, reading['symbols']))],
+           'decoded': {'serial': str(idn['remote_id']), 'button': idn['button'], 'counter': reading['counter']}}
+    rec['confidence_score'] = CONFIDENCE_SCORE[rec['confidence']]
+    rec['summary'] = summary(rec)
+    return rec
+
+
 def _press_codes(rec):
     """What to compare between presses: every frame as long as the best one, in the encoder's own bits.
 
@@ -732,12 +783,16 @@ def identity_words(rec):
     words = 'serial %s' % d['serial']
     if d.get('button'):
         words += ', button %s' % d['button']
+    if 'counter' in d:
+        words += ', counter %d (read only)' % d['counter']
     if 'battery_ok' in d:
         words += ', battery %s' % ('ok' if d['battery_ok'] else 'LOW')
     return words
 
 
 def summary(rec):
+    if rec.get('secplus'):
+        return remotes_rx.secplus_words(rec['secplus']) + '. ' + remotes_rx.SECPLUS_NOTE
     s = _summary_base(rec)
     if identity_words(rec):
         s += ' (%s)' % identity_words(rec)
@@ -816,9 +871,13 @@ class Survey:
 
     def __init__(self):
         self.done, self.presses = [], []
+        self.heard = collections.deque(maxlen=200)   # every package, for the remotes card to read
+        self.untimed = False                         # the last window's packages came with no pulse timing
 
     def add_window(self, recs):
         """Take one window's packages as a press of the current remote. Returns (counted, message)."""
+        self.heard.extend(recs or ())
+        self.untimed = bool(recs) and not any(r.get('levels') or r.get('secplus') for r in recs)
         heard = [r for r in recs or () if not r.get('noise') and r.get('press_codes')]
         if not heard:
             return False, 'No remote read. Press the button once, closer to the antenna, and start again.'
@@ -831,13 +890,13 @@ class Survey:
             if not heard:
                 return False, ('Not counted: that was not the same kind of signal as press 1. Press the same button '
                                'again, or choose Next remote.')
-            if shape[0] == 'keeloq':
+            if shape[0] in NAMED:
                 heard = [r for r in heard if self._who(r) == self._who(self.presses[0])]
                 if not heard:
                     return False, 'Not counted: that was another remote or button. Choose Next remote to judge it.'
         best = max(heard, key=lambda r: (r.get('confidence_score') or 0, count[self._shape(r)]))
         same = [r for r in heard if self._shape(r) == self._shape(best) and
-                (best.get('family_key') != 'keeloq' or self._who(r) == self._who(best))]
+                (best.get('family_key') not in NAMED or self._who(r) == self._who(best))]
         self.presses.append(dict(best, press_codes=sorted({c for r in same for c in r['press_codes']})))
         n = len(self.presses)
         if n < PRESSES_WANTED:
@@ -849,7 +908,7 @@ class Survey:
     def _shape(rec):
         key = rec.get('family_key')
         # An x1527 word is 24 bits with or without its closing sync pulse; KeeLoq rows carry spare bits.
-        return key, 0 if key in ('ev1527', 'pt2262', 'keeloq') else rec.get('bits')
+        return key, 0 if key in ('ev1527', 'pt2262') + NAMED else rec.get('bits')
 
     @staticmethod
     def _who(rec):
