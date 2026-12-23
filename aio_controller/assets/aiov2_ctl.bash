@@ -53,6 +53,7 @@ _aiov2_ctl()
         --fixes
         --marauder
         --wifi
+        --modem
         --assess
         --fix-sdr
         --sdr-biastee
@@ -133,6 +134,16 @@ _aiov2_ctl()
 
     if [[ "${prev}" == "--wifi" ]]; then
         COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${prev}" == "--modem" ]]; then
+        COMPREPLY=( $(compgen -W "status setup up down forget" -- "${cur}") )
+        return 0
+    fi
+
+    if [[ "${COMP_WORDS[1]}" == "--modem" ]]; then
+        COMPREPLY=( $(compgen -W "--auto --yes --json" -- "${cur}") )
         return 0
     fi
 

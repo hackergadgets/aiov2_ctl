@@ -937,7 +937,7 @@ def build_window(plugin_registry=None):
             Only the tabs that appeared or went away are touched, with repainting held off, so
             switching a rail on or off does not make the whole bar flash."""
             names = data.tab_names(self.display_snapshot(), self.flip_shown, self.marauder_shown,
-                                  self.settings.get("home_tab") is not False, data.has_ethernet(),
+                                  self.settings.get("home_tab") is not False, data.has_ethernet() or data.has_modem(),
                                   self.bt_available(), everything=True, tools=True,
                                   shortcuts=self.settings.get("shortcuts_tab") is not False,
                                   wiki=getattr(self, "wiki_on", False), library=getattr(self, "library_tab", False),

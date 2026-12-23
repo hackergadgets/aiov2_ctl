@@ -614,6 +614,18 @@ def has_ethernet(base="/sys/class/net"):
     return False
 
 
+def has_modem(net="/sys/class/net", usb="/sys/class/usbmisc",
+              saved="/etc/NetworkManager/system-connections/aiov2-modem.nmconnection"):
+    """True with a 4G modem plugged in, or once `aiov2_ctl --modem setup` has been run. Looks at names only."""
+    for folder, starts in ((net, ("wwan", "wwp")), (usb, ("cdc-wdm",))):
+        try:
+            if any(name.startswith(starts) for name in os.listdir(folder)):
+                return True
+        except OSError:
+            pass
+    return os.path.exists(saved)
+
+
 def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network=False, bluetooth=False,
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,

@@ -6,6 +6,10 @@
 
 - I've added a guided calibration for the battery gauge, in the same place and as `aiov2_ctl --battery-calibrate`. It runs the battery down while the uConsole is working, because leaving it idle has failed for people. You can stop it at any time. (#545)
 
+- I've added 4G through a USB modem. `aiov2_ctl --modem` shows the modem, its network and its signal. `--modem setup` with your provider's APN makes the connection, and `--modem up` and `--modem down` use it. Nothing connects by itself unless you ask for that with `--auto`, and Wi-Fi stays first when both are up. The Network page has a card for it with a **Connect** button. I do not own a modem, so this has not been tried on a real one: please tell me how it goes on issue 548. (#548)
+
+- The ClockworkPi 4G card is refused, and the app says why: switching it on uses pins that the AIO v2 needs for its LoRa radio. Use a USB modem with an AIO fitted. (#548)
+
 - Wi-Fi+: **HARD KILL** now checks that every tool has really stopped and that the radio is back in managed mode before it says so. If it cannot confirm that, it says **STOP NOT CONFIRMED** and nothing else can be started until a stop works. Closing the app no longer cuts the stop short. (#295)
 
 - Wi-Fi+: a tool that fails to start or crashes no longer leaves the page stuck. The run log now records refusals and the clean-up, and you are told if it cannot be written. (#297)
