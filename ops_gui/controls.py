@@ -108,7 +108,7 @@ def help_lines():
 
 def stop_radio(win):
     """Release the app's SDR owners through their existing lifecycle handlers."""
-    from .decoders_panel import RECORDING
+    from .decoders_panel import RECORDING, holds_receiver
 
     pages = win.pages
     win.pending_ghost_station = None
@@ -124,7 +124,7 @@ def stop_radio(win):
     releasing = False
     non_receivers = RECORDING | {"adsb", "p25dmr", "remotes"}
     for card in getattr(pages.get("Decoders"), "cards", ()):
-        if card.spec.key in non_receivers or not card.running():
+        if not (holds_receiver(card) if card.spec.key in non_receivers else card.running()):
             continue
         card.stop()
         if card.running():

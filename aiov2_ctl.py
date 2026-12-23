@@ -2202,6 +2202,9 @@ READSB_OPTION_NAMES = ("RECEIVER_OPTIONS", "DECODER_OPTIONS", "NET_OPTIONS", "JS
 # option.
 FEED_BAD_OPTION, FEED_FAILED, FEED_NO_DONGLE = 2, 3, 4
 FEED_STALL_S = 90                   # no samples for this long is a stuck tuner
+# Names a folder when an ordinary user's timed decode or Decoders card runs the feed: it then brings its own readsb,
+# which writes aircraft.json there, and it goes when the program that started it goes.
+ADSB_PRIVATE_ENV = "AIOV2_ADSB_PRIVATE"
 FEED_MESSAGE = re.compile(rb"\*(?:[0-9a-f]{14}|[0-9a-f]{28});")
 
 
@@ -2366,6 +2369,16 @@ def adsb_feed_plan(args: list[str]) -> dict:
             "host": "127.0.0.1" if host in ("", "0.0.0.0", "::") else host}
 
 
+def private_readsb(folder: str) -> tuple[list[str], int]:
+    """A readsb with no receiver, heard only on this machine, and the free port it takes raw messages on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    closed = [word for name in ("ro", "sbs", "bi", "bo") for word in (f"--net-{name}-port", "0")]
+    return ["readsb", "--net-only", "--quiet", "--net-bind-address", "127.0.0.1", "--net-ri-port", str(port), *closed,
+            "--write-json", folder, "--write-json-every", "1"], port
+
+
 class LineSplitter:
     """Whole lines from a stream, holding no more than one short one."""
     def __init__(self, limit: int = 4096) -> None:
@@ -2387,7 +2400,7 @@ class LineSplitter:
 class FeedLink:
     """The connection to readsb. Messages are dropped, never kept, while there is none."""
     def __init__(self, host: str, port: int, say: Callable[[str], object] = print) -> None:
-        self.address, self.say = (host, port), say
+        self.address, self.say, self.retry_s = (host, port), say, 2.0
         self.sock: socket.socket | None = None
         self.retry_at, self.told = 0.0, False
 
@@ -2403,7 +2416,7 @@ class FeedLink:
             except OSError:
                 self.close()
         if self.sock is None and time.monotonic() >= self.retry_at:
-            self.retry_at = time.monotonic() + 2
+            self.retry_at = time.monotonic() + self.retry_s
             try:
                 self.sock = socket.create_connection(self.address, timeout=1)
             except OSError:
@@ -2469,6 +2482,8 @@ def adsb_feed_command() -> int:
     except ValueError as exc:
         say(f"The ADS-B feed cannot start: {exc}.")
         return FEED_BAD_OPTION
+    folder, starter = os.environ.get(ADSB_PRIVATE_ENV, ""), os.getppid()
+    server: subprocess.Popen | None = None
     stopping: list[int] = []
     previous = {s: signal.signal(s, lambda number, frame: stopping.append(number))
                 for s in (signal.SIGTERM, signal.SIGINT)}
@@ -2508,6 +2523,12 @@ def adsb_feed_command() -> int:
             decoder = subprocess.Popen(plan["decoder"], stdin=receiver.stdout, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE)
             children.append(decoder)
+            if folder:
+                command, port = private_readsb(folder)
+                server = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+                children.append(server)
+                link.address, link.retry_s = ("127.0.0.1", port), 0.3
         except OSError as exc:
             name = plan["receiver" if not children else "decoder"][0]
             say(f"The ADS-B feed cannot start {name}: {exc.strerror}."
@@ -2525,9 +2546,12 @@ def adsb_feed_command() -> int:
             if not selector.get_map():
                 time.sleep(0.2)
             else:
-                drain(1.0)
-            if stopping:
+                drain(0.2 if folder else 1.0)
+            if stopping or folder and os.getppid() != starter:
                 return 0
+            if server is not None and server.poll() is not None:
+                say("The readsb that lists the aircraft stopped.")
+                return FEED_FAILED
             if any(p.poll() is not None for p in children):
                 break
             if any("No supported tuner found" in line for line in tails[0]):
@@ -2559,7 +2583,7 @@ def adsb_feed_command() -> int:
                 say("  " + line)
         return result
     finally:
-        for process, seconds in zip(children, (5, 3)):      # the dongle first, so it is let go of tidily
+        for process, seconds in zip(children, (5, 3, 3)):      # the dongle first, so it is let go of tidily
             _end_process(process, seconds)
         link.close()
         selector.close()
@@ -2567,6 +2591,8 @@ def adsb_feed_command() -> int:
             for stream in (process.stdout, process.stderr):
                 if stream is not None:
                     stream.close()
+        if folder and os.getppid() != starter:              # nobody is left to clear it away
+            shutil.rmtree(folder, ignore_errors=True)
         for number, handler in previous.items():
             signal.signal(number, handler)
 
@@ -2638,7 +2664,8 @@ def sdr_holders(units: dict[str, tuple[bool, str] | None], processes: list[dict]
     # A readsb that cannot read the dongle has it read by its own feed service, which starts and stops with it.
     feed = units.get(ADSB_FEED_SERVICE)
     fed = feed is not None and feed[1] in ("active", "activating", "reloading")
-    feeders = {p["pid"] for p in processes if "--adsb-feed" in p["args"][:4]}
+    # The app and --decode run a feed of their own too, which is not the service's.
+    feeders = {p["pid"] for p in processes if "--adsb-feed" in p["args"][:4] and not _sdr_app_started(p, by_pid)}
     for owner, unit in SDR_OWNER_UNITS.items():
         state = units.get(unit)
         # A service that keeps failing on a busy dongle sits in "activating" and would grab it once it is free.

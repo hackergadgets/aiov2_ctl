@@ -71,7 +71,7 @@ Ships and navigation buoys on the marine AIS channels. Needs `AIS-catcher`. Band
 Amateur-radio position reports, decoded through Direwolf. Needs `rtl_fm` and `direwolf`. Band: 2 m VHF (144.8 MHz in the UK and Europe).
 
 ### ADS-B aircraft
-Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The results are shown on the Map tab, drawn over the offline cached tiles, rather than as a card list. `readsb` ships in Debian 13 but not Debian 12.
+Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The card reads `readsb.service` when it is running, and those aircraft are also on the Map tab. When it is not, **Start** listens with a private `readsb` as my own user and lists what it hears on the card, until I stop it or leave the tab. The status says which of the two it is. `readsb` ships in Debian 13 but not Debian 12.
 
 ### Weather satellites
 Use Satellites to find a Meteor-M pass. At the start of the pass press Start here, then Stop at the end. Check the pass folder in Files and open Satellites for pictures. An empty folder does not mean a picture was decoded. Needs `satdump` and `nice`. Choose **Fetch Meteor orbits** in [Satellites](Satellites) for pass times. The tab uses SGP4 without needing `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.

@@ -13,10 +13,15 @@ DURATIONS_MIN = (15, 30, 60)
 TICK_MS = 1000
 
 
-def start(wa, minutes=15):
+def background(work, done):
+    from .media import in_background
+    in_background(work, done)
+
+
+def start(wa, minutes=15, wait=True):
     """Open the access window for minutes (clamped to 1 minute .. MAX_WINDOW_S). Returns the seconds opened."""
     secs = max(60, min(int(minutes) * 60, webaccess.MAX_WINDOW_S))
-    wa.open_for(secs)
+    wa.open_for(secs, wait)
     return secs
 
 
@@ -87,6 +92,7 @@ def panel_state(wa, cands=None):
 
 
 try:
+    from PyQt6 import sip
     from PyQt6.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
     from PyQt6.QtGui import QPixmap
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
@@ -112,6 +118,7 @@ if QWidget is not None:
             self._boxes = {}
             self._candidates = []
             self._qr_url = None
+            self._scanning = self._refill = False
             self._headings = []
             lay = QVBoxLayout(self)
             lay.setContentsMargins(10, 8, 10, 8)
@@ -237,22 +244,44 @@ if QWidget is not None:
             if url == self._qr_url:
                 return
             self._qr_url = url
-            self.qr_lbl.clear()
-            pixmap = QPixmap()
-            if url and pixmap.loadFromData(qr_png(url)):
-                self.qr_lbl.setPixmap(pixmap)
-            else:
-                self.qr_lbl.setText("QR code unavailable; use the address above" if url else
-                                    "QR code appears when access is available")
+            self.qr_lbl.setText("Drawing the QR code" if url else "QR code appears when access is available")
+
+            def drawn(png):
+                if sip.isdeleted(self) or url != self._qr_url:
+                    return                          # the page has gone, or shows another address by now
+                pixmap = QPixmap()
+                if isinstance(png, bytes) and pixmap.loadFromData(png):
+                    self.qr_lbl.setPixmap(pixmap)
+                else:
+                    self.qr_lbl.setText("QR code unavailable; use the address above")
+            if url:
+                background(lambda: qr_png(url), drawn)
+
+        def _scan(self):
+            """List the adapters again. One look at a time."""
+            if self._scanning:
+                return
+            self._scanning = True
+
+            def found(cands):
+                if sip.isdeleted(self):
+                    return
+                self._candidates = cands if isinstance(cands, list) else []
+                self._refill = True
+                self.refresh()
+                self._scanning = False              # after the refresh, which looks again when there are none
+            background(webaccess.all_ifaces, found)
 
         def _toggle(self):
+            if self.wa.working():
+                return
             if self._pending_adapters is not None:
                 self._adapters_changed()
                 return
             if self.wa.window.is_open():
                 stop(self.wa)
             else:
-                start(self.wa, self.duration.currentData())
+                start(self.wa, self.duration.currentData(), wait=False)
             self.refresh(rescan=True)
 
         def _forget(self):
@@ -264,7 +293,7 @@ if QWidget is not None:
         def _adapters_changed(self):
             chosen = [ifc for ifc, box in self._boxes.items() if box.isChecked()]
             try:
-                self.wa.set_adapters(chosen)
+                self.wa.set_adapters(chosen, wait=False)
             except (OSError, ValueError):
                 self._pending_adapters = chosen
             else:
@@ -273,9 +302,11 @@ if QWidget is not None:
 
         def refresh(self, rescan=False):
             if rescan or not self._boxes:
-                self._candidates = webaccess.all_ifaces()
+                self._scan()
+            working = self.wa.working()             # asked first, so what it finished is in what follows
             st = panel_state(self.wa, self._candidates)
-            if rescan or (not self._boxes and self._candidates):
+            if self._refill:
+                self._refill = False
                 for b in self._boxes.values():
                     self.adapter_row.removeWidget(b)
                     b.hide()
@@ -291,11 +322,11 @@ if QWidget is not None:
                     self.adapter_row.addWidget(box)
                     self._boxes[ifc] = box
             self.no_adapters.setVisible(not self._boxes)
-            self.badge.setText(st["badge"])
+            self.badge.setText("Starting" if working and st["open"] and not st["serving"] else st["badge"])
             self.timer_lbl.setText("Closes in " + st["left"] if st["open"] else "")
             invalid = getattr(self.wa, "adapter_error", False) is True
-            self.toggle.setEnabled(not invalid or self._pending_adapters is not None)
-            self.toggle.setText("Turn off" if st["open"] else "Turn on")
+            self.toggle.setEnabled(not working and (not invalid or self._pending_adapters is not None))
+            self.toggle.setText("Working" if working else "Turn off" if st["open"] else "Turn on")
             self.duration.setEnabled(not st["open"])
             urls = connection_urls(st["url"], st["serving"], self.wa.port, self.wa.tls)
             self.url_choice.setVisible(len(urls) > 1)

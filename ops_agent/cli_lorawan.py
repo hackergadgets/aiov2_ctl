@@ -4,7 +4,9 @@ Receive only. The board has one LoRa radio, so Meshtastic is paused while this l
 only with --yes. The LoRa rail is powered directly, because the normal switch would also start the mesh."""
 import contextlib
 import json
+import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -65,8 +67,76 @@ def parse(args):
     return opts
 
 
+def started_at(pid):
+    """When a process began, in the kernel's ticks, so a number used again is not taken for it. None once it has gone."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            fields = f.read().rpartition(")")[2].split()
+    except OSError:
+        return None
+    return None if fields[0] in ("Z", "X") else fields[19]
+
+
+class Watcher:
+    """Outside this process, for a kill -9 that no finally survives: a unit of the user's own systemd that starts the
+    mesh again once this process has gone. As ops_agent/csi.py does for the Wi-Fi, it carries all it needs."""
+
+    def __init__(self, run=subprocess.run):
+        self.run, self.unit = run, f"aiov2-lorawan-watch-{os.getpid()}"
+
+    def _do(self, *argv):
+        try:
+            return self.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def start(self, owner):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return self._do("systemd-run", "--user", "--collect", "--quiet", f"--unit={self.unit}",
+                        f"--working-directory={root}", sys.executable, "-B", "-m", "ops_agent.cli_lorawan", "watch",
+                        str(os.getpid()), started_at(os.getpid()) or "", owner)
+
+    def stop(self):
+        return self._do("systemctl", "--user", "stop", f"{self.unit}.service")
+
+
+def give_back(ctl, owner, lock, say=print):
+    """Start the mesh a killed listener left stopped, unless the radio is off, silenced or somebody else's by now."""
+    gpio = ctl.GpioController
+    if gpio._service_active(SERVICE) is not False:
+        return 0
+    if not lock.take():
+        say("Another part of the kit has the LoRa radio, so Meshtastic was left stopped.")
+        return 0
+    try:
+        stacks = ctl.lora_stacks()
+        if ctl.radio_silence_status()["engaged"]:
+            say("Radio silence is on, so Meshtastic was left stopped.")
+        elif gpio.rail_state(ctl.GPIO_MAP.get("LORA")) != "on":
+            say("The LoRa rail is not on, so Meshtastic was left stopped.")
+        elif ctl.lora_owner() != owner or owner not in ("meshtastic", "none") or any(
+                stacks[n]["running"] for n in ("meshcore", "reticulum")):
+            say("The LoRa radio belongs to something else, so Meshtastic was left stopped.")
+        elif gpio._run_service("start", SERVICE + ".service") == 0:
+            say("The LoRaWAN listener was killed. Meshtastic is running again.")
+        else:
+            say("Meshtastic did not start again. Start it with: sudo systemctl start meshtasticd")
+            return 1
+    finally:
+        lock.drop()
+    return 0
+
+
+def watch(pid, began, owner, ctl=None, lock=None, sleep=time.sleep, alive=started_at):
+    while alive(pid) == began:
+        sleep(2)
+    sleep(2)                                # a stop it had just asked for finishes first
+    return give_back(ctl or controller(), owner, lock or RadioLock())
+
+
 @contextlib.contextmanager
-def borrowed(ctl, yes, lock, say, sleep=time.sleep):
+def borrowed(ctl, yes, lock, say, sleep=time.sleep, watcher=None):
     """The LoRa radio, powered and with no mesh on it. Whatever was running and powered before is put back after.
     Yields a function that says whether the radio is still ours."""
     gpio, pin = ctl.GpioController, ctl.GPIO_MAP.get("LORA")
@@ -78,7 +148,8 @@ def borrowed(ctl, yes, lock, say, sleep=time.sleep):
         raise ListenError("Radio silence is on, so the LoRa radio stays off. End it first", EXIT_BUSY)
     if not lock.take():
         raise ListenError("Another part of the kit has the LoRa radio, for example MeshCore in the Ops app", EXIT_BUSY)
-    paused = powered = False
+    paused = powered = watched = False
+    watcher = watcher or Watcher()
     try:
         stacks, rail, owner = ctl.lora_stacks(), gpio.rail_state(pin), ctl.lora_owner()
         others = [ctl.LORA_OWNER_TITLES[n] for n in ("meshcore", "reticulum") if stacks[n]["running"]]
@@ -90,6 +161,11 @@ def borrowed(ctl, yes, lock, say, sleep=time.sleep):
             if not yes:
                 raise ListenError("Meshtastic is running and has the LoRa radio. Add --yes to pause it while this "
                                   "listens. It is started again after", EXIT_BUSY, "mesh")
+            if rail == "on":                    # otherwise it is not to be started again
+                watched = watcher.start(owner)
+                if not watched:
+                    say("The safety watcher did not start. If this is killed outright, start Meshtastic again with: "
+                        "sudo systemctl start meshtasticd")
             paused = True
             gpio._run_service("stop", SERVICE + ".service")
             if gpio._service_active(SERVICE) is not False:
@@ -122,12 +198,13 @@ def borrowed(ctl, yes, lock, say, sleep=time.sleep):
                     say("Meshtastic did not start again. Start it with: sudo systemctl start meshtasticd")
         finally:
             lock.drop()
+            if watched:
+                watcher.stop()                  # all is put back, or left as it is for a reason
             for number, handler in held.items():
                 signal.signal(number, handler)
 
 
 def command_output(args, timeout=5):
-    import subprocess
     try:
         done = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -198,7 +275,6 @@ def stop(*_):
 
 
 def main(argv, **deps):
-    import os
     argv = list(argv)[1:]
     if any(arg in cli_common.HELP_FLAGS for arg in argv):
         print(USAGE)
@@ -261,3 +337,7 @@ def main(argv, **deps):
     elif text and (code == EXIT_OK or log.heard):
         print(log.summary())
     return code
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["watch"]:       # the watcher's unit; its words go to the journal
+    sys.exit(watch(int(sys.argv[2]), *sys.argv[3:5]))

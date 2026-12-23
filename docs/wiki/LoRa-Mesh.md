@@ -100,6 +100,8 @@ aiov2_ctl --lorawan --down --channel 869.525 --sf 9
 aiov2_ctl --lorawan --region us915 --json > heard.json
 ```
 
+While Meshtastic is paused, a small watcher runs as a unit of my own user's systemd. If the listener is killed outright, for example with `kill -9`, the watcher starts Meshtastic again a few seconds later. It leaves it stopped if radio silence is on, the LoRa rail is off, or another program has the radio. Its log: `journalctl --user -u 'aiov2-lorawan-watch-*' -n 20`. If the watcher cannot start, the command says so and carries on.
+
 DevEUIs are kept out of `--json` and piped output unless you add `--with-deveui`. It works with the LoRa rail off too: the radio is powered for the listen, without starting the mesh, and switched off after. It will not start while radio silence is on.
 
 ### Notices
