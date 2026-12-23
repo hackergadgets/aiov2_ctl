@@ -210,7 +210,7 @@ def build_light_sleep(win, texts, v, onoff, setting, label, button, run_text):
     return refresh
 
 
-def build_power(win, texts, page, columns, card, onoff, setting, label, button, run_text=None):
+def build_power(win, texts, page, columns, card, onoff, setting, label, button, run_text=None, choices=None):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Rails at boot", left)
@@ -255,6 +255,10 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button, 
             "processor, to buy a little time. It touches only what the app already controls.", shed_switch)
     refresh_sleep = (build_light_sleep(win, texts, card("Light sleep", right), onoff, setting, label, button, run_text)
                      if run_text is not None else lambda: None)
+    refresh_fan = lambda: None
+    if choices is not None:
+        from . import fan_settings
+        refresh_fan = fan_settings.build(win, card("Fan", right), choices, setting, label)
     left.addStretch(1)
     v = card("Measured rail power", right)
     texts["measured"] = label("")
@@ -283,6 +287,7 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button, 
         _set_text(texts["measured"], "\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
         clear_row.setVisible(bool(lines))
         refresh_sleep()
+        refresh_fan()
 
     return scroll, refresh_measured
 

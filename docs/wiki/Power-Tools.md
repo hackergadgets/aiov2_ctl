@@ -21,7 +21,7 @@ Read only, no sudo needed. It shows:
 
 - **CPU**: the governor, the governors this unit has, the frequency now, the range it may use and the hardware range, and which profile that matches.
 - **Temperature** of the processor.
-- **RP1 chip temperature** on a CM5. This chip handles USB, Ethernet and the GPIO pins, and it can run hotter than the processor. Pointed out by Wander_Menezes and Lanthar on the ClockworkPi forum. A CM4 has no RP1, so the line is left out.
+- **RP1 chip temperature** on a CM5. This chip handles USB, Ethernet and the GPIO pins, and it can run hotter than the processor. Pointed out by Wander_Menezes and Lanthar on the ClockworkPi forum. A CM4 has no RP1, so the line is left out. Home shows it too, beside the bar under TEMP.
 - **Firmware throttle flags** from `vcgencmd get_throttled`, bit by bit: under-voltage, frequency capped, throttled and the soft temperature limit, each "right now" and "has happened since boot".
 - **Battery and charger**: percent, volts, amps, watts, charging or not, health, the charge current limit, the capacity against its design capacity as a wear percentage, whether a charger is connected and its input current limit.
 - **Display brightness**, **Wi-Fi power save** and **Bluetooth**.
@@ -188,6 +188,8 @@ The CM5 runs its own fan from settings in `config.txt`. The first command says w
 The cool values are the ones bored99 [shared on the ClockworkPi forum](https://forum.clockworkpi.com/t/fan-control-speed-control-on-hackergadget-board-cm5/21356), running on the HackerGadgets board. I have no fan on mine, so I have not been able to try them myself. If you do, please tell me how it goes on [issue 546](https://github.com/AceMedia/aiov2_ctl/issues/546).
 
 `--fan normal` takes the lines out again. If you have set the fan yourself in `config.txt`, this leaves your lines alone and says so. A CM4 has no fan control, so there is nothing to choose.
+
+The same choice is in the app under **Settings, Power, Fan**. It shows the same change, asks first, and your system may ask for your password. On a CM4 the buttons are hidden and the card says why.
 
 ## Phone controls
 

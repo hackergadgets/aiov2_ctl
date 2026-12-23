@@ -430,6 +430,7 @@ def build_panel(win):
             self.throttle_warning = ""
             self.gps_status = None
             self.sdr_mhz, self.mesh_up = None, None
+            self.rp1 = None                              # the CM5's RP1 chip in degrees C, read with the slow facts
             self.addrs, self.nmdev = {}, {}
             self.slow_runs = 0
             self.wifi_key, self.wifi_cache = None, ((0, ""), [])
@@ -536,6 +537,7 @@ def build_panel(win):
             def work():
                 out = {}
                 out["sdr"], out["mesh"] = scan_processes()
+                out["rp1"] = appdata.rp1_temperature()
                 if full:
                     out["addrs"] = pixel.parse_ip_addr(run(["ip", "-4", "-o", "addr"]))
                     out["nm"] = pixel.parse_nmcli_dev(run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"]))
@@ -546,6 +548,7 @@ def build_panel(win):
 
         def set_slow(self, out):
             self.sdr_mhz, self.mesh_up = out.get("sdr"), out.get("mesh")
+            self.rp1 = out.get("rp1")
             if "addrs" in out:
                 self.addrs, self.nmdev = out["addrs"], out["nm"]
             self.refresh(True)
@@ -624,6 +627,8 @@ def build_panel(win):
             for i, row in enumerate(self.vit):
                 series = self.history.get(row[0], [])
                 new[("vit", i)] = row + (tuple(series[-60:]),)
+                if row[0] == "TEMP" and self.rp1 is not None:
+                    new[("vit", i)] += (f"RP1 {self.rp1:.0f}C",)
             cards = pixel.interface_cards(getattr(win, "radio_result", {}), self.addrs, self.nmdev)
             wired = pixel.ethernet_card(addrs=self.addrs)
             if wired:
@@ -1277,13 +1282,15 @@ def build_panel(win):
                 value = "WAIT" if busy else value
                 self.text(p, x, y + (h - 24) // 2, value, 24, self.colour(level) if level in ("good", "warn", "hot") else pal["dim"], "right", w - 16)
             elif key[0] == "vit":
-                label, value, pct, level, hist = st
+                label, value, pct, level, hist, *second = st     # second: the RP1's own reading, on a CM5
                 col = self.colour(level)
                 if label == "TEMP":
                     last = hist[-1] if hist else None
                     col = pixel.temp_colour(last, self.mode == "dark") or col
                 self.text(p, x, y + 4, value, 32, col, "right", w - 16)
-                self.segments(p, x + 14, y + h - 26, w - 28, 16, pct, col)
+                if second:
+                    self.text(p, x, y + h - 26, second[0], 16, pal["label"], "right", w - 16)
+                self.segments(p, x + 14, y + h - 26, w - 28 - (80 if second else 0), 16, pct, col)
                 self.spark(p, x + 84, y + 6, w - 84 - 96, 34, hist, label, col)
             elif key[0] == "link":
                 if key[1] < 3:

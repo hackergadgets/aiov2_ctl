@@ -663,7 +663,7 @@ What shows along the bottom status bar, which is on every screen, Home included.
 
 ### Power
 
-Which rails come on at boot, and the measured power of each rail, with **Clear measurements**. Rails stay off at boot unless you choose otherwise with `sudo aiov2_ctl --boot-rail GPS on` (or `off`).
+Which rails come on at boot, and the measured power of each rail, with **Clear measurements**. Rails stay off at boot unless you choose otherwise with `sudo aiov2_ctl --boot-rail GPS on` (or `off`). On a CM5, **Fan** sets the [fan curve](Power-Tools#fan-curve-on-a-cm5).
 
 [![Settings, Power](img/app/settings-04-power.webp)](img/app/settings-04-power.webp)
 

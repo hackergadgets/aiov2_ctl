@@ -758,7 +758,7 @@ def build_settings(win, Bridge_signals):
     sub.addTab(dash_page, "Dashboard")
 
     power, refresh_measured = settings_sections.build_power(
-        win, texts, page, columns, card, onoff, setting, label, button, lambda *a, **k: run_text(*a, **k))
+        win, texts, page, columns, card, onoff, setting, label, button, lambda *a, **k: run_text(*a, **k), choices)
     sub.addTab(power, "Power")
 
     lora, ack_box = settings_sections.build_lora(win, texts, page, card, onoff, setting, label, MESH_ACK_HINT,
