@@ -60,6 +60,7 @@ def test_a_usb3_device_on_a_slow_bus_is_a_thing_to_check(tmp_path):
             (d / "bos_descriptors").write_bytes(bos)
     found = a._doctor_usb_speeds(str(tmp_path))
     assert level(found) == ["warn", "ok"]                   # hubs and USB 2 devices have nothing to say
+    assert "side USB-A and USB-C sockets" in found[0][1] and "adapter" in found[0][1]
     assert "Drive 1-1" in found[0][1] and "Check" in found[0][1] and "fault" not in found[0][1]
 
 

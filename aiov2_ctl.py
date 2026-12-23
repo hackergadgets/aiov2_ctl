@@ -8884,6 +8884,11 @@ def check_ethernet(model: str | None, status: str | None, wired: Collection[str]
                      "sudo apt install --reinstall clockworkpi-kernel. Nothing was changed.")]
 
 
+# From vileer, who makes the board: https://forum.clockworkpi.com/t/22829/10
+USB3_SOCKETS = ("on the HackerGadgets RJ45 and USB 3.0 board only the side USB-A and USB-C sockets are USB 3, not the "
+                "internal USB-C.")
+
+
 def usb3_capable(bos: bytes) -> bool:
     """Whether a USB BOS descriptor lists the SuperSpeed capability: what the device could do, whatever it got."""
     at = bos[0] if len(bos) >= 5 and bos[1] == 0x0F else len(bos)
@@ -8900,8 +8905,8 @@ def check_usb_speeds(devices: Iterable[tuple[str, float, bool]]) -> list[DoctorF
     for name, speed, capable in devices:
         if capable and speed < 5000:
             out.append(("warn", f"USB: {name} can run at USB 3 speed but is running at {speed:g} Mbit/s. Check it is in "
-                                "a USB 3 socket, then check the cable and the board's ribbon cable. Switch off and "
-                                "unplug the charger before touching the ribbon."))
+                                f"a USB 3 socket: {USB3_SOCKETS} Then check the cable or adapter and the board's "
+                                "ribbon cable. Switch off and unplug the charger before touching the ribbon."))
         elif capable:
             out.append(("ok", f"USB: {name} is running at USB 3 speed ({speed:g} Mbit/s)."))
     return out
