@@ -10386,17 +10386,22 @@ def rail_check_command() -> int:
     return 1 if failed else 0
 
 
+USB_CARD_WAIT_S = 4.0
+
+
 def rail_on_followup(feature: str, wait: float = 6.0, sleep: Callable[[float], None] = time.sleep) -> bool:
     """After a rail is switched on, give its device a few seconds to appear and say plainly if it has not.
     Read only. True unless the device is known to be missing. The warning goes to standard output with a
     'WARNING: ' prefix, so the Ops app, which reads one stream, sees it."""
     if rail_reads_off(feature):
         return True                 # something (the USB guard, say) switched it back off: nothing to look for
-    deadline = time.monotonic() + wait
+    # The internal card takes over a second to appear. Its socket may be empty, so that wait is shorter.
+    waiting = ("warn", "info") if feature == "USB" else ("warn",)
+    deadline = time.monotonic() + (min(wait, USB_CARD_WAIT_S) if feature == "USB" else wait)
     while True:
         left = max(0.5, deadline - time.monotonic())
         results = gather_rail_devices({feature: "on"}, gps_seconds=left)
-        if not any(level == "warn" for level, _ in results) or time.monotonic() >= deadline:
+        if not any(level in waiting for level, _ in results) or time.monotonic() >= deadline:
             break
         sleep(0.5)
     for level, msg in results:

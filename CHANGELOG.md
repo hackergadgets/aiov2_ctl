@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- Switching the USB rail on no longer says the internal card is missing. The card takes just over a second to appear and the check looked straight away.
+
 - The Ops app uses less of the processor while it sits there. It asks `aiov2_ctl` for a status every few seconds, and Python read the whole program afresh each time. The app now keeps a compiled copy in your own cache.
 
 - Power > Readings fills in again on a CM5. The RP1 chip temperature had no row on the page, so every reading after it stayed blank and an error was logged. (#546)
