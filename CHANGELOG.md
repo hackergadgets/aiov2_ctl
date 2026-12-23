@@ -2,6 +2,9 @@
 
 ## Unreleased on fork beta
 
+- Installer: the percentage on the progress bar stays readable once the bar has filled past it, in every look. (#523)
+- Wi-Fi+: on a system that uses sudo-rs, Stop now works without a password. Starting an active run there still needs sudo in a terminal, because sudo-rs doesn't accept the rule it uses. (#18)
+- SDR: the optional list of London and South East stations had Radio 2 and Classic FM on the wrong frequencies, and a Talk station that isn't on FM there. It's corrected, with Radio 3, Radio 4, Capital, LBC and Magic added. It's still off until you turn it on. (#524)
 - `aiov2_ctl --kit-test` waits longer for an app that has only just opened, and says when it is busy. It used to say the app was out of date.
 
 - Squelch: you can give Claude and Codex an MCP server of your own, by web address or command, in **Settings > Accessibility**. None is added for you. Tools that only read are used freely, and anything else asks on the screen first. (#218)

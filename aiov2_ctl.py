@@ -22583,6 +22583,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             col.addWidget(self.stage_label)
             self.bar = QProgressBar()
             self.bar.setRange(0, 100)
+            self.bar.valueChanged.connect(self.bar_moved)
             col.addWidget(self.bar)
             row = QHBoxLayout()
             self.log_toggle = QPushButton()
@@ -22684,6 +22685,14 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             percent, stage = install_progress(text)
             self.bar.setValue(max(self.bar.value(), percent))        # the bar never goes backwards
             self.stage_label.setText(stage)
+
+        def bar_moved(self, percent: int) -> None:
+            """Tell the look when the filled part has reached the figure in the middle, so it stays readable."""
+            past = percent >= 50
+            if bool(self.bar.property("past")) != past:
+                self.bar.setProperty("past", past)
+                self.bar.style().unpolish(self.bar)
+                self.bar.style().polish(self.bar)
 
         def failed_to_start(self, error: QProcess.ProcessError) -> None:
             if error == QProcess.ProcessError.FailedToStart:
@@ -22896,6 +22905,8 @@ def build_wifi_active_sudoers(user: str) -> str:
         "# time. Every run still needs the per-run --authorised --target acknowledgement, the SDR and",
         "# battery checks and the log; this only removes the become-root-each-time step. Scoped to exactly",
         "# the --wifi-active command path.",
+        "# Stop has a line of its own: sudo-rs refuses a wildcard, and stopping must always work.",
+        f"{user} ALL=(root) NOPASSWD: {INSTALLED_PATH} --wifi-active stop",
         f"{user} ALL=(root) NOPASSWD: {INSTALLED_PATH} --wifi-active *",
         "",
     ])

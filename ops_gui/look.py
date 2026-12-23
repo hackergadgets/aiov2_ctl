@@ -94,6 +94,8 @@ def installer_sheet():
             f"QLabel#step[state=\"now\"] {{ color: {t['accent']}; border-bottom: 3px solid {t['accent']}; }}\n"
             f"QProgressBar {{ min-height: 26px; border: 2px solid {t['muted']}; border-radius: 0px; "
             f"background: {t['bg']}; color: {t['text']}; text-align: center; {font} }}\n"
+            # Past half way the figure in the middle is on the filled part, so it takes a colour that reads there.
+            f"QProgressBar[past=\"true\"] {{ color: {style.readable_text(t['accent'])}; }}\n"
             f"QProgressBar::chunk {{ background: {t['accent']}; }}\n" + _tone_rules(t))
 
 

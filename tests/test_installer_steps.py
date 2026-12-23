@@ -81,6 +81,37 @@ def test_window_has_steps_a_bar_folded_detail_and_a_done_key():
     assert failed.index("if ok:") < failed.index("self.bar.setValue(100)")
 
 
+def test_the_figure_on_a_filled_bar_can_be_read_in_every_look(monkeypatch):
+    from ops_gui import look, spectral_style, style
+    before = style.SPECTRAL
+    try:
+        for name in (None, *spectral_style.look_ids()):
+            style.set_spectral(name)
+            for mode in ("dark", "light"):
+                monkeypatch.setattr(style, "theme", lambda mode=mode: mode)
+                accent = style.TOKENS[mode]["accent"]
+                assert f'QProgressBar[past="true"] {{ color: {style.readable_text(accent)}; }}' in look.installer_sheet()
+    finally:
+        style.set_spectral(before)
+
+
+def test_the_bar_says_when_it_has_passed_its_figure(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    window = a.build_installer_window(how=None)
+    try:
+        window.bar.setValue(49)
+        assert not window.bar.property("past")
+        window.bar.setValue(50)
+        assert window.bar.property("past") is True
+        window.bar.setValue(0)                              # a second run starts again from nothing
+        assert window.bar.property("past") is False
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_window_walks_the_steps_offscreen(monkeypatch, tmp_path):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtWidgets import QApplication

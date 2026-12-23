@@ -143,11 +143,15 @@ class FeatureRegistryTests(unittest.TestCase):
 
     def test_the_scoped_rule_covers_only_the_wifi_active_path(self):
         line = a.build_wifi_active_sudoers("shane")
+        # sudo-rs refuses a wildcard, so stopping has an exact line that both kinds of sudo accept.
+        self.assertIn(f"shane ALL=(root) NOPASSWD: {a.INSTALLED_PATH} --wifi-active stop\n", line)
         self.assertIn("shane ALL=(root) NOPASSWD:", line)
         self.assertIn(a.INSTALLED_PATH + " --wifi-active *", line)
         self.assertNotIn("--wifi-listen", line)
         self.assertNotIn("--boot-rail", line)
-        self.assertEqual(line.count("NOPASSWD:"), 1)
+        granted = [text for text in line.splitlines() if "NOPASSWD:" in text]
+        self.assertEqual(granted, [f"shane ALL=(root) NOPASSWD: {a.INSTALLED_PATH} --wifi-active {what}"
+                                   for what in ("stop", "*")])
 
     def test_uninstall_switches_it_off_removes_the_rule_and_keeps_the_captures(self):
         plan = [s for s in a.uninstall_plan(["wifi-active"], state()) if s["feature"] == "wifi-active"]

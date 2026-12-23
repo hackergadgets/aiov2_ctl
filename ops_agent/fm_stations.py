@@ -21,13 +21,18 @@ PREF_KEY = "fm_builtin_set"
 BUILTIN_SET = {
     "area": "London and South East England",
     "label": "Built-in UK stations (London and South East England only)",
+    # The BBC and Classic FM from Wrotham, the rest from Croydon. Checked against published lists in December 2026.
     "stations": (
-        ("Radio 2", 88.1),
-        ("Classic", 100.6),
         ("Radio 1", 98.8),
-        ("Heart", 106.2),
+        ("Radio 2", 89.1),
+        ("Radio 3", 91.3),
+        ("Radio 4", 93.5),
+        ("Classic", 100.9),
+        ("Capital", 95.8),
+        ("LBC", 97.3),
         ("Smooth", 102.2),
-        ("Talk", 105.3),
+        ("Magic", 105.4),
+        ("Heart", 106.2),
     ),
 }
 
