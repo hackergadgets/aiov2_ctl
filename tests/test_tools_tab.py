@@ -131,7 +131,10 @@ def test_the_dpad_walks_the_room_check(win):
             reached.add(QApplication.focusWidget())
         assert {room.go, room.show_b, room.save_b, room.again, room.against} & reached and len(reached) > 6
         room.show_b.click()
-        QTest.qWait(150)
+        for _ in range(100):                                    # a busy computer takes longer than one short wait
+            if QApplication.focusWidget() is room.paper:
+                break
+            QTest.qWait(50)
         assert QApplication.focusWidget() is room.paper
         view = page.widget(2).viewport()
         assert room.paper.mapTo(view, room.paper.rect().bottomLeft()).y() <= view.height()

@@ -289,3 +289,11 @@ def test_badge_says_rails_are_allowed(rails):
     badge.end_access()
     assert not wa.rails_allowed() and badge.isHidden()
     badge.deleteLater()
+
+
+def test_a_vpn_address_is_served_only_on_tailscales_own_link():
+    """Carriers hand out 100.64.x addresses too, so the address alone is not enough."""
+    out = "".join(f"{n}: {ifc}    inet {addr}/32 scope global {ifc}\n" for n, ifc, addr in (
+        (2, "tailscale0", "100.100.1.2"), (3, "eth0", "100.100.1.3"), (4, "usb0", "100.70.0.9"), (5, "wlan0", "192.168.0.4")))
+    assert {a["ifc"] for a in web.all_ifaces(out)} == {"tailscale0", "wlan0"}
+    assert not web.private_addr("8.8.8.8", "tailscale0") and web.default_adapters(web.all_ifaces(out)) == []

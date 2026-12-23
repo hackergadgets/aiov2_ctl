@@ -79,12 +79,16 @@ def boot_clock():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def private_addr(addr):
+TAILSCALE = ipaddress.ip_network("100.64.0.0/10")           # carriers use this range too, so only on Tailscale's own link
+
+
+def private_addr(addr, ifc=""):
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
         return False
-    return ip.version == 4 and any(ip in net for net in PRIVATE_NETS)
+    return ip.version == 4 and (any(ip in net for net in PRIVATE_NETS)
+                                or ifc.startswith("tailscale") and ip in TAILSCALE)
 
 
 def _same(given, wanted):
@@ -388,7 +392,7 @@ def all_ifaces(out=None):
     found = []
     for m in re.finditer(r"^\d+:\s+(\S+)\s+inet\s+([\d.]+)/", out, re.M):
         ifc, addr = m.group(1).split("@")[0], m.group(2)
-        if SKIP_IFC.search(ifc) or "." in ifc or not private_addr(addr):
+        if SKIP_IFC.search(ifc) or "." in ifc or not private_addr(addr, ifc):
             continue
         found.append({"ifc": ifc, "addr": addr, "label": menu_label(ifc)})
     found.sort(key=lambda a: (iface_rank(a["ifc"]), a["ifc"]))
@@ -1132,7 +1136,7 @@ class WebAccess:
         return ("%s://%s:%d/" % ("https" if self.tls else "http", s[0][0], self.port)) if s else ""
 
     def _start_one(self, addr, ifc):
-        if not private_addr(addr) and not addr.startswith("127."):
+        if not private_addr(addr, ifc) and not addr.startswith("127."):
             raise OSError("not a private address")
         srv = Server((addr, self.port), Handler)
         srv.addr, srv.ifc, srv.wa = addr, ifc, self

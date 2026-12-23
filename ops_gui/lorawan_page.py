@@ -30,7 +30,7 @@ def device_rows(devices):
 class Listener:
     """One run of the command, read on its own thread. `tell` gets each event, and {"event": "ended"} exactly once."""
 
-    def __init__(self, argv, tell, popen=subprocess.Popen):
+    def __init__(self, argv, tell, popen=None):
         self.tell, self.proc, self.stopped, self.lock = tell, None, False, threading.Lock()
         threading.Thread(target=self._run, args=(argv, popen), daemon=True).start()
 
@@ -40,8 +40,8 @@ class Listener:
             with self.lock:
                 if not self.stopped:
                     # Its own session: closing the app must not take it down halfway through putting the mesh back.
-                    self.proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                      start_new_session=True)
+                    self.proc = (popen or subprocess.Popen)(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                                                text=True, start_new_session=True)
             if self.proc is not None:
                 for line in self.proc.stdout:
                     try:

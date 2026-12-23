@@ -21,7 +21,7 @@ The tab is opt-in and off by default. Turn on **Phone web access** in Settings >
 ## Opening a window
 
 1. Pick how long to stay open: 15, 30 or 60 minutes.
-2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual, mobile data and monitor interfaces are never offered. Only private addresses (10.x, 172.16 to 172.31 and 192.168.x) are served, never a public one.
+2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual, mobile data and monitor interfaces are never offered. Only private addresses (10.x, 172.16 to 172.31 and 192.168.x) are served, never a public one. A Tailscale address (100.64.x and up) is offered on Tailscale's own link when you tick it.
 3. Tap **Turn on**. The badge turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Turn off** ends it early.
 
 If no chosen adapter has an address, the badge says `Open, no adapter`: tick one that is connected.

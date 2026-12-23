@@ -2,6 +2,23 @@
 
 ## Unreleased on fork beta
 
+- The LoRa tab has a **LoRaWAN** page, and there is `aiov2_ctl --lorawan`. It lists the LoRaWAN frames heard nearby: device address, network, counter, port, flags, size and signal. It only receives, and what the frames carry stays encrypted. (#478)
+  - One radio hears one channel at one spreading factor at a time, and the page says how thinly it is spread. There are presets for Europe, the US, Australia, Asia, India and Korea.
+  - Meshtastic is paused only after you agree, and starts again when you stop.
+  - Device identities (DevEUI) show on screen and stay out of saved lists unless you ask for them.
+
+- Squelch can say what the radios are hearing and name the Bluetooth devices or Wi-Fi networks already heard. That stays on the uConsole and is never passed to Claude or Codex. (#218)
+
+- Squelch, Claude and Codex share one list of tools with the same checks. Switching a rail always asks on the screen. Station names and other outside text are marked as information and not instructions, and long results are cut short. (#218)
+
+- A private list on the uConsole records which tools were used, when, and whether each was done or refused. **Delete local data** removes it. (#218)
+
+- Web access: a separate permission, off every time, lets a paired phone switch the GPS, SDR and USB rails with the same warnings as the kit. LoRa stays on the kit, because switching it on starts Meshtastic, which transmits. (#479)
+
+- Web access: the phone page shows the processor's temperature, the radio services and whether GPS has a fix, never the position. Only private network addresses are served, and a Tailscale link if you choose it, mobile data is never offered, and changing the clock can no longer stretch the time limit. (#479)
+
+- The wiki says what to do when holding the power button does not turn a CM5 off. (#553)
+
 - The Bluetooth scan waits and starts again when the internal card resets itself as the scan starts, instead of stopping with "Broken pipe".
 
 - Flipper Zero, from the uConsole:
