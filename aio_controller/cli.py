@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from typing import NoReturn
-from .config import BOARD_PROFILE, CONFIG_PATH, __version__, fan_command, sync_firmware_gpio_command
+from .config import BOARD_PROFILE, CONFIG_PATH, __version__, ethernet_port_command, fan_command, sync_firmware_gpio_command
 from .battery_size import battery_calibrate_command, battery_size_command
 from .fixes import firmware_gpio_command
 from .install import file_stamp, _COMMIT_RE
@@ -38,7 +38,7 @@ from .light_sleep import light_sleep_command
 from .modem import modem_command
 from .network import assess_command, wifi_active_command
 from .power import benchmark_command, power_auto_command, power_profile_command, power_report_command
-from .sdr_owner import sdr_owner_command
+from .sdr_owner import sdr_owner_command, sdrpp_sound_command
 from .service import apply_mesh_on_boot, gps_help_gpsd, gps_systems_after_power_on, gps_systems_command, lora_owner_command, print_mesh_on_boot_status
 from .status import (
     _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, rtc_from_gps_command, rtc_status_command, home_command,
@@ -172,12 +172,14 @@ USAGE:
     aiov2_ctl --gps-systems [status|glonass|beidou|default]
     aiov2_ctl --lora-owner [status|meshtastic|meshcore|reticulum|none]
     aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
+    aiov2_ctl --sdrpp-sound [--yes]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
     aiov2_ctl --fan [status|normal|cool] [--yes]
     aiov2_ctl --battery-size [status|<mAh of one cell> x<how many>|normal] [--yes]
     aiov2_ctl --battery-calibrate [status|start|load|stop] [--yes]
+    aiov2_ctl --ethernet-port [status|on|off] [--yes]
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
     aiov2_ctl --modem [status|setup APN|up|down|forget] [--json]   (4G modem, kept behind Wi-Fi)
     aiov2_ctl --assess posture|devices|link|explain                (defensive self-assessment of your own network, read-only)
@@ -282,12 +284,14 @@ COMMANDS:
         --gps-systems      Which satellites the GPS uses with GPS itself, kept after power off
         --lora-owner       Show or set which mesh program owns the LoRa radio
         --sdr-owner        Show who has the SDR dongle, or hand it over. Says what would stop; --yes does it
+        --sdrpp-sound      Give SDR++ the sound output it lacks on Debian 13. Shows the change; --yes makes it
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
       --fan        The CM5's own fan curve. Shows the change; add sudo and --yes to make it
       --battery-size       Tell the gauge how big your cells are. Shows the change; add sudo and --yes to make it
       --battery-calibrate  Calibrate the battery gauge under load, one step at a time
+      --ethernet-port  Switch the CM5's Ethernet back on where an image has it off. Shows the change first
       --sync-firmware-gpio  Copy saved boot rails to config.txt (or --remove)
   --boot-device   Set EEPROM boot order (SD/eMMC vs NVMe first)
   --add-apps   Install HackerGadgets AIO apps
@@ -358,6 +362,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--crash": crash_command, "--report": report_command, "--home": home_command,
         "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
         "--battery-size": battery_size_command, "--battery-calibrate": battery_calibrate_command,
+        "--ethernet-port": ethernet_port_command, "--sdrpp-sound": sdrpp_sound_command,
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,

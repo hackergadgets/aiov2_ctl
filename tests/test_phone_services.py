@@ -122,6 +122,72 @@ def test_labels_say_phone_where_not_apple_specific():
     assert "not running yet" not in pt.tether_text(True, "")
 
 
+# ---- the same switches in Settings > Platform
+def offer(monkeypatch, link, answer=True, code=0, flag=True):
+    """offer_phone_service with a scripted systemctl and pkexec. Returns (window, the commands it ran)."""
+    ran = []
+
+    def run(args, **_):
+        ran.append(args)
+        if args[0] == pt.PKEXEC:
+            return SimpleNamespace(returncode=code, stdout="", stderr="Not authorized" if code else "")
+        return SimpleNamespace(returncode=0 if link else 1, stdout=SHOW.format(link=link), stderr="")
+
+    win = SimpleNamespace(settings={"tether_keeper": flag}, say=Mock(), ask=Mock(return_value=answer),
+                          activity=SimpleNamespace(add=Mock()))
+    pt.offer_phone_service(win, "tether_keeper", run, lambda work, done: done(work()))
+    return win, ran
+
+
+def test_settings_offers_the_service_and_enables_it_only_on_yes(monkeypatch):
+    win, ran = offer(monkeypatch, "inactive")
+    win.ask.assert_called_once_with(pt.enable_question("tether_keeper"))
+    assert ran == [pt.SERVICE_ARGS, pt.enable_args("tether_keeper")]
+    assert "enabled and started" in win.say.call_args.args[0]
+    win, ran = offer(monkeypatch, "inactive", answer=False)
+    assert ran == [pt.SERVICE_ARGS] and "left as it was" in win.say.call_args.args[0]
+
+
+def test_settings_says_when_enabling_fails_or_there_is_nothing_to_ask(monkeypatch):
+    win, _ = offer(monkeypatch, "inactive", code=126)
+    assert "authorisation was cancelled" in win.say.call_args.args[0]
+    win.activity.add.assert_not_called()
+    for link, flag in (("active", True), ("inactive", False)):        # already running; switched off meanwhile
+        win, ran = offer(monkeypatch, link, flag=flag)
+        assert ran == [pt.SERVICE_ARGS] and not win.ask.called and not win.say.called
+    win, _ = offer(monkeypatch, "")                                    # unreadable is not taken for running
+    win.ask.assert_called_once()
+
+
+def test_the_platform_switches_are_the_ones_that_offer(monkeypatch):
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from ops_gui import settings_sections
+    offered, made = [], {}
+    monkeypatch.setattr(pt, "offer_phone_service", lambda win, key: offered.append(key))
+    root = widgets.QWidget()
+    layout = widgets.QVBoxLayout(root)
+
+    def onoff(changed):
+        box = widgets.QPushButton()
+        box.setCheckable(True)
+        box.clicked.connect(changed)
+        return box
+
+    settings = {}
+    win = SimpleNamespace(settings=settings, flag=settings.get, set_flag=settings.__setitem__)
+    settings_sections.build_platform(
+        win, lambda: (root, layout), lambda parent: (layout, layout), lambda title, parent: layout, onoff,
+        lambda parent, title, hint, control: made.setdefault(title, control), lambda text="", muted=False: widgets.QLabel(text),
+        widgets.QPushButton)
+    made["Phone tether keeper"].click()
+    made["iPhone charge control"].click()
+    made["Favourites"].click()
+    assert offered == ["tether_keeper", "iphone_charge_control"] and settings["favourites_on"] is True
+    made["Phone tether keeper"].click()
+    assert offered == ["tether_keeper", "iphone_charge_control"] and settings["tether_keeper"] is False
+    root.deleteLater()
+
+
 # ---- the keeper accepts an Android phone
 
 

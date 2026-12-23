@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import data as appdata, flipper_session, home_awareness, home_tiles, pixel, runtime, sitrep_strip, slideswitch, statusbar
+from . import data as appdata, flipper_session, home_awareness, home_tiles, pixel, resources, runtime, sitrep_strip, slideswitch, statusbar
 
 SLOW_SECONDS = 10
 
@@ -287,8 +287,9 @@ def shown_tile_names(names, hidden):
 
 
 def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_count=None,
-                  seeker=None, passes=(), now=0):
-    """Immutable (tab, state, summary) records from held readings, in display order."""
+                  seeker=None, passes=(), now=0, bluetooth_off=False):
+    """Immutable (tab, state, summary) records from held readings, in display order. `bluetooth_off` keeps the
+    Bluetooth tile while its tab is hidden because the USB rail is off: pressing it asks for the rail."""
     def reading(key):
         record = radio.get(key) or {}
         return record.get("state", "idle"), record.get("data") or {}
@@ -305,7 +306,8 @@ def feature_tiles(radio, names, *, wifi_scanning=False, wifi_count=None, mesh_co
     else:
         tiles.append(("Wi-Fi", "Idle", count(wifi_count, "network") if wifi_count is not None else "Ready to scan"))
     state, bt = reading("bt")
-    tiles.append(("Bluetooth", "Running" if state == "active" else "Idle",
+    tiles.append(("Bluetooth", "Off", "The USB rail is off") if bluetooth_off else
+                 ("Bluetooth", "Running" if state == "active" else "Idle",
                   count(bt.get("heard_count"), "device") if state == "active" else "Ready to scan"))
     state, _ = reading("mesh")
     tiles.append(("LoRa", "Running" if state == "active" else state.capitalize(),
@@ -428,6 +430,7 @@ def build_panel(win):
             self.throttle_warning = ""
             self.gps_status = None
             self.sdr_mhz, self.mesh_up = None, None
+            self.rp1 = None                              # the CM5's RP1 chip in degrees C, read with the slow facts
             self.addrs, self.nmdev = {}, {}
             self.slow_runs = 0
             self.wifi_key, self.wifi_cache = None, ((0, ""), [])
@@ -534,6 +537,7 @@ def build_panel(win):
             def work():
                 out = {}
                 out["sdr"], out["mesh"] = scan_processes()
+                out["rp1"] = appdata.rp1_temperature()
                 if full:
                     out["addrs"] = pixel.parse_ip_addr(run(["ip", "-4", "-o", "addr"]))
                     out["nm"] = pixel.parse_nmcli_dev(run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"]))
@@ -544,6 +548,7 @@ def build_panel(win):
 
         def set_slow(self, out):
             self.sdr_mhz, self.mesh_up = out.get("sdr"), out.get("mesh")
+            self.rp1 = out.get("rp1")
             if "addrs" in out:
                 self.addrs, self.nmdev = out["addrs"], out["nm"]
             self.refresh(True)
@@ -622,6 +627,8 @@ def build_panel(win):
             for i, row in enumerate(self.vit):
                 series = self.history.get(row[0], [])
                 new[("vit", i)] = row + (tuple(series[-60:]),)
+                if row[0] == "TEMP" and self.rp1 is not None:
+                    new[("vit", i)] += (f"RP1 {self.rp1:.0f}C",)
             cards = pixel.interface_cards(getattr(win, "radio_result", {}), self.addrs, self.nmdev)
             wired = pixel.ethernet_card(addrs=self.addrs)
             if wired:
@@ -672,8 +679,11 @@ def build_panel(win):
                     if radio["mesh"]["state"] == "active" and engine is not None:
                         with engine.lock:
                             mesh_count = len(engine.node_info)
+                    off = resources.tab_offer("Bluetooth", names, snap.get("rails"))["kind"] == "rail_on"
                     tiles = feature_tiles(
-                        radio, shown_tile_names(names, (getattr(win, "settings", None) or {}).get(HIDDEN_TILES_KEY)),
+                        radio, shown_tile_names((*names, "Bluetooth") if off else names,
+                                                (getattr(win, "settings", None) or {}).get(HIDDEN_TILES_KEY)),
+                        bluetooth_off=off,
                         wifi_scanning=getattr(getattr(win, "wifi_panel", None), "running", False),
                         wifi_count=wifi[0] if wifi else None, mesh_count=mesh_count,
                         seeker=getattr(pages.get("SDR"), "seeker", None),
@@ -1272,13 +1282,15 @@ def build_panel(win):
                 value = "WAIT" if busy else value
                 self.text(p, x, y + (h - 24) // 2, value, 24, self.colour(level) if level in ("good", "warn", "hot") else pal["dim"], "right", w - 16)
             elif key[0] == "vit":
-                label, value, pct, level, hist = st
+                label, value, pct, level, hist, *second = st     # second: the RP1's own reading, on a CM5
                 col = self.colour(level)
                 if label == "TEMP":
                     last = hist[-1] if hist else None
                     col = pixel.temp_colour(last, self.mode == "dark") or col
                 self.text(p, x, y + 4, value, 32, col, "right", w - 16)
-                self.segments(p, x + 14, y + h - 26, w - 28, 16, pct, col)
+                if second:
+                    self.text(p, x, y + h - 26, second[0], 16, pal["label"], "right", w - 16)
+                self.segments(p, x + 14, y + h - 26, w - 28 - (80 if second else 0), 16, pct, col)
                 self.spark(p, x + 84, y + 6, w - 84 - 96, 34, hist, label, col)
             elif key[0] == "link":
                 if key[1] < 3:
@@ -1425,6 +1437,8 @@ def build_panel(win):
                     tab = home_tiles.tab_for(self.tiles[n][0])
                     if tab in getattr(win, "names", ()):
                         win.goto(win.names.index(tab))
+                    elif tab == "Bluetooth":
+                        win.open_tab(tab)           # hidden with its rail off: asks the usual rail question
                 return
             if kind == "interface":
                 if not self.tiles_view:

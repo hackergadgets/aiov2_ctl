@@ -215,9 +215,11 @@ def confirm_update(parent, text):
     return bool(_run(parent, text, "Review update", confirm_spec("Update now"), notes=True))
 
 
-def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no", *, scroll_text=False):
+def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no", *, scroll_text=False,
+            text_width=260):
     """Ask a yes/no question. Escape or closing returns False."""
-    return bool(_run(parent, text, title, confirm_spec(yes, no, default), scroll_text=scroll_text))
+    return bool(_run(parent, text, title, confirm_spec(yes, no, default), scroll_text=scroll_text,
+                     text_width=text_width))
 
 
 def info(parent, text, title=None, ok="OK", *, text_width=260):

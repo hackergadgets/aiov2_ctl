@@ -2,6 +2,20 @@
 
 ## Unreleased on fork beta
 
+- Settings > Platform: the iPhone charging and phone tether switches offer to start their service, as the Power page does. Before, they only saved the setting. (#510, #511)
+
+- Bluetooth: with the USB rail off, Home, Shortcuts and the Tool index offer to turn it on, and ask first. (#525)
+
+- Fixed: a tab opened by turning its rail on could fail when the next board reading arrived. (#525)
+
+- `aiov2_ctl --sdrpp-sound` adds the sound output SDR++ lacks on Debian 13, and the app offers it when SDR++ gets the dongle. It keeps a copy of your SDR++ settings. (#549)
+
+- `aiov2_ctl --ethernet-port` switches a CM5's Ethernet back on where an image has it off. It shows the change first, keeps a backup and can be undone. LOCOSP found the cause and the fix, and Rex found the mistake in the image. (#542)
+
+- `--doctor` says which sockets are USB 3 when a USB 3 device runs slowly. (#543)
+
+- Settings > Power has the CM5 fan curve, and Home shows the RP1 chip's temperature beside the processor's. (#546)
+
 - ADS-B works with Debian 13's own `readsb`. Debian builds it without RTL-SDR support, so it could never open the dongle and stopped at once. A small service now reads the dongle for it, and starts and stops with it. It is only set up where it is needed, and your `/etc/default/readsb` is not changed. (#549)
 
 - The SDR rail is no longer power cycled when `readsb` stops for a reason that is not the dongle, such as a bad option. (#549)

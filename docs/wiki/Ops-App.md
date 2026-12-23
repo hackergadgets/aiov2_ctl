@@ -62,7 +62,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Wi-Fi, Tools, Everything, Credits, Help, Settings | always |
 | Home | unless you turn it off in Settings > General |
 | Shortcuts | unless you turn it off in Settings > General |
-| Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail) |
+| Bluetooth | while the internal Wi-Fi and Bluetooth card is there (it is on the USB rail). With the rail off, its tile in the Home feature view, its Shortcuts tile and its Tool index entry offer to turn the rail on, and ask first |
 | Network | when the uConsole has a wired network port or a 4G modem |
 | GPS, LoRa, SDR | while that rail is on |
 | Flipper | while a Flipper Zero is plugged in |
@@ -665,7 +665,7 @@ What shows along the bottom status bar, which is on every screen, Home included.
 
 ### Power
 
-Which rails come on at boot, and the measured power of each rail, with **Clear measurements**. Rails stay off at boot unless you choose otherwise with `sudo aiov2_ctl --boot-rail GPS on` (or `off`).
+Which rails come on at boot, and the measured power of each rail, with **Clear measurements**. Rails stay off at boot unless you choose otherwise with `sudo aiov2_ctl --boot-rail GPS on` (or `off`). On a CM5, **Fan** sets the [fan curve](Power-Tools#fan-curve-on-a-cm5).
 
 [![Settings, Power](img/app/settings-04-power.webp)](img/app/settings-04-power.webp)
 

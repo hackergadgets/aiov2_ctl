@@ -53,6 +53,7 @@ The choices are `app`, `adsb` (`readsb`), `ais` (AIS-catcher) and `sdrpp`. The s
 - Nothing is saved and nothing starts again by itself. A service that was stopped stays stopped until you start it, choose it again or restart the uConsole with it enabled.
 - The command does not stop a receiver the app itself is running. Stop it in the app, or make the choice there.
 - AIS-catcher starts as `ais-catcher.service` if you have that. Otherwise the app's own AIS decoder starts, and from a terminal the dongle is left free for it.
+- If SDR++ would be silent on Debian 13, the app offers to add its [sound output](Troubleshooting#no-audio-in-sdr-debian-trixie--pipewire) first, and asks.
 - A program that will not close is reported and nothing new is started. It is never forced.
 
 ## In the Ops app

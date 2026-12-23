@@ -220,6 +220,7 @@ def test_the_sound_note_is_for_debian_13_without_the_sink(tmp_path):
     trixie = {"ID": "debian", "VERSION_ID": "13"}
     config = tmp_path / "config.json"
     assert "linux_pulseaudio_sink" in a.sdr_sound_note(trixie, config)
+    assert "linux_pulseaudio_sink" in a.sdr_sound_note(trixie)           # SDR++ has never been opened
     config.write_text('{"moduleInstances": {"Out": {"module": "linux_pulseaudio_sink"}}}')
     assert a.sdr_sound_note(trixie, config) == ""
     assert a.sdr_sound_note({"ID": "debian", "VERSION_ID": "12"}, tmp_path / "none") == ""

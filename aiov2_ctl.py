@@ -420,31 +420,42 @@ def fan_lines(name: str) -> list[str]:
     return ["[all]", "dtoverlay=", *lines] if lines else []
 
 
-def fan_config_text(text: str, name: str) -> str:
-    """Replace just our fan block, or remove it for normal. Refuses when someone has set the fan by hand."""
+def _without_block(text: str, begin: str, end: str, what: str, ours: str) -> list[str]:
+    """The lines of config.txt without our marked block, which opens with [all] and an empty dtoverlay and otherwise
+    holds only lines matching `ours`."""
     lines = re.findall(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z", text)       # bytes kept as they are, as for the GPIO block
-    starts = [i for i, line in enumerate(lines) if line.strip() == FAN_BEGIN]
-    ends = [i for i, line in enumerate(lines) if line.strip() == FAN_END]
+    starts = [i for i, line in enumerate(lines) if line.strip() == begin]
+    ends = [i for i, line in enumerate(lines) if line.strip() == end]
     if starts or ends:
         if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
-            raise ValueError("incomplete or duplicate AIO fan markers")
+            raise ValueError(f"incomplete or duplicate AIO {what} markers")
         inside = [line.strip() for line in lines[starts[0] + 1:ends[0]]]
-        if inside[:2] != ["[all]", "dtoverlay="] or any(
-                not re.fullmatch(r"dtparam=fan_temp[0-3](_hyst|_speed)?=\d+", line) for line in inside[2:]):
-            raise ValueError("unexpected settings inside AIO fan markers")
+        if inside[:2] != ["[all]", "dtoverlay="] or any(not re.fullmatch(ours, line) for line in inside[2:]):
+            raise ValueError(f"unexpected settings inside AIO {what} markers")
         # settings added below our block rely on its two resets, so those stay
         below = any(line.strip() and not line.lstrip().startswith("#") for line in lines[ends[0] + 1:])
         lines[starts[0]:ends[0] + 1] = lines[starts[0] + 1:starts[0] + 3] if below else []
+    return lines
+
+
+def _with_block(lines: list[str], text: str, block: list[str]) -> str:
+    """Those lines with our block at the end, in the file's own line endings."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    base = "".join(lines)
+    if base and not base.endswith(("\n", "\r")):
+        base += newline
+    return base + newline.join(block) + newline
+
+
+def fan_config_text(text: str, name: str) -> str:
+    """Replace just our fan block, or remove it for normal. Refuses when someone has set the fan by hand."""
+    lines = _without_block(text, FAN_BEGIN, FAN_END, "fan", r"dtparam=fan_temp[0-3](_hyst|_speed)?=\d+")
     if not fan_lines(name):
         return "".join(lines)
     for line in lines:
         if re.match(r"\s*dtparam\s*=.*fan_temp\d", line):
             raise ValueError(f"the fan is already set by hand: {line.strip()}")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    base = "".join(lines)
-    if base and not base.endswith(("\n", "\r")):
-        base += newline
-    return base + newline.join([FAN_BEGIN, *fan_lines(name), FAN_END]) + newline
+    return _with_block(lines, text, [FAN_BEGIN, *fan_lines(name), FAN_END])
 
 
 def fan_curve_name(text: str) -> str:
@@ -519,6 +530,145 @@ def fan_command(args: list[str], root: str | Path = "/", path: str | Path | None
     if not set_fan_curve(want, path):
         return 1
     print("Restart the uConsole for it to take effect.")
+    return 0
+
+
+ETHERNET_BEGIN = "# BEGIN aiov2_ctl ethernet"
+ETHERNET_END = "# END aiov2_ctl ethernet"
+ETHERNET_OVERLAY = "aiov2-ethernet"
+# The uConsole's CM5 overlay in some images switches the port off. This is the overlay LOCOSP worked out to switch it
+# back on, and it has to be loaded after that one: https://forum.clockworkpi.com/t/20800/72
+ETHERNET_DTS = """/dts-v1/;
+/plugin/;
+/ {
+    compatible = "brcm,bcm2712";
+    fragment@0 {
+        target-path = "ethernet0";
+        __overlay__ {
+            status = "okay";
+        };
+    };
+};
+"""
+ETHERNET_LINES = ("[all]", "dtoverlay=", "[pi5]", f"dtoverlay={ETHERNET_OVERLAY}", "dtoverlay=", "[all]")
+
+
+def ethernet_config_text(text: str, on: bool) -> str:
+    """Put our Ethernet block at the end of config.txt, or take it out."""
+    lines = _without_block(text, ETHERNET_BEGIN, ETHERNET_END, "ethernet",
+                           "|".join(re.escape(line) for line in ETHERNET_LINES))
+    if not on:
+        return "".join(lines)
+    for line in lines:
+        if re.match(r"\s*(os_prefix|overlay_prefix)\s*=", line):
+            raise ValueError(f"the overlays are kept somewhere else: {line.strip()}")
+        if re.match(r"\s*dtoverlay\s*=.*ethernet", line, re.I):
+            raise ValueError(f"an Ethernet overlay is already set by hand: {line.strip()}")
+    if not any(re.match(r"\s*dtoverlay\s*=\s*clockworkpi-uconsole-cm5\b", line) for line in lines):
+        raise ValueError("the uConsole's CM5 overlay is not loaded here, so this is not the fault this puts right")
+    return _with_block(lines, text, [ETHERNET_BEGIN, *ETHERNET_LINES, ETHERNET_END])
+
+
+def compile_ethernet_overlay() -> bytes:
+    """The overlay as the firmware reads it, made by the device tree compiler. Raises ValueError with the reason."""
+    try:
+        made = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", "-", "-"], input=ETHERNET_DTS.encode(),
+                              capture_output=True, timeout=20)
+    except FileNotFoundError:
+        raise ValueError("the device tree compiler is not installed. "
+                         "Add it with: sudo apt install device-tree-compiler") from None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"the overlay could not be made: {exc}") from None
+    if made.returncode != 0 or not made.stdout.startswith(b"\xd0\x0d\xfe\xed"):
+        raise ValueError("the overlay could not be made by the device tree compiler")
+    return made.stdout
+
+
+def set_ethernet_overlay(on: bool, path: str | Path | None = None) -> bool:
+    """Write the overlay and load it from config.txt, or undo both. The overlay is always there before it is named,
+    and is only deleted once it is not."""
+    where = Path(path or boot_file("config.txt")).resolve()
+    overlay = where.parent / "overlays" / f"{ETHERNET_OVERLAY}.dtbo"
+    had = overlay.exists()
+    if on:
+        try:
+            ethernet_config_text(where.read_bytes().decode("latin-1"), True)          # refuse before writing anything
+            _atomic_write(overlay, compile_ethernet_overlay(), mode=stat.S_IMODE(where.stat().st_mode), binary=True,
+                          strict_sync=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"Nothing was changed: {exc}", file=sys.stderr)
+            return False
+    done = _rewrite_firmware_config(lambda text: ethernet_config_text(text, on), "ethernet", "Ethernet", not on, path)
+    if done != on and not (on and had):
+        try:
+            overlay.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Could not remove {overlay}: {exc}", file=sys.stderr)
+            return False
+    return done
+
+
+def ethernet_port_command(args: list[str], root: str | Path = "/", path: str | Path | None = None) -> int:
+    """--ethernet-port [status | on | off] [--yes]: switch the CM5's own Ethernet back on where an image has switched it
+    off (#542). Shows the change, and makes it with --yes."""
+    rest = [a for a in args if a != "--yes"]
+    if len(rest) > 1 or (rest and rest[0] not in ("status", "on", "off")):
+        print("Usage: aiov2_ctl --ethernet-port [status | on | off] [--yes]", file=sys.stderr)
+        return 2
+    want = rest[0] if rest else "status"
+    model, status, wired = ethernet_facts(str(root))
+    where = Path(path or boot_file("config.txt"))
+    try:
+        text = where.read_bytes().decode("latin-1")
+        ours = ETHERNET_BEGIN in [line.strip() for line in re.split(r"\r\n?|\n", text)]
+        now = ethernet_config_text(text, want == "on") if want != "status" else text
+    except OSError as exc:
+        print(f"Could not read {where}: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        now = exc
+    found = check_ethernet(model, status, wired)
+    for _, words in found:
+        print(words)
+    if not found:
+        print("This is not a CM5, so there is no switched off Ethernet port to look for.")
+    print("Our overlay: " + ("in config.txt" if ours else "not used"))
+    if want == "status":
+        return 0
+    if want == "on":
+        if not found or wired:
+            print("There is nothing to switch on, so nothing was changed.", file=sys.stderr)
+            return 1
+        if status is None or status in ("okay", "ok"):
+            print("The port is not switched off, so this would not help. Nothing was changed.", file=sys.stderr)
+            return 1
+    if isinstance(now, ValueError):
+        print(f"Nothing was changed: {now}", file=sys.stderr)
+        return 1
+    if now == text:
+        print("Already in config.txt. Restart the uConsole if you have not since." if want == "on" else
+              "Nothing to undo.")
+        return 0
+    overlay = where.parent / "overlays" / f"{ETHERNET_OVERLAY}.dtbo"
+    if want == "on":
+        print("\nTry the kernel package first, as newer ones have this put right. If the port is still missing after a "
+              "restart, this switches it back on. Only do it with a board that has an Ethernet socket.")
+        print(f"\nThis writes {overlay}, made from:")
+        print("\n".join("  " + line for line in ETHERNET_DTS.splitlines()))
+        print(f"\nand adds to {where}:")
+        print("\n".join("  " + line for line in ETHERNET_LINES))
+    else:
+        print(f"\nThis removes the lines aiov2_ctl added to {where}, and {overlay}.")
+    if "--yes" not in args:
+        print(f"\nNothing has been changed. To do it: sudo aiov2_ctl --ethernet-port {want} --yes")
+        return 0
+    if os.geteuid() != 0:
+        print(f"\nRun with sudo: sudo aiov2_ctl --ethernet-port {want} --yes", file=sys.stderr)
+        return 1
+    if not set_ethernet_overlay(want == "on", path):
+        return 1
+    print("Restart the uConsole for it to take effect." + (
+        " To undo it: sudo aiov2_ctl --ethernet-port off --yes" if want == "on" else ""))
     return 0
 
 
@@ -2586,14 +2736,113 @@ def sdr_plan_lines(plan: dict) -> list[str]:
     return out
 
 
+SDRPP_SINK = "linux_pulseaudio_sink"
+SDRPP_SINK_NAME = "PulseAudio Sink"
+
+
+def sdrpp_config() -> Path | None:
+    """The person's own SDR++ settings, or None before its first run. SDR++ Brown, which the installer adds, keeps them
+    in sdrpp-brown and the original in sdrpp. With both there, the one written last is the one in use."""
+    found = []
+    for folder in ("sdrpp-brown", "sdrpp"):
+        path = Path.home() / ".config" / folder / "config.json"
+        try:
+            found.append((path.stat().st_mtime, path))
+        except OSError:
+            pass
+    return max(found)[1] if found else None
+
+
+def sdrpp_sound_text(text: str) -> tuple[str, Path]:
+    """(the settings with the PulseAudio sink added, the module file it needs). Raises ValueError with the reason. The
+    layout is SDR++'s own: moduleInstances holds {name: {"module", "enabled"}} and modulesDirectory its modules."""
+    try:
+        conf = json.loads(text)
+        made, folder = conf["moduleInstances"], conf["modulesDirectory"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("its settings could not be understood") from None
+    if not isinstance(made, dict) or not isinstance(folder, str) or not folder.startswith("/"):
+        raise ValueError("its settings could not be understood")
+    if SDRPP_SINK_NAME in made:
+        raise ValueError(f"it already has something called {SDRPP_SINK_NAME}")
+    made[SDRPP_SINK_NAME] = {"enabled": True, "module": SDRPP_SINK}
+    return json.dumps(conf, indent=4, ensure_ascii=False), Path(folder) / f"{SDRPP_SINK}.so"
+
+
+def sdrpp_sound_problem(config: Path | None, processes: list[dict]) -> str:
+    """Why the sink cannot be added just now, or ""."""
+    if any(p["name"] == "sdrpp" for p in processes):
+        return "SDR++ is running and would write over the change. Close it first."
+    if config is None:
+        return "SDR++ has no settings yet. Open it once, close it, then try again."
+    try:
+        _, module = sdrpp_sound_text(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"The sink could not be added to SDR++: {exc}."
+    if not module.is_file():
+        return f"This SDR++ does not have the module it needs ({module})."
+    return ""
+
+
+def sdrpp_sound_offer() -> bool:
+    """Whether adding the sink would help and can be done now."""
+    if not sdr_sound_note() or os.geteuid() == 0:
+        return False
+    try:
+        return not sdrpp_sound_problem(sdrpp_config(), sdr_process_list())
+    except OSError:
+        return False
+
+
+def sdrpp_sound_command(args: list[str]) -> int:
+    """--sdrpp-sound [--yes]: add SDR++'s PulseAudio sink to your own settings. Shows the change, and makes it with
+    --yes, keeping a copy."""
+    if args not in ([], ["--yes"]):
+        print("Usage: aiov2_ctl --sdrpp-sound [--yes]", file=sys.stderr)
+        return 2
+    if os.geteuid() == 0:
+        print("These are your own SDR++ settings. Run this again without sudo.", file=sys.stderr)
+        return 1
+    if not sdr_sound_note():
+        print("Nothing to do. SDR++ already has the sink, or this system does not need it.")
+        return 0
+    config = sdrpp_config()
+    try:
+        problem = sdrpp_sound_problem(config, sdr_process_list())
+        if problem:
+            print(f"{problem} Nothing was changed.", file=sys.stderr)
+            return 1
+        config = config.resolve()
+        print(f"This adds one module to {config}:")
+        print(f'  "{SDRPP_SINK_NAME}": {{"enabled": true, "module": "{SDRPP_SINK}"}}')
+        if not args:
+            print("Nothing has been changed. To do it: aiov2_ctl --sdrpp-sound --yes")
+            return 0
+        original = config.read_bytes()
+        updated, _ = sdrpp_sound_text(original.decode("utf-8"))
+        mode = stat.S_IMODE(config.stat().st_mode)
+        backup = config.with_name(f"{config.name}.aio-backup-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
+        _atomic_write(backup, original, mode=mode, binary=True)
+        if any(p["name"] == "sdrpp" for p in sdr_process_list()):
+            print("SDR++ has just been opened. Close it and try again. Nothing was changed.", file=sys.stderr)
+            return 1
+        _atomic_write(config, updated.encode("utf-8"), mode=mode, binary=True, expected_original=original)
+    except (OSError, ValueError) as exc:
+        print(f"SDR++ was not changed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Added. Your settings from before are in {backup}")
+    print("In SDR++, pick PulseAudio under Sinks. It is remembered after that.")
+    return 0
+
+
 def sdr_sound_note(info=None, config: Path | None = None) -> str:
     """What SDR++ needs on Debian 13 before it makes a sound, or "" when it is set up or does not apply."""
     info = read_os_release() if info is None else info
     if info.get("ID") not in ("debian", "raspbian") or info.get("VERSION_ID") != "13":
         return ""
-    config = config or Path.home() / ".config/sdrpp/config.json"
+    config = config or sdrpp_config()
     try:
-        if "linux_pulseaudio_sink" in config.read_text(encoding="utf-8", errors="replace"):
+        if config and SDRPP_SINK in config.read_text(encoding="utf-8", errors="replace"):
             return ""
     except OSError:
         pass
@@ -2767,7 +3016,8 @@ def sdr_owner_command(state: str, yes: bool = False, as_json: bool = False, expe
     if as_json:
         print(json.dumps({"stops": [h["id"] for h in plan["stops"]], "app": bool(plan["app"]), "lines": lines,
                           "after": plan["after"], "problem": plan["problem"],
-                          "note": sdr_sound_note() if state == "sdrpp" else ""}))
+                          "note": sdr_sound_note() if state == "sdrpp" else "",
+                          "sound": state == "sdrpp" and sdrpp_sound_offer()}))
         return 0
     if plan["problem"]:
         print(plan["problem"], file=sys.stderr)
@@ -2785,6 +3035,8 @@ def sdr_owner_command(state: str, yes: bool = False, as_json: bool = False, expe
         return 0
     if state == "sdrpp" and sdr_sound_note():
         print(f"  {sdr_sound_note()}")
+        if sdrpp_sound_offer():
+            print("  This adds it for you, best done first: aiov2_ctl --sdrpp-sound")
     print(f"Nothing has been changed. To do it: aiov2_ctl --sdr-owner {state} --yes")
     return 0
 
@@ -9378,7 +9630,14 @@ def check_ethernet(model: str | None, status: str | None, wired: Collection[str]
                          "Look for macb in: sudo dmesg")]
     return [("warn", "Ethernet: this image switches the CM5's Ethernet port off, so a socket on the AIO board cannot "
                      "work. People have fixed it by reinstalling the clockworkpi-kernel package and restarting: "
-                     "sudo apt install --reinstall clockworkpi-kernel. Nothing was changed.")]
+                     "sudo apt install --reinstall clockworkpi-kernel. If it is still missing after that, see: "
+                     "aiov2_ctl --ethernet-port on, which shows a small fix and changes nothing until you say yes. "
+                     "Nothing was changed.")]
+
+
+# From vileer of HackerGadgets, who make the board: https://forum.clockworkpi.com/t/22829/10
+USB3_SOCKETS = ("on the HackerGadgets RJ45 and USB 3.0 board only the side USB-A and USB-C sockets are USB 3, not the "
+                "internal USB-C.")
 
 
 def usb3_capable(bos: bytes) -> bool:
@@ -9397,8 +9656,8 @@ def check_usb_speeds(devices: Iterable[tuple[str, float, bool]]) -> list[DoctorF
     for name, speed, capable in devices:
         if capable and speed < 5000:
             out.append(("warn", f"USB: {name} can run at USB 3 speed but is running at {speed:g} Mbit/s. Check it is in "
-                                "a USB 3 socket, then check the cable and the board's ribbon cable. Switch off and "
-                                "unplug the charger before touching the ribbon."))
+                                f"a USB 3 socket: {USB3_SOCKETS} Then check the cable or adapter and the board's "
+                                "ribbon cable. Switch off and unplug the charger before touching the ribbon."))
         elif capable:
             out.append(("ok", f"USB: {name} is running at USB 3 speed ({speed:g} Mbit/s)."))
     return out
@@ -9436,7 +9695,8 @@ def _tree_text(path: str) -> str | None:
         return None
 
 
-def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
+def ethernet_facts(root: str = "/") -> tuple[str | None, str | None, list[str]]:
+    """(model, the device tree's word for the CM5's Ethernet port or None, the interfaces its driver has made)."""
     base = os.path.join(root, "proc/device-tree")
     alias = _tree_text(os.path.join(base, "aliases/ethernet0"))
     node = os.path.join(base, alias.lstrip("/")) if alias else None
@@ -9448,7 +9708,11 @@ def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
     except OSError:
         names = []
     wired = [n for n in names if os.path.basename(os.path.realpath(os.path.join(net, n, "device/driver"))) == "macb"]
-    return check_ethernet(_tree_text(os.path.join(base, "model")), status, wired)
+    return _tree_text(os.path.join(base, "model")), status, wired
+
+
+def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
+    return check_ethernet(*ethernet_facts(root))
 
 
 def _doctor_usb_speeds(root: str = "/sys/bus/usb/devices") -> list[DoctorFinding]:
@@ -20542,6 +20806,8 @@ def _un_firmware_gpio(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
         return "failed", "could not remove the fan settings this program added"
     if not set_battery_size(None):
         return "failed", "could not remove the battery size this program added"
+    if not set_ethernet_overlay(False):
+        return "failed", "could not remove the Ethernet overlay this program added"
     return "done", ""
 
 
@@ -24582,12 +24848,14 @@ USAGE:
     aiov2_ctl --gps-systems [status|glonass|beidou|default]
     aiov2_ctl --lora-owner [status|meshtastic|meshcore|reticulum|none]
     aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
+    aiov2_ctl --sdrpp-sound [--yes]
     aiov2_ctl --boot-rail <FEATURE> on|off|status
     aiov2_ctl --boot-rails-status
     sudo aiov2_ctl --sync-firmware-gpio [--remove]
     aiov2_ctl --fan [status|normal|cool] [--yes]
     aiov2_ctl --battery-size [status|<mAh of one cell> x<how many>|normal] [--yes]
     aiov2_ctl --battery-calibrate [status|start|load|stop] [--yes]
+    aiov2_ctl --ethernet-port [status|on|off] [--yes]
     aiov2_ctl --net status|neighbors|listen|sweep|ports   (wired network, passive first)
     aiov2_ctl --modem [status|setup APN|up|down|forget] [--json]   (4G modem, kept behind Wi-Fi)
     aiov2_ctl --assess posture|devices|link|explain                (defensive self-assessment of your own network, read-only)
@@ -24692,12 +24960,14 @@ COMMANDS:
         --gps-systems      Which satellites the GPS uses with GPS itself, kept after power off
         --lora-owner       Show or set which mesh program owns the LoRa radio
         --sdr-owner        Show who has the SDR dongle, or hand it over. Says what would stop; --yes does it
+        --sdrpp-sound      Give SDR++ the sound output it lacks on Debian 13. Shows the change; --yes makes it
         --mesh-off-boot    Disable meshtasticd autostart (default)
       --boot-rail      Set per-rail GPIO state to apply on boot
       --boot-rails-status   Show configured per-rail boot states
       --fan        The CM5's own fan curve. Shows the change; add sudo and --yes to make it
       --battery-size       Tell the gauge how big your cells are. Shows the change; add sudo and --yes to make it
       --battery-calibrate  Calibrate the battery gauge under load, one step at a time
+      --ethernet-port  Switch the CM5's Ethernet back on where an image has it off. Shows the change first
       --sync-firmware-gpio  Copy saved boot rails to config.txt (or --remove)
   --boot-device   Set EEPROM boot order (SD/eMMC vs NVMe first)
   --add-apps   Install HackerGadgets AIO apps
@@ -24768,6 +25038,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--crash": crash_command, "--report": report_command, "--home": home_command,
         "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
         "--battery-size": battery_size_command, "--battery-calibrate": battery_calibrate_command,
+        "--ethernet-port": ethernet_port_command, "--sdrpp-sound": sdrpp_sound_command,
         "--battery": battery_cli_command, "--app": app_command,
         "--power-report": power_report_command, "--power-profile": power_profile_command,
         "--power-auto": power_auto_command, "--benchmark": benchmark_command,

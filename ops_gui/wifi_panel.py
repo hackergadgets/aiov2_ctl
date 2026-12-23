@@ -562,7 +562,7 @@ def build_panel(win, Switch):
             from . import usb_offer                                 # #525: the internal card is on the USB rail
             self.usb_offer = usb_offer.build(win, "Scanning with the internal Wi-Fi card",
                                              "The USB rail is off, so only the built-in Wi-Fi scans. The internal "
-                                             "card (wlan1) needs the rail.")
+                                             "card (wlan1) needs the rail, and so does the Bluetooth tab.")
             hl.addWidget(self.usb_offer)
             hl.addLayout(row)
             lay.addWidget(head)

@@ -7,6 +7,7 @@ import math
 import fcntl
 import time
 import stat
+import subprocess
 import re
 __version__ = "0.1.0.dev0"
 import json
@@ -371,31 +372,42 @@ def fan_lines(name: str) -> list[str]:
     return ["[all]", "dtoverlay=", *lines] if lines else []
 
 
-def fan_config_text(text: str, name: str) -> str:
-    """Replace just our fan block, or remove it for normal. Refuses when someone has set the fan by hand."""
+def _without_block(text: str, begin: str, end: str, what: str, ours: str) -> list[str]:
+    """The lines of config.txt without our marked block, which opens with [all] and an empty dtoverlay and otherwise
+    holds only lines matching `ours`."""
     lines = re.findall(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z", text)       # bytes kept as they are, as for the GPIO block
-    starts = [i for i, line in enumerate(lines) if line.strip() == FAN_BEGIN]
-    ends = [i for i, line in enumerate(lines) if line.strip() == FAN_END]
+    starts = [i for i, line in enumerate(lines) if line.strip() == begin]
+    ends = [i for i, line in enumerate(lines) if line.strip() == end]
     if starts or ends:
         if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
-            raise ValueError("incomplete or duplicate AIO fan markers")
+            raise ValueError(f"incomplete or duplicate AIO {what} markers")
         inside = [line.strip() for line in lines[starts[0] + 1:ends[0]]]
-        if inside[:2] != ["[all]", "dtoverlay="] or any(
-                not re.fullmatch(r"dtparam=fan_temp[0-3](_hyst|_speed)?=\d+", line) for line in inside[2:]):
-            raise ValueError("unexpected settings inside AIO fan markers")
+        if inside[:2] != ["[all]", "dtoverlay="] or any(not re.fullmatch(ours, line) for line in inside[2:]):
+            raise ValueError(f"unexpected settings inside AIO {what} markers")
         # settings added below our block rely on its two resets, so those stay
         below = any(line.strip() and not line.lstrip().startswith("#") for line in lines[ends[0] + 1:])
         lines[starts[0]:ends[0] + 1] = lines[starts[0] + 1:starts[0] + 3] if below else []
+    return lines
+
+
+def _with_block(lines: list[str], text: str, block: list[str]) -> str:
+    """Those lines with our block at the end, in the file's own line endings."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    base = "".join(lines)
+    if base and not base.endswith(("\n", "\r")):
+        base += newline
+    return base + newline.join(block) + newline
+
+
+def fan_config_text(text: str, name: str) -> str:
+    """Replace just our fan block, or remove it for normal. Refuses when someone has set the fan by hand."""
+    lines = _without_block(text, FAN_BEGIN, FAN_END, "fan", r"dtparam=fan_temp[0-3](_hyst|_speed)?=\d+")
     if not fan_lines(name):
         return "".join(lines)
     for line in lines:
         if re.match(r"\s*dtparam\s*=.*fan_temp\d", line):
             raise ValueError(f"the fan is already set by hand: {line.strip()}")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    base = "".join(lines)
-    if base and not base.endswith(("\n", "\r")):
-        base += newline
-    return base + newline.join([FAN_BEGIN, *fan_lines(name), FAN_END]) + newline
+    return _with_block(lines, text, [FAN_BEGIN, *fan_lines(name), FAN_END])
 
 
 def fan_curve_name(text: str) -> str:
@@ -471,6 +483,148 @@ def fan_command(args: list[str], root: str | Path = "/", path: str | Path | None
     if not set_fan_curve(want, path):
         return 1
     print("Restart the uConsole for it to take effect.")
+    return 0
+
+
+ETHERNET_BEGIN = "# BEGIN aiov2_ctl ethernet"
+ETHERNET_END = "# END aiov2_ctl ethernet"
+ETHERNET_OVERLAY = "aiov2-ethernet"
+# The uConsole's CM5 overlay in some images switches the port off. This is the overlay LOCOSP worked out to switch it
+# back on, and it has to be loaded after that one: https://forum.clockworkpi.com/t/20800/72
+ETHERNET_DTS = """/dts-v1/;
+/plugin/;
+/ {
+    compatible = "brcm,bcm2712";
+    fragment@0 {
+        target-path = "ethernet0";
+        __overlay__ {
+            status = "okay";
+        };
+    };
+};
+"""
+ETHERNET_LINES = ("[all]", "dtoverlay=", "[pi5]", f"dtoverlay={ETHERNET_OVERLAY}", "dtoverlay=", "[all]")
+
+
+def ethernet_config_text(text: str, on: bool) -> str:
+    """Put our Ethernet block at the end of config.txt, or take it out."""
+    lines = _without_block(text, ETHERNET_BEGIN, ETHERNET_END, "ethernet",
+                           "|".join(re.escape(line) for line in ETHERNET_LINES))
+    if not on:
+        return "".join(lines)
+    for line in lines:
+        if re.match(r"\s*(os_prefix|overlay_prefix)\s*=", line):
+            raise ValueError(f"the overlays are kept somewhere else: {line.strip()}")
+        if re.match(r"\s*dtoverlay\s*=.*ethernet", line, re.I):
+            raise ValueError(f"an Ethernet overlay is already set by hand: {line.strip()}")
+    if not any(re.match(r"\s*dtoverlay\s*=\s*clockworkpi-uconsole-cm5\b", line) for line in lines):
+        raise ValueError("the uConsole's CM5 overlay is not loaded here, so this is not the fault this puts right")
+    return _with_block(lines, text, [ETHERNET_BEGIN, *ETHERNET_LINES, ETHERNET_END])
+
+
+def compile_ethernet_overlay() -> bytes:
+    """The overlay as the firmware reads it, made by the device tree compiler. Raises ValueError with the reason."""
+    try:
+        made = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", "-", "-"], input=ETHERNET_DTS.encode(),
+                              capture_output=True, timeout=20)
+    except FileNotFoundError:
+        raise ValueError("the device tree compiler is not installed. "
+                         "Add it with: sudo apt install device-tree-compiler") from None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"the overlay could not be made: {exc}") from None
+    if made.returncode != 0 or not made.stdout.startswith(b"\xd0\x0d\xfe\xed"):
+        raise ValueError("the overlay could not be made by the device tree compiler")
+    return made.stdout
+
+
+def set_ethernet_overlay(on: bool, path: str | Path | None = None) -> bool:
+    """Write the overlay and load it from config.txt, or undo both. The overlay is always there before it is named,
+    and is only deleted once it is not."""
+    from .install import _atomic_write
+    from .status import boot_file
+    where = Path(path or boot_file("config.txt")).resolve()
+    overlay = where.parent / "overlays" / f"{ETHERNET_OVERLAY}.dtbo"
+    had = overlay.exists()
+    if on:
+        try:
+            ethernet_config_text(where.read_bytes().decode("latin-1"), True)          # refuse before writing anything
+            _atomic_write(overlay, compile_ethernet_overlay(), mode=stat.S_IMODE(where.stat().st_mode), binary=True,
+                          strict_sync=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"Nothing was changed: {exc}", file=sys.stderr)
+            return False
+    done = _rewrite_firmware_config(lambda text: ethernet_config_text(text, on), "ethernet", "Ethernet", not on, path)
+    if done != on and not (on and had):
+        try:
+            overlay.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Could not remove {overlay}: {exc}", file=sys.stderr)
+            return False
+    return done
+
+
+def ethernet_port_command(args: list[str], root: str | Path = "/", path: str | Path | None = None) -> int:
+    """--ethernet-port [status | on | off] [--yes]: switch the CM5's own Ethernet back on where an image has switched it
+    off (#542). Shows the change, and makes it with --yes."""
+    from .status import boot_file, check_ethernet, ethernet_facts
+    rest = [a for a in args if a != "--yes"]
+    if len(rest) > 1 or (rest and rest[0] not in ("status", "on", "off")):
+        print("Usage: aiov2_ctl --ethernet-port [status | on | off] [--yes]", file=sys.stderr)
+        return 2
+    want = rest[0] if rest else "status"
+    model, status, wired = ethernet_facts(str(root))
+    where = Path(path or boot_file("config.txt"))
+    try:
+        text = where.read_bytes().decode("latin-1")
+        ours = ETHERNET_BEGIN in [line.strip() for line in re.split(r"\r\n?|\n", text)]
+        now = ethernet_config_text(text, want == "on") if want != "status" else text
+    except OSError as exc:
+        print(f"Could not read {where}: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        now = exc
+    found = check_ethernet(model, status, wired)
+    for _, words in found:
+        print(words)
+    if not found:
+        print("This is not a CM5, so there is no switched off Ethernet port to look for.")
+    print("Our overlay: " + ("in config.txt" if ours else "not used"))
+    if want == "status":
+        return 0
+    if want == "on":
+        if not found or wired:
+            print("There is nothing to switch on, so nothing was changed.", file=sys.stderr)
+            return 1
+        if status is None or status in ("okay", "ok"):
+            print("The port is not switched off, so this would not help. Nothing was changed.", file=sys.stderr)
+            return 1
+    if isinstance(now, ValueError):
+        print(f"Nothing was changed: {now}", file=sys.stderr)
+        return 1
+    if now == text:
+        print("Already in config.txt. Restart the uConsole if you have not since." if want == "on" else
+              "Nothing to undo.")
+        return 0
+    overlay = where.parent / "overlays" / f"{ETHERNET_OVERLAY}.dtbo"
+    if want == "on":
+        print("\nTry the kernel package first, as newer ones have this put right. If the port is still missing after a "
+              "restart, this switches it back on. Only do it with a board that has an Ethernet socket.")
+        print(f"\nThis writes {overlay}, made from:")
+        print("\n".join("  " + line for line in ETHERNET_DTS.splitlines()))
+        print(f"\nand adds to {where}:")
+        print("\n".join("  " + line for line in ETHERNET_LINES))
+    else:
+        print(f"\nThis removes the lines aiov2_ctl added to {where}, and {overlay}.")
+    if "--yes" not in args:
+        print(f"\nNothing has been changed. To do it: sudo aiov2_ctl --ethernet-port {want} --yes")
+        return 0
+    if os.geteuid() != 0:
+        print(f"\nRun with sudo: sudo aiov2_ctl --ethernet-port {want} --yes", file=sys.stderr)
+        return 1
+    if not set_ethernet_overlay(want == "on", path):
+        return 1
+    print("Restart the uConsole for it to take effect." + (
+        " To undo it: sudo aiov2_ctl --ethernet-port off --yes" if want == "on" else ""))
     return 0
 
 

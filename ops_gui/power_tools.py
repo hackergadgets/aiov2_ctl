@@ -453,6 +453,45 @@ def enable_result(key, code, words):
     return f"{unit} was not enabled" + (f": {last[-1][:200]}" if last else ".")
 
 
+def offer_phone_service(win, key, run=subprocess.run, background=None):
+    """The Power page's offer, for a switch elsewhere: read the service off the GUI thread, then ask once if it is
+    not running. Nothing is enabled without a yes."""
+    if background is None:
+        from .media import in_background as background
+
+    def call(args, timeout):
+        try:
+            out = run(args, text=True, capture_output=True, timeout=timeout)
+        except Exception as e:
+            return 1, str(e)
+        return out.returncode, (out.stdout or "") + (out.stderr or "")
+
+    def closing():
+        return getattr(win, "_closing", False) is True
+
+    def enabled(answer):
+        if closing():
+            return
+        win.say(enable_result(key, *answer), 12)
+        if answer[0] == 0 and hasattr(win, "activity"):
+            win.activity.add("enabled " + PHONE_SERVICES[key])
+
+    def read(answer):
+        if closing() or not flag_on(win, key):             # switched off again while it was being read
+            return
+        state = (parse_services(answer[1]) if answer[0] == 0 else {}).get(PHONE_SERVICES[key], "unknown")
+        if state == "running":
+            return
+        if state == "missing":
+            win.say(service_text(key, state), 12)
+        elif win.ask(enable_question(key)):
+            background(lambda: call(enable_args(key), 120), enabled)
+        else:
+            win.say(f"{PHONE_SERVICES[key]} left as it was.")
+
+    background(lambda: call(SERVICE_ARGS, 10), read)
+
+
 def flag_on(win, key):
     getter = getattr(win, "flag", None)
     if callable(getter):

@@ -77,6 +77,32 @@ def test_open_tab_never_switches_without_a_yes():
     assert not rail_links.open_tab(no_radio, "Radio") and not no_radio.asked
 
 
+def test_a_hidden_bluetooth_tab_offers_the_usb_rail_and_says_what_drops():
+    win, timers = window({"USB": "off"}), []
+    offer = resources.tab_offer("Bluetooth", win.names, win.snap["rails"])
+    assert (offer["kind"], offer["rail"], offer["label"]) == ("rail_on", "USB", "USB")
+    assert rail_links.open_tab(win, "Bluetooth", later=lambda ms, fn: timers.append(fn), note=lambda rail: "Caution.")
+    assert win.asked == [f"Caution. Bluetooth needs USB - turn the USB rail on? {rail_links.USB_DROPS}"]
+    assert win.switched == [("USB", True)]
+    win.snap["rails"]["USB"] = "on"
+    timers[0]()                                             # the rail came up, but no card is fitted
+    assert win.said == ["The USB rail is on, but the Bluetooth tab did not appear."] and win.pending_tab is None
+
+
+def test_a_hidden_bluetooth_tab_is_never_switched_without_a_yes():
+    win = window({"USB": "off"}, yes=False)
+    assert not rail_links.open_tab(win, "Bluetooth") and win.asked and not win.switched
+    for rails in ({"USB": "on"}, {}):                       # no card at all, or the rail has not been read
+        quiet = window(rails)
+        assert not rail_links.open_tab(quiet, "Bluetooth") and not quiet.asked
+
+
+def test_a_tab_asked_for_on_the_command_line_is_not_a_waiting_link():
+    for text in ("", "Home", "Settings/Power"):
+        win = window({}, pending_tab=text)
+        assert not rail_links.resume_pending_tab(win) and win.pending_tab == text
+
+
 def test_open_tab_gives_up_when_the_rail_never_comes():
     win, timers = window({"LORA": "off"}), []
     assert rail_links.open_tab(win, "LoRa", later=lambda ms, fn: timers.append((ms, fn)))

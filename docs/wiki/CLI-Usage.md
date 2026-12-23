@@ -243,6 +243,21 @@ sudo aiov2_ctl --battery-calibrate stop
 
 Tells the battery gauge how big your cells are, and calibrates it. See [Power tools](Power-Tools.md#battery-size-and-calibration).
 
+## Ethernet on a CM5
+
+```bash
+aiov2_ctl --ethernet-port
+aiov2_ctl --ethernet-port on
+sudo aiov2_ctl --ethernet-port on --yes
+sudo aiov2_ctl --ethernet-port off --yes
+```
+
+Some images switch the CM5's own Ethernet port off, so the socket on an AIO board does nothing. The first command says whether that has happened. Try reinstalling the kernel package first, as newer ones have it put right: `sudo apt install --reinstall clockworkpi-kernel`, then restart.
+
+If the port is still missing, `on` shows the small overlay that switches it back on and the lines it would add to `config.txt`, and changes nothing. With `sudo` and `--yes` it makes the change, keeps a backup of `config.txt` beside it, and needs a restart. `off` takes both out again. It refuses if the port is already there, on a CM4, if you have an Ethernet overlay of your own, or without `device-tree-compiler`.
+
+LOCOSP [worked out the cause and the overlay](https://forum.clockworkpi.com/t/20800/72), and Rex found the mistake in the image. The port has always worked on mine, so I have only tested this against made up files. If you need it, please tell me how it goes on [issue 542](https://github.com/AceMedia/aiov2_ctl/issues/542).
+
 ## GPS satellites
 
 ```bash
@@ -559,6 +574,12 @@ aiov2_ctl --sdr-owner [status|app|adsb|ais|sdrpp] [--yes]
 ```
 
 Shows which program has the dongle, or hands it to another. Without `--yes` it only says what it would stop and start. See [SDR](SDR#one-program-at-a-time).
+
+```bash
+aiov2_ctl --sdrpp-sound [--yes]
+```
+
+Adds the PulseAudio sink SDR++ lacks on Debian 13 to your own SDR++ settings, keeping a copy. Without `--yes` it only shows the change. Run it without `sudo`, with SDR++ closed.
 
 ## Apps, services and the clock
 

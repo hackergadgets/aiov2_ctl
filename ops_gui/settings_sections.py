@@ -310,7 +310,7 @@ def build_battery_size(win, texts, v, setting, label, button, run_text):
     setting(v, "Stop calibrating", "Safe at any time.", stop_b)
 
 
-def build_power(win, texts, page, columns, card, onoff, setting, label, button, run_text=None):
+def build_power(win, texts, page, columns, card, onoff, setting, label, button, run_text=None, choices=None):
     scroll, lay = page()
     left, right = columns(lay)
     v = card("Rails at boot", left)
@@ -357,6 +357,10 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button, 
         build_battery_size(win, texts, card("Battery size", left), setting, label, button, run_text)
     refresh_sleep = (build_light_sleep(win, texts, card("Light sleep", right), onoff, setting, label, button, run_text)
                      if run_text is not None else lambda: None)
+    refresh_fan = lambda: None
+    if choices is not None:
+        from . import fan_settings
+        refresh_fan = fan_settings.build(win, card("Fan", right), choices, setting, label)
     left.addStretch(1)
     v = card("Measured rail power", right)
     texts["measured"] = label("")
@@ -385,6 +389,7 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button, 
         _set_text(texts["measured"], "\n".join(lines) or "Nothing measured yet. Measuring is offered on Home (right-click a rail) when the uConsole runs on battery.")
         clear_row.setVisible(bool(lines))
         refresh_sleep()
+        refresh_fan()
 
     return scroll, refresh_measured
 
@@ -1504,11 +1509,17 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     left, right = columns(lay)
     boxes = {}
 
+    def set_phone(key, on):
+        from . import power_tools
+        win.set_flag(key, bool(on))
+        if on and key in power_tools.PHONE_SERVICES:
+            power_tools.offer_phone_service(win, key)
+
     v = card("Mesh and phone", left)
     for key in ("meshcore_engine", "meshcore_send", "webaccess_enabled",
                 "iphone_charge_control", "tether_keeper"):
         title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
-        box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
+        box = onoff(lambda on, k=key: set_phone(k, on))
         setting(v, title, hint, box)
         boxes[key] = box
 

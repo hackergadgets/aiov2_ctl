@@ -21,7 +21,7 @@ Read only, no sudo needed. It shows:
 
 - **CPU**: the governor, the governors this unit has, the frequency now, the range it may use and the hardware range, and which profile that matches.
 - **Temperature** of the processor.
-- **RP1 chip temperature** on a CM5. This chip handles USB, Ethernet and the GPIO pins, and it can run hotter than the processor. Pointed out by Wander_Menezes and Lanthar on the ClockworkPi forum. A CM4 has no RP1, so the line is left out.
+- **RP1 chip temperature** on a CM5. This chip handles USB, Ethernet and the GPIO pins, and it can run hotter than the processor. Pointed out by Wander_Menezes and Lanthar on the ClockworkPi forum. A CM4 has no RP1, so the line is left out. Home shows it too, beside the bar under TEMP.
 - **Firmware throttle flags** from `vcgencmd get_throttled`, bit by bit: under-voltage, frequency capped, throttled and the soft temperature limit, each "right now" and "has happened since boot".
 - **Battery and charger**: percent, volts, amps, watts, charging or not, health, the charge current limit, the capacity against its design capacity as a wear percentage, whether a charger is connected and its input current limit.
 - **Display brightness**, **Wi-Fi power save** and **Bluetooth**.
@@ -189,6 +189,8 @@ The cool values are the ones bored99 [shared on the ClockworkPi forum](https://f
 
 `--fan normal` takes the lines out again. If you have set the fan yourself in `config.txt`, this leaves your lines alone and says so. A CM4 has no fan control, so there is nothing to choose.
 
+The same choice is in the app under **Settings, Power, Fan**. It shows the same change, asks first, and your system may ask for your password. On a CM4 the buttons are hidden and the card says why.
+
 ## Battery size and calibration
 
 ```bash
@@ -230,7 +232,7 @@ Thanks to PeterCxy for [the overlay](https://forum.clockworkpi.com/t/arch-linux-
 
 The Power tab includes optional iPhone USB charge control and the Bluetooth tether keeper, also available in Settings > Platform. Charge control manages the charging power offered to a USB-connected iPhone. The tether keeper maintains an existing paired Bluetooth tether to an iPhone or an Android phone (a NetworkManager profile named **iPhone Bluetooth** or **Android Bluetooth**) and reports its status and reason for any connection failure.
 
-Each switch only saves a setting; the work is done by `aiov2-phone-charge.service` and `aiov2-phone-link.service`, which the installer leaves disabled. Switching one on while its service is not running asks once whether to enable and start it. Yes runs `systemctl enable --now` through the system's password prompt; No only saves the setting and starts nothing. The PHONE card says plainly when a switched-on feature's service is not running or not installed. The app never pairs a phone or switches power on its own.
+Each switch only saves a setting; the work is done by `aiov2-phone-charge.service` and `aiov2-phone-link.service`, which the installer leaves disabled. Switching one on while its service is not running asks once whether to enable and start it. Yes runs `systemctl enable --now` through the system's password prompt; No only saves the setting and starts nothing. The switches in Settings > Platform ask the same question. The PHONE card says plainly when a switched-on feature's service is not running or not installed. The app never pairs a phone or switches power on its own.
 
 An Android phone is recognised on USB too. With USB tethering switched on in the phone's hotspot settings it appears as a network link, and the Power tab's PHONE card and the Network tab show which interface it is on and its address. With the phone plugged in but not tethering, the same line says so and where the switch is on the phone. An iPhone sharing Personal Hotspot over the cable is shown the same way. This is read only: the app never sends the phone a command, and Android needs nothing installed for it. Charge control remains iPhone only.
 

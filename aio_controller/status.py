@@ -1227,7 +1227,14 @@ def check_ethernet(model: str | None, status: str | None, wired: Collection[str]
                          "Look for macb in: sudo dmesg")]
     return [("warn", "Ethernet: this image switches the CM5's Ethernet port off, so a socket on the AIO board cannot "
                      "work. People have fixed it by reinstalling the clockworkpi-kernel package and restarting: "
-                     "sudo apt install --reinstall clockworkpi-kernel. Nothing was changed.")]
+                     "sudo apt install --reinstall clockworkpi-kernel. If it is still missing after that, see: "
+                     "aiov2_ctl --ethernet-port on, which shows a small fix and changes nothing until you say yes. "
+                     "Nothing was changed.")]
+
+
+# From vileer of HackerGadgets, who make the board: https://forum.clockworkpi.com/t/22829/10
+USB3_SOCKETS = ("on the HackerGadgets RJ45 and USB 3.0 board only the side USB-A and USB-C sockets are USB 3, not the "
+                "internal USB-C.")
 
 
 def usb3_capable(bos: bytes) -> bool:
@@ -1246,8 +1253,8 @@ def check_usb_speeds(devices: Iterable[tuple[str, float, bool]]) -> list[DoctorF
     for name, speed, capable in devices:
         if capable and speed < 5000:
             out.append(("warn", f"USB: {name} can run at USB 3 speed but is running at {speed:g} Mbit/s. Check it is in "
-                                "a USB 3 socket, then check the cable and the board's ribbon cable. Switch off and "
-                                "unplug the charger before touching the ribbon."))
+                                f"a USB 3 socket: {USB3_SOCKETS} Then check the cable or adapter and the board's "
+                                "ribbon cable. Switch off and unplug the charger before touching the ribbon."))
         elif capable:
             out.append(("ok", f"USB: {name} is running at USB 3 speed ({speed:g} Mbit/s)."))
     return out
@@ -1285,7 +1292,8 @@ def _tree_text(path: str) -> str | None:
         return None
 
 
-def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
+def ethernet_facts(root: str = "/") -> tuple[str | None, str | None, list[str]]:
+    """(model, the device tree's word for the CM5's Ethernet port or None, the interfaces its driver has made)."""
     base = os.path.join(root, "proc/device-tree")
     alias = _tree_text(os.path.join(base, "aliases/ethernet0"))
     node = os.path.join(base, alias.lstrip("/")) if alias else None
@@ -1297,7 +1305,11 @@ def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
     except OSError:
         names = []
     wired = [n for n in names if os.path.basename(os.path.realpath(os.path.join(net, n, "device/driver"))) == "macb"]
-    return check_ethernet(_tree_text(os.path.join(base, "model")), status, wired)
+    return _tree_text(os.path.join(base, "model")), status, wired
+
+
+def _doctor_ethernet(root: str = "/") -> list[DoctorFinding]:
+    return check_ethernet(*ethernet_facts(root))
 
 
 def _doctor_usb_speeds(root: str = "/sys/bus/usb/devices") -> list[DoctorFinding]:
