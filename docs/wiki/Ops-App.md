@@ -445,7 +445,7 @@ The easy way is the **Local AI model** feature in the installer or in
 and builds its llama.cpp engine as your own user. Both are checked against fixed
 checksums. It asks again before the big download. The model answers offline, and
 Squelch can use it too. Removing the feature deletes that model and
-the engine, and leaves any other model alone.
+the engine, and leaves any other model alone. See [Squelch](Squelch).
 
 You can also use a trusted GGUF file you already have. Create
 `~/.local/share/aiov2_ctl/models/`, place your model files directly inside it and

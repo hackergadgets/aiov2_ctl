@@ -27,6 +27,7 @@
 - [Ghost Hunt (for fun)](Ghost-Hunt)
 - [Web Access](Web-Access)
 - [Together](Together)
+- [Squelch, Voice and Dictation](Squelch)
 
 **Radio and decoding**
 
