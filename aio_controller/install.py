@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from .config import USER_CONFIG_PATH, _read_config, read_boot_flag
 from .config import set_fan_curve, sync_firmware_gpio_config, load_system_config
+from .battery_size import set_battery_size
 import fcntl
 import hashlib
 import json
@@ -8081,6 +8082,8 @@ def _un_firmware_gpio(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[
         return "failed", "could not remove the managed firmware GPIO settings"
     if not set_fan_curve("normal"):
         return "failed", "could not remove the fan settings this program added"
+    if not set_battery_size(None):
+        return "failed", "could not remove the battery size this program added"
     return "done", ""
 
 

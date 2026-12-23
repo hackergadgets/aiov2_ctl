@@ -189,6 +189,43 @@ The cool values are the ones bored99 [shared on the ClockworkPi forum](https://f
 
 `--fan normal` takes the lines out again. If you have set the fan yourself in `config.txt`, this leaves your lines alone and says so. A CM4 has no fan control, so there is nothing to choose.
 
+## Battery size and calibration
+
+```bash
+aiov2_ctl --battery-size
+aiov2_ctl --battery-size 3500 x2
+sudo aiov2_ctl --battery-size 3500 x2 --yes
+```
+
+The battery gauge assumes two 3350 mAh cells. With bigger or smaller ones its percentage is wrong. Give the capacity of one cell and how many there are. The first command shows what is set. The second shows the exact line for `config.txt` and changes nothing. The third adds it, keeps a backup of `config.txt` beside it, and needs a restart afterwards.
+
+The sums are the ones PeterCxy gives with the overlay: the capacities added together, and that figure times 3.6 V for the energy. Two 3500 mAh cells come to:
+
+```
+dtoverlay=clockworkpi-custom-battery,charge_full_design_uah=7000000,energy_full_design_uwh=25200000
+```
+
+- One cell can be 1000 to 4000 mAh, and there can be one to four of them. Anything else is refused. They all have to be the same size.
+- `--battery-size normal` takes the line out again. A line you added yourself is left alone.
+- It needs the `clockworkpi-custom-battery` overlay, which comes with Rex's uConsole kernel. Without it nothing is written, and it says so.
+- Charge voltage, charge current and the cut-off voltage are never changed.
+- The [battery guard](Power-&-Telemetry#the-battery-level-shown-and-the-battery-guard) still works from the cell voltage, with its own estimate.
+
+### Calibrating the gauge
+
+Set the size and restart first if your cells are not the standard ones.
+
+1. Charge until it is full, and leave the charger in.
+2. Run `sudo aiov2_ctl --battery-calibrate start --yes`. It refuses if the battery is not full.
+3. Unplug the charger and use the uConsole properly until it switches off. Leaving it idle has failed for people. Play a video, or run `aiov2_ctl --battery-calibrate load --yes`, which keeps half the processor busy and rests if it gets hot. Ctrl+C stops it.
+4. Charge it to full again without stopping.
+
+It runs until the battery is flat, so save your work first. With the safe shutdown on, it powers off tidily a little before that. I do not know if the gauge misses that last part. `sudo aiov2_ctl --battery-calibrate stop` turns calibration off at any time, and `aiov2_ctl --battery-calibrate` shows where it is. If the kernel has no calibrate control it says so and does nothing.
+
+In the app both are under **Settings > Power > Battery size**. I have not run a full calibration on mine yet, so please tell me how yours goes on [issue 545](https://github.com/AceMedia/aiov2_ctl/issues/545).
+
+Thanks to PeterCxy for [the overlay](https://forum.clockworkpi.com/t/arch-linux-arm-for-uconsole-w-rpi-cm5/16382/42), Rex for [how to use it](https://forum.clockworkpi.com/t/uconsole-still-often-unpredictably-dying-at-50/19796/4), Wander_Menezes and nickwest for [worked values](https://forum.clockworkpi.com/t/good-runtime-but-inaccurate-charge-level-indicator-despite-calibration/22410/10), Codiator for [calibrating under load](https://forum.clockworkpi.com/t/good-runtime-but-inaccurate-charge-level-indicator-despite-calibration/22410/5) and yatli and joshg for the [calibrate control](https://forum.clockworkpi.com/t/9318).
+
 ## Phone controls
 
 The Power tab includes optional iPhone USB charge control and the Bluetooth tether keeper, also available in Settings > Platform. Charge control manages the charging power offered to a USB-connected iPhone. The tether keeper maintains an existing paired Bluetooth tether to an iPhone or an Android phone (a NetworkManager profile named **iPhone Bluetooth** or **Android Bluetooth**) and reports its status and reason for any connection failure.

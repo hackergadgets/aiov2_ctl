@@ -210,6 +210,106 @@ def build_light_sleep(win, texts, v, onoff, setting, label, button, run_text):
     return refresh
 
 
+CALIBRATE_QUESTION = (
+    "Start calibrating the gauge? Charge the battery to full first and leave the charger in. Then unplug it and use "
+    "the uConsole properly until it switches off, and charge it to full again without stopping. Letting it sit idle "
+    "has failed for people. It runs until the battery is flat, so save your work. You can press Stop at any time.")
+
+
+def battery_args(flag, *what):
+    return ["aiov2_ctl", flag, *what]
+
+
+def battery_root_args(ctl, flag, *what):
+    """The same command as root. Called off the window's thread, as asking sudo can take a moment."""
+    import shutil
+    how = ctl.elevation(ctl._run_text(["sudo", "-n", "true"], timeout=10)[0] == 0, shutil.which("pkexec"))
+    return ["pkexec", ctl.INSTALLED_PATH, flag, *what] if how == "pkexec" else ["sudo", "-n", "aiov2_ctl", flag, *what]
+
+
+def _wrappable(text):
+    """The config.txt line has no spaces, so give a label somewhere to break it."""
+    return text.replace(",charge_", ",\u200bcharge_").replace(",energy_", ",\u200benergy_").replace("_design_", "_design_\u200b")
+
+
+def battery_shown(text):
+    """The controller's answer for the card, with a refused password put plainly."""
+    if "password is required" in text or "not allowed" in text or "Not authorized" in text or "dismissed" in text:
+        return "Nothing was changed: it needs your password. You can also run aiov2_ctl --battery-size in a terminal."
+    if text.startswith("Usage: aiov2_ctl [command") or text == "Use --help":
+        return "The installed controller is too old for this. Update it first."
+    return _wrappable(text)
+
+
+def battery_calibrate_shown(text):
+    """The first line only: the steps are in the question and on the card."""
+    return battery_shown(text).replace("--battery-size", "--battery-calibrate").split("\n\n")[0]
+
+
+def build_battery_size(win, texts, v, setting, label, button, run_text):
+    """The size of the cells, and calibrating the gauge. Nothing is written without a yes to the exact line."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QSpinBox
+
+    from . import battery_guard
+    ctl = battery_guard.controller()
+    texts["battery_size"] = label("Checking...")
+    v.addWidget(texts["battery_size"])
+    if ctl is None or not hasattr(ctl, "battery_size_line"):
+        texts["battery_size"].setText("The controller could not be loaded, so this cannot be changed here.")
+        return
+    mah, count = QSpinBox(), QSpinBox()
+    for box, limits, start, suffix in ((mah, ctl.CELL_MAH, 3500, " mAh"), (count, ctl.CELL_COUNT, 2, "")):
+        box.setRange(*limits)
+        box.setValue(start)
+        box.setSuffix(suffix)
+        box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    mah.setSingleStep(50)
+    setting(v, "Capacity of one cell", "Printed on the cell. 18650 cells only.", mah)
+    setting(v, "How many cells", "The uConsole's own holder takes two.", count)
+    line = label("", True)
+
+    def wanted():
+        return ctl.battery_size_line(ctl.battery_size(mah.value(), count.value()))
+
+    def show_line(*_):
+        _set_text(line, "This is the line for config.txt:\n" + _wrappable(wanted()))
+
+    mah.valueChanged.connect(show_line)
+    count.valueChanged.connect(show_line)
+    show_line()
+    v.addWidget(line)
+
+    def as_root(key, shown, *what):
+        run_text(key, lambda: battery_root_args(ctl, *what), shown, timeout=120)
+
+    def write():
+        if win.ask(f"Add this line to config.txt? The file is backed up first, and it needs a restart.\n\n{wanted()}"):
+            as_root("battery_size", battery_shown, "--battery-size", str(mah.value()), f"x{count.value()}", "--yes")
+
+    def take_out():
+        if win.ask("Take the battery line out of config.txt again? It needs a restart."):
+            as_root("battery_size", battery_shown, "--battery-size", "normal", "--yes")
+
+    def start():
+        if win.ask(CALIBRATE_QUESTION):
+            as_root("battery_calibrate", battery_calibrate_shown, "--battery-calibrate", "start", "--yes")
+
+    write_b, out_b, start_b, stop_b = button("Add line"), button("Take out"), button("Start"), button("Stop")
+    write_b.clicked.connect(write)
+    out_b.clicked.connect(take_out)
+    start_b.clicked.connect(start)
+    stop_b.clicked.connect(lambda: as_root("battery_calibrate", battery_calibrate_shown, "--battery-calibrate", "stop"))
+    for b in (write_b, out_b, start_b, stop_b):
+        b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    setting(v, "Use this size", "Changes only what the gauge thinks a full battery holds. Charging stays as it is.", write_b)
+    setting(v, "Back to normal", "Removes the line. A line you added yourself is left alone.", out_b)
+    texts["battery_calibrate"] = label("Checking...")
+    v.addWidget(texts["battery_calibrate"])
+    setting(v, "Calibrate the gauge", "Starts with a full battery and runs it flat while in use, then a full charge.", start_b)
+    setting(v, "Stop calibrating", "Safe at any time.", stop_b)
+
+
 def build_power(win, texts, page, columns, card, onoff, setting, label, button, run_text=None):
     scroll, lay = page()
     left, right = columns(lay)
@@ -253,6 +353,8 @@ def build_power(win, texts, page, columns, card, onoff, setting, label, button, 
     setting(v, "Free power before shutting down",
             "Part of the safe shutdown. As the countdown starts, turn the SDR off, dim the screen and ease the "
             "processor, to buy a little time. It touches only what the app already controls.", shed_switch)
+    if run_text is not None:
+        build_battery_size(win, texts, card("Battery size", left), setting, label, button, run_text)
     refresh_sleep = (build_light_sleep(win, texts, card("Light sleep", right), onoff, setting, label, button, run_text)
                      if run_text is not None else lambda: None)
     left.addStretch(1)

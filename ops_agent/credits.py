@@ -135,6 +135,11 @@ CREDITS = [
      "detail": "hConsole (github.com/ko6ejv/hConsole, MIT licence), where the list of what works on a uConsole "
                "comes from",
      "features": ("hamradio",)},
+    {"role": "Battery size and calibration", "names": ["PeterCxy", "Rex", "yatli", "Wander_Menezes", "nickwest",
+                                                       "Codiator", "joshg"],
+     "detail": "PeterCxy for the battery overlay, Rex for how to use it, Wander_Menezes and nickwest for worked "
+               "values, Codiator for calibrating under load, yatli and joshg for the calibrate control, all on "
+               "the ClockworkPi forum", "features": ()},
     {"role": "Local AI model", "names": ["Qwen team", "ggml-org", "Andrei Betlen"],
      "detail": "the Qwen2.5 1.5B Instruct model (Apache 2.0), llama.cpp (MIT) that runs it and llama-cpp-python (MIT)",
      "features": ("localai",)},

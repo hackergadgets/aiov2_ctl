@@ -2,6 +2,10 @@
 
 ## Unreleased on fork beta
 
+- You can now tell the battery gauge how big your cells are. Enter the capacity of one cell and how many there are in **Settings > Power > Battery size**, or run `aiov2_ctl --battery-size 3500 x2`. It shows the exact line for `config.txt`, keeps a backup, and writes it only when you say yes. It can take it out again. Charging and the cut-off voltage are never changed. (#545)
+
+- I've added a guided calibration for the battery gauge, in the same place and as `aiov2_ctl --battery-calibrate`. It runs the battery down while the uConsole is working, because leaving it idle has failed for people. You can stop it at any time. (#545)
+
 - Wi-Fi+: **HARD KILL** now checks that every tool has really stopped and that the radio is back in managed mode before it says so. If it cannot confirm that, it says **STOP NOT CONFIRMED** and nothing else can be started until a stop works. Closing the app no longer cuts the stop short. (#295)
 
 - Wi-Fi+: a tool that fails to start or crashes no longer leaves the page stuck. The run log now records refusals and the clean-up, and you are told if it cannot be written. (#297)

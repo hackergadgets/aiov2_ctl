@@ -228,6 +228,21 @@ sudo aiov2_ctl --fan cool --yes
 
 Shows the CM5 fan curve, shows a change without making it, and makes it. See [Power tools](Power-Tools.md#fan-curve-on-a-cm5).
 
+## Battery size and calibration
+
+```bash
+aiov2_ctl --battery-size
+aiov2_ctl --battery-size 3500 x2
+sudo aiov2_ctl --battery-size 3500 x2 --yes
+sudo aiov2_ctl --battery-size normal --yes
+aiov2_ctl --battery-calibrate
+sudo aiov2_ctl --battery-calibrate start --yes
+aiov2_ctl --battery-calibrate load --yes
+sudo aiov2_ctl --battery-calibrate stop
+```
+
+Tells the battery gauge how big your cells are, and calibrates it. See [Power tools](Power-Tools.md#battery-size-and-calibration).
+
 ## GPS satellites
 
 ```bash
