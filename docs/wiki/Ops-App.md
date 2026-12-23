@@ -586,6 +586,22 @@ Saves map tiles for an area to disk so the Map tab can draw it with no signal. T
 
 An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to change motion, edge glow, glow colours, contrast and depth controls during the current HTTPS session. See [Web Access](Web-Access).
 
+### Room check
+
+**Tools > Room check** walks you through checking a room, a step at a time. Every step only listens. It points out things **worth a look** and says why. It never says it found a bug, and it cannot show that a room is clear.
+
+1. **Wi-Fi.** The survey listens for a minute. Addresses registered to a camera maker are listed. The makers are matched by their IEEE names: Hikvision, Dahua, EZVIZ, Uniview, Tiandy, Axis, Reolink, Vivotek, Hanwha Vision, Mobotix, Verkada, Arlo, Amcrest, Swann, Lorex, Ring, Blink, Wyze and GoPro. The maker is not proof of a camera. Plenty of cheap cameras use an ordinary Wi-Fi module or a private address, and those are missed.
+2. **Bluetooth walk.** Carry the uConsole. Listen in the room, walk out, then come back, a minute each. A device that fades by 10 dB or more outside and returns with you is listed. Televisions, speakers and lights do the same.
+3. **Trackers.** Uses the same walk to list trackers that say they are away from their owner. See [Trackers near me](Wi-Fi-and-Bluetooth#trackers-near-me).
+4. **Radio carriers.** The SDR sweeps the FM, PMR446, 433 MHz and 868 MHz bands. A carrier is listed only when it is steady and at least 10 dB stronger than in another look, so press **Look in another room first**, or compare with one kept from before. The last five looks are kept on the uConsole. Fox hunt on the SDR tab helps you walk towards one.
+5. **Network.** Reads the devices the uConsole already knows on its network and lists camera makers. Nothing is sent. Join the room's network first.
+
+The one minute, 10 dB and half-of-the-passes figures are my own working figures, not a standard.
+
+The usual question comes first when a rail is off. A step without its hardware is skipped, and the report says so. **Save report** writes a private text file to Files > notes. It never holds an address. What a device calls itself goes in only if you tick it. **Clear local data** removes the kept looks. Saved reports stay until you delete them.
+
+It misses anything that is switched off, wired, recording to a card or sending only now and then, and anything above the SDR's range, such as mobile data or 2.4 and 5.8 GHz video.
+
 ### Security tools
 
 Enable **Security tools** in Settings > Platform for a Security page in the Tools tab. It lists the network, web,

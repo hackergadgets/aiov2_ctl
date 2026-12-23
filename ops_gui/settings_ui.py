@@ -816,6 +816,8 @@ def build_settings(win, Bridge_signals):
                 entry = item.data(Qt.ItemDataRole.UserRole) if item else None
                 if entry and entry["key"] == "pack-utils":
                     tool_tabs.setCurrentWidget(tool_pages[tools_panel.UTILITIES])
+                elif entry and entry["key"] == "tools-room":
+                    tool_tabs.setCurrentWidget(tool_pages[tools_panel.ROOM])
                 elif entry and entry["key"].startswith("tools-"):
                     tool_tabs.setCurrentWidget(tool_pages[tools_panel.CHECKS])
                 elif entry and entry["key"].startswith("platform:"):

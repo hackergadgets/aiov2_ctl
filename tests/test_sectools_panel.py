@@ -125,11 +125,11 @@ def test_the_real_window_has_the_page_and_the_dpad_reaches_it(offline_layout, mo
         w.resize(1280, 720)
         w.show()
         tools = w.pages["Tools"]
-        assert tools.count() == 2                                           # off by default
+        assert tools.count() == 3                                           # off by default
         w.set_flag("security_tools", True)
-        assert tools.tabText(2) == "Security"
+        assert tools.tabText(3) == "Security"
         w.goto(w.names.index("Tools"))
-        tools.setCurrentIndex(2)
+        tools.setCurrentIndex(3)
         qt.processEvents()
         page = w.sectools_page
         page.installed = dict(NMAP)
@@ -147,7 +147,7 @@ def test_the_real_window_has_the_page_and_the_dpad_reaches_it(offline_layout, mo
         assert qt.focusWidget() is not page.tools                           # the group heading does not trap it
         assert w.width() == 1280
         w.set_flag("security_tools", False)
-        assert tools.count() == 2
+        assert tools.count() == 3
     finally:
         offline_layout(w)
 

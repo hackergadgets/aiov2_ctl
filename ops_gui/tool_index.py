@@ -225,6 +225,10 @@ _CURATED = (
     _e("tools-models", "Local model check", "offline models transcription whisper chat gguf requirements",
        "inside", "Tools", "",
        "Check local models in Tools > Checks. Nothing is loaded or downloaded."),
+    _e("tools-room", "Room check", "sweep room bug hidden camera counter surveillance tscm listening device airbnb hotel",
+       "inside", "Tools", "",
+       "Tools > Room check walks you through a room: camera makers on Wi-Fi, Bluetooth that stays put, trackers, steady "
+       "carriers and the network. It lists things worth a look and why. It cannot show that a room is clear."),
     _e("pack-sd", "SD card and firmware tools", "sd over usb wipe sd flash utility hackrf mode", "pack", "", "",
        "Housekeeping for the PortaPack's own SD card and firmware."),
 )
