@@ -1,6 +1,6 @@
 # Web Access
 
-The Web access tab opens a local HTTPS status page. Access starts off. When I open it, the page stays read only unless I separately allow five display settings on the kit.
+The Web access tab opens a local HTTPS status page. Access starts off. When I open it, the page stays read only unless I separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
 
 ## What the phone sees
 
@@ -10,7 +10,9 @@ The Power section shows the battery guard, gauge warning, safe shutdown and load
 
 **Health** appears only when the kit shares a usable reading. I can check uptime, the number of gauge samples ignored in the latest batch, the lowest measured voltage and the predicted minimum with another 0.5 A of load. The cut-out warning can reflect predicted voltage sag or a low supply voltage even when the measured minimum is above the threshold. The page shows only available fields and hides Health when the status expires. It uses the same status request as Battery.
 
-The standard connection shares no coordinates or decoder events. The empty cards describe what the phone can see. They do not establish whether GPS has a fix or a decoder is running.
+**Temperature and services** shows the processor temperature and whether `gpsd`, `meshtasticd`, `readsb` and `rnsd` are running. That only means the program is running, not that its radio is working.
+
+The GPS card says whether there is a fix, yes or no. It never shares the position. A dash means the GPS rail is off or `gpsd` did not answer in time. The standard connection shares no decoder events either, and an empty events card does not mean no decoder is running.
 
 ## Switching it on
 
@@ -19,7 +21,7 @@ The tab is opt-in and off by default. Turn on **Phone web access** in Settings >
 ## Opening a window
 
 1. Pick how long to stay open: 15, 30 or 60 minutes.
-2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual and monitor interfaces are never offered.
+2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual, mobile data and monitor interfaces are never offered. Only private addresses (10.x, 172.16 to 172.31 and 192.168.x) are served, never a public one.
 3. Tap **Turn on**. The badge turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Turn off** ends it early.
 
 If no chosen adapter has an address, the badge says `Open, no adapter`: tick one that is connected.
@@ -38,7 +40,16 @@ before relying on the change after a restart.
 I untick the box to revoke permission. Closing access, reaching the time limit or
 choosing **Forget paired devices** also cancels permission and discards pending changes.
 Each new window starts read only. Headless access stays read only. There is no remote
-control of tabs, radio settings, power, services, keyboard input or commands.
+control of tabs, radio settings, services, keyboard input or commands.
+
+## Optional rail switching
+
+A second box, **Allow rail switching this session**, lets paired, signed-in browsers switch the **GPS**, **SDR** and **USB** rails. It is off for every new window and has nothing to do with the display box. The Web access badge says when it is on.
+
+- The rail is switched by the app itself, the same way as on Home. If Home would warn me first, the phone shows the same warning and asks. The app checks that warning again before it switches, and does nothing if it has changed.
+- Turning USB off can cut the Wi-Fi the phone is using. The warning says so when the internal card is on that rail.
+- **LoRa is not offered.** Switching it on starts Meshtastic, which transmits, and nobody at the phone can see whether the antenna is fitted. I switch it on the kit.
+- It is limited to 12 requests a minute, and it is cancelled by the same things that cancel the display permission.
 
 ## The pairing code
 
@@ -59,7 +70,8 @@ After pairing, a phone must enter the kit password before it sees any status. Th
 - **Fails closed.** Nothing is served unless a window is open, and the window shuts itself. Turning the Settings flag off shuts any open window at once.
 - **Chosen adapters only.** It serves on the interfaces you tick, never loopback or virtual ones, and follows address changes while open.
 - **Its own certificate.** The page is HTTPS. The kit makes a one-off certificate authority limited to the addresses being served, signs one leaf certificate, then destroys the authority's key. A `/cert` page helps you install and trust it on the phone.
-- **Request checks.** Every request is checked against the address being served (a Host header check) and rate-limited per address, with a stricter limit on asking for a code. State-changing requests must come from the same origin.
+- **Request checks.** Every request is checked against the address being served (a Host header check) and rate-limited per address, with a stricter limit on asking for a code. State-changing requests must come from the same origin. No other website is given permission to read the pages, nothing is cached, and only a fixed list of pages exists, so an address can never name a file on the kit.
+- **The time limit ignores the clock.** It counts from boot, sleep included, so setting the time from GPS or the network cannot keep a window open longer.
 
 Only hashes of the pass and password are saved. The temporary display permission stays in memory. Display requests require the matching HTTPS origin and a current permission issued by the kit.
 

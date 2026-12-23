@@ -1251,7 +1251,7 @@ PLATFORM_TOGGLES = (
     ("meshcore_send", "Allow sending on MeshCore",
      "Let the MeshCore engine transmit. Off is listen only, so the mesh is read but nothing is sent."),
     ("webaccess_enabled", "Phone web access",
-     "Serve the control pages to a paired phone over the local network. Off means nothing listens."),
+     "Lets me open a status page for a paired phone on the local network. Off means nothing listens."),
     ("offline_tiles", "Keep offline map tiles",
      "Cache map tiles so the map works with no network. Off clears nothing but stops new caching."),
     ("mqtt_bridge", "MQTT and Home Assistant",

@@ -14,8 +14,10 @@ The security layer is Stephen Paul's from Spectral's digi-phone-web, kept as he 
     with a /cert install-help page;
   * a Host header check against the address being served.
 Added here: a CSRF check (every POST must carry a matching Origin, or Sec-Fetch-Site same-origin), a
-per-IP rate limit on every request and a stricter one on /pair/start. The app can separately allow five
-display preferences for one window. The headless service has no display callback and stays read only.
+per-IP rate limit on every request and a stricter one on /pair/start. Only private IPv4 addresses are served.
+The app can separately allow five display preferences, and separately again the GPS, SDR and USB rails, for one
+window. LoRa is left out because switching it on starts Meshtastic, which transmits. The headless service has
+neither callback and stays read only.
 
 Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
 
@@ -26,6 +28,7 @@ import collections
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -40,6 +43,7 @@ import tempfile
 import threading
 import time
 
+from .gps import GPSD_HOST, GPSD_PORT, fix_is_valid
 from .persistence import atomic_write_bytes, atomic_write_text
 from .preferences import PREFERENCES_DIR
 
@@ -61,10 +65,30 @@ MAX_WINDOW_S = 12 * 3600
 RATE_PER_MIN = 120                   # requests a minute from one address
 PAIR_START_PER_MIN = 4               # "show a code" taps a minute from one address
 MAX_EVENTS = 50
+RAILS_PER_MIN = 12                   # rail requests a minute from one address
 
 WIRED = re.compile(r"^(eth|en)[0-9a-z]*$")
 WIFI = re.compile(r"^wl[0-9a-z]*$")
-SKIP_IFC = re.compile(r"^(lo|docker|veth|br-|virbr|tap|tun|nm-|p2p-)|mon$")
+SKIP_IFC = re.compile(r"^(lo|docker|veth|br-|virbr|tap|tun|nm-|p2p-|ww|ppp)|mon$")   # ww and ppp are mobile data
+PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+SERVICES = ("gpsd", "meshtasticd", "readsb", "rnsd")
+
+
+def boot_clock():
+    """Seconds since boot, counting sleep. Setting the time from GPS or the network must not stretch a window."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def private_addr(addr):
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return ip.version == 4 and any(ip in net for net in PRIVATE_NETS)
+
+
+def _same(given, wanted):
+    return bool(given and wanted) and hmac.compare_digest(str(given).encode(), str(wanted).encode())
 
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -193,7 +217,7 @@ class AdminPassword:
 
 class Login:
     """LOGIN_TRIES wrong in a row closes login for LOGIN_LOCK seconds."""
-    def __init__(self, clock=time.time):
+    def __init__(self, clock=boot_clock):
         self.clock, self.fails, self.locked_until = clock, 0, 0.0
         self.lock = threading.Lock()
 
@@ -213,7 +237,7 @@ class Login:
 
 # ------------------------------------------------------------------ the pairing code (shown on the kit's screen)
 class Pairing:
-    def __init__(self, clock=time.time):
+    def __init__(self, clock=boot_clock):
         self.clock = clock
         self.code, self.until, self.tries, self.last = None, 0.0, 0, -1e9
         self.burnt, self.locked_until = [], 0.0
@@ -272,19 +296,19 @@ class Pairing:
 # ------------------------------------------------------------------ the access window, rate limit, CSRF
 class AccessWindow:
     """Closed by default. open_for() opens it; it closes by itself when the time is up."""
-    def __init__(self, clock=time.time):
+    def __init__(self, clock=boot_clock):
         self.clock, self.until = clock, 0.0
         self.generation = 0
-        self.display_grant = None  # only the local panel can grant permission
+        self.display_grant = self.rail_grant = None  # only the local panel can grant permission
 
     def open_for(self, secs=DEFAULT_WINDOW_S):
         self.generation += 1
-        self.display_grant = None
+        self.display_grant = self.rail_grant = None
         self.until = self.clock() + max(0, min(int(secs), MAX_WINDOW_S))
 
     def close(self):
         self.until = 0.0
-        self.display_grant = None
+        self.display_grant = self.rail_grant = None
 
     def is_open(self):
         return self.clock() < self.until
@@ -364,7 +388,7 @@ def all_ifaces(out=None):
     found = []
     for m in re.finditer(r"^\d+:\s+(\S+)\s+inet\s+([\d.]+)/", out, re.M):
         ifc, addr = m.group(1).split("@")[0], m.group(2)
-        if SKIP_IFC.search(ifc) or "." in ifc or addr.startswith("169.254."):
+        if SKIP_IFC.search(ifc) or "." in ifc or not private_addr(addr):
             continue
         found.append({"ifc": ifc, "addr": addr, "label": menu_label(ifc)})
     found.sort(key=lambda a: (iface_rank(a["ifc"]), a["ifc"]))
@@ -536,7 +560,72 @@ def _system_health(status):
     return health
 
 
+def _services(root="/proc"):
+    """{name: running} for the radio services, from /proc, or {} when it cannot be read."""
+    try:
+        pids = [p for p in os.listdir(root) if p.isdigit()]
+    except OSError:
+        return {}
+    running = set()
+    for pid in pids:
+        try:
+            with open(os.path.join(root, pid, "comm"), encoding="utf-8", errors="replace") as f:
+                running.add(f.read(64).strip())
+        except OSError:
+            continue
+    return {name: name in running for name in SERVICES} if running else {}
+
+
+def _cpu_temperature(path="/sys/class/thermal/thermal_zone0/temp"):
+    try:
+        with open(path) as f:
+            value = int(f.read(16)) / 1000
+    except (OSError, ValueError):
+        return None
+    return round(value, 1) if 0 < value < 150 else None
+
+
+def _gps_fix(wait):
+    """True or False from gpsd's latest report, None when it says nothing in time. Never returns a position."""
+    end, data = time.monotonic() + wait, b""
+    try:
+        with socket.create_connection((GPSD_HOST, GPSD_PORT), timeout=min(wait, 0.5)) as s:
+            s.sendall(b'?WATCH={"enable":true,"json":true}\n')
+            while (left := end - time.monotonic()) > 0 and len(data) < 65536:
+                s.settimeout(left)
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                *lines, data = (data + chunk).split(b"\n")
+                for line in lines:
+                    try:
+                        report = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(report, dict) and report.get("class") == "TPV":
+                        return fix_is_valid(report)
+    except OSError:
+        pass
+    return None
+
+
 def default_snapshot():
+    """The controller's status with the kit's temperature and services, and whether GPS has a fix."""
+    began = time.monotonic()
+    snap = _controller_snapshot()
+    snap["services"] = _services()
+    temperature = _cpu_temperature()
+    if temperature is not None:
+        snap["temperature_c"] = temperature
+    wait = min(1.5, 4.4 - (time.monotonic() - began))      # the page gives up after five seconds
+    if snap["rails"].get("GPS") and wait > 0.2:
+        fix = _gps_fix(wait)
+        if fix is not None:
+            snap["gps_fix"] = fix
+    return snap
+
+
+def _controller_snapshot():
     """Read battery and rails together. Never forward the full controller response."""
     try:
         result = subprocess.run(["aiov2_ctl", "--status", "--json"], check=True, text=True,
@@ -608,6 +697,8 @@ DISPLAY_PATHS = {"/api/display/reduce-motion": "reduce_motion", "/api/display/ed
                  "/api/display/high-contrast": "high_contrast",
                  "/api/display/depth-controls": "depth_controls",
                  "/api/display/glow-theme": "edge_glow_theme"}
+# No LORA: its on path starts meshtasticd, which transmits.
+RAIL_PATHS = {"/api/rail/gps": "GPS", "/api/rail/sdr": "SDR", "/api/rail/usb": "USB"}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -640,12 +731,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'")
+                         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; "
+                         "object-src 'none'; base-uri 'none'; form-action 'none'")
+        if self.command not in ("GET", "HEAD"):
+            self.send_header("Connection", "close")     # a refused body must not be read as the next request
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_error(self, code, message=None, explain=None):
+        """The library's own refusals (an unknown method, a bad request line), with the same headers."""
+        self.close_connection = True
+        if code == 501:
+            return self.send(405, "method not allowed", "text/plain", {"Allow": "GET, HEAD, POST"})
+        return self.send(code, "bad request", "text/plain")
 
     def json(self, code, obj, extra=None):
         return self.send(code, json.dumps(obj), "application/json", extra)
@@ -734,12 +835,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             result = dict(snap, ok=True, window_left=self.wa.window.left())
             result.pop("display_grant", None)
             result.pop("display_state", None)
+            result.pop("rail_grant", None)
+            result.pop("rail_state", None)
             if self.server.scheme == "https" and self.wa.display_allowed():
                 grant = self.wa.window.display_grant
                 result["display_grant"] = grant
                 token, when, flags = self.wa.display_snapshot
                 if grant and token == grant and 0 <= self.wa.window.clock() - when < 4:
                     result["display_state"] = flags
+            if self.server.scheme == "https" and self.wa.rails_allowed():
+                result["rail_grant"] = self.wa.window.rail_grant
+                result["rail_state"] = self.wa.rail_state()
             return self.json(200, result)
         if path in STATIC:
             return self.static(path)
@@ -783,19 +889,55 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.do_login(cookie)
         if self.path in DISPLAY_PATHS:
             return self.change_display(cookie, DISPLAY_PATHS[self.path])
+        if self.path in RAIL_PATHS:
+            return self.change_rail(cookie, RAIL_PATHS[self.path])
         return self.send(404, "not found", "text/plain")
 
-    def change_display(self, cookie, preference):
+    def granted(self, cookie, allowed, given, wanted):
+        """The checks every change shares. Replies and returns False when one fails."""
         # A stricter origin check than pairing. A Fetch Metadata header alone is insufficient.
         h = self.headers
         if (self.server.scheme != "https" or h.get("Origin") != "https://" + h.get("Host", "")
-                or not self.wa.display_allowed() or "Transfer-Encoding" in h):
+                or not allowed or "Transfer-Encoding" in h):
+            self.json(403, {"ok": False})
+        elif not self.wa.passes.full(cookie):
+            self.json(401, {"ok": False, "login": True})
+        elif not _same(given, wanted):
+            self.json(403, {"ok": False})
+        else:
+            return True
+        return False
+
+    def change_rail(self, cookie, rail):
+        """Queue one rail for the app's own switch. The phone sends back the warning it showed, if there was one."""
+        grant = self.headers.get("X-Ops-Rail")
+        if not self.granted(cookie, self.wa.rails_allowed(), grant, self.wa.window.rail_grant):
+            return None
+        if not self.wa.rail_rate.allow(self.client_address[0]):
+            return self.json(429, {"ok": False, "msg": "too many rail changes: wait a minute"}, {"Retry-After": "60"})
+        try:
+            asked = json.loads(self.body(4000) or b"") if self.headers.get("Content-Type") == "application/json" else None
+        except (ValueError, RecursionError):
+            asked = None
+        if (not isinstance(asked, dict) or set(asked) != {"on", "warning"} or type(asked["on"]) is not bool
+                or not isinstance(asked["warning"], str)):
+            return self.json(400, {"ok": False})
+        now = self.wa.rail_state().get(rail)
+        if not now or now["on"] == asked["on"]:
+            return self.json(409, {"ok": False, "msg": "The rail has changed or cannot be read. Check it and try again."})
+        if now["warning"] != asked["warning"]:
+            return self.json(409, {"ok": False, "msg": now["warning"] or "The warning has changed. Try again."})
+        digest = self.wa.passes.token_hash(cookie)
+        if not self.wa.can_apply_rail(grant, digest):
             return self.json(403, {"ok": False})
-        if not self.wa.passes.full(cookie):
-            return self.json(401, {"ok": False, "login": True})
+        self.wa.on_rail(grant, digest, rail, asked["on"], asked["warning"])
+        return self.json(202, {"ok": True})
+
+    def change_display(self, cookie, preference):
+        h = self.headers
         grant = h.get("X-Ops-Display")
-        if not grant or grant != self.wa.window.display_grant:
-            return self.json(403, {"ok": False})
+        if not self.granted(cookie, self.wa.display_allowed(), grant, self.wa.window.display_grant):
+            return None
         if h.get("Content-Type") != "application/json" or h.get("Content-Length") not in ("4", "5"):
             return self.json(400, {"ok": False})
         body = self.body(5)
@@ -883,7 +1025,7 @@ class WebAccess:
     snapshot: a callable returning make_snapshot(...); on_code(code, secs) is called when the pairing code
     changes so the app can show it on screen (code None means hide it)."""
     def __init__(self, snapshot=default_snapshot, state_dir=STATE_DIR, web_dir=WEB_DIR, port=PORT,
-                 adapters=None, on_code=None, tls=True, clock=time.time):
+                 adapters=None, on_code=None, tls=True, clock=boot_clock):
         self.snapshot, self.web_dir, self.port, self.on_code, self.tls = snapshot, web_dir, port, on_code, tls
         self.state_dir = state_dir
         self.settings_path = os.path.join(state_dir, "adapters.json")
@@ -898,12 +1040,38 @@ class WebAccess:
         self.login, self.pairing, self.window = Login(clock), Pairing(clock), AccessWindow(clock)
         self.certs = Certs(state_dir)
         self.rate, self.pair_rate = RateLimit(RATE_PER_MIN), RateLimit(PAIR_START_PER_MIN)
+        self.rail_rate = RateLimit(RAILS_PER_MIN)
         self.servers = {}
         self.lock = threading.Lock()
         self._stop = threading.Event()
         self._watch = None
         self.on_display = None
         self.display_snapshot = (None, 0, {})
+        self.on_rail = None
+        self.rail_snapshot = (None, 0, {})
+
+    def allow_rails(self, enabled):
+        """Called on the GUI thread by the tick on the kit. Never by a request."""
+        self.rail_snapshot = (None, 0, {})
+        self.window.rail_grant = (secrets.token_urlsafe(24) if enabled and self.tls
+                                  and self.window.is_open() and callable(self.on_rail) else None)
+
+    def rails_allowed(self):
+        return bool(self.tls and self.window.is_open() and self.window.rail_grant and callable(self.on_rail))
+
+    def sample_rails(self, states):
+        """Called on the GUI thread with {rail: {"on": bool, "warning": what switching it over would do}}."""
+        grant = self.window.rail_grant
+        if grant and self.rails_allowed():
+            self.rail_snapshot = (grant, self.window.clock(), {k: v for k, v in states.items() if k in RAIL_PATHS.values()})
+
+    def rail_state(self):
+        """The last sample while it is fresh and belongs to this permission, else {}."""
+        grant, when, states = self.rail_snapshot
+        return states if grant and grant == self.window.rail_grant and 0 <= self.window.clock() - when < 4 else {}
+
+    def can_apply_rail(self, grant, digest):
+        return self.passes.full_hash(digest) and self.rails_allowed() and _same(grant, self.window.rail_grant)
 
     def sample_display(self, read_flag):
         """Called on the GUI thread. Only publish complete snapshots for this grant."""
@@ -924,7 +1092,7 @@ class WebAccess:
     def can_apply_display(self, grant, digest):
         # Check the deadline after reading the saved pass in case storage was slow.
         return (self.passes.full_hash(digest) and self.display_allowed()
-                and grant == self.window.display_grant)
+                and _same(grant, self.window.display_grant))
 
     def notify_code(self):
         if self.on_code:
@@ -964,6 +1132,8 @@ class WebAccess:
         return ("%s://%s:%d/" % ("https" if self.tls else "http", s[0][0], self.port)) if s else ""
 
     def _start_one(self, addr, ifc):
+        if not private_addr(addr) and not addr.startswith("127."):
+            raise OSError("not a private address")
         srv = Server((addr, self.port), Handler)
         srv.addr, srv.ifc, srv.wa = addr, ifc, self
         srv.scheme = "https" if self.tls else "http"

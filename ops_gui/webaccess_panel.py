@@ -120,9 +120,8 @@ if QWidget is not None:
             self._headings.append(heading)
             lay.addWidget(heading)
             intro = QLabel("View the AIO's status dashboard on a phone or laptop on the same network. "
-                           "See battery, power rails, GPS and recent decoder events. "
-                           "Read only unless you allow paired, signed-in browsers to save Reduce motion, "
-                           "Edge glow and High contrast settings for this app.")
+                           "See battery, power rails, temperature, services and whether GPS has a fix. "
+                           "Read only unless you allow paired, signed-in browsers to change something below.")
             intro.setWordWrap(True)
             lay.addWidget(intro)
 
@@ -258,6 +257,7 @@ if QWidget is not None:
 
         def _forget(self):
             self.wa.allow_display(False)
+            self.wa.allow_rails(False)
             self.wa.passes.forget_all()
             self.refresh()
 
@@ -360,6 +360,8 @@ if QWidget is not None:
             state = "Web open" if wa.serving() else "Web open, no adapter"
             if wa.display_allowed():
                 state += " • Display changes allowed"
+            if wa.rails_allowed():
+                state += " • Rail switching allowed"
             self.setText(f"{state}  {clock_text(wa.window.left())}   •   Close web access")
             self.show()
             if not self.timer.isActive():
@@ -383,7 +385,7 @@ def build_panel(win, Switch=None):
     colour is hard-coded. activate() starts the one-second refresh; deactivate() stops it and is
     idempotent. Qt is imported inside so the pure helpers above load without it.
     """
-    from . import style
+    from . import data, style
 
     def theme():
         return "light" if getattr(win, "theme", "dark") == "light" else "dark"
@@ -399,6 +401,7 @@ def build_panel(win, Switch=None):
         """WebAccessPanel that honours the win.flag("webaccess_enabled") gate and follows the live skin."""
 
         display_requested = pyqtSignal(str, str, str, bool)
+        rail_requested = pyqtSignal(str, str, str, bool, str)
 
         def __init__(self):
             super().__init__()
@@ -411,11 +414,55 @@ def build_panel(win, Switch=None):
             self.display_timer = QTimer(self)
             self.display_timer.timeout.connect(self.sample_display)
             self.allow.clicked.connect(self.grant_display)
-            self.layout().insertWidget(2, self.allow)
+            self.rail_requested.connect(self.apply_rail, Qt.ConnectionType.QueuedConnection)
+            self.wa.on_rail = self.rail_requested.emit
+            self.allow_rail = QCheckBox("Allow rail switching this session")
+            self.allow_rail.setToolTip("Allow paired browsers to switch the GPS, SDR and USB rails until access closes. "
+                                       "LoRa stays on the kit because switching it on starts Meshtastic, which transmits.")
+            self.allow_rail.setEnabled(False)
+            self.allow_rail.clicked.connect(self.grant_rails)
+            row = QHBoxLayout()
+            row.addWidget(self.allow)
+            row.addWidget(self.allow_rail)
+            row.addStretch(1)
+            self.layout().insertLayout(2, row)
+
+        def rails_now(self):
+            """{rail: {"on", "warning"}} for the rails a phone may switch, or {} while one is being switched."""
+            rails = (getattr(win, "snap", None) or {}).get("rails") or {}
+            if getattr(win, "rail_busy", False):
+                return {}
+            return {name: {"on": rails[name] == "on",
+                           "warning": data.rail_warning(name, rails[name] != "on", win.snap,
+                                                        getattr(win, "radio_result", None),
+                                                        getattr(win, "flip_shown", False))}
+                    for name in webaccess.RAIL_PATHS.values() if rails.get(name) in ("on", "off")}
+
+        def grant_rails(self, enabled):
+            self.wa.allow_rails(enabled and flag_on() and callable(getattr(win, "toggle_rail", None)))
+            self.allow_rail.setChecked(self.wa.rails_allowed())
+            if self.allow_rail.isChecked():
+                self.display_timer.start(1000)
+            self.sample_display()
+            self.access_changed.emit()
+
+        @pyqtSlot(str, str, str, bool, str)
+        def apply_rail(self, grant, digest, name, value, warning):
+            # Checked again here: permission, the rail or its warning may have changed while this was queued.
+            if not (flag_on() and self.allow_rail.isChecked() and self.wa.can_apply_rail(grant, digest)):
+                return
+            now = self.rails_now().get(name)
+            if now and now["on"] != value and now["warning"] == warning:
+                win.toggle_rail(name, agreed=True)
+            self.sample_display()
 
         def sample_display(self):
-            if not self.wa.display_allowed() or not flag_on():
+            if not flag_on() or not (self.wa.display_allowed() or self.wa.rails_allowed()):
                 self.display_timer.stop()
+                return
+            if self.wa.rails_allowed():
+                self.wa.sample_rails(self.rails_now())
+            if not self.wa.display_allowed():
                 return
 
             def effective(key):
@@ -470,6 +517,9 @@ def build_panel(win, Switch=None):
                 self.allow.setEnabled(not off and self.wa.tls and self.wa.window.is_open()
                                       and callable(getattr(win, "set_flag", None)))
                 self.allow.setChecked(self.wa.display_allowed())
+                self.allow_rail.setEnabled(not off and self.wa.tls and self.wa.window.is_open()
+                                           and callable(getattr(win, "toggle_rail", None)))
+                self.allow_rail.setChecked(self.wa.rails_allowed())
             self._restyle()
 
         def _restyle(self):
