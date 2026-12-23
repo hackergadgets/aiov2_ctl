@@ -167,6 +167,7 @@ def test_plain_text_is_typed_as_it_is():
 def term(monkeypatch, tmp_path):
     pytest.importorskip("pyte")
     monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".hushlogin").touch()                       # no daily welcome message from the computer running this
     monkeypatch.setenv("SHELL", "/bin/bash")
     page = terminal.build(SimpleNamespace(theme="dark"))
     page.resize(900, 400)
