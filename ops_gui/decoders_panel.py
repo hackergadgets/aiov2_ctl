@@ -1088,10 +1088,8 @@ class SubghzAdapter(_Adapter):
         return self._background(job)[0], self.status
 
     def lines(self):
-        """The verdicts first: they are the answer, and the packages below are the evidence."""
-        out = []
-        for v in self.session.verdicts():
-            out.append(v["summary"])
+        """The verdicts first, this remote's at the top: they are the answer, the packages below the evidence."""
+        out = [v["summary"] for v in reversed(self.session.verdicts())]
         return out + ([""] if out else []) + super().lines()
 
     def next_remote(self):
@@ -1149,7 +1147,7 @@ EXTRAS = (
          "Tells a fixed-code remote from a rolling one. Press one button once for each Start, three times over.",
          ("rtl_433",), None, "Receive and classify only. Nothing here replays or transmits, and codes are not saved."),
     Spec("remotes", "Garage and gate remotes",
-         "Names the KeeLoq and Security+ 1.0 remotes the survey above has heard. For remotes you own or look after.",
+         "Names the KeeLoq and Security+ 1.0 remotes the sub-GHz survey has heard. For remotes you own or look after.",
          (), "_always", "KeeLoq cannot be replayed or opened. A Security+ counter is shown as evidence only. "
                         "Security+ 2.0 and other makes are not read."),
 )
