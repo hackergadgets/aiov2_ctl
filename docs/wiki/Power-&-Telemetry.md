@@ -164,7 +164,8 @@ the battery is about to cut out with no charger:
 It never acts while charging, never in the first 3 minutes after boot, and only the tray or the app applies it.
 The first low warning offers "Turn on safe shutdown" while it is off. Note: on this board `poweroff` halts the
 system but may not cut the AXP228 rails, so a halted unit can still trickle the cell down slowly; the sync and
-the load-shed are the real protection, and to kill the rails hold the power button after it halts.
+the load-shed are the real protection. Holding the power button after it halts can cut the rails, but
+[on a CM5 that may not work](Troubleshooting#holding-the-power-button-does-not-turn-a-cm5-off), and then only taking the batteries out does.
 
 ```bash
 aiov2_ctl --battery-guard status [--json]   # level, gauge, volts, the lowest sample, the predicted dip, settings

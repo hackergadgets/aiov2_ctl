@@ -106,7 +106,7 @@ This is intentional and based on real-world measurement stability.
 If the battery ran flat and the unit hung with a black screen and the backlight still on:
 
 1. Hold the power button for about 15 seconds. If that does not turn it off (on these units it often does
-   not), let it drain, or take a cell out.
+   not, and on a CM5 it [may not work at all](#holding-the-power-button-does-not-turn-a-cm5-off)), let it drain, or take a cell out.
 2. Charge it, start it, and check the card: `sudo dmesg | grep -i -E "mmc|ext4|error"`, and look for files that
    are missing or empty. If the root filesystem was repaired at boot, it says so in the boot log.
 3. Turn on the battery guard so it does not happen again (see [Power & Telemetry](Power-&-Telemetry)).
@@ -426,6 +426,17 @@ The boot service sets every rail to off until you choose otherwise with `sudo ai
 ### A radio page has nothing on it
 
 Each radio has its own page with the usual causes: [GPS](GPS), [LoRa Mesh](LoRa-Mesh), [SDR](SDR), [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth). If radio programs cannot open the SDR dongle, try `sudo aiov2_ctl --fix-sdr`.
+
+### Holding the power button does not turn a CM5 off
+
+Shut down properly instead: use the desktop menu, or run `sudo systemctl poweroff`. Holding the button to force it off worked on the CM4, but owners on the ClockworkPi forum report that it does not on a CM5. The green light can stay on with a black screen, and the uConsole does not start again until the batteries come out.
+
+- snipeytje explains that the pin used to force it off changed between the CM4 and the CM5, so the button only works while the system is still responding: [forum thread](https://forum.clockworkpi.com/t/how-to-force-off-a-uconsole-without-removing-the-batteries-power-button-doesnt-do-it/20346).
+- Rex says the power chip stays powered after the CM5 loses power, so a full power off means taking the batteries out: [forum thread](https://forum.clockworkpi.com/t/uconsole-cm5-building/16784?page=2).
+
+If it is already stuck, unplug the charger, take the batteries out, wait a few seconds and put them back the right way round. Anything that was not saved is lost, so try SSH first if only the screen is dead. Some owners in [another thread](https://forum.clockworkpi.com/t/finally-hard-reset-button-fix/22729) made the button work again by soldering. I have not tried that, and one of them warns against using a CM5 changed that way in anything else.
+
+These are other owners' reports. I have not tested them on every board, and nothing in `aiov2_ctl` changes what the button does.
 
 ### An NVMe drive on a CM5 is unreliable
 
