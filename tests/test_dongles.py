@@ -250,3 +250,37 @@ def test_the_board_is_the_one_the_controller_resets(tmp_path):
     source = (Path(__file__).parent.parent / "aio_controller/install.py").read_text(encoding="utf-8")
     body = source[source.index("def rtlsdr_sysfs"):source.index("def rtlsdr_high_speed")]
     assert '"hackergadgets"' in body and os.sep
+
+
+def test_a_receiver_that_stops_answering_never_holds_anyone_up(tmp_path, monkeypatch):
+    """Seen on the uConsole: the kernel kept resetting the receiver, and reading its name froze the whole app for a minute."""
+    import threading
+    import time
+    folder = tmp_path / "1-1.3"
+    folder.mkdir()
+    for name, words in (("idVendor", "0bda"), ("idProduct", "2838"), ("devnum", "19"), ("manufacturer", "HackerGadgets"),
+                        ("product", "AIO_V2 Ext"), ("serial", "25120901")):
+        (folder / name).write_text(words)
+    real, answers, asked = dongles._read, threading.Event(), []
+
+    def read(where, name):
+        if name == "manufacturer":
+            asked.append(name)
+            answers.wait(20)
+        return real(where, name)
+    answers.set()
+    monkeypatch.setattr(dongles, "_read", read)
+    first = dongles.present(str(tmp_path))
+    assert first[0].onboard and dongles.present(str(tmp_path)) == first and len(asked) == 1      # asked once, not every second
+    answers.clear()
+    (folder / "devnum").write_text("20")                    # it came back to the bus and then stopped answering
+    began = time.monotonic()
+    looks = [dongles.present(str(tmp_path)) for _ in range(30)]
+    assert time.monotonic() - began < 3 and all(look == first for look in looks) and len(asked) == 2
+    (folder / "product").write_text("NESDR SMArt v5")
+    (folder / "manufacturer").write_text("Nooelec")
+    answers.set()
+    end = time.monotonic() + 5
+    while dongles.present(str(tmp_path)) == first and time.monotonic() < end:
+        time.sleep(.02)
+    assert dongles.present(str(tmp_path))[0].name == "Nooelec NESDR SMArt v5"

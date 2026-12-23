@@ -595,6 +595,23 @@ def test_the_station_is_on_a_plate_and_his_mouth_still_moves():
     assert len(rolled) > 4
 
 
+def test_his_mouth_follows_the_radio_while_he_listens_too():
+    quiet, _ = face_view(him.Look(him.LISTENING))
+    view, _now = face_view(him.Look(him.LISTENING), "98.8 MHz WFM", (1.0, .5) * 6)
+    playing = view.squares["mouth"]
+    assert playing != quiet.squares["mouth"] and {square[4] for square in playing} == {square[4] for square in quiet.squares["mouth"]}
+    assert view.parts(him.Look(him.LISTENING, level=1.0))["mouth"] != playing            # and a voice in the room still shows
+
+
+def test_the_plate_says_when_the_receiver_is_not_answering():
+    engine = SimpleNamespace(audio_enabled=True, pending_freq=None, freq_mhz=98.8, modulation="WFM", link_state="ok")
+    window = SimpleNamespace(pages={"SDR": SimpleNamespace(sdr=engine)})
+    words = {}
+    for engine.link_state in ("ok", "retrying", "lost"):
+        words[engine.link_state] = sv.on_air(window)
+    assert "98.8" in words["ok"] and words["retrying"].endswith("waiting for the SDR") and words["lost"].endswith("SDR not answering")
+
+
 def test_every_lip_shape_is_its_own_with_or_without_a_radio():
     from ops_gui import squelch_head as head
     seen = set()

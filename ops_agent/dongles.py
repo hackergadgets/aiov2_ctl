@@ -11,6 +11,7 @@ With one receiver plugged in a command line is left exactly as it was."""
 import os
 import re
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 
@@ -69,6 +70,39 @@ def _read(folder, name):
         return ""
 
 
+ANSWER_S = 0.4                           # the longest anyone waits for a receiver to say its name
+_named, _asking = {}, {}                 # {folder: (USB device number, names)}, {folder: (thread, answer)}
+
+
+def _names(folder):
+    """(maker, product, serial) of what is plugged in at `folder`.
+
+    The kernel holds these three back for as long as it is resetting the device, which is a minute or more when a
+    receiver stops answering, and whoever asked is stuck until then. So a thread of its own asks, once for each time
+    something is plugged in, and until there is an answer the names last known at that socket stand."""
+    number, known = _read(folder, "devnum"), _named.get(folder)
+    if known and number and known[0] == number:
+        return known[1]
+    job = _asking.get(folder)
+    fresh = job is None
+    if fresh:
+        answer = []
+        job = (threading.Thread(target=lambda: answer.append(tuple(_read(folder, name) for name in ("manufacturer", "product", "serial"))),
+                                name="receiver-name", daemon=True), answer)
+        _asking[folder] = job
+        job[0].start()
+    job[0].join(ANSWER_S if fresh else 0)
+    if job[0].is_alive() or not job[1]:
+        if not job[0].is_alive():
+            _asking.pop(folder, None)
+        return known[1] if known else ("", "", "")
+    _asking.pop(folder, None)
+    names = job[1][0]
+    if any(names):
+        _named[folder] = (number, names)
+    return names
+
+
 def present(root=None):
     """The receivers on USB, the on-board one first and then by port."""
     root = USB_ROOT if root is None else root
@@ -80,8 +114,7 @@ def present(root=None):
     for port in ports:
         folder = os.path.join(root, port)
         if (_read(folder, "idVendor"), _read(folder, "idProduct")) in USB_IDS:
-            found.append(Receiver(port, _read(folder, "manufacturer"), _read(folder, "product"),
-                                  _read(folder, "serial")))
+            found.append(Receiver(port, *_names(folder)))
     names = [(r.product, r.serial) for r in found]
     found = [Receiver(r.port, r.manufacturer, r.product, r.serial, names.count((r.product, r.serial)) > 1)
              for r in found]

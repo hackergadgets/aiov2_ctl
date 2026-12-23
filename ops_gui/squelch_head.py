@@ -161,6 +161,11 @@ def mouth(pen, look, beat, playing=False, wave=()):
 
     def taper(i, half=middle):
         return math.sqrt(max(0.0, 1 - ((i - half) / (half + 1)) ** 2))
+
+    def loud(i):
+        if wave:
+            return wave[min(len(wave) - 1, abs(i - middle))]
+        return .25 if look.still else .3 + .3 * math.sin(i * .7 - beat * .22) * math.sin(beat * .09 + 1)
     if s == him.TALKING:
         if look.mouth != "rest" or look.still:
             lip_mouth(pen, "mid" if look.still else look.mouth, beat // 2)
@@ -168,9 +173,10 @@ def mouth(pen, look, beat, playing=False, wave=()):
             line_mouth(pen, [0] * BARS, smile, "accent")
     elif s == him.HEARD:
         lip_mouth(pen, "teeth", 0)
-    elif s == him.LISTENING:
-        line_mouth(pen, [round(taper(i) * (1 + look.level * 4 * abs(math.sin(i * .8 + beat * .35)))) if look.level else 0
-                         for i in range(BARS)], lambda i: smile(i, 2), "good")
+    elif s == him.LISTENING:                                # the room, and under it the radio when one is playing
+        def room(i):
+            return round(taper(i) * (1 + look.level * 4 * abs(math.sin(i * .8 + beat * .35)))) if look.level else 0
+        line_mouth(pen, [max(room(i), round(taper(i) * 4 * loud(i)) if playing else 0) for i in range(BARS)], lambda i: smile(i, 2), "good")
     elif s == him.THINKING:
         at = beat // 2 % (BARS + 8) - 4
         line_mouth(pen, [max(0, 2 - abs(i - at)) if not look.still else 0 for i in range(BARS)], lambda i: round(i / BARS * 2), "info")
@@ -179,10 +185,6 @@ def mouth(pen, look, beat, playing=False, wave=()):
     elif s == him.STOPPED:
         line_mouth(pen, [0] * 13, lambda i: 0, "accent")
     elif playing:                                           # the radio sings through him
-        def loud(i):
-            if wave:
-                return wave[min(len(wave) - 1, abs(i - middle))]
-            return .25 if look.still else .3 + .3 * math.sin(i * .7 - beat * .22) * math.sin(beat * .09 + 1)
         line_mouth(pen, [round(taper(i) * 5 * loud(i)) for i in range(BARS)], lambda i: smile(i, 2), "accent")
     elif s == him.ASLEEP:
         many = 9 if look.still or look.tick // 12 % 2 else 11
@@ -315,7 +317,7 @@ class Head(stage.Stage):
         middle, top = NOSE_AT
         eyes.cut(middle - 6.5, top - 2, 13, 10, 3, self.dark())      # and nothing of the brain touches his nose
         him.nose(eyes, look, middle, top)
-        mouth(lips, look, self.steps, bool(self.words) and look.state in (him.READY, him.ASLEEP), self.wave() if self.words else ())
+        mouth(lips, look, self.steps, bool(self.words) and look.state in (him.READY, him.LISTENING, him.ASLEEP), self.wave() if self.words else ())
         brain = him.List(box.left(), box.top(), box.width() // LOBE_W, self.ink)
         hue = {him.THINKING: "info", him.LISTENING: "good", him.HEARD: "good", him.ERROR: "warn", him.ASLEEP: "muted"}.get(look.state, "accent")
         base = him.mix(self.dark(), self.ink[hue], REST)

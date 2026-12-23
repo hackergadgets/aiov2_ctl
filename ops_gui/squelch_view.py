@@ -82,7 +82,8 @@ def on_air(win):
     from . import squelch_control as control
     engine = getattr(control, "sdr_engine", lambda _win: None)(win)
     if engine is not None and getattr(engine, "audio_enabled", False):
-        return control.sdr_words(engine)
+        words, link = control.sdr_words(engine), getattr(engine, "link_state", "ok")
+        return words if link == "ok" else f"{words}: " + ("waiting for the SDR" if link == "retrying" else "SDR not answering")
     state, name = getattr(control, "station_playing", lambda _win: (None, ""))(win)
     return name if state and state.get("playing") and name != "a file" else ""
 
