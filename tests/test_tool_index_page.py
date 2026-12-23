@@ -130,9 +130,12 @@ def test_help_search_and_installer_refresh_reach_real_index(tmp_path, monkeypatc
 
 def test_companion_rows_follow_attached_tabs():
     assert not tool_index_page.grouped_rows("flipper")
-    assert not tool_index_page.grouped_rows("remote id")
     assert tool_index_page.grouped_rows("flipper", tabs=("Flipper",))
-    assert tool_index_page.grouped_rows("remote id", tabs=("Marauder",))
+
+    def found(**given):
+        return {row["key"] for _, _, rows in tool_index_page.grouped_rows("remote id", **given) for row in rows}
+    assert "drones" in found() and "remoteid" not in found()             # the internal card hears them without a Marauder
+    assert "remoteid" in found(tabs=("Marauder",))
 
 
 def test_optional_companion_disappears_on_index_refresh():

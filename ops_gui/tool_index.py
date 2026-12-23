@@ -178,6 +178,9 @@ _CURATED = (
        "Publishes battery, rails, GPS and sensor readings to an MQTT broker. It only sends to the broker you set."),
     _e("alert-tones", "Alert tones", "alert tones sound beep watch list flock hit chime", "inside", "Settings",
        "", "Plays a short tone when a watch-list or Flock hit comes in. Off stays silent."),
+    _e("drones", "Drones nearby", "drone remote id uav opendroneid quadcopter", "inside", "Wi-Fi", "listening",
+       "The Remote ID that drones broadcast over Wi-Fi, heard by the internal card: Survey, then Drones. The Bluetooth tab "
+       "has a Drones list too."),
     _e("remoteid", "Drone Remote ID", "drone remote id uav opendroneid", "inside", "Marauder", "flipper",
        "The identity broadcasts drones send, heard passively by the ESP32 Marauder board. Headless, "
        "aiov2_ctl --remote-id does the same from the command line."),
