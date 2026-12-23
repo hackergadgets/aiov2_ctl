@@ -1758,12 +1758,8 @@ class OpsApp(App):
         debug(f"action_bw_up called")
         if self.sdr and self.sdr.active:
             step = 5 if self.sdr.modulation in ("FM", "WFM") else 1
-            self.sdr.if_bw_khz = min(self.sdr.if_bw_khz + step, 250)
-            self.sdr_bandwidth = self.sdr.if_bw_khz / 1000.0
-            self.sdr.bandwidth_mhz = self.sdr_bandwidth
-            self.sdr._update_audio_filter()
-            self.sdr._audio_fir_state = None
-            self.sdr.dirty = True
+            self.sdr.set_if_bw_khz(min(self.sdr.if_bw_khz + step, 250))
+            self.sdr_bandwidth = self.sdr.bandwidth_mhz
             log(f"IF BW: {self.sdr.if_bw_khz} kHz")
             debug(f"IF BW increased to {self.sdr.if_bw_khz} kHz")
     
@@ -1774,12 +1770,8 @@ class OpsApp(App):
         debug(f"action_bw_down called")
         if self.sdr and self.sdr.active:
             step = 5 if self.sdr.modulation in ("FM", "WFM") else 1
-            self.sdr.if_bw_khz = max(self.sdr.if_bw_khz - step, 4)
-            self.sdr_bandwidth = self.sdr.if_bw_khz / 1000.0
-            self.sdr.bandwidth_mhz = self.sdr_bandwidth
-            self.sdr._update_audio_filter()
-            self.sdr._audio_fir_state = None
-            self.sdr.dirty = True
+            self.sdr.set_if_bw_khz(max(self.sdr.if_bw_khz - step, 4))
+            self.sdr_bandwidth = self.sdr.bandwidth_mhz
             log(f"IF BW: {self.sdr.if_bw_khz} kHz")
             debug(f"IF BW decreased to {self.sdr.if_bw_khz} kHz")
     
