@@ -11,7 +11,7 @@ EYES = (5, 13)                                              # the left column of
 
 
 def cells(mood, tick=0):
-    """{(column, row): 'frame' | 'eye' | 'mouth'} for one frame of the face."""
+    """{(column, row): 'frame' | 'eye' | 'nose' | 'mouth'} for one frame of the face."""
     out = {}
     for x in range(2, COLS - 2):
         out[x, 1] = out[x, ROWS - 2] = "frame"
@@ -26,20 +26,22 @@ def cells(mood, tick=0):
         for x in (left, left + 1):
             for y in ((6,) if blink else (4, 5, 6, 7) if mood == LISTENING else (5, 6)):
                 out[x + shift, y] = "eye"
+    for x, y in ((9, 7), (10, 7), (8, 8), (9, 8), (10, 8)):
+        out[x, y] = "nose"
     for x in range(5, COLS - 5):
         if mood == TALKING:
             tall = abs(math.sin(x * 1.3 + tick * 0.9) * math.sin(x * 0.5 + tick * 0.4))
             high = round(tall * 2)
-            for y in range(10 - high, 11 + high) if x % 2 else (10,):
+            for y in range(max(10, 11 - high), 12 + high) if x % 2 else (11,):
                 out[x, y] = "mouth"
         elif mood == LISTENING:
             if x % 2 == 0:
-                out[x, 10] = "mouth"
+                out[x, 11] = "mouth"
         elif mood == THINKING:
             if (x + tick) % 4 == 0:
-                out[x, 10] = "mouth"
+                out[x, 11] = "mouth"
         else:
-            out[x, 10 if 6 < x < COLS - 7 else 9] = "mouth"
+            out[x, 11 if 6 < x < COLS - 7 else 10] = "mouth"
     return out
 
 
@@ -85,7 +87,7 @@ def build(parent, mood_of=None, size=80):
 
         def paintEvent(self, _event):
             colours = style.TOKENS[style.theme()]
-            inks = {"frame": QColor(style.MUTED[style.theme()]), "eye": QColor(colours["text"]), "mouth": QColor(colours["accent"])}
+            inks = {"frame": QColor(style.MUTED[style.theme()]), "eye": QColor(colours["text"]), "mouth": QColor(colours["accent"]), "nose": QColor(colours["accent2"])}
             step = max(1, min(self.width() // COLS, self.height() // ROWS))
             left, top = (self.width() - step * COLS) // 2, (self.height() - step * ROWS) // 2
             painter = QPainter(self)

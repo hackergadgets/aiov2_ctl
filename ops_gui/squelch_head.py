@@ -15,8 +15,9 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from . import squelch_body as him, squelch_stage as stage, style
 
 WIDE, HIGH = 98, 50                                         # the face
-EYE_AT, CHEEKS = ((29, 22), (69, 22)), ((12, 34), (79, 34))  # the middle of each eye, and the corner of each cheek
-MOUTH_X, MOUTH_Y, BARS = 49, 40, 23                         # the middle of his mouth, and the bars across it
+EYE_AT, CHEEKS = ((29, 22), (69, 22)), ((12, 35), (79, 35))  # the middle of each eye, and the corner of each cheek
+MOUTH_X, MOUTH_Y, BARS = 49, 43, 23                         # the middle of his mouth, and the bars across it
+NOSE_AT = (49.5, 29)                                        # the middle of its top row
 HOLLOW = (49, 20, 82, 34)                                   # its middle, width and height
 REST, FLASH = .26, .55                                      # how far the brain is from the dark of the hollow to its colour
 # Each mouth while he talks: columns, rows, rows of teeth, rows of tongue.
@@ -144,7 +145,9 @@ def lip_mouth(pen, shape, beat):
         up = round(min(2, max(0, room - 1)) * (.35 + .65 * abs(math.sin(i * .9 + beat * .8) * math.cos(i * .35 - beat * .5))))
         pen.box(MOUTH_X + i, MOUTH_Y - up + .5, 1, 2 * up + 1, "accent")
     for y, half in inner[:teeth]:
-        pen.box(MOUTH_X - half + 1, y, 2 * half - 1, 1, max(pen.inks["text"], pen.inks["screen"], key=lambda ink: ink.lightness()))
+        pen.box(MOUTH_X - half + 1, y, 2 * half - 1, 1, him.white(pen.inks))
+    if high > 11 and wide > 30:                                           # wide open, one tooth is longer than the rest
+        pen.box(MOUTH_X + 4, inner[teeth][0], 5, 2, him.white(pen.inks))
     for y, half in inner[len(inner) - tongue:]:
         pen.box(MOUTH_X - round(half * .6), y, 2 * round(half * .6) + 1, 1, "accent2")
 
@@ -187,6 +190,8 @@ def mouth(pen, look, beat, playing=False, wave=()):
     else:                                                   # at rest a small ripple crosses the smile now and then
         at = beat // 2 % 130
         line_mouth(pen, [max(0, 2 - abs(i - at)) if not look.still else 0 for i in range(BARS)], smile, "accent")
+        if him.grinning(look):
+            pen.box(MOUTH_X + 4, MOUTH_Y + 2, 5, 3, him.white(pen.inks))
 
 
 class Head(stage.Stage):
@@ -202,7 +207,7 @@ class Head(stage.Stage):
     # ---- where things go
 
     def unit(self):
-        below = 220 if self.height() >= 600 else 130        # his words and the keys, and the plate over his eyes
+        below = 220 if self.height() >= 600 else 150        # his words and the keys, and the plate over his eyes
         return max(2, min(16, (self.height() - below) // HIGH, (self.width() - 300) // WIDE))
 
     def case(self):
@@ -307,6 +312,9 @@ class Head(stage.Stage):
         for eye in self.eyes():                             # clear of the brain, so nothing behind an eye can take from it
             eyes.cut((eye.left() - case.left()) / u - 2, (eye.top() - case.top()) / u - 2, eye.width() / u + 4, eye.height() / u + 4, 2, self.dark())
         him.face(eyes, look, mouthed=False, big=(self.eye_unit(), EYE_AT, CHEEKS))
+        middle, top = NOSE_AT
+        eyes.cut(middle - 6.5, top - 2, 13, 10, 3, self.dark())      # and nothing of the brain touches his nose
+        him.nose(eyes, look, middle, top)
         mouth(lips, look, self.steps, bool(self.words) and look.state in (him.READY, him.ASLEEP), self.wave() if self.words else ())
         brain = him.List(box.left(), box.top(), box.width() // LOBE_W, self.ink)
         hue = {him.THINKING: "info", him.LISTENING: "good", him.HEARD: "good", him.ERROR: "warn", him.ASLEEP: "muted"}.get(look.state, "accent")

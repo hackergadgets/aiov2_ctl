@@ -2,6 +2,7 @@
 
 ## Unreleased on fork beta
 
+- Squelch has a button nose and a lower mouth in every view. His pupils wander, his eyelids come down properly, his eyes squash and stretch as he reacts, one eyebrow goes up while he talks, and one tooth shows in his grin. All of it stays still with Reduce motion on.
 - Squelch's face view: the face fills the screen. His mouth is a waveform between two lips that follows the radio's own sound, the room, or his words. The station is on a plate over his eyes. The brain is dim in a hollow behind them, where the wires end, and lights up now and then.
 - Stepping through FM presets: a second quick press goes on from the first instead of landing on the same station.
 - The kit test ends with its results in the middle of the window, failures first. One button is filled, the one to press: Close when nothing failed, Prepare report when something did.

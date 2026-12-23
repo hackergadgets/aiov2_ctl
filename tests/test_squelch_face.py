@@ -637,6 +637,71 @@ def test_the_hollow_only_ever_gets_darker_with_no_edge_round_it(monkeypatch):
         assert max(column) <= page + 1 and min(column) < page
 
 
+def features(look):
+    """{ink: the squares of it} of his whole face at one pixel a unit."""
+    inks = him.colours(style.TOKENS["dark"], style.MUTED["dark"])
+    pen = him.List(0, 0, 10, inks)
+    him.face(pen, look)
+    return {name: [QRect(*square[:4]) for square in pen.kept if square[4] == ink.rgba()] for name, ink in inks.items()}
+
+
+def test_his_nose_is_between_his_eyes_and_mouth_and_moves_with_his_mood():
+    seen = {}
+    for state in him.WORDS:
+        for tick in range(0, 120):
+            for mouth in him.MOUTHS if state == him.TALKING else ("rest",):
+                pen = him.List(0, 0, 10, him.colours(style.TOKENS["dark"], style.MUTED["dark"]))
+                him.nose(pen, him.Look(state, tick, mouth), him.MOUTH_X + .5, 26)
+                box = QRect()
+                for square in pen.kept:
+                    box = box.united(QRect(*square[:4]))
+                assert box.top() >= 240 and box.bottom() < 340 and 420 < box.left() and box.right() < 570, state
+                seen.setdefault(state, set()).add(tuple(pen.kept))
+    assert all(len(seen[state]) > 1 for state in (him.READY, him.HEARD, him.THINKING, him.TALKING, him.ASLEEP))
+    assert len({frozenset(poses) for poses in seen.values()}) == len(him.WORDS)
+
+
+def test_his_eyes_blink_wander_and_spring_but_a_pupil_never_leaves_its_eye():
+    for state in (him.READY, him.TALKING, him.LISTENING, him.STOPPED):
+        for tick in range(800):
+            drawn = features(him.Look(state, tick, "mid"))
+            pupils = [part for part in drawn["screen"] if part.width() == 30]
+            whites = [part for part in drawn["text"] if part.width() == 70]
+            assert all(any(eye.contains(part) for eye in whites) for part in pupils), (state, tick)
+    assert len({him.pupil(him.Look(tick=tick), 0) for tick in range(200)}) == 4
+    assert him.pupil(him.Look(tick=19 * 7), 0) != him.pupil(him.Look(tick=19 * 7), 1)            # cross-eyed for a moment
+    lids = [(him.lid(him.Look(tick=tick), 0), him.lid(him.Look(tick=tick), 1)) for tick in range(47)]
+    assert lids[43:47] == [(1, 1), (2, 2), (2, 2), (1, 2)] and set(lids[:43]) == {(0, 0)}
+    assert [him.spring(him.Look(him.STOPPED, tick)) for tick in range(4)] == [-3, 2, 1, 0]
+    still = him.Look(him.STOPPED, 0, "rest", 0, True)
+    assert him.spring(still) == 0 == him.lid(still, 0) and not him.grinning(him.Look(tick=65, still=True))
+
+
+def test_a_tooth_shows_in_his_grin_and_stays_inside_his_mouth():
+    from ops_gui import squelch_head as head
+    assert him.grinning(him.Look(tick=65)) and not him.grinning(him.Look(tick=20))
+    inks = him.colours(style.TOKENS["dark"], style.MUTED["dark"])
+    for name in head.MOUTHS:
+        pen = him.List(0, 0, 10, inks)
+        head.lip_mouth(pen, name, 3)
+        lips = {}
+        for x, y, wide, high, ink in pen.kept:
+            if ink == inks["accent"].rgba() and wide > 10:
+                lips[y] = QRect(x, y, wide, high)
+        teeth = [QRect(*square[:4]) for square in pen.kept if square[4] == inks["text"].rgba()]
+        assert all(lips[y].left() < part.left() and part.right() < lips[y].right() for part in teeth for y in range(part.top(), part.bottom(), 10)), name
+
+
+def test_the_small_face_has_a_nose_clear_of_its_eyes_and_mouth():
+    from ops_gui import kit_face
+    for mood in kit_face.WORDS:
+        for tick in range(80):
+            cells = kit_face.cells(mood, tick)
+            assert sum(part == "nose" for part in cells.values()) == 5, (mood, tick)
+            assert all(10 <= y <= kit_face.ROWS - 3 for (_x, y), part in cells.items() if part == "mouth")
+            assert sum(part == "eye" for part in cells.values()) >= 4
+
+
 def test_reduce_motion_holds_the_whole_face_still():
     for state in him.WORDS:
         view, _ = face_view(him.Look(state, 0, "mid", 0, True), "Radio", ())
