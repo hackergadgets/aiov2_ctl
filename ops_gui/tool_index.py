@@ -185,7 +185,8 @@ _CURATED = (
        "The identity broadcasts drones send, heard passively by the ESP32 Marauder board. Headless, "
        "aiov2_ctl --remote-id does the same from the command line."),
     _e("trackers", "Tracker watch", "airtag find my tile smarttag tracker following stalker", "inside",
-       "Bluetooth", "listening", "Trackers near you, and whether one seems to be following you."),
+       "Bluetooth", "listening", "Press Trackers on the Bluetooth page: item trackers near you, whether they say they are "
+       "away from their owner, how long each has stayed, and what to do. It never says for certain."),
     _e("flock", "Flock watch", "flock alpr anpr camera lpr", "inside", "Bluetooth", "listening",
        "Known licence-plate camera hardware, spotted by its radio signature."),
     _e("wardrive", "Survey walk", "wardrive wardriving wigle survey map walk", "inside", "Wi-Fi", "listening",
