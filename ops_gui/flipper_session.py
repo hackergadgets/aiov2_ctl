@@ -6,6 +6,7 @@ Nothing here talks to the Flipper or to Qt. The tab feeds in text it already has
 `aiov2_ctl --flipper status` collects, the `date` answer, a capture file copied to the uConsole) and shows what
 comes back, so all of it can be tested without a Flipper.
 """
+import html as _html
 import re
 
 _KEY_RE = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -558,3 +559,47 @@ def next_stream_frame(read):
 def stream_unsupported(stray):
     """True when what came back in place of a frame is aiov2_ctl's usage text: it does not know --stream."""
     return bytes(stray or b"").startswith(b"Usag")
+
+
+# ---- 7. What it has saved, its Marauder logs, and apps from Flipper's own catalogue ----------------------
+
+def saved_args(kind=""):
+    return ["aiov2_ctl", "--flipper", "saved", *([kind] if kind else []), "--json"]
+
+
+def logs_args():
+    return ["aiov2_ctl", "--flipper", "logs", "pull", "--json"]
+
+
+def catalogue_args(app, pin=""):
+    return ["aiov2_ctl", "--flipper", "catalogue", app, *(["--sha256", pin] if pin else ["--json"])]
+
+
+def saved_html(found):
+    """How many of each kind are saved, each with a link that lists its names. Names only show once opened."""
+    lines = []
+    for kind, row in (found or {}).items():
+        if not isinstance(row, dict) or not _KEY_RE.match(kind):
+            continue
+        count = f"{row.get('count', 0)}{'' if row.get('complete', True) else ' or more'}"
+        lines.append(f"{_html.escape(str(row.get('label', kind)))}: {count}"
+                     + (f' <a href="{kind}">Show names</a>' if row.get("count") and "names" not in row else ""))
+        lines += ["&nbsp;&nbsp;" + _html.escape(_clean(name)) for name in row.get("names", ())]
+    return "<br>".join(lines + ["Nothing was opened: no key, card or code is read."]) if lines else ""
+
+
+def logs_text(done):
+    if not done or "copied" not in done:
+        return "No answer from the Flipper."
+    if not any(done.get(key) for key in ("copied", "already_here", "failed")):
+        return "No Marauder logs are on the Flipper."
+    text = f"Marauder logs: {done['copied']} copied, {done.get('already_here', 0)} already here."
+    if done.get("failed"):
+        text += f" {done['failed']} could not be copied."
+    return text + f" They are private, in {done.get('folder', '')}. Nothing was changed on the Flipper."
+
+
+def catalogue_question(entry):
+    return (f"Install {entry['name']} {entry['version']} on the Flipper? {entry['about']}\n\n"
+            f"From {entry['source']}, built for firmware API {entry['api']}.\nSHA-256 {entry['sha256']}\n\n"
+            "Only this exact build is installed. An app that is already there is not replaced.")

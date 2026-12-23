@@ -139,6 +139,28 @@ def flipper_listen():
     return "pass", fs.listen_summary(text).split(". ")[0]
 
 
+def flipper_json(*args):
+    from . import flipper_session as fs
+    code, text = run(["aiov2_ctl", "--flipper", *args, "--json"], 60)
+    return {} if code else fs.parse_status(text)
+
+
+def flipper_saved():
+    """How many, never the names: this goes into a report."""
+    found = flipper_json("saved")
+    if not found:
+        return "fail", "its saved files could not be counted"
+    return "pass", ", ".join(f"{row['label']}: {row['count']}" for row in found.values())
+
+
+def flipper_logs():
+    found = flipper_json("logs")
+    if not found:
+        return "fail", "its Marauder folder could not be read"
+    count = sum(found.values())
+    return ("pass", f"{count} Marauder files are there to copy") if count else ("skip", "no Marauder logs are on it")
+
+
 def flipper_board():
     from ops_agent import flipper
     state = flipper.get_status().get("wifi_board")
@@ -389,6 +411,10 @@ def groups(Check):
                  tab="Flipper", limit=40),
             step("flipper", "listen", "Listen", "It listens on 433.92 MHz for five seconds. It only receives.", flipper_listen,
                  tab="Flipper", limit=50),
+            step("flipper", "saved", "What is saved", "Counts its NFC, RFID, infrared and sub-GHz files. None is opened.",
+                 flipper_saved, tab="Flipper", limit=70),
+            step("flipper", "logs", "Marauder logs", "Counts the logs its Marauder app has saved. The Flipper tab can copy "
+                 "them here.", flipper_logs, tab="Flipper", limit=70),
             step("flipper", "board", "Wi-Fi board", "An ESP32 board on its header adds the Marauder tab.", flipper_board,
                  tab="Flipper", limit=40),
         )),

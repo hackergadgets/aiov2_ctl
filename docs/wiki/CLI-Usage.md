@@ -546,8 +546,10 @@ aiov2_ctl --companions [--json]
 aiov2_ctl --flipper info | ls [/ext] | apps | open <APP>
 aiov2_ctl --flipper put LOCAL REMOTE [--force] | get REMOTE [LOCAL] | mkdir REMOTE
 aiov2_ctl --flipper clock [set --yes]
+aiov2_ctl --flipper saved [nfc|rfid|infrared|subghz] [--json] | logs [pull] [--json]
+aiov2_ctl --flipper catalogue [APP] [--json | --sha256 HASH] | install APP.fap [--category Tools] [--sha256 HASH] [--force]
 aiov2_ctl --flipper screen [--live] [--seconds N] [--png FILE] | listen subghz HZ [--seconds N]
-aiov2_ctl --marauder info | scan [all|beacon] [--seconds N] | list [aps|stations] | channel [N] | stop
+aiov2_ctl --marauder info | scan [MODE] [--seconds N] [--json] | list [aps|stations] | channel [N] | stop
 ```
 
 See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Companion Devices](Companion-Devices).

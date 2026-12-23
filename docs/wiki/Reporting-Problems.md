@@ -43,7 +43,7 @@ The first time you plug in a kind of device, the app offers to test it. Press **
 
 | Check | What it looks at |
 | --- | --- |
-| **Flipper** | Firmware, battery, SD card, clock and screen. It listens on 433.92 MHz for five seconds, and looks for a Wi-Fi board |
+| **Flipper** | Firmware, battery, SD card, clock and screen. It listens on 433.92 MHz for five seconds, counts what is saved on it and its Marauder logs, and looks for a Wi-Fi board |
 | **iPhone or iPad** | Whether it is charging, Personal Hotspot over USB, whether the link carries data, and a Bluetooth link you have already set up |
 | **Android phone** | USB tethering, whether the link carries data, and a Bluetooth link you have already set up |
 | **Other devices** | The speed, the driver, and whether each device is ready: drives, microphones, speakers, cameras, network adapters and serial boards. For a gamepad, keyboard or mouse, it waits for you to press something |
