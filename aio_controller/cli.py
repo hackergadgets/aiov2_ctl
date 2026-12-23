@@ -194,6 +194,7 @@ RADIO CLI (headless, receive first; the only transmit is the gated --transmit pa
   --decode     Receive and classify one mode and print its readings; receive only, never transmits  [--seconds N] [--mhz MHz] [--json]
                kinds: sensors ais aprs adsb rds vor fox-hunt navtex hfdl dab tetra same epirb morse p25 dmr subghz-survey
                takes the shared SDR dongle lock and fails closed if it is busy; --seconds defaults to 20
+               subghz-survey --presses N [--report FILE.csv|FILE.json]: judge one remote fixed or rolling over N presses
   --record [--iq|--audio] --mhz F [--seconds N] [--json]  record I/Q (default) or demodulated audio at F MHz to the recordings store
   --calibrate [--mhz F] [--json]  measure oscillator ppm from an FM pilot and print the old and new value
   --receivers [--use NAME|auto] [--converter NAME off|ham-it-up|nano|MHZ] [--json]  list and choose the RTL-SDR receivers

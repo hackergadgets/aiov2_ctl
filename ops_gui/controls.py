@@ -170,7 +170,7 @@ def cancellable_survey_adapter():
             self.cancelled.set()
 
         def run_survey(self):
-            result = subghz_survey.run_survey_locked(runner=self.run_analyser)
+            result = subghz_survey.run_survey_locked(mhz=self.mhz, runner=self.run_analyser)
             return (True, "Stopped", []) if self.cancelled.is_set() else result
 
         def run_analyser(self, argv, timeout):
@@ -182,16 +182,21 @@ def cancellable_survey_adapter():
                     bootstrap.np = numpy
                 except ImportError:
                     pass
+            from ops_agent import dongles
             from ops_agent.sdr import terminate_process
 
             if self.cancelled.is_set():
                 return ""
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen(dongles.with_device(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True)
             deadline = time.monotonic() + timeout
             try:
                 while not self.cancelled.is_set() and time.monotonic() < deadline:
                     try:
                         stdout, stderr = proc.communicate(timeout=0.1)
+                        if proc.returncode and not self.cancelled.is_set():
+                            why = (stderr or "").strip().splitlines()[-1:]
+                            raise RuntimeError("rtl_433 stopped early. " + "".join(why))
                         return (stdout or "") + "\n" + (stderr or "")
                     except subprocess.TimeoutExpired:
                         continue

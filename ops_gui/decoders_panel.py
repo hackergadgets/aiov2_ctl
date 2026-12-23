@@ -234,7 +234,8 @@ RECORDING = frozenset(("tetra", "epirb"))       # read and classify a saved IQ r
 NON_RECEIVERS = RECORDING | {"adsb", "p25dmr", "remotes"}
 MAX_LINES = 200
 AIR_WEATHER = ("acars", "vdl2", "sonde", "pager", "wxsat")
-RUNNABLE = AIR_WEATHER + ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr")
+RUNNABLE = AIR_WEATHER + ("sensors", "ais", "aprs", "adsb", "dab", "navtex", "hfdl", "same", "tetra", "epirb", "p25dmr",
+                           "subghz", "remotes")
 
 
 class _Adapter:
@@ -1063,16 +1064,57 @@ class SubghzAdapter(_Adapter):
     def __init__(self, survey=None):
         super().__init__()
         from ops_agent import subghz_survey
-        self.survey = survey or subghz_survey.run_survey_locked
+        self.mhz = subghz_survey.DEFAULT_MHZ
+        self.session = subghz_survey.Survey()
+        self.survey = survey or (lambda: subghz_survey.run_survey_locked(mhz=self.mhz))
 
     def start(self, arg=None):
+        """One listening window, judged as one press. arg is an index into the survey's bands."""
         from ops_agent import subghz_survey
+        if type(arg) is int and 0 <= arg < len(subghz_survey.BANDS):
+            self.mhz = subghz_survey.BANDS[arg]
 
         def job():
             ok, msg, recs = self.survey()
-            for r in recs:
-                self.add(subghz_survey.summary(r))
-            return ok, msg
+            if not ok or msg == "Stopped":
+                return ok, msg
+            for text in dict.fromkeys(subghz_survey.summary(r) for r in recs if not r.get("noise")):
+                self.add(text)
+            counted, words = self.session.add_window(recs)
+            return True, words if counted else "%s. %s" % (msg, words)
+        self.status = "Listening on %g MHz for 20 seconds. Press the button once now." % self.mhz
+        return self._background(job)[0], self.status
+
+    def lines(self):
+        """The verdicts first: they are the answer, and the packages below are the evidence."""
+        out = []
+        for v in self.session.verdicts():
+            out.append(v["summary"])
+        return out + ([""] if out else []) + super().lines()
+
+    def next_remote(self):
+        v = None if self.busy else self.session.next_remote()
+        if v:
+            self.clear()
+            self.status = "Verdict kept. Start, then press a button on the next remote."
+        return v
+
+    def clear(self):
+        with self._lock:
+            self._lines.clear()
+
+    def save_report(self):
+        """Write the report away from the window's thread."""
+        from ops_agent import subghz_survey
+        verdicts = self.session.verdicts()
+        if self.busy or not verdicts:
+            return False, "Nothing to report yet"
+
+        def job():
+            path = subghz_survey.save_report(verdicts)
+            return True, "Report saved in Files as %s. It holds no codes or serial numbers." % (
+                path.rsplit("/", 1)[-1])
+        self.status = "Saving the report"
         return self._background(job)
 
 
@@ -1095,8 +1137,8 @@ class RemotesAdapter(_Adapter):
 
 EXTRAS = (
     Spec("subghz", "Sub-GHz survey",
-         "Listens on 433.92 MHz for 20 seconds and classifies every remote it hears.",
-         ("rtl_433",), None, "Receive and classify only. Nothing here replays or transmits."),
+         "Tells a fixed-code remote from a rolling one. Press one button once for each Start, three times over.",
+         ("rtl_433",), None, "Receive and classify only. Nothing here replays or transmits, and codes are not saved."),
     Spec("remotes", "Garage and gate remotes",
          "Reads the saved survey captures and names rolling-code (KeeLoq) remotes.",
          (), "_always", "Rolling codes cannot be replayed or opened, and this does not try."),
@@ -1506,6 +1548,13 @@ def build_panel(win, Switch=None):
                     self.band.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                     self.band.addItems([label for label, _ in PRESETS])
                     lay.addWidget(self.band)
+                if spec.key == "subghz":
+                    from ops_agent.subghz_survey import BANDS, DEFAULT_MHZ
+                    self.band = QComboBox()
+                    self.band.setAccessibleName("Survey frequency")
+                    self.band.addItems(["%g MHz" % mhz for mhz in BANDS])
+                    self.band.setCurrentIndex(BANDS.index(DEFAULT_MHZ))
+                    lay.addWidget(self.band)
                 lay.addStretch(1)
                 row = QHBoxLayout()
                 actions = QHBoxLayout()
@@ -1533,6 +1582,18 @@ def build_panel(win, Switch=None):
                     self.save_weather.clicked.connect(self.save_results)
                     self.weather_saved.connect(self.saved_results, Qt.ConnectionType.QueuedConnection)
                     actions.addWidget(self.save_weather)
+                self.survey_keys = ()
+                survey_row = QHBoxLayout()
+                if spec.key == "subghz":
+                    self.next_btn, self.report_btn = QPushButton("Next remote"), QPushButton("Save report")
+                    self.next_btn.clicked.connect(lambda: self.survey_action("next_remote"))
+                    self.report_btn.clicked.connect(lambda: self.survey_action("save_report"))
+                    self.survey_keys = (self.next_btn, self.report_btn)
+                    for button in self.survey_keys:
+                        button.setProperty("aceCompact", True)
+                        button.setMaximumHeight(40)
+                        button.setEnabled(False)
+                        survey_row.addWidget(button)
                 self.freq_btn = None
                 self.navtex_freq = NAVTEX_FREQS[0]
                 if spec.key == "navtex":
@@ -1548,6 +1609,9 @@ def build_panel(win, Switch=None):
                 self.state.setWordWrap(True)
                 row.addWidget(self.state, 1)
                 lay.addLayout(row)
+                if self.survey_keys:
+                    survey_row.addStretch(1)
+                    lay.addLayout(survey_row)
                 self.box = QPlainTextEdit()
                 self.box.setReadOnly(True)
                 self.box.setMaximumHeight(120)
@@ -1579,6 +1643,11 @@ def build_panel(win, Switch=None):
             self._adapter = adapter
             if adapter is not None:
                 adapter.on_event = self.decoder_event.emit
+
+        def survey_action(self, name):
+            if self.adapter is not None:
+                getattr(self.adapter, name)()
+                self.tick()
 
         def save_results(self):
             import threading
@@ -1860,7 +1929,7 @@ def build_panel(win, Switch=None):
                 a.poll()
             if self.band is not None:
                 self.band.setEnabled(not self.running())
-                if not self.running() and getattr(a.runner, "error_kind", None):
+                if not self.running() and getattr(getattr(a, "runner", None), "error_kind", None):
                     a.status = a.runner.status
             if a.status and a.status != "Working":
                 self.message = a.status
@@ -1872,10 +1941,15 @@ def build_panel(win, Switch=None):
                 bar = self.box.verticalScrollBar()
                 if self.spec.key == "navtex":
                     bar.setValue(bar.minimum())          # newest first: the latest is at the top
+                elif self.spec.key == "subghz":
+                    bar.setValue(bar.minimum())          # the verdict is at the top
                 elif self.spec.key != "p25dmr":
                     bar.setValue(bar.maximum())
             self.sync_freq()
             if self.btn is not None:
+                for button in self.survey_keys:
+                    button.setEnabled(bool(not self.running() and a.session.presses or
+                                           button is self.report_btn and not self.running() and a.session.done))
                 self.btn.setText(self.action_caption())
                 self.state.setText(self.message)
                 if self.repair is not None:
@@ -1900,6 +1974,8 @@ def build_panel(win, Switch=None):
                                        "QPushButton{background:%s;color:%s;border:1px solid %s;padding:4px 14px;}"
                                        "QPushButton:disabled{color:%s;}" % (t["btn"], t["text"], t["border"],
                                                                             t["muted"]))
+                for button in self.survey_keys:
+                    button.setStyleSheet(self.btn.styleSheet())
                 if self.freq_btn is not None:
                     self.freq_btn.setStyleSheet(self.btn.styleSheet())
                 if self.repair is not None:

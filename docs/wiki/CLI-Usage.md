@@ -583,6 +583,7 @@ Each command has its own `--help`. Use the installed version's help for argument
 | Commands | Purpose |
 |---|---|
 | `--decode KIND [--seconds N] [--mhz MHz] [--json]` | Receive and classify for 1 to 3600 seconds (default 20). Use `--decode --help` for modes and tuning options. DMR counts public sync patterns only, P25 checks site signal levels and TETRA reports frame metadata. No speech is output. |
+| `--decode subghz-survey --presses N [--report FILE]` | Judge one remote as fixed or rolling over 2 to 10 presses, one listening window each. The report is `.csv` or `.json` and holds no code or serial number. |
 | `--record`, `--calibrate`, `--fm` | Shared SDR recording, oscillator calibration and FM listening. |
 | `--satpasses`, `--tiles`, `--gps-time` | Satellite pass prediction, map cache and GPS time. |
 | `--webaccess`, `--mqtt`, `--meshcore` | Phone status access, MQTT and MeshCore. |

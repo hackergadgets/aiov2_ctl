@@ -432,3 +432,62 @@ def test_live_watchlist_events_reach_notifications(tmp_path, monkeypatch):
     finally:
         off()
         widget.close()
+
+
+def test_survey_card_runs_judges_and_reports(tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    from ops_agent import subghz_survey as sg
+    qt = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sg, "CAPDIR", str(tmp_path))
+    monkeypatch.setattr(dp, "decoder_status", lambda spec, which=None: (True, []))
+
+    class W:
+        theme = "dark"
+
+        def say(self, *args):
+            pass
+
+    widget, _, off = dp.build_panel(W())
+    try:
+        card = next(c for c in widget.cards if c.spec.key == "subghz")
+        assert next(c for c in widget.cards if c.spec.key == "remotes").btn is not None
+        frame = sg.assess({"bits": 24, "rows": [{"bits": 24, "hex": "8e 1c b4",
+                                                 "binary": sg.hex_to_bits("8e1cb4", 24)}],
+                           "flex": {"m": "OOK_PWM", "s": 320, "l": 960}})
+        windows = [(True, "1 package heard", [frame]), (True, "1 package heard", [frame]),
+                   (False, "Busy: another screen has the dongle", [])]
+        card.adapter = adapter = dp.SubghzAdapter(survey=lambda: windows.pop(0))
+        jobs = []
+        adapter._background = lambda job: jobs.append(job) or (True, "Working")
+
+        def run():
+            adapter.status = jobs.pop()()[1]
+            card.tick()
+
+        card.band.setCurrentIndex(0)
+        card.toggle()
+        assert "Press the button once now" in card.state.text() and "315" in card.state.text()
+        run()
+        assert adapter.mhz == 315.0 and "Press 1 of 3" in card.state.text() and card.next_btn.isEnabled()
+        card.toggle()
+        run()
+        assert "FIXED code" in card.box.toPlainText().splitlines()[0]
+        card.toggle()
+        run()
+        assert "Busy" in card.state.text() and len(adapter.session.presses) == 2
+        card.next_btn.click()
+        assert not card.next_btn.isEnabled() and card.report_btn.isEnabled()
+        card.report_btn.click()
+        run()
+        report, = tmp_path.iterdir()
+        assert report.name in card.state.text() and "FIXED" in report.read_text()
+        monkeypatch.setattr(sg, "save_report", lambda verdicts: (_ for _ in ()).throw(OSError("disk full")))
+        card.report_btn.click()
+        try:
+            jobs.pop()()
+        except OSError:
+            pass                                         # _Adapter._background turns this into the status line
+    finally:
+        off()
+        widget.close()
+        qt.processEvents()

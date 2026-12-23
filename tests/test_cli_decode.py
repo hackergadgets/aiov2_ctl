@@ -482,3 +482,46 @@ def test_ais_local_binary_preflight_and_setup(monkeypatch, capsys):
         result = capsys.readouterr()
         message = result.out if "--check-tools" in args else result.err
         assert "python3 -m ops_agent.ais_setup" in message and "Decoders > AIS > Set up" in message
+
+
+def _survey(monkeypatch, windows):
+    from types import SimpleNamespace
+    from ops_agent import subghz_survey as sg
+    dropped, tuned = [], []
+    monkeypatch.setattr(cd, "_require_tool", lambda *args: None)
+    monkeypatch.setattr(cd, "_acquire_dongle", lambda: SimpleNamespace(_drop_lock=lambda: dropped.append(True)))
+    left = iter(windows)
+
+    def analyse(mhz, secs, runner):
+        tuned.append(mhz)
+        return [sg.assess({"bits": 24, "rows": [{"bits": 24, "hex": code, "binary": sg.hex_to_bits(code, 24)}],
+                           "flex": {"m": "OOK_PWM", "s": 320, "l": 960}}) for code in next(left)]
+
+    monkeypatch.setattr(sg, "run_analyzer", analyse)
+    return dropped, tuned
+
+
+def test_survey_judges_presses_and_writes_a_clean_report(tmp_path, monkeypatch, capsys):
+    dropped, tuned = _survey(monkeypatch, [["8e1cb4"], [], ["8e1cb4"]])
+    path = tmp_path / "walk.csv"
+    assert cd.main(["subghz-survey", "--presses", "3", "--mhz", "315", "--report", str(path), "--json"]) == 0
+    out, err = capsys.readouterr()
+    row, = json.loads(out)
+    assert row["repeats"] == "fixed" and row["presses"] == 2 and row["replayable"] is True
+    assert "Press 3 of 3" in err and "No remote read" in err
+    assert dropped == [True] and tuned == [315.0] * 3
+    assert "FIXED" in path.read_text() and "8e1cb4" not in (out + err + path.read_text()).lower()
+
+
+def test_survey_without_a_reading_writes_no_report(tmp_path, monkeypatch, capsys):
+    dropped, _ = _survey(monkeypatch, [[], []])
+    path = tmp_path / "walk.csv"
+    assert cd.main(["subghz-survey", "--presses=2", "--report=%s" % path]) == cd.EXIT_ERROR
+    assert dropped == [True] and not path.exists()
+
+
+@pytest.mark.parametrize("args", [["ais", "--presses", "2"], ["subghz-survey", "--presses", "1"],
+                                  ["subghz-survey", "--presses"], ["subghz-survey", "--report", "x.csv"],
+                                  ["subghz-survey", "--presses", "2", "--report", "x.txt"]])
+def test_survey_options_are_checked(args, capsys):
+    assert cd.main(args) == cd.EXIT_USAGE
