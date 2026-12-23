@@ -5,10 +5,15 @@ One flock.Watch is shared through the window, so a Wi-Fi sign on the Survey page
 Bluetooth sign on the Bluetooth page. Off by default (Settings > Wi-Fi > Flock camera watch); while it is off nothing
 is scored and both pages look as they did. Pure helpers, no Qt, so they are tested without a screen.
 Receive only: this reads what the scans already heard and sends nothing.
+
+While the watch is on and the GPS has a fix, a probable or high match is also saved with where the uConsole was
+(ops_agent/flock_log.py), for the Map tab's Flock sightings layer.
 """
 import time
 
-from ops_agent import flock
+from ops_agent import flock, flock_log
+
+from . import position
 
 # How long the same camera stays quiet after it has been announced once (seconds).
 FLOCK_DEDUPE_SECONDS = 300.0
@@ -71,8 +76,21 @@ def _tell(win, hit, now=None):
                 "hot" if hit["level"] == "high" else "warn")
 
 
-def check_ble(win, devices):
-    """Score each Bluetooth device. Returns {address: hit}; empty when the watch is off."""
+def keep(win, item, hit, now, writer=None):
+    """Save where a match was heard: only probable or high, heard just now, and with a GPS fix."""
+    from .survey import heard_now
+    if hit["score"] < flock.PROBABLE or not heard_now(item, now):
+        return False
+    tpv = position.current(win)
+    if not position.good_fix(tpv):
+        return False
+    return (writer or flock_log.WRITER).note(hit["addr"], tpv["lat"], tpv["lon"], hit.get("rssi"), hit["level"],
+                                             hit["score"], hit["source"], hit.get("name"))
+
+
+def check_ble(win, devices, now=None):
+    """Score each Bluetooth device. Returns {address: hit}; empty when the watch is off. `now` is the snapshot's
+    time, as it lists everything heard since the scan began."""
     if not enabled(win):
         return {}
     watch, hits = shared(win), {}
@@ -81,10 +99,11 @@ def check_ble(win, devices):
         if hit:
             hits[dev.get("addr")] = hit
             _tell(win, hit)
+            keep(win, dev, hit, now)
     return hits
 
 
-def check_wifi(win, aps):
+def check_wifi(win, aps, now=None):
     """Score each Survey access point. Returns {bssid: hit}; empty when the watch is off."""
     if not enabled(win):
         return {}
@@ -94,4 +113,5 @@ def check_wifi(win, aps):
         if hit:
             hits[ap.get("bssid")] = hit
             _tell(win, hit)
+            keep(win, ap, hit, now)
     return hits

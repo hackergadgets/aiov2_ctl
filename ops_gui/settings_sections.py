@@ -384,7 +384,8 @@ def build_wifi(win, texts, page, card, onoff, setting, label):
     flock_toggle.setChecked(bool((getattr(win, "settings", None) or claude_data.load_settings()).get("flock_watch")))
     setting(v, "Mark possible Flock cameras",
             "Flags Bluetooth devices and Wi-Fi networks whose names, makers or services match known Flock Safety "
-            "camera signs, on the Bluetooth and Survey pages. A match is a hint, not proof. Receive only. "
+            "camera signs, on the Bluetooth and Survey pages. With a GPS fix, where I heard them is saved for the Map. "
+            "A match is a hint, not proof. Receive only. "
             "Off by default.", flock_toggle)
 
     lay.addStretch(1)

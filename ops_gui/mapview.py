@@ -11,6 +11,9 @@ starting one stops the other. Positions are each sender's own report, never a gu
 
 Covered ground (ops_gui/coverage.py) shades where the owner's saved tracks have been. It is off until switched on.
 
+Flock sightings (off until switched on) marks where the camera watch heard a possible camera, from its own private
+file. A mark is where the uConsole was, not where the camera is.
+
 Live now (off until ticked, and only offered while the Together tab is switched on) shows how many people are on
 to.gether.earth, by coarse place. It asks at most once a minute, and only while the map is showing.
 
@@ -24,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from ops_agent import aircraft, maplayer, tiles
+from ops_agent import aircraft, flock_log, maplayer, tiles
 
 TAB = "Map"
 TILE = 256
@@ -37,6 +40,9 @@ COVERAGE_EVERY = 30                 # seconds between looks for new or longer tr
 COVERAGE_ALPHA = 120
 LIVE_EVERY = 60                      # seconds between looks at Live now
 LIVE_COLOUR = "#3ddc97"
+FLOCK_COLOUR = "#c8f04a"
+FLOCK_NAMES_Z = 13                   # dates are only drawn from this zoom in, or they pile up
+FLOCK_EVERY = 5                      # seconds between looks for new sightings while the layer is on
 STALE_ALPHA = 0.5
 DISTRESS = "#ff4040"
 
@@ -157,6 +163,23 @@ def drone_marks(win):
     if not callable(get):
         return []
     return drones_view.map_marks(get())
+
+
+def flock_words(rows, error=""):
+    """What the map says under the layer. None for `rows` means the file is still being read."""
+    if error:
+        return "The saved Flock sightings could not be read. Delete them to start again."
+    if rows is None:
+        return "Reading saved Flock sightings..."
+    if not rows:
+        return ("No Flock sightings saved. They are kept while the Flock camera watch is on in Settings and the GPS "
+                "has a fix.")
+    return (f"{len(rows)} place{'' if len(rows) == 1 else 's'} where a possible Flock camera was heard. A match is a "
+            "hint, not proof, and a mark is where the uConsole was.")
+
+
+def flock_label(row):
+    return time.strftime("Flock? %d %b", time.localtime(row["last"]))
 
 
 def track_row(rec):
@@ -281,6 +304,7 @@ def build(win):
         tile = pyqtSignal(object, bytes)
         ground = pyqtSignal(object)
         live = pyqtSignal(object)
+        flock = pyqtSignal(object, str)
 
     store = maplayer.TrackStore()
     signals = Signals()
@@ -301,6 +325,7 @@ def build(win):
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.covering = False
             self.live = []                              # [(lat, lon, label)] from Together, while the layer is on
+            self.flock = []                             # the saved Flock sightings, while the layer is on
             self.ground, self.ground_tiles, self.ground_words = None, collections.OrderedDict(), (None, "")
             self.reader, self.reading = coverage.Reader(), None
             self.closing = threading.Event()
@@ -452,6 +477,16 @@ def build(win):
                     p.drawEllipse(QPointF(sx, sy), 4, 4)
                 p.setPen(c)
                 p.drawText(QPointF(sx + 12, sy + 4), rec.get("label") or "")
+            for row in self.flock:
+                sx, sy = to_screen(row["lat"], row["lon"], self.view, w, h)
+                if -30 <= sx <= w + 30 and -30 <= sy <= h + 30:
+                    p.setPen(QPen(QColor(0, 0, 0), 4))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawRect(int(sx) - 6, int(sy) - 6, 12, 12)
+                    p.setPen(QPen(QColor(FLOCK_COLOUR), 2))
+                    p.drawRect(int(sx) - 6, int(sy) - 6, 12, 12)
+                    if z >= FLOCK_NAMES_Z:
+                        p.drawText(QPointF(sx + 12, sy + 4), flock_label(row))
             for lat, lon, label in self.live:
                 spot = QPointF(*to_screen(lat, lon, self.view, w, h))
                 p.setPen(QPen(QColor(LIVE_COLOUR), 2))
@@ -638,6 +673,11 @@ def build(win):
     ground_btn.setCheckable(True)
     ground_btn.setToolTip(coverage.TOOLTIP)
 
+    flock_btn = QPushButton("Flock sightings")
+    flock_btn.setCheckable(True)
+    flock_btn.setChecked((win.settings or {}).get("map_flock") is True)
+    flock_btn.setToolTip("Mark where the Flock camera watch heard a possible camera. It stays on this uConsole.")
+
     def toggle_ground(on):
         canvas.set_covering(on)
         save_setting(win, "map_coverage", on)
@@ -760,11 +800,21 @@ def build(win):
     live_note.setWordWrap(True)
     live_note.hide()
     outer.addWidget(live_note)
+    flock_row = QWidget()
+    flock_lay = QHBoxLayout(flock_row)
+    flock_lay.setContentsMargins(0, 0, 0, 0)
+    flock_note, flock_delete = QLabel(""), QPushButton("Delete sightings")
+    flock_note.setWordWrap(True)
+    flock_lay.addWidget(flock_note, 1)
+    flock_lay.addWidget(flock_delete)
+    flock_row.setVisible(flock_btn.isChecked())
+    outer.addWidget(flock_row)
     controls = QHBoxLayout()
     controls.addWidget(contacts_btn)
     controls.addWidget(track_radio_btn)
     controls.addWidget(satellite_btn)
     controls.addWidget(ground_btn)
+    controls.addWidget(flock_btn)
     controls.addWidget(tiles_panel.download_button(
         win, page, lambda: (canvas.view["lat"], canvas.view["lon"])), 1)
     outer.addLayout(controls)
@@ -911,8 +961,74 @@ def build(win):
     signals.live.connect(got_live)
     live_box.toggled.connect(toggle_live)
 
+    sightings = {"at": None, "busy": False, "stamp": None, "rows": None}
+
+    def flock_tick():
+        """Read the saved sightings again on a thread when the file has changed. Nothing is read while the layer or
+        the map is off."""
+        now = time.monotonic()
+        if (not flock_btn.isChecked() or not page.isVisible() or sightings["busy"]
+                or (sightings["at"] is not None and now - sightings["at"] < FLOCK_EVERY)):
+            return
+        sightings["at"], sightings["busy"] = now, True
+        known = sightings["stamp"], sightings["rows"]
+
+        def work():
+            error = ""
+            try:
+                try:
+                    st = os.stat(flock_log.path())
+                    stamp = st.st_ino, st.st_size, st.st_mtime_ns
+                except FileNotFoundError:
+                    stamp = ()
+                rows = known[1] if stamp == known[0] else flock_log.read()
+            except (OSError, ValueError) as exc:
+                stamp, rows, error = None, [], str(exc) or "unreadable"
+            try:
+                signals.flock.emit((known[0], stamp, rows), error)
+            except RuntimeError:                        # the app has closed since
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def got_flock(found, error):
+        was, stamp, rows = found
+        sightings["busy"] = False
+        if was != sightings["stamp"]:                   # deleted while it was being read
+            sightings["at"] = None
+            return
+        sightings.update(stamp=stamp, rows=rows)
+        show_flock(error)
+
+    def show_flock(error=""):
+        on, rows = flock_btn.isChecked(), sightings["rows"]
+        canvas.flock = list(rows or ()) if on else []
+        failed = " The last one could not be saved." if flock_log.WRITER.error and not error else ""
+        flock_note.setText(flock_words(rows, error) + failed)
+        flock_delete.setEnabled(bool(rows or error))
+        flock_row.setVisible(on)
+        canvas.update()
+
+    def toggle_flock(on):
+        save_setting(win, "map_flock", on)
+        sightings["at"] = None
+        show_flock()
+        flock_tick()
+
+    def delete_flock():
+        if win.ask("Delete every saved Flock sighting? This cannot be undone."):
+            flock_log.WRITER.clear()
+            sightings.update(at=None, stamp="deleted", rows=[])
+            show_flock()
+
+    signals.flock.connect(got_flock)
+    flock_btn.toggled.connect(toggle_flock)
+    flock_delete.clicked.connect(delete_flock)
+    show_flock()
+
     def tick():
         live_tick()
+        flock_tick()
         if not page.isVisible() and radio["ais"] is None and radio["aprs"] is None and radio["hfdl"] is None:
             return
         planes = aircraft.read_file(store)
@@ -951,6 +1067,7 @@ def build(win):
     ground_timer.start(COVERAGE_EVERY * 1000)
     page.destroyed.connect(lambda *_: (stop_all(), canvas.shutdown()))
     page.canvas, page.store, page.stop_all = canvas, store, stop_all
+    page.flock_btn, page.flock_note, page.flock_delete = flock_btn, flock_note, flock_delete
     page.live_box, page.live_note, page.live_tick = live_box, live_note, live_tick
 
     def go_to(lat, lon):

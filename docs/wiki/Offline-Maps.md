@@ -49,6 +49,17 @@ On the Map tab, open **Show contacts** to see the tracks alongside the map. I li
 
 <!-- image: map-tracks-list.png - the map and its tracks sidebar -->
 
+## Flock sightings
+
+On the Map tab, press **Flock sightings** to mark where the Flock camera watch heard a possible camera. The layer is off by default and the choice is remembered. It needs no network.
+
+- Sightings are saved only while **Mark possible Flock cameras** is on in Settings and the GPS has a fix. Only probable and high matches are kept, as they are heard by the Bluetooth scan or the Wi-Fi survey.
+- A mark is where the uConsole was when it heard the camera best. It is not the position of the camera, and a match is a hint, not proof.
+- A camera heard again within 100 metres stays one mark. Heard further away, it gets another. The newest 2,000 marks are kept.
+- The dates appear once you zoom in.
+
+The sightings are in one private file on the uConsole, `~/.config/ops-agent/flock/sightings.csv`. It holds times, positions, names and radio addresses, and it is never sent anywhere or added to debug reports. Press **Delete sightings** under the map to remove it, delete it in [Files](Saved-Items), or use **Settings > Debug > Delete local data**.
+
 ## Covered ground
 
 On the Map tab, press **Covered ground** to shade where you have already been. It is off by default and the choice is remembered. It needs no network.

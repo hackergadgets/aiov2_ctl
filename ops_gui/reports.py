@@ -236,9 +236,11 @@ def find_url(text):
 
 def clear_all():
     """Delete the local log, every field log, every Everything session (and the CSV copies made from them),
-    every crash file and the Bluetooth page's memory of addresses. Returns how many files were removed."""
+    every crash file, the Bluetooth page's memory of addresses and the saved Flock sightings. Returns how many files were removed."""
+    from ops_agent import flock_log
+
     from . import bt_memory, everything, fieldlog
-    removed = bt_memory.clear_files()
+    removed = bt_memory.clear_files() + flock_log.WRITER.clear()
     for path in ([log_path(), os.path.join(state_dir(), "kit-test.json")] + fieldlog.files() + everything.all_files()
                  + [os.path.join(crash_dir(), f) for f in pending_crashes()]):
         try:

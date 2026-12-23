@@ -1025,7 +1025,7 @@ def build_page(win, sense_network=None):
             now = snap["t"]
             self.ap_list = ap_rows(snap, now)
             self.aps.blockSignals(True)        # a refill is not the user picking something else
-            flock_hits = flock_view.check_wifi(win, snap["aps"])        # empty while the watch is off
+            flock_hits = flock_view.check_wifi(win, snap["aps"], now)        # empty while the watch is off
             shown = [dict(r, ssid=f"{r['ssid']}  [{flock_view.mark(flock_hits[r['bssid']])}]")
                      if r["bssid"] in flock_hits else r for r in self.ap_list]
             fill(self.aps, shown, ("ssid", "bssid", "channel", "security", "signal", "seen"))

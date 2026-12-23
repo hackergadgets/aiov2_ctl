@@ -1703,14 +1703,14 @@ def build_settings(win, Bridge_signals):
     clear_b = button("Delete")
 
     def do_clear():
-        if win.ask("Delete app and field logs, crash reports, remembered Bluetooth addresses and all "
+        if win.ask("Delete app and field logs, crash reports, remembered Bluetooth addresses, Flock sightings and all "
                    "Everything sessions, including bookmarks, recovery files and CSV, GPX and GeoJSON exports?"):
             n = reports.clear_all()
             texts["crashes"].setText(f"Deleted {n} file(s).")
             preview.clear()
 
     clear_b.clicked.connect(do_clear)
-    setting(v, "Delete local data", "Logs, crash reports, remembered Bluetooth addresses and Everything "
+    setting(v, "Delete local data", "Logs, crash reports, remembered Bluetooth addresses, Flock sightings and Everything "
             "sessions with their saved exports.", clear_b)
 
     # A deliberately unadvertised operator control for the opt-in Wi-Fi+ feature. It is NOT on the Features

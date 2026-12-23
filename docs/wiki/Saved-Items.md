@@ -39,7 +39,7 @@ Pick a folder from the list at the top. The folders are the receiver's own outpu
 - SDR recordings (sound and raw I/Q)
 - Satellite passes and images
 - rtl_433 sensor logs
-- Flock camera sightings
+- Flock camera sightings, saved while the camera watch is on and the GPS has a fix ([shown on the Map](Offline-Maps))
 - Sub-GHz survey captures
 - Notes written here
 

@@ -29,6 +29,13 @@ except ImportError:
     _QAPP = None
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _flock_sightings_elsewhere(tmp_path_factory):
+    """Tests of Delete local data must never reach the saved sightings of whoever runs them."""
+    from ops_agent import flock_log
+    flock_log.WRITER.directory = str(tmp_path_factory.mktemp("flock"))
+
+
 @pytest.fixture(scope="module")
 def offline_layout(tmp_path_factory):
     """Exercise the actual Qt window without talking to the host board.

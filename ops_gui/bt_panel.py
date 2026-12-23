@@ -781,7 +781,7 @@ def build_page(win):
             rows = device_rows(snap, memory=self.memory, travel=self.travel, session_start=self.session_start)
             self.heard = len(rows)
             self.row_info = [(d["addr"], d.get("kind") or "", d.get("name") or "") for d in snap["devices"]]
-            flock_hits = flock_view.check_ble(win, snap["devices"])      # empty while the watch is off
+            flock_hits = flock_view.check_ble(win, snap["devices"], snap.get("t"))      # empty while the watch is off
             self.table.setRowCount(len(rows))
             for r, row in enumerate(rows):
                 hit = flock_hits.get(snap["devices"][r].get("addr"))
