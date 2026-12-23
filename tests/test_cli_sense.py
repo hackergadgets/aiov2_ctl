@@ -66,7 +66,8 @@ def test_parse_csi_rejects_unknown_command():
 def test_radio_choice():
     assert cs._parse_wardrive(["--ble"])["sources"] == ("ble",)
     assert cs._parse_wardrive(["--wifi"])["sources"] == ("wifi",)
-    assert cs._parse_wardrive([])["sources"] == ("ble",) or cs._parse_wardrive([])["sources"] == ("wifi",)
+    assert cs._parse_wardrive([])["sources"] == ("wifi",)            # what its help says
+    assert cs._parse_wardrive(["--ble", "--wifi"])["sources"] == ("wifi",)
     assert cs._parse_flock([])["sources"] == ("ble", "wifi")
     assert cs._parse_flock(["--wifi"])["sources"] == ("wifi",)
 
@@ -208,13 +209,25 @@ def test_run_flock_feeds_both_radios():
             calls["wifi"].append(row["bssid"])
 
         def hits(self, minimum=1):
-            return [{"addr": "aa:bb", "level": "high", "source": "BLE", "why": "match"}]
+            return [{"addr": "aa:bb", "level": "high", "source": "BLE", "why": [["match", 35]]}]
 
     feeds = {"wifi": iter([{"aps": [{"bssid": "11:22", "ssid": "S", "rssi": -40}]}]),
              "ble": iter([{"devices": [{"addr": "aa:bb", "rssi": -50}]}])}
     hits = cs.run_flock({"json": False}, feeds, watch=FakeWatch())
     assert calls == {"ble": ["aa:bb"], "wifi": ["11:22"]}
     assert "aa:bb" in cs.format_flock({"json": False}, hits)
+
+
+def test_flock_and_wardrive_print_what_the_real_backends_give(capsys):
+    """Through main() with the real Watch and Survey: only the two scan streams are stood in for."""
+    deps = {"wifi_feed": lambda seconds: iter([{"t": 1.0, "aps": [
+                {"bssid": "aa:bb:cc:00:11:22", "ssid": "Flock-ABCDEF", "channel": 6, "security": "WPA2", "rssi": -50.0}]}]),
+            "bt_feed": lambda seconds: iter([{"t": 1.0, "devices": []}]), "gps_factory": lambda: None}
+    assert cs.main(["--flock", "--seconds", "1"], deps) == 0
+    out = capsys.readouterr().out
+    assert "hotspot) (+60)" in out and "[[" not in out
+    assert cs.main(["--wardrive", "--seconds", "1"], deps) == 0
+    assert "Wardrive: 1 Wi-Fi, 0 BLE" in capsys.readouterr().out
 
 
 # --- the scanner stream fails closed ------------------------------------------------------------------

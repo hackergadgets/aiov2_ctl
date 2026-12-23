@@ -538,8 +538,8 @@ def format_flock(opts, hits):
         return "No Flock camera signatures heard."
     lines = []
     for h in hits:
-        lines.append("%-17s %-8s %s: %s" % (h.get("addr") or "?", h.get("level") or "",
-                                            h.get("source") or h.get("src") or "", h.get("why") or ""))
+        why = "; ".join("%s (+%d)" % (text, points) for text, points in h.get("why") or [])
+        lines.append("%-17s %-8s %s: %s" % (h.get("addr") or "?", h.get("level") or "", h.get("source") or "", why))
     return "\n".join(lines)
 
 
@@ -596,7 +596,7 @@ def _do_flock(opts, deps):
 def _parse_wardrive(args):
     sources, rest = _radio_choice(args)
     opts = parse_capture(rest)
-    opts["sources"] = (sources[0],) if sources else ("wifi",)   # wardrive reads one radio stream at a time
+    opts["sources"] = sources if len(sources) == 1 else ("wifi",)   # wardrive reads one radio stream at a time
     return opts
 
 
