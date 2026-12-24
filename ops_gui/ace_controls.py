@@ -137,8 +137,8 @@ def depth_metrics(height):
 
 # The keyway is neutral, independently of the selected cap accent.
 KEYWAY_PALETTE = {
-    "light": ("#090909", "#080808"),
-    "dark": ("#282828", "#313131"),
+    "light": ("#282828", "#313131"),
+    "dark": ("#090909", "#080808"),
 }
 
 

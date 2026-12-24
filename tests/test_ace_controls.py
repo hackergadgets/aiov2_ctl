@@ -247,7 +247,7 @@ def test_native_pixel_button_render(app):
     assert not pixmap.isNull()
     resting = pixmap.toImage()
     assert resting.pixelColor(30, 10).name() == ace_controls.cap_colour().name()
-    assert resting.pixelColor(5, 24).name() == "#313131"
+    assert resting.pixelColor(5, 24).name() == ace_controls.KEYWAY_PALETTE[style.theme()][1]
     assert resting.pixelColor(30, 5).name() == ace_controls.cap_colour().name()
     assert resting.pixelColor(30, 56) != resting.pixelColor(33, 56)
     button.setDown(True)
@@ -263,7 +263,7 @@ def test_native_pixel_button_render(app):
     assert image.pixelColor(30, 63) == ace_controls.pixel_colours()[-1]
     assert resting.pixelColor(30, 63) == ace_controls.pixel_colours()[-1]
     assert image.pixelColor(30, 64).name() == "#ffffff"
-    assert image.pixelColor(30, 8).name() == "#313131"
+    assert image.pixelColor(30, 8).name() == ace_controls.KEYWAY_PALETTE[style.theme()][1]
     button.close()
 
 

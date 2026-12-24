@@ -54,6 +54,7 @@ The short version of the list below.
 - After a full uninstall the app's empty folders in your home folder go too. `aiov2_ctl --doctor` checks your groups when there is no login name, and `aiov2_ctl --gui` with no screen says when an update is unfinished.
 - Closing the app just after leaving fullscreen video no longer raises an error.
 - Changing the theme or look can no longer crash the app when a page had been closed shortly before.
+- Depth keys: the sockets are dark on the dark theme and lighter on the light one, to match controls.acemedia.ninja.
 - Squelch has a choice of voices. **Get more voices** in Settings > Accessibility > Squelch adds British voices by Piper, a small one by KittenTTS and an experimental one by Supertonic, each fetched only after you say yes, checked against its own checksum and run as a program of its own. The usual voice stays the default, and speaks whenever another fails.
 - Squelch can also speak through a speech server of your own, Azure Speech with your own key, or two unofficial online voices. The card says who gets his words. Keys are kept apart from the settings in a file only you can read.
 - `tools/voice-bench.py` times each installed voice on your own device.
