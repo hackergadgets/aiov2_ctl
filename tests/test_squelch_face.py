@@ -330,6 +330,69 @@ def test_the_face_alone_can_be_worked_with_the_dpad_and_is_remembered(win):  # n
     assert view.chat.isVisible() and not view.stage.isVisible() and view.field.text() == "h"
 
 
+def test_the_keys_fade_when_nothing_moves_and_his_face_comes_down_to_the_middle(win):  # noqa: F811
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QMouseEvent
+    win.settings["squelch_head"], was = True, win.settings.get("reduce_motion")
+    win.settings["reduce_motion"] = False
+    view = sv.open(win)
+    view.fill(True)
+    head = view.head
+    head.build()
+    assert view.stage is head and head.sunk == 0 and not view.faded() and not view.veil.isVisible()
+    high, brain, roots, mouth = head.eyes()[0].top(), head.brain(), head.roots(), head.mouth_rect()
+    view.moved = time.monotonic() - sv.KEYS_STAY - 1
+    view.tick()
+    assert head.sink_to == 1
+    for _ in range(3):                                                     # a frame may go on drawing him afresh
+        head.step()
+        if head.sunk:
+            break
+    assert view.veil.isVisible() and 0 < view.veil.part < 1 and not view.veil.mask().isEmpty()      # going, square by square
+    assert all(view.veil.geometry().contains(key.geometry()) for key in view.big_keys())
+    for _ in range(8):
+        head.step()
+    assert view.faded() and not view.veil.isVisible() and not view.ring.isVisible()
+    assert not any(view.rect().intersects(key.geometry()) for key in view.big_keys())
+    low, u = head.eyes()[0].top(), head.unit()
+    assert low > high and abs(head.case().top() + head.drop() + 27 * u - head.height() // 2) <= 1      # in the middle now
+    assert head.brain() == brain and head.roots().left() == roots.left() and head.mouth_rect().top() - mouth.top() == low - high
+    assert head.caption_rect().bottom() < head.height() and head.caption_rect().top() > head.mouth_rect().top()
+    focus = QApplication.focusWidget()
+    press(win, Qt.Key.Key_Return)                                          # the first press only brings them back
+    assert view.stage is head and view.stage.isVisible() and QApplication.focusWidget() is focus and head.sink_to == 0
+    for _ in range(8):
+        head.step()
+    assert not view.faded() and head.eyes()[0].top() == high and not view.veil.isVisible()
+    assert all(view.rect().contains(key.geometry()) for key in view.big_keys())
+    view.moved = time.monotonic() - sv.KEYS_STAY - 1                       # and so does the trackball
+    view.tick()
+    for _ in range(8):
+        head.step()
+    assert view.faded()
+    at = QPointF(300, 300)
+    QApplication.sendEvent(head, QMouseEvent(QEvent.Type.MouseMove, at, head.mapToGlobal(at), Qt.MouseButton.NoButton,
+                                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    assert head.sink_to == 0
+    win.settings["reduce_motion"] = True                                   # with Reduce motion they go and come at once
+    try:
+        head.step()
+        assert head.sunk == 0
+        view.moved = time.monotonic() - sv.KEYS_STAY - 1
+        view.tick()
+        head.step()
+        assert view.faded()
+    finally:
+        win.settings["reduce_motion"] = was
+    view.swap_key.click()                                                  # all of him keeps his keys
+    assert view.stage is view.whole and not view.faded() and all(view.rect().contains(key.geometry()) for key in view.big_keys())
+    view.moved = time.monotonic() - sv.KEYS_STAY - 1
+    view.tick()
+    assert head.sink_to == 0
+    view.swap_key.click()
+    sv.close(win)
+
+
 # ---- setting up
 
 def test_an_assistant_that_is_not_ready_offers_the_way_there(win, monkeypatch):  # noqa: F811
@@ -682,9 +745,11 @@ def test_his_eyes_blink_wander_and_spring_but_a_pupil_never_leaves_its_eye():
     for state in (him.READY, him.TALKING, him.LISTENING, him.STOPPED):
         for tick in range(800):
             drawn = features(him.Look(state, tick, "mid"))
-            pupils = [part for part in drawn["screen"] if part.width() == 30]
-            whites = [part for part in drawn["text"] if part.width() == 70]
-            assert all(any(eye.contains(part) for eye in whites) for part in pupils), (state, tick)
+            eyes = [QRect(left * 10, 0, him.EYE_W * 10, 300) for left in him.EYES]
+            pupils = [part for part in drawn["screen"] if part.width() == 10 and any(eye.contains(part) for eye in eyes)]
+            whites = [part for part in drawn["text"] if part.width() == 10]
+            assert all(any(white.contains(part) for white in whites) for part in pupils), (state, tick)
+            assert pupils or him.lid(him.Look(state, tick, "mid"), 0) == 2, (state, tick)
     assert len({him.pupil(him.Look(tick=tick), 0) for tick in range(200)}) == 4
     assert him.pupil(him.Look(tick=19 * 7), 0) != him.pupil(him.Look(tick=19 * 7), 1)            # cross-eyed for a moment
     lids = [(him.lid(him.Look(tick=tick), 0), him.lid(him.Look(tick=tick), 1)) for tick in range(47)]
@@ -714,7 +779,7 @@ def test_the_small_face_has_a_nose_clear_of_its_eyes_and_mouth():
     for mood in kit_face.WORDS:
         for tick in range(80):
             cells = kit_face.cells(mood, tick)
-            assert sum(part == "nose" for part in cells.values()) == 5, (mood, tick)
+            assert sum(part == "nose" for part in cells.values()) == 2, (mood, tick)
             assert all(10 <= y <= kit_face.ROWS - 3 for (_x, y), part in cells.items() if part == "mouth")
             assert sum(part == "eye" for part in cells.values()) >= 4
 

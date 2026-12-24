@@ -15,10 +15,11 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from . import squelch_body as him, squelch_stage as stage, style
 
 WIDE, HIGH = 98, 50                                         # the face
-EYE_AT, CHEEKS = ((29, 22), (69, 22)), ((12, 35), (79, 35))  # the middle of each eye, and the corner of each cheek
+EYE_AT, CHEEKS = ((38, 21), (60, 21)), ((25, 32), (67, 32))  # the middle of each eye, and the corner of each cheek
 MOUTH_X, MOUTH_Y, BARS = 49, 43, 23                         # the middle of his mouth, and the bars across it
-NOSE_AT = (49.5, 29)                                        # the middle of its top row
+NOSE_AT = (49.5, 32)                                        # the middle of its top row
 HOLLOW = (49, 20, 82, 34)                                   # its middle, width and height
+BRAIN_Y = 17                                                # the brain's middle: above his eyes and behind them
 REST, FLASH = .26, .55                                      # how far the brain is from the dark of the hollow to its colour
 # Each mouth while he talks: columns, rows, rows of teeth, rows of tongue.
 MOUTHS = {"closed": (25, 3, 0, 0), "teeth": (31, 7, 2, 0), "narrow": (35, 7, 1, 0), "mid": (37, 9, 1, 0), "open": (41, 13, 2, 2),
@@ -147,7 +148,8 @@ def lip_mouth(pen, shape, beat):
     for y, half in inner[:teeth]:
         pen.box(MOUTH_X - half + 1, y, 2 * half - 1, 1, him.white(pen.inks))
     if high > 11 and wide > 30:                                           # wide open, one tooth is longer than the rest
-        pen.box(MOUTH_X + 4, inner[teeth][0], 5, 2, him.white(pen.inks))
+        pen.box(MOUTH_X + 4, inner[teeth][0], 5, 1, him.white(pen.inks))
+        pen.box(MOUTH_X + 5, inner[teeth][0] + 1, 3, 1, him.white(pen.inks))
     for y, half in inner[len(inner) - tongue:]:
         pen.box(MOUTH_X - round(half * .6), y, 2 * round(half * .6) + 1, 1, "accent2")
 
@@ -193,7 +195,8 @@ def mouth(pen, look, beat, playing=False, wave=()):
         at = beat // 2 % 130
         line_mouth(pen, [max(0, 2 - abs(i - at)) if not look.still else 0 for i in range(BARS)], smile, "accent")
         if him.grinning(look):
-            pen.box(MOUTH_X + 4, MOUTH_Y + 2, 5, 3, him.white(pen.inks))
+            for row in range(3):                            # a fang
+                pen.box(MOUTH_X + 4 + row, MOUTH_Y + 2 + row, 5 - 2 * row, 1, him.white(pen.inks))
 
 
 class Head(stage.Stage):
@@ -205,6 +208,8 @@ class Head(stage.Stage):
         super().__init__(parent, look_of, overlay, backdrop, **more)
         self.signal, self.spectrum, self.wave = signal, spectrum, wave
         self.words, self.fall, self.latest, self.fed, self.shade = "", None, None, 0.0, (None, None)
+        # How far his face has come down into the room its keys left, 0 to 1, where it is going, and who to tell.
+        self.sunk, self.sink_to, self.sinking = 0.0, 0.0, lambda part: None
 
     # ---- where things go
 
@@ -217,23 +222,34 @@ class Head(stage.Stage):
         u = self.unit()
         return QRect((self.width() - WIDE * u) // 2, 44 if self.height() >= 600 else 24, WIDE * u, HIGH * u)
 
+    def drop(self):
+        """Pixels his face is below its place over the keys. All the way down, it is in the middle of the screen."""
+        u, case = self.unit(), self.case()
+        middle = case.top() + 27 * u                        # half way from his brows to his chin
+        return round(self.sunk * max(0, min(self.height() // 2 - middle, self.height() - 48 - case.top() - (MOUTH_Y + 8) * u)))
+
+    def face_case(self):
+        """The face where it is now. The brain, the hollow and the wires stay with `case`."""
+        return self.case().translated(0, self.drop())
+
     def eyes(self):
         """The room each eye takes when it looks straight ahead."""
-        u, face, big = self.unit(), self.case(), self.eye_unit()
-        return [QRect(face.left() + x * u - him.EYE_W * big // 2, face.top() + y * u - him.EYE_H * big // 2, him.EYE_W * big, him.EYE_H * big)
+        u, face, big = self.unit(), self.face_case(), self.eye_unit()
+        wide = him.EYE_W + 2                                # with the flick at its outer corner
+        return [QRect(round(face.left() + x * u - wide * big / 2), round(face.top() + y * u - him.EYE_H * big / 2), wide * big, him.EYE_H * big)
                 for x, y in EYE_AT]
 
     def eye_unit(self):
-        return round(self.unit() * 1.5)
+        return round(self.unit() * 1.3)
 
     def mouth_rect(self):
-        u, face = self.unit(), self.case()
+        u, face = self.unit(), self.face_case()
         return QRect(face.left() + (MOUTH_X - BARS - 2) * u, face.top() + (MOUTH_Y - 8) * u, (2 * BARS + 5) * u, 16 * u)
 
     def brain(self):
         u, face = self.unit(), self.case()
-        size = max(1, round(u * 1.8))
-        return QRect(self.width() // 2 - LOBE_W * size // 2, face.top() + HOLLOW[1] * u - LOBE_H * size // 2, LOBE_W * size, LOBE_H * size)
+        size = max(1, round(u * 1.4))
+        return QRect(self.width() // 2 - LOBE_W * size // 2, face.top() + BRAIN_Y * u - LOBE_H * size // 2, LOBE_W * size, LOBE_H * size)
 
     def roots(self):
         """Where the wires end: the brain, and the outer side of each eye."""
@@ -247,13 +263,13 @@ class Head(stage.Stage):
         return QRect(self.width() // 2 - 124, 16 if tall else 6, 248, 34 if tall else 24)
 
     def caption_rect(self):
-        case, u = self.case(), self.unit()
+        case, u = self.face_case(), self.unit()
         wide, top = min(self.width() - 80, max(case.width(), 520)), case.top() + (MOUTH_Y + 8) * u
-        return QRect((self.width() - wide) // 2, top, wide, max(28, self.height() - top - 88))
+        return QRect((self.width() - wide) // 2, top, wide, max(28, self.height() - top - round(88 - 76 * self.sunk)))
 
     def areas(self):
         """{part: the room it is drawn in}"""
-        case, u = self.case(), self.unit()
+        case, u = self.face_case(), self.unit()
         return {"brain": self.brain(), "eyes": QRect(case.left(), 0, case.width(), case.top() + (MOUTH_Y - 2) * u), "mouth": self.mouth_rect()}
 
     # ---- moving
@@ -289,6 +305,13 @@ class Head(stage.Stage):
             self.key, self.look = None, look
             self.update()
             return
+        if self.sunk != self.sink_to:                       # coming down as the keys go, or back up to make room for them
+            near = self.sink_to - self.sunk
+            self.sunk = self.sink_to if look.still or abs(near) <= .25 else self.sunk + (.25 if near > 0 else -.25)
+            self.sinking(self.sunk)
+            self.look, self.squares, self.dots = look, self.parts(look), self.find_dots(look)
+            self.update()
+            return
         if look.state != self.look.state or moved and words != "":
             self.setAccessibleName("Squelch: " + him.WORDS[look.state] + (", playing " + words if words else ""))
         dirty, old = QRegion(), self.dots
@@ -309,13 +332,13 @@ class Head(stage.Stage):
 
     def parts(self, look):
         """{"brain": squares, "eyes": squares, "mouth": squares}"""
-        u, case, box = self.unit(), self.case(), self.brain()
+        u, case, box = self.unit(), self.face_case(), self.brain()
         eyes, lips = (him.List(case.left(), case.top(), u, self.ink) for _ in range(2))
         for eye in self.eyes():                             # clear of the brain, so nothing behind an eye can take from it
-            eyes.cut((eye.left() - case.left()) / u - 2, (eye.top() - case.top()) / u - 2, eye.width() / u + 4, eye.height() / u + 4, 2, self.dark())
+            eyes.cut((eye.left() - case.left()) / u + 1, (eye.top() - case.top()) / u + 1, eye.width() / u - 2, eye.height() / u + 1, 3, self.dark())
         him.face(eyes, look, mouthed=False, big=(self.eye_unit(), EYE_AT, CHEEKS))
         middle, top = NOSE_AT
-        eyes.cut(middle - 6.5, top - 2, 13, 10, 3, self.dark())      # and nothing of the brain touches his nose
+        eyes.cut(middle - 3.5, top - 2, 7, 6, 2, self.dark())      # and nothing of the brain touches his nose
         him.nose(eyes, look, middle, top)
         mouth(lips, look, self.steps, bool(self.words) and look.state in (him.READY, him.LISTENING, him.ASLEEP), self.wave() if self.words else ())
         brain = him.List(box.left(), box.top(), box.width() // LOBE_W, self.ink)

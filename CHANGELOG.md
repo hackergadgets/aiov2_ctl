@@ -2,6 +2,8 @@
 
 ## Unreleased on fork beta
 
+- Squelch's face is drawn again, closer to anime. His eyes are wedge shaped under a heavy lash, with a big iris in the colour of his mood, a dark pupil and one catchlight. His brows are thick and slant with each mood. His nose is a small dash in place of the button. He blushes in slanted strokes, has a fang in his grin, and a bead of sweat when something has gone wrong.
+- Squelch's face view: the keys along the bottom go after five seconds with nothing moving, and his face comes down to the middle of the screen. Moving the trackball or pressing a key brings them back, and the first press only brings them back. With Reduce motion on they go and come at once. The view of all of him keeps its keys.
 - The app no longer freezes when an SDR receiver stops answering on USB. It used to wait for the receiver's name until the kernel gave up on it, which could take a minute or more.
 - Squelch's plate says when the SDR is not answering, and his mouth follows the radio during a conversation too.
 - Squelch has a button nose and a lower mouth in every view. His pupils wander, his eyelids come down properly, his eyes squash and stretch as he reacts, one eyebrow goes up while he talks, and one tooth shows in his grin. All of it stays still with Reduce motion on.

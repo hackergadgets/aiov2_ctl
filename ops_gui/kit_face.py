@@ -26,7 +26,7 @@ def cells(mood, tick=0):
         for x in (left, left + 1):
             for y in ((6,) if blink else (4, 5, 6, 7) if mood == LISTENING else (5, 6)):
                 out[x + shift, y] = "eye"
-    for x, y in ((9, 7), (10, 7), (8, 8), (9, 8), (10, 8)):
+    for x, y in ((9, 8), (10, 8)):
         out[x, y] = "nose"
     for x in range(5, COLS - 5):
         if mood == TALKING:

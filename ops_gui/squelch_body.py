@@ -15,20 +15,30 @@ WORDS = {READY: "Ready", LISTENING: "Listening", HEARD: "Heard you", THINKING: "
 WIDE, HIGH, ABOVE, BELOW, SIDE = 116, 90, 16, 9, 15         # the case, and the room round it for aerial, feet and arms
 SCREEN = (9, 9, 98, 50)
 AERIAL = 20                                                 # the column its aerial stands on
-EYE_W, EYE_H, EYES, EYE_Y = 7, 11, (28, 63), 13             # inside the screen
+EYE_W, EYE_H, EYES, EYE_Y = 13, 13, (34, 51), 8             # inside the screen
+# One eye, column by column from its outer corner to its inner one: the row its lash starts on and its last row. Then
+# the rows of the arc it makes when it shuts with a smile, and the one it makes asleep.
+LASH = (1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+FLOOR = (8, 10, 11, 12, 12, 12, 12, 12, 12, 12, 12, 11, 10)
+SMILING = (9, 8, 7, 6, 6, 6, 6, 6, 6, 6, 7, 8, 9)
+SLEEPING = (7, 8, 9, 10, 10, 10, 10, 10, 10, 10, 9, 8, 7)
+HUES = {"thinking": "info", "listening": "good", "heard": "good", "error": "warn", "stopped": "accent2", "asleep": "muted"}
+# How each state holds its eyes: rows the lid comes down, rows its inner end drops (its outer end, below nought), and
+# half the width and height of the iris.
+EYE_SET = {"ready": (0, 3, 3.5, 4.5), "talking": (0, 2, 3.5, 4.5), "listening": (-1, 0, 4, 5), "thinking": (4, 1, 3.5, 4.5),
+           "stopped": (-2, 0, 2, 2.5), "error": (0, -3, 2.5, 3)}
+# And its brows: rows each is raised, and rows its inner end drops.
+BROWS = {"ready": ((0, 3), (0, 3)), "talking": ((0, 2), (0, 2)), "listening": ((2, -1), (2, -1)), "thinking": ((3, -1), (0, 3)),
+         "stopped": ((3, -1), (3, -1)), "error": ((1, -3), (1, -3)), "heard": ((1, -1), (1, -1)), "asleep": ((-1, -1), (-1, -1))}
 MOUTH_X, MOUTH_Y = 49, 40                                   # its middle, inside the screen
 
 # Each mouth while talking: columns, rows, rows of teeth, rows of tongue.
 MOUTHS = {"rest": (13, 2, 0, 0), "closed": (15, 2, 0, 0), "teeth": (15, 4, 2, 0), "narrow": (21, 5, 2, 0),
           "mid": (17, 7, 2, 1), "open": (17, 11, 2, 3), "round": (11, 10, 0, 3), "small": (7, 7, 0, 0), "tongue": (17, 8, 2, 1)}
-# His nose is a button, like the one that works the radio: o its colour, w the light on it, r the shade under it.
-NOSE = ("..ooooo..",
-        ".oowwooo.",
-        "oowoooooo",
-        "ooooooooo",
-        ".oooooor.",
-        "..rrrrr..")
-GAZE = ((3, 2), (3, 2), (1, 3), (3, 2), (2, 5), (3, 2), (3, 2), None)      # where his pupils rest in turn; None is cross-eyed
+# His nose is a short dash with a step under it: o its colour, r the shade.
+NOSE = ("ooo",
+        "..r")
+GAZE = ((0, 0), (0, 0), (-2, 0), (0, 0), (-1, 2), (0, 0), (0, 0), None)    # how far his eyes look aside in turn; None is cross-eyed
 REST = ("#..............#", "##............##", ".##############.")
 SMILE = ("..................##",
          "##..............###.",
@@ -101,6 +111,12 @@ class Pen:
         for row in range(h):
             for col in range((row + 1) % 2, w, 2):
                 self.box(x + col, y + row, 1, 1, ink)
+
+    def hatch(self, x, y, strokes, h, ink):
+        """Slanted strokes side by side, the way a blush is drawn."""
+        for stroke in range(strokes):
+            for row in range(h):
+                self.box(x + stroke * 3 + h - 1 - row, y + row, 1, 1, ink)
 
 
 class List(Pen):
@@ -190,11 +206,13 @@ def lid(look, side):
 
 
 def pupil(look, side):
-    """(column, row) of a pupil inside its eye. They dart, then rest."""
+    """(columns, rows) a pupil is from the middle of its eye. They dart, then rest."""
+    if look.state == THINKING:                              # up and to one side, then the other
+        return (-2 if look.still or look.tick // 14 % 3 != 2 else 2), -1
     if look.still or look.state not in (READY, TALKING):
-        return 3, 2
+        return 0, 0
     at = GAZE[look.tick // 19 % len(GAZE)]
-    return at or ((3, 4) if side == 0 else (1, 4))
+    return at or ((2, 1) if side == 0 else (-2, 1))
 
 
 def spring(look):
@@ -209,6 +227,85 @@ def grinning(look):
 
 def white(inks):
     return max(inks["text"], inks["screen"], key=lambda ink: ink.lightness())
+
+
+def black(inks):
+    return min(inks["text"], inks["screen"], key=lambda ink: ink.lightness())
+
+
+def eye(pen, look, side, dy=0):
+    """One eye: a heavy lash with a flick at its outer corner, the white, and an iris in the colour of his mood with a
+    pupil and two lights in it. The lid slants and comes down with his mood, and a shut eye is one curved line."""
+    s = look.state
+    left, top, hue = EYES[side], EYE_Y + dy, HUES.get(s, "accent")
+    lash, pale, dark = pen.inks[hue], white(pen.inks), black(pen.inks)
+    shut = lid(look, side)
+
+    def column(x):
+        return x if side == 0 else EYE_W - 1 - x
+    if s in (ASLEEP, HEARD) or shut == 2:
+        arc = SMILING if s == HEARD else SLEEPING
+        for x in range(EYE_W):
+            pen.box(left + x, top + arc[column(x)], 1, 2, lash)
+        return
+    lower, slant, wide, high = EYE_SET[s]
+    lower += (6 if shut else 0) - spring(look)
+    aside, down = pupil(look, side)
+    mx, my = EYE_W / 2 + aside, 7.5 + down
+    deep, bright = mix(pen.inks[hue], dark, .55), pen.inks[hue]
+    seen = {}
+    for x in range(EYE_W):
+        c = column(x)
+        at = LASH[c] + lower + (round(slant * c / 12) if slant > 0 else round(-slant * (12 - c) / 12))
+        first, last = at + 2, FLOOR[c]
+        if first > last:
+            continue
+        seen[x] = (first, last)
+        pen.box(left + x, top + at, 1, 2, lash)
+        pen.box(left + x, top + first, 1, last - first + 1, pale)
+        if 2 <= c <= 10:                                    # the lower lid, which is all that shows of the white on a pale page
+            pen.box(left + x, top + last + 1, 1, 1, mix(pen.inks["screen"], pen.inks[hue], .5))
+        off = (x + .5 - mx) / wide
+        if abs(off) >= 1:
+            continue
+        half = high * (1 - off * off) ** .5
+        a, b = max(first, round(my - half)), min(last, round(my + half) - 1)
+        if b < a:
+            continue
+        pen.box(left + x, top + a, 1, b - a + 1, deep)
+        glow = max(a, round(my + high * .25))               # lighter towards the bottom
+        if b >= glow:
+            pen.box(left + x, top + glow, 1, b - glow + 1, bright)
+        if abs(x + .5 - mx) < 1.6:
+            pa, pb = max(a, round(my - min(3, high * .6))), min(b, round(my + min(3, high * .6)) - 1)
+            if pb >= pa:
+                pen.box(left + x, top + pa, 1, pb - pa + 1, dark)
+    if 0 in seen or EYE_W - 1 in seen:                      # the flick
+        out = -1 if side == 0 else EYE_W
+        pen.box(left + out, top + LASH[0] + lower - 1, 1, 2, lash)
+    lights = [(int(mx - wide * .7) + i, round(my - high * .7) + j) for i in range(2 if wide >= 3 else 1) for j in range(2 if wide >= 3 else 1)]
+    if s == LISTENING:                                      # wide eyed, with one more
+        lights.append((int(mx + wide * .4), round(my + high * .5)))
+    for x, y in lights:                                     # the light falls from the same side in both eyes
+        if x in seen and seen[x][0] <= y <= seen[x][1]:
+            pen.box(left + x, top + y, 1, 1, pale)
+
+
+def brow(pen, look, side, dy=0, ceiling=None):
+    """A heavy brow that thins towards its outer end. Its slant says most of what he feels."""
+    s, t = look.state, 0 if look.still else look.tick
+    up, slant = BROWS[s][side]
+    hair = "muted" if s == ASLEEP else "accent" if s == STOPPED else "accent2"      # never the colour of the lash under it
+    if s == TALKING and t // 9 % 4 == 0:                    # one goes up, the other comes down
+        up, slant = ((3, 0), (0, 2))[(side + t // 36) % 2]
+    if s in (LISTENING, STOPPED, THINKING) and not look.still:
+        up += {0: -3, 1: 2, 2: 1}.get(t, 0)
+    for c in range(-1, EYE_W - 1):                          # one row clear of the lid, and as slanted
+        thick, on = (1 if c < 1 else 2), max(0, c)
+        y = EYE_Y + dy - 4 - up + (round(slant * on / 12) if slant > 0 else round(-slant * (12 - on) / 12)) + 2 - thick
+        if ceiling is not None:
+            y = max(ceiling, y)
+        pen.box(EYES[side] + (c if side == 0 else EYE_W - 1 - c), y, 1, thick, hair)
 
 
 def nose(pen, look, x, y):
@@ -238,7 +335,8 @@ def nose(pen, look, x, y):
     elif s == ERROR:
         lean = 1
     left = x - len(rows[0]) / 2 + dx
-    paints = {"o": "warn" if s == ERROR and white(pen.inks) == pen.inks["text"] else "muted" if s == ASLEEP else "accent2", "w": white(pen.inks), "r": "line" if s == ASLEEP else "accent"}
+    paints = {"o": "warn" if s == ERROR and white(pen.inks) == pen.inks["text"] else "muted" if s == ASLEEP else "accent2"}
+    paints["r"] = "line" if s == ASLEEP else mix(pen.inks[paints["o"]], black(pen.inks), .4)
     for at, row in enumerate(rows):
         slant = lean * (1 if at < middle else -1 if at > middle else 0)
         for mark, ink in paints.items():
@@ -258,20 +356,9 @@ def head(pen, look):
 def face(face, look, mouthed=True, big=None):
     """Only the eyes, cheeks and mouth. Without `mouthed` the mouth is left for something else to draw. `big` is
     (the eyes' own unit, the middle of each eye, the corner of each cheek), for a face with more room."""
-    page, cheeks = face, ((17, 31), (74, 31)) if big is None else big[2]
+    page, cheeks = face, ((29, 24), (63, 24)) if big is None else big[2]
     s, t = look.state, 0 if look.still else look.tick
     nod = (0, 2, 2, 1)[t] if s == HEARD and t < 4 else 0
-    dx, dy, tall, drop = 0, nod, EYE_H, 0
-    ink = "muted" if s == ASLEEP else "text"
-    if s == THINKING:
-        dx, dy = (-3 if t // 14 % 3 != 2 else 3), -3
-    elif s == LISTENING:
-        tall, dy = EYE_H + 1, 0
-    elif s == STOPPED:
-        tall, dy = EYE_H + 3, -1
-    elif s == ERROR:
-        dy = 1
-    tall += spring(look)
     for side, left in enumerate(EYES):
         if big is not None:
             x, y = big[1][side]
@@ -279,45 +366,17 @@ def face(face, look, mouthed=True, big=None):
             face.u = big[0]
             face.x = page.x + round(x * page.u) - round((left + EYE_W / 2) * big[0])
             face.y = page.y + round(y * page.u) - round((EYE_Y + EYE_H / 2) * big[0])
-        shut = lid(look, side)
-        if s == ASLEEP or shut == 2:
-            face.box(left, EYE_Y + 7 + dy, EYE_W, 2, ink)
-        elif s == HEARD:
-            face.rows(left - 1, EYE_Y + 3 + dy, ("...###...", ".#######.", "###...###", "#.......#"), ink)
-        else:
-            high = tall - (3 if s == READY and side else 0)
-            top = EYE_Y + EYE_H + dy - high + (tall > EYE_H) * (tall - EYE_H) // 2
-            if shut:                                        # the lid comes down, the bottom of the eye stays put
-                top, high = top + high // 2, high - high // 2
-            face.box(left + 1 + dx, top, EYE_W - 2, 1, ink)
-            face.box(left + dx, top + 1, EYE_W, high - 1, ink)
-            if s in (READY, LISTENING, STOPPED, TALKING):
-                px, py = pupil(look, side)
-                face.box(left + px + dx, top + (1 if shut else min(py, high - 5)), 3, min(4, high - 2), "screen")
-            elif s == THINKING:
-                face.box(left + (1 if dx < 0 else 4) + dx, top + 1, 3, 4, "screen")
-        brow = {THINKING: (3, 0), LISTENING: (4, 3), STOPPED: (5, 5), TALKING: (1, 1), ERROR: (0, 0)}.get(s)
-        if brow:
-            if s == TALKING and t // 9 % 4 == 0:            # one goes up, the other comes down
-                brow = (3, 0) if t // 36 % 2 else (0, 3)
-            if s in (LISTENING, STOPPED, THINKING) and not look.still:
-                brow = tuple(up + {0: -3, 1: 2, 2: 1}.get(t, 0) for up in brow)
-            y, wide, hair = 8 - brow[side] + nod, EYE_W + 2, "muted"
-            if big is not None:                             # shorter, nearer and in the colour of his mood
-                y, wide = y + 1.4, EYE_W - 1
-                hair = {THINKING: "info", LISTENING: "good", ERROR: "warn", STOPPED: "accent2"}.get(s, "accent")
-            if s == ERROR:                                  # worried: the inside ends up
-                for i in range(4):
-                    face.box(left - 1 + i * 2, y + (3 - i if side == 0 else i), 3, 1.5, hair)
-            else:
-                face.box(left + (EYE_W - wide) / 2 + dx, y, wide, 1.5, hair)
+        eye(face, look, side, nod)
+        brow(face, look, side, nod, 0 if big is None else None)
+        if s == ERROR and side:                             # a bead of sweat
+            face.rows(left + EYE_W + 2, EYE_Y - 1, ("..#", ".##", "###", "###", ".#."), "info")
     face = page
     if s in (READY, TALKING, HEARD):                        # a little colour in his cheeks
         for left, top in cheeks:
-            face.dither(left, top + nod, 7, 3, mix(face.inks["screen"], face.inks["accent"], .75))
+            face.hatch(left, top + nod, 2, 3, mix(face.inks["screen"], face.inks["accent"], .75))
     if mouthed:
         nose(face, look, MOUTH_X + .5, 26 + nod)
-        mouth(face, look, nod, drop)
+        mouth(face, look, nod, 0)
     if s == ASLEEP:
         up = t // 6 % 4
         for i, size in enumerate((3, 4, 5)):
@@ -335,7 +394,8 @@ def mouth(face, look, nod, drop):
     if s == READY:
         face.rows(x - 10, y - 2, SMILE, "accent")
         if grinning(look):
-            face.box(x + 1, y + 2, 4, 3, white(face.inks))
+            face.box(x + 1, y + 2, 3, 2, white(face.inks))
+            face.box(x + 2, y + 4, 1, 1, white(face.inks))
         return
     if s == HEARD:
         blob(face, x, y, 19, 7, 2, 3)
@@ -379,7 +439,8 @@ def blob(face, x, y, wide, high, teeth, tongue):
     if teeth:
         face.box(left + 1 + c, top + 1, wide - 2 - 2 * c, teeth, white(face.inks))
         if high > 10 and wide > 14:                                       # wide open, one tooth is longer than the rest
-            face.box(x + 1, top + 1 + teeth, 3, 2, white(face.inks))
+            face.box(x + 1, top + 1 + teeth, 3, 1, white(face.inks))
+            face.box(x + 2, top + 2 + teeth, 1, 1, white(face.inks))
     if tongue:
         room = min(tongue, high - 2 - teeth)
         face.box(left + 2 + c, top + high - 1 - room, wide - 4 - 2 * c, room, "accent2")

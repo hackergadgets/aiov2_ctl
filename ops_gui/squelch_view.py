@@ -11,7 +11,7 @@ import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtGui import QBitmap, QBrush, QColor, QPainter, QPixmap, QRegion
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea,
                              QVBoxLayout, QWidget)
 
@@ -21,6 +21,7 @@ from . import (ace_controls, data, dialogs, dither, focusnav, kit_face, pixelico
                squelch_head, squelch_stage, style, usb_kind)
 
 NAME = "Squelch"
+KEYS_STAY = 5                                               # seconds his face's keys stay once nothing moves
 ON, VOICE, AGENT, TOLD = "squelch_on", "squelch_voice", "squelch_agent", "squelch_told"
 FULL, HEAD, GUIDANCE = "squelch_full", "squelch_head", "squelch_guidance"
 CHOICES = tuple(squelch_agent.NAMES.items())
@@ -124,6 +125,49 @@ def control(win, name, args, done):
 
 
 # ---- the small face
+
+class Veil(QWidget):
+    """What is behind his keys, drawn over them in more and more squares until they have gone."""
+    ORDER = (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)       # which squares of each sixteen come first
+
+    def __init__(self, stage):
+        super().__init__(stage)
+        self.stage, self.part = stage, 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def cover(self, part, cell=4):
+        """Hide this much of what is under it, 0 to 1."""
+        self.part = part
+        if not 0 < part < 1 or self.width() < 1 or self.height() < 1:
+            self.hide()
+            return
+        tile = QBitmap(4 * cell, 4 * cell)
+        tile.clear()
+        p = QPainter(tile)
+        for at, turn in enumerate(self.ORDER):
+            if turn < part * 16:
+                p.fillRect(at % 4 * cell, at // 4 * cell, cell, cell, Qt.GlobalColor.color1)
+        p.end()
+        shape = QBitmap(self.size())
+        shape.clear()
+        p = QPainter(shape)
+        p.fillRect(shape.rect(), QBrush(Qt.GlobalColor.color1, tile))
+        p.end()
+        self.setMask(QRegion(shape))
+        self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        for layer in (self.stage.pixmap, getattr(self.stage, "looms", None)):
+            if layer is not None:
+                ratio = layer.devicePixelRatio()
+                box = self.geometry()
+                p.drawPixmap(self.rect(), layer, QRect(round(box.x() * ratio), round(box.y() * ratio), round(box.width() * ratio), round(box.height() * ratio)))
+        p.end()
+
 
 class CornerFace(QAbstractButton):
     """A key of its own in the row of corner keys, so it never covers another control."""
@@ -325,6 +369,14 @@ class View(QWidget):
         self.to_chat = self.key("Chat", lambda: self.fill(False), 110, self.stage)
         self.to_chat.setToolTip("Show the words, and type")
         self.big_close = self.key("Close", lambda: close(win), 110, self.stage)
+        self.moved = time.monotonic()                       # when the pointer or a key last moved
+        self.veil = Veil(self.head)                         # his keys go under it, square by square
+        for key in self.big_keys():
+            key.setMouseTracking(True)
+            key.installEventFilter(self)
+        self.head.setMouseTracking(True)
+        self.head.installEventFilter(self)
+        self.head.sinking = self.fade_keys
 
         self.ring = QFrame(self)                            # shows which control the D-pad is on
         self.ring.setObjectName("squelchRing")
@@ -411,6 +463,9 @@ class View(QWidget):
         self.swap_key.setToolTip("Show the rest of him" if self.stage is self.head
                                  else "Only his face, with the radios wired into his brain and the waterfall behind")
         other.hide()
+        self.wake()
+        self.head.sunk = 0.0
+        self.fade_keys(0.0)
         self.stage.setGeometry(self.rect())
         self.stage.setVisible(whole)
         if whole:
@@ -422,6 +477,21 @@ class View(QWidget):
         self.home().setFocus()
         self.show_state()
         self.update()
+
+    def wake(self):
+        """Something moved: his keys come back, and his face goes up to make room for them."""
+        self.moved, self.head.sink_to = time.monotonic(), 0.0
+
+    def faded(self):
+        """True while his keys cannot be seen, so that a press only brings them back."""
+        return self.stage is self.head and self.head.sunk >= 1
+
+    def fade_keys(self, part):
+        """His keys go as his face comes down, and are out of the pointer's way once they have gone."""
+        self.place_keys()
+        self.veil.setGeometry(0, self.height() - 90, self.width(), 56)
+        self.veil.cover(part if self.stage is self.head else 0.0)
+        self.mark()
 
     def swap(self):
         """All of him, or just his face. The choice is kept."""
@@ -439,8 +509,9 @@ class View(QWidget):
     def place_keys(self):
         keys = self.big_keys()
         x = (self.width() - sum(k.width() for k in keys) - 10 * (len(keys) - 1)) // 2
+        gone = self.faded()                                 # off the bottom of the screen, where no pointer finds them
         for key in keys:
-            key.move(x, self.height() - 84)
+            key.move(x, self.height() + 20 if gone else self.height() - 84)
             x += key.width() + 10
 
     # ---- the conversation
@@ -1061,6 +1132,8 @@ class View(QWidget):
                 self.halt()
                 self.answer(why)
         if self.isVisible():
+            if self.stage is self.head and self.head.isVisible() and now - self.moved > KEYS_STAY:
+                self.head.sink_to = 1.0
             self.show_state()
             self.stay_on_top()
 
@@ -1094,7 +1167,7 @@ class View(QWidget):
         if sip.isdeleted(self) or not self.isVisible():
             return
         focus = QApplication.focusWidget()
-        if focus is None or not self.isAncestorOf(focus):
+        if focus is None or not self.isAncestorOf(focus) or self.faded() and focus in self.big_keys():
             self.ring.hide()
             return
         self.ring.setGeometry(QRect(focus.mapTo(self, QPoint(0, 0)), focus.size()).adjusted(-3, -3, 3, 3))
@@ -1126,7 +1199,11 @@ class View(QWidget):
             self.send()
 
     def act(self, action):
-        """The uConsole's own buttons: A presses, B closes, X talks."""
+        """The uConsole's own buttons: A presses, B closes, X talks. The first press only brings faded keys back."""
+        faded = self.faded()
+        self.wake()
+        if faded and action in ("up", "down", "left", "right", "a"):
+            return
         if action in ("up", "down", "left", "right"):
             self.move_focus(action)
         elif action == "a":
@@ -1144,6 +1221,9 @@ class View(QWidget):
         focus = QApplication.focusWidget()
         if not obj.isWidgetType():
             return False
+        faded = self.faded()
+        if event.type() == QEvent.Type.KeyPress:
+            self.wake()
         if focus is None or not (self.isAncestorOf(focus) or focus in self.controls()):
             focus = self.home()
             focus.setFocus()
@@ -1156,6 +1236,8 @@ class View(QWidget):
         elif key == Qt.Key.Key_F7:
             if not event.isAutoRepeat():
                 self.talk()
+        elif faded and (way or key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            pass                                            # the first press only brings his keys back
         elif way and not (focus is self.field and way in ("left", "right") and self.field.text()):
             self.move_focus(way)
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
@@ -1180,6 +1262,8 @@ class View(QWidget):
     def eventFilter(self, obj, event):
         if obj is self.win and event.type() == QEvent.Type.Resize:
             self.setGeometry(self.win.rect())
+        elif obj is not self.win and event.type() in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.Enter, QEvent.Type.Wheel):
+            self.wake()                                     # the trackball moved over his face or its keys
         return False
 
 
