@@ -268,7 +268,7 @@ COMMANDS:
   --usb-rail-clear           Forget the USB-rail brown-out marker (after swapping to fixed hardware)
   --usb-rail-mark            Mark this unit affected, if you know its earlier hardware browns out
   --measure    Measure power delta of a feature
-  --install    Install or bring up to date. A new computer gets the usual set, and one already set up keeps its features
+  --install    Install or bring up to date. The first time you choose from a list; after that it keeps what you chose
                [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]
   --installer  The same installer as a window: tick features, see the plan, install or repair
   --extras     Extras from other people, such as Kismet: list them, or NAME... to see the exact commands

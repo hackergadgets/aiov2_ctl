@@ -412,7 +412,7 @@ Earlier versions kept the ops app in that folder. An install or update removes i
 
 ### I pressed Update in the original tray and nothing happened
 
-The terminal closes and the old tray carries on, which is expected. Open **AIO v2 Controller** from the menu, or log in again, and the installer opens with only what you had ticked. Nothing is installed until you press **Install**. If no window opens, run `aiov2_ctl --update` in a terminal, which finishes with only what the original had. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl).
+The terminal closes and the old tray carries on, which is expected. Open **AIO v2 Controller** from the menu, or log in again, and the installer opens with only what you had ticked. Nothing is installed until you press **Install**. If no window opens, run `aiov2_ctl --finish-update` in a terminal, which shows the same list. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl).
 
 ### I installed from the fork and `--update` never brings the main repository's version
 

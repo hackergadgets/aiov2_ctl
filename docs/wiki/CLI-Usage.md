@@ -483,7 +483,7 @@ Full details: [Installation](Installation), [Uninstall](Uninstall), [Updates and
 aiov2_ctl --features                       # what can be installed, what is on by default, what is here now
 aiov2_ctl --features --json                # the same as data
 aiov2_ctl --install --dry-run              # the plan, in plain words; changes nothing and needs no root
-sudo aiov2_ctl --install                   # a new machine: the usual set. One already set up: what it has, brought up to date
+sudo aiov2_ctl --install                   # a new machine: choose from a list. One already set up: what it has, brought up to date
 sudo aiov2_ctl --install --all             # every public feature, including the IGA browser and the security tools
 sudo aiov2_ctl --install --only core       # the smallest install: the command line and the rails
 sudo aiov2_ctl --install --only core,tray  # the same with the tray

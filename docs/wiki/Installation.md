@@ -40,7 +40,9 @@ Before running the controller, the script checks that it compiles as Python. It 
 sh install.sh --dry-run
 ```
 
-On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools), the amateur radio programs and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
+The first time, `sh install.sh` and `aiov2-ctl-setup` open a list in the terminal and you choose what to install. The usual set is ticked to start with. Press `n` for only what is needed or `a` for everything, and change any tick you like. You then see the plan, and nothing is installed until you say yes. If you had the original version, only what it gave you is ticked. Running either again keeps what you chose, and `--pick` opens the list again.
+
+With `--yes` nobody is asked. A new system then gets all public features except the IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools), the amateur radio programs and companion USB permissions. Use `--only` or `--without` with it to choose, and `--all` for every public feature.
 
 ### The smallest install
 
@@ -313,13 +315,15 @@ These are kept:
 - your choice for Meshtastic at boot
 - the tray's login entry
 
-Closing the window before you press **Install** changes nothing, and it is offered again next time.
+Closing the window before you press **Install** changes nothing. It is offered again when you open **AIO v2 Controller** or log in.
 
-In a terminal or over SSH, run this as yourself, without `sudo`. It finishes the update with only what the original had:
+In a terminal or over SSH, run this as yourself, without `sudo`. It shows the same list to choose from:
 
 ```bash
-aiov2_ctl --update
+aiov2_ctl --finish-update
 ```
+
+With `--yes` it asks nothing and installs only what the original had.
 
 You can add more whenever you like, in a window or in a terminal:
 

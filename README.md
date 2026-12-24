@@ -69,7 +69,7 @@ sh install.sh
 
 The installer uses a checkout (normally `~/aiov2_ctl-ace`) and asks for root when installing. The app and console run as your own user. A checkout is needed for the full app and automatic updates.
 
-It shows its plan and asks before it changes anything. A first run selects most features. Use `sh install.sh --pick` to choose them yourself. For the smallest install, `sh install.sh --only core` is the command line and rails only, and `sh install.sh --only core,tray` adds the tray. Anything that downloads 100 MB or more asks a second time.
+The first time, it opens a list and you choose what to install. It then shows its plan and asks before it changes anything. For the smallest install, `sh install.sh --only core` is the command line and rails only, and `sh install.sh --only core,tray` adds the tray. Anything that downloads 100 MB or more asks a second time.
 
 To update later:
 
@@ -91,7 +91,7 @@ The installer window is also available from the application menu or tray. Open *
 
 ### Coming from an older version
 
-**From the original HackerGadgets version:** press Update once in its tray. A terminal opens, downloads this version and closes, and then nothing seems to happen. Open **AIO v2 Controller** from the menu, or log in again, and the installer opens with only what you already had ticked. Everything else is optional, the Ops app included. Leave it as it is to update only what you had, or tick more, then press **Next** and **Install**. Nothing is installed until then, and closing the window changes nothing. Your rails on boot, Meshtastic at boot and login entry are kept. In a terminal or over SSH, `aiov2_ctl --update` finishes with only what the original had. See [the full steps](docs/wiki/Installation.md#coming-from-the-original-aiov2_ctl).
+**From the original HackerGadgets version:** press Update once in its tray. A terminal opens, downloads this version and closes, and then nothing seems to happen. Open **AIO v2 Controller** from the menu, or log in again, and the installer opens with only what you already had ticked. Everything else is optional, the Ops app included. Leave it as it is to update only what you had, or tick more, then press **Next** and **Install**. Nothing is installed until then, and closing the window changes nothing. Your rails on boot, Meshtastic at boot and login entry are kept. In a terminal or over SSH, `aiov2_ctl --finish-update` shows the same list. See [the full steps](docs/wiki/Installation.md#coming-from-the-original-aiov2_ctl).
 
 **From my fork, `AceMedia/aiov2_ctl`:** the histories differ, so an update cannot move you across. Download `install.sh` again as shown at the top of this section, then make a new checkout with it:
 
