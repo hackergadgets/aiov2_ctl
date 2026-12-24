@@ -193,12 +193,12 @@ TAB_PURPOSE = {
     "SDR": "Tune radio stations and view the waterfall.",
     "Radio": "Listen to FM stations with a retro tuner.",
     "Decoders": "See which receive-only decoders are ready to run.",
-    "Map": "See aircraft, ships and APRS stations on a map.",
-    "Transmit": "Build and preview frames for the gated builders. Nothing is sent.",
+    "Map": "See aircraft, ships and APRS stations on a map. Offline maps saves areas for use with no signal.",
+    "Transmit": "Preview frames without sending. The HAM key sends only with a transmit radio added and sending allowed.",
     "Marauder": "View the connected ESP32 companion.",
     "Flipper": "View the connected Flipper and its display.",
     "Apps": "Launch installed apps.",
-    "Tools": "Use the stopwatch, antenna calculator, password generator and checks.",
+    "Tools": "Use the stopwatch, antenna calculator, password generator, checks and the tool index.",
     "Settings": "Change AIO, accessibility and system settings.",
     "Credits": "Meet the contributors and play the credits roll.",
     "Help": "Find shortcuts, tab descriptions and companion status.",
@@ -216,9 +216,7 @@ TAB_PURPOSE = {
     "Files": "Browse your saved captures and notes, and jot a quick note.",
     "Comms plan": "Keep your PACE plan, check-ins, contacts and repeaters private on this device, and listen to useful channels.",
     "Windows": "See the open windows and what they cost, and switch to or close one.",
-    "Offline maps": "Save map tiles for an area so the Map works without a signal.",
     "Web access": "Open a paired phone status page. Display changes and rail switching each need separate permission on the kit.",
-    "Tool index": "A searchable index of every tool and tab with its one-line purpose, so you can find any feature by name or by a name another gadget uses.",
 }
 
 
@@ -783,7 +781,7 @@ def build(win, card):
     from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
     from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
                                  QPushButton, QWidget)
-    from . import skin, style
+    from . import kit_works_page, rail_links, skin, style
 
     cache = {}
 
@@ -970,12 +968,12 @@ def build(win, card):
     index.hide()
 
     def open_index():
-        names = getattr(win, "names", ())
-        if "Tool index" in names:
-            win.goto(names.index("Tool index"))
+        if win.open_tab("Tool index"):
             win.pages["Tool index"].find_tool(search.text())
 
     index.clicked.connect(open_index)
+    works = QPushButton("What works on my kit")
+    works.clicked.connect(lambda: kit_works_page.open(win))
     empty = QLabel("No matching Help entries.")
     empty.hide()
 
@@ -1005,9 +1003,9 @@ def build(win, card):
     search.textChanged.connect(filter_help)
 
     def refresh(names, comp_result, snapshot, pad_text):
+        index.setVisible(rail_links.section_here(win, "Tool index"))
         if state["names"] != tuple(names):
             state["names"] = tuple(names)
-            index.setVisible("Tool index" in names)
             clear(tabs_l, tab_rows)
             ctx = data.action_context(names)
             for a in data.ACTIONS:
@@ -1061,6 +1059,7 @@ def build(win, card):
     filters = QHBoxLayout()
     filters.addWidget(search, 1)
     filters.addWidget(index)
+    filters.addWidget(works)
     layout.addLayout(filters)
     layout.addWidget(empty)
     layout.addWidget(area, 1)

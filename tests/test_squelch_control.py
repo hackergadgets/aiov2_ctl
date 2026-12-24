@@ -60,6 +60,7 @@ class Win:
     def __init__(self, sdr=True, answer=True):
         self.names = ["Home", "SDR", "Media", "Together", "Settings", "Transmit"]
         self.now, self.said, self.asked, self.answer, self.switched = "Home", [], [], answer, []
+        self.settings, self.which, self.which_answer = {}, [], "once"
         self.snap = {"rails": {"SDR": "on", "GPS": "off", "LORA": "off", "USB": "on"},
                      "power": {"capacity": 80, "status": "Discharging"}}
         self.rail_busy, self.media_on, self.res_held, self.tour_overlay = False, True, {"sdr": "SDR"}, None
@@ -97,6 +98,10 @@ class Win:
         self.asked.append(text)
         return self.answer(self) if callable(self.answer) else self.answer
 
+    def ask_which(self, text, title, options):
+        self.which.append((text, title, options))
+        return self.which_answer
+
     def toggle_rail(self, name, *, agreed=False):
         assert agreed and self.asked                    # never without the question
         self.switched.append(name)
@@ -131,7 +136,7 @@ def ask(qt, win, action, /, **args):
 
 def test_no_name_schema_or_code_path_reaches_anything_that_sends():
     assert set(sq.ACTIONS) == {"status", "open_tab", "list_tabs", "find_stations", "play_station", "play_media", "stop_audio", "tune",
-                               "cb", "stop_sdr", "rail", "radios", "nearby"}
+                               "cb", "stop_sdr", "rail", "radios", "nearby", "sources", "read_source", "source_switch"}
     for name, action in sq.ACTIONS.items():
         assert action.schema["additionalProperties"] is False
         assert not re.search(r"transmit|send|\btx\b|shell|command|delete|path|file", json.dumps([name, action.about, action.schema]), re.I)
@@ -170,7 +175,7 @@ for name, args in t.EVERY:
 print("clean")
 """
     env = {**os.environ, "PYTHONPATH": str(ROOT), "no_proxy": "", "https_proxy": "http://127.0.0.1:9",
-           "XDG_STATE_HOME": str(tmp_path)}
+           "XDG_STATE_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config")}
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, cwd=ROOT, env=env)
     assert done.stdout.strip().endswith("clean"), done.stdout + done.stderr[-800:]
 
@@ -178,7 +183,8 @@ print("clean")
 EVERY = [("status", {}), ("list_tabs", {}), ("open_tab", {"tab": "SDR"}), ("find_stations", {"query": "Near FM"}),
          ("play_station", {"query": "Near FM"}), ("stop_audio", {}), ("tune", {"mhz": 145.5, "mode": "NFM"}),
          ("cb", {"channel": 19, "band": "uk"}), ("stop_sdr", {}), ("rail", {"name": "GPS", "on": True}),
-         ("radios", {}), ("nearby", {"what": "bluetooth"}), ("play_media", {"what": "next"})]
+         ("radios", {}), ("nearby", {"what": "bluetooth"}), ("play_media", {"what": "next"}),
+         ("sources", {}), ("read_source", {"source": "saved_places"}), ("source_switch", {"source": "saved_places", "who": "local", "on": True})]
 
 
 def test_the_names_it_copies_are_the_apps_own():
@@ -661,6 +667,18 @@ def test_hiss_is_turned_down_further_than_a_station():
     engine.heard_level = lambda: 0
     sq.duck(win, 1.0)
     assert engine.duck == 1.0
+
+
+def test_how_loud_the_kit_is_follows_the_station_the_volume_and_the_duck():
+    win = Win()
+    engine = win.pages["SDR"].sdr
+    engine.heard_level, engine.duck = lambda: 0.0, 1.0
+    assert sq.sounding(win) == 0
+    engine.heard_level = lambda: (.1 * 5) ** .6                          # what the SDR gives for a tenth of full scale
+    assert abs(sq.sounding(win) - .1) < 1e-6
+    engine.duck = .5
+    win.pages["Media"].heard_volume = lambda: .4
+    assert abs(sq.sounding(win) - (.05 + .4 * sq.MEDIA_LOUDNESS)) < 1e-6
 
 
 def test_switching_the_sdr_off_is_a_short_question(qt):

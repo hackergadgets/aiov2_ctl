@@ -2,7 +2,7 @@
 
 KEY = "shortcut_slots"
 TAB = "Shortcuts"
-PREFERRED = ("GPS", "Radio", "Decoders", "Files", "Media", "Local chat", "Map", "Apps", "Settings")
+PREFERRED = ("GPS", "Radio", "Decoders", "Files", "Media", "Local AI", "Map", "Apps", "Settings")
 MAX_ROWS = 32
 
 
@@ -25,10 +25,11 @@ def build_panel(win):
         QAbstractButton, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
         QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
     )
-    from . import apps, data, dialogs, resources, style, tool_index, tour_keys
+    from . import apps, data, dialogs, rail_links, resources, style, tool_index, tour_keys
 
     gap = 8
     descriptions = {entry.tab: entry.text for entry in tool_index.ENTRIES if entry.group == "tab"}
+    descriptions.update((entry.name, entry.text) for entry in tool_index.ENTRIES if entry.name in data.MERGED_TABS)
     icons = {}
 
     def rail_off(name):
@@ -40,7 +41,7 @@ def build_panel(win):
 
     def icon(name):
         if name not in icons:
-            key = {"Local chat": "Terminal", "AI Console": "Terminal", "Map": "GPS"}.get(name, name)
+            key = {"Local AI": "Terminal", "AI Console": "Terminal", "Map": "GPS"}.get(name, name)
             icons[name] = QPixmap(data.tab_icon_path(key, 64) or data.tab_icon_path("Apps", 64) or "")
         return icons[name]
 
@@ -171,6 +172,7 @@ def build_panel(win):
         def refresh(self):
             names = tuple(n for n in win.names if n != TAB)
             values = slots(win.settings, names)
+            names += tuple(n for n in data.MERGED_TABS if rail_links.section_here(win, n))   # a tile saved for one still opens it
             if self.values == values and self.names == names:
                 return
             self.moving = None
@@ -249,6 +251,8 @@ def build_panel(win):
                 self.choose(index)
             elif name in win.names:
                 win.goto(win.names.index(name))
+            elif rail_links.section_here(win, name):
+                win.open_tab(name)
             else:
                 self.refresh()
 

@@ -224,7 +224,7 @@ def test_the_mqtt_bridge_neither_opens_nor_sends_it(stored, monkeypatch):
 
 def test_only_the_page_knows_where_the_plan_is():
     """Anything new that reads the plan has to be added here on purpose."""
-    known = {"ops_agent/comms_plan.py", "ops_gui/comms_plan_page.py"}
+    known = {"ops_agent/comms_plan.py", "ops_gui/comms_plan_page.py", "ops_agent/data_sources.py"}
     named = re.compile(r"\bcomms_plan\b(?!_|=)|comms/plan|PLAN_PATH")
     found = {str(p.relative_to(ROOT)) for folder in ("ops_agent", "ops_gui", "aio_controller")
              for p in (ROOT / folder).rglob("*.py") if named.search(p.read_text(encoding="utf-8"))}

@@ -136,7 +136,7 @@ def test_alert_settings_persist_and_refresh(monkeypatch):
         layout.addWidget(control)
 
     win = SimpleNamespace(settings=settings, flag=settings.get, set_flag=set_flag)
-    widget, refresh = settings_sections.build_platform(
+    widget, refresh = settings_sections.build_sounds(
         win, page, columns, card, onoff, setting, lambda text, muted=False: QLabel(text), QPushButton)
     volume = controls["Alert volume"]
     quiet = controls["Quiet mode"]

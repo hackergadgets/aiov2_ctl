@@ -4,20 +4,20 @@ I keep logs and crash reports on the uConsole. Logging starts on by default on b
 
 ## Checking the settings
 
-Settings, Debug:
+Settings > Debug:
 
 - **Keep a local log** also enables the field log, which can contain exact locations.
 - **Save crash reports** has its own switch. Confirming the switch to beta in the app enables it.
 
 On the Tools tab, under Checks, **Check local models** checks the offline transcription and chat requirements without loading models, downloading files or opening recordings. This check stays separate from the report.
 
-[![Settings, Debug in the ops app](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
+[![Settings > Debug in the ops app](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
 
 ## After a crash
 
 The next time the app starts it shows a notice with two buttons:
 
-- **Report** opens Settings, Debug and prepares the report.
+- **Report** opens Settings > Debug and prepares the report.
 - **Dismiss** hides the notice until there is another crash.
 
 ## Test the kit
@@ -72,4 +72,4 @@ Each crash has a short code, for example `Crash 390557c1: KeyError in wifi_ui.re
 
 ## Deleting it
 
-**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses, saved Flock sightings and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. I save anything I want to keep elsewhere first. Copies of reports saved separately remain where I put them.
+**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses, saved Flock sightings, recent encyclopedia entries and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. Encyclopedia entries I saved are kept. I save anything I want to keep elsewhere first. Copies of reports saved separately remain where I put them.

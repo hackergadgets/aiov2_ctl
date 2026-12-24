@@ -63,9 +63,7 @@ CONSUMERS = {
     "Files": Need(),
     "Comms plan": Need(),
     "Windows": Need(),
-    "Offline maps": Need(),
     "Web access": Need(),
-    "Tool index": Need(),
     # Occupancy runs rtl_power itself under the shared SDR dongle lock, taken on Start, so opening the tab
     # claims nothing; a recording keeps going while you look elsewhere.
     "Occupancy": Need(),

@@ -9,6 +9,8 @@ an entry is worked out from the installer's features report, so it cannot go sta
 """
 from collections import namedtuple
 
+from ops_agent import proven
+
 # Group key, title, what the group means. His "tx" group is gone: this app has one gated, audited transmit path,
 # off by default and with no transmit-capable radio fitted, so unrestricted transmit is the one "left out" entry
 # below. His "later" group is gone too: everything in it is here now.
@@ -81,6 +83,9 @@ _CURATED = (
        "line has the same gated path for headless use."),
     _e("home", "Home", "home dashboard landing rails vitals", "tab", "Home", "",
        "The landing dashboard: what is switched on, the vitals, the radios and any warnings."),
+    _e("kit-works", "What works on my kit", "ready hardware missing part proven tested check features list", "inside", "Help", "",
+       "Each feature, whether its part and its programs are here, and whether it has been seen working on a real signal. "
+       "It switches nothing on to look."),
     _e("shortcuts", "Shortcuts", "shortcuts favourites launcher grid tiles bookmarks quick open", "tab",
        "Shortcuts", "",
        "A grid of your favourite tabs. Choose Edit to assign, move or clear a tile, or to add a row."),
@@ -101,19 +106,19 @@ _CURATED = (
        "cb channel 16 calling frequencies", "tab", "Comms plan", "",
        "Your PACE plan, check-in times, contacts and repeaters in a private file, with a list of UK channels and "
        "who may transmit on each. It listens only."),
-    _e("open-windows", "Open windows", "windows switch close task manager running programs memory processor", "tab",
+    _e("open-windows", "Windows", "open windows switch close task manager running programs memory processor", "tab",
        "Windows", "",
        "A card for each open window with its running time and cost, to switch to or close."),
-    _e("offline-maps", "Offline maps", "offline map tiles cache save area download mbtiles", "tab",
-       "Offline maps", "",
-       "Save map tiles for an area to disk so the Map tab draws it with no signal."),
+    _e("offline-maps", "Offline maps", "offline map tiles cache save area download mbtiles", "inside",
+       "Map", "",
+       "Press Offline maps on the Map tab to save map tiles for an area to disk, so the map draws it with no signal."),
     _e("web-access", "Web access", "phone web access status page local network pairing read only", "tab",
        "Web access", "",
        "A paired phone status page. Read only unless you allow Reduce motion and Edge glow "
        "changes on the kit for this session."),
-    _e("tool-index", "Tool index", "tool index catalogue list search reachable from help", "tab",
-       "Tool index", "",
-       "This searchable index of every tool in the app, enabled under Settings > Platform."),
+    _e("tool-index", "Tool index", "tool index catalogue list search reachable from help", "inside",
+       "Tools", "",
+       "Tools > Tool index: this searchable index of every tool in the app, enabled under Settings > Tabs."),
     _e("apps", "Apps", "apps programs launcher desktop grid tiles games", "tab", "Apps", "",
        "The programs installed on the uConsole as a grid of tiles. It only starts them."),
     _e("wiki", "Wiki", "wiki guides docs help offline manual", "tab", "Wiki", "wiki",
@@ -261,12 +266,13 @@ def registered_entries():
 
     for flag, title, hint in settings_sections.PLATFORM_TOGGLES:
         key = "platform:" + flag
+        where = "Settings > %s." % settings_sections.PAGE_OF_SWITCH[flag]
         existing = next((e for e in entries.values() if e.name == title), None)
         if existing:
-            entries[existing.key] = existing._replace(text=existing.text + " Enable in Settings > Platform.")
+            entries[existing.key] = existing._replace(text=existing.text + " Enable in " + where)
         else:
             entries[key] = _e(key, title, flag.replace("_", " "), "inside", "Settings", "",
-                              "Settings > Platform. " + hint)
+                              where + " " + hint)
     return tuple(entries.values())
 
 
@@ -365,5 +371,5 @@ def rows(query="", group=None, report=None, tabs=()):
         source = visible.get(e.feature, {})
         if st == "installed" and (source.get("usable") is False or source.get("installation") == "partly"):
             st = "incomplete"
-        out.append(dict(e._asdict(), status=st, status_text=STATUS_TEXT[st]))
+        out.append(dict(e._asdict(), status=st, status_text=STATUS_TEXT[st], mark=proven.mark(e.key)))
     return out

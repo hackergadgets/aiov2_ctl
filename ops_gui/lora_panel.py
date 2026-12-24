@@ -847,7 +847,7 @@ def build_panel(win, Switch):
                                  QTableWidget, QTableWidgetItem,
                                  QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
     from .foldertabs import FolderTabWidget
-    from . import ace_controls, dialogs, lorawan_page, mesh_hub, meshcore_link, pixel, quick_replies, style
+    from . import ace_controls, dialogs, lorawan_page, mesh_hub, meshcore_link, pixel, quick_replies, radar, style
 
     class Signals(QObject):
         ready = pyqtSignal(object)
@@ -862,6 +862,7 @@ def build_panel(win, Switch):
             super().__init__()
             self.setMinimumSize(240, 200)
             self.points, self.span, self.radius, self.waiting = [], 1.0, 1.0, True
+            self.names = []                              # where each name was last drawn
 
         def paintEvent(self, _):
             p = QPainter(self)
@@ -891,17 +892,26 @@ def build_panel(win, Switch):
             p.setPen(QPen(QColor("#111111"), 1))
             p.setBrush(QColor("#2e9bff"))
             p.drawEllipse(QPointF(cx, cy), 6, 6)
+            anchors = []
+            metrics = p.fontMetrics()
             for n in self.points:
                 p.setBrush(QColor("#868e96") if n["stale"] else QColor("#37b24d") if n["inside"]
                            else QColor("#f59f00"))
                 x, y = cx + n["x"] * r, cy - n["y"] * r
                 p.drawEllipse(QPointF(x, y), 5, 5)
-                p.setPen(text)
-                p.drawText(QPointF(x + 8, y + 4), f"{n['name'][:14]}  {age_text(n['position_time'])}"
-                           if n.get("position_time") else n["name"][:14])
-                p.setPen(QPen(QColor("#111111"), 1))
+                name = f"{n['name'][:14]}  {age_text(n['position_time'])}" if n.get("position_time") else n["name"][:14]
+                wide = metrics.horizontalAdvance(name) + 2
+                anchors.append({"cx": int(x) + 8 + wide // 2, "top": int(y) + 4 - metrics.ascent(), "w": wide,
+                                "name": name, "text": name, "sure": True, "rank": int(bool(n["stale"]))})
             p.setPen(text)
-            p.drawText(QPointF(10, self.height() - 8), f"Edge of the plot: {distance_text(self.span)}")
+            foot = self.height() - 8
+            laid = radar.place_labels(anchors, self.width(), foot - metrics.ascent(), chip_h=metrics.height(), gap=1)
+            self.names, left_out = laid["chips"], len(laid["tags"])
+            for chip in self.names:
+                cx_, cy_, wide, high = chip["rect"]
+                p.drawText(QRectF(cx_, cy_, wide, high), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, chip["text"])
+            more = f"   {left_out} name{'s' if left_out != 1 else ''} not shown: no room" if left_out else ""
+            p.drawText(QPointF(10, foot), f"Edge of the plot: {distance_text(self.span)}{more}")
             p.end()
 
     class Spark(QWidget):
@@ -1722,7 +1732,7 @@ def build_panel(win, Switch):
             elif not self.allow_on and not self.send_pending:
                 blocked = "Sending is off. Switch on Allow sending in the Mesh tab to use quick replies."
                 if getattr(self.lora, "mesh", "") == "meshcore" and not meshcore_link.meshcore_send_allowed(win):
-                    blocked = "MeshCore is listen only. Allow sending on MeshCore in Settings, Platform first."
+                    blocked = "MeshCore is listen only. Allow sending on MeshCore in Settings > Mesh and GPS first."
             note = self.note.text() if not self.send_pending and time.time() < getattr(self, "note_until", 0) else ""
             where = (f"To everyone on MeshCore {channel}" if getattr(self.lora, "mesh", "") == "meshcore"
                      else composer_line(snap))

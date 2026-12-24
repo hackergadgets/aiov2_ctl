@@ -113,6 +113,7 @@ These are documented plainly so users can make informed decisions.
 - **[Uninstall](Uninstall)**: what is removed, what is left, removing one feature
 - **[Updates and Channels](Updates-and-Channels)**: updating, stable and beta
 - **[OS Compatibility & Requirements](OS-Compatibility-&-Requirements)**
+- **[Without the AIO Board](Without-the-AIO-Board)**: what works on a plain uConsole
 
 **Using it**
 
@@ -123,12 +124,17 @@ These are documented plainly so users can make informed decisions.
 - **[Power & Telemetry](Power-&-Telemetry)**: how power is measured, noise floor, why battery current matters
 - **[Applications](Applications)**: Meshtastic, SDR++, tar1090, PyGPSClient
 - **[Media player](Media-Player)**: the optional tab for local video and audio
+- **[Squelch](Squelch)**: the face you can talk to, Local AI, Claude and Codex, and dictation
+- **[Together](Together)**: places, weather and a local encyclopedia
+- **[Library](Library)**: your own books, read with no network
+- **[Comms Plan](Comms-Plan)**: how your group keeps in touch
 
 **Radios and companions**
 
 - **[GPS](GPS)**: the receiver, the GPS tab, tracks and waypoints
 - **[LoRa Mesh](LoRa-Mesh)**: Meshtastic, the LoRa tab, messages and the radar
 - **[SDR](SDR)**: the receiver, the SDR tab, Bias-T and aircraft
+- **[Occupancy](Occupancy)**: what was busy on a band, and when
 - **[Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth)**: the radios, passive scanning and listening, the wired network
 - **[Companion Devices](Companion-Devices)**: Flipper Zero and ESP32 Marauder boards
 

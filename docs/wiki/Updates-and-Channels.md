@@ -10,9 +10,9 @@ aiov2_ctl --update
 
 Run it as yourself, not with `sudo`. It lists what is waiting, installs it, and keeps the features you have. A tray or ops app that is already open keeps running the old version until you restart it.
 
-In the ops app, Settings, Features has an Update button, and the app shows a notice with "Update now" and "Dismiss" when an update is waiting.
+In the ops app, Settings > Features has an Update button, and the app shows a notice with "Update now" and "Dismiss" when an update is waiting.
 
-If an update was left unfinished, Settings, Features says which kind it is: a newer version fetched into the checkout but never put in place, so the old one is still running, or a new version in place whose installer has not run. Update finishes either.
+If an update was left unfinished, Settings > Features says which kind it is: a newer version fetched into the checkout but never put in place, so the old one is still running, or a new version in place whose installer has not run. Update finishes either.
 
 ## Package and system updates
 
@@ -30,7 +30,7 @@ Reading never uses the network: it looks at the package lists already on the uCo
 
 `--system-updates` marks kernel, firmware and bootloader packages as needing a restart, and shows what a full upgrade would add on top: packages held back, packages newly installed, and any it would remove. `apply` runs `apt-get upgrade`; `apply --full` runs `apt-get full-upgrade`. On battery it refuses unless you add `--on-battery`, since an upgrade that stops half way on a flat battery is worse than waiting. It ends with "Restart needed: yes" or "Restart needed: no".
 
-In the ops app: Settings, Features shows "2 updates" or "1 missing" on a feature that has some, with an Update button, and a "Refresh package lists" button. Settings, Updates shows the system updates and an "Install updates" button.
+In the ops app: Settings > Features shows "2 updates" or "1 missing" on a feature that has some, with an Update button, and a "Refresh package lists" button. Settings > Updates shows the system updates and an "Install updates" button.
 
 ## Channels
 
@@ -60,9 +60,9 @@ aiov2_ctl --channel beta
 aiov2_ctl --channel stable
 ```
 
-In the ops app: Settings, Features, "Switch to beta".
+In the ops app: Settings > Features > "Switch to beta".
 
-[![Settings, Features in the ops app](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
+[![Settings > Features in the ops app](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
 
 Going back to stable returns to the tested version, which is older. What beta set up is not removed. The ops app and console change channel with the rest, since they are in the same checkout.
 
@@ -83,4 +83,4 @@ The checksums sit on the same GitHub account as the release, so they catch a mov
 
 ## Beta and crash reports
 
-Switching to beta in the ops app also turns on saving a crash report on your uConsole if the app crashes. Nothing is sent. You can turn it off in Settings, Debug. See [Reporting Problems](Reporting-Problems).
+Switching to beta in the ops app also turns on saving a crash report on your uConsole if the app crashes. Nothing is sent. You can turn it off in Settings > Debug. See [Reporting Problems](Reporting-Problems).

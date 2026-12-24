@@ -7,7 +7,7 @@ question a tab move asks: "X needs SDR - turn the SDR rail on?". Nothing is swit
 No Qt here: `win` is the main window (or a stand-in in the tests) and `later(ms, fn)` is QTimer.singleShot.
 The window supplies names, snap, settings, rail_busy, ask, say, goto, current_name and arbitrate_rail.
 """
-from . import resources
+from . import data, resources
 
 WAIT_MS = 45000                          # how long a confirmed rail-on may take before the link gives up
 USB_DROPS = "Switching the USB rail can drop the keyboard, a Flipper or a tethered phone for a few seconds."
@@ -19,6 +19,12 @@ def usb_offer_state(rails, declined):
     if (rails or {}).get("USB") != "off":
         return ""
     return "declined" if declined else "offer"
+
+
+def section_here(win, name):
+    """True when `name` was a tab, is now part of another one (data.MERGED_TABS), and can be opened there."""
+    return (data.MERGED_TABS.get(name) in win.names
+            and (name != "Tool index" or bool((getattr(win, "settings", None) or {}).get("tool_index_on"))))
 
 
 def _rails(win):

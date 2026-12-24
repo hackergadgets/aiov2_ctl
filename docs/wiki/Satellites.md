@@ -2,7 +2,7 @@
 
 The Satellites tab lists the satellite passes coming up over your position and lets you tune to one on the shared receiver. It receives only: nothing here can transmit.
 
-The tab is opt-in and off by default. Switch it on in Settings > Platform (Satellite passes). It reads a GPS fix and hands a frequency to the [SDR](SDR), so it needs the SDR and GPS rails on.
+The tab is opt-in and off by default. Switch it on in Settings > Tabs (Satellite passes). It reads a GPS fix and hands a frequency to the [SDR](SDR), so it needs the SDR and GPS rails on.
 
 ## What it shows
 

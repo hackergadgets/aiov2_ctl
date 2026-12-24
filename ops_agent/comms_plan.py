@@ -3,8 +3,9 @@
 It holds a PACE plan (Primary, Alternate, Contingency, Emergency: four ways to make contact, tried in that
 order), the check-in times, the contacts and the repeaters. Names, numbers and meeting arrangements are nobody
 else's business, so the file is written 0600 in a folder of its own that is 0700, a copy that has become more
-open than that is tightened when it is read, and nothing else in the app reads it: not the debug report, not the
-recovery bundle, not the MQTT bridge. There is no export here on purpose.
+open than that is tightened when it is read. The debug report, the recovery bundle and the MQTT bridge never read it.
+An assistant can, through data_sources, but only once the person turns that on or says yes on the screen: it is off for
+Local AI and for Claude and Codex until then. There is no export here on purpose.
 
 No Qt and no radio. Everything takes the path as an argument so it can be tested in a temporary folder.
 """

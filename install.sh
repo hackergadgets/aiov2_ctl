@@ -105,9 +105,9 @@ check_controller() {
 fetch_controller() {
     printf 'Downloading %s\n' "$URL"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' -o "$file" "$URL" || die "the download failed."
+        curl -fsSL --proto '=https' --connect-timeout 30 --speed-limit 200 --speed-time 60 -o "$file" "$URL" || die "the download failed."
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$file" "$URL" || die "the download failed."
+        wget -q --timeout=60 --tries=3 -O "$file" "$URL" || die "the download failed."
     else
         die "neither curl nor wget is installed. Install one with: sudo apt install curl"
     fi
@@ -142,6 +142,41 @@ if [ "$dry" -eq 0 ] && ! command -v git >/dev/null 2>&1 && command -v apt-get >/
     fi
 fi
 
+# Bring the checkout up to date the way aiov2_ctl --update does, with the checkout's own program from before the
+# update: the same release, the same signature check when signed updates are asked for, and the same checksums. A
+# checkout too old to have that routine is pulled as it always was. Prints why when it is not updated.
+update_checkout() {
+    code=0
+    GIT_TERMINAL_PROMPT=0 python3 - "$checkout" <<'PY' || code=$?
+import runpy
+import subprocess
+import sys
+
+repo = sys.argv[1]
+try:
+    tool = runpy.run_path(repo + '/aiov2_ctl.py', run_name='aiov2_ctl')
+    fetch, verify, signed = (tool[name] for name in ('fetch_update_target', 'resolve_verified_commit',
+                                                     'signed_updates_required'))
+    branch = tool['get_git_branch'](repo)
+except (KeyError, SyntaxError):
+    sys.exit(3)
+try:
+    if not branch or branch == 'HEAD':
+        raise RuntimeError('The checkout is not on a branch.')
+    commit, reason = verify(repo, fetch(repo, branch, timeout=300), signed())
+    if reason:
+        raise RuntimeError(reason)
+    if 'release_matches' in tool and not tool['release_matches'](repo, branch, commit):
+        sys.exit(1)
+except (OSError, RuntimeError) as exc:
+    print(f'install.sh: {exc}')
+    sys.exit(1)
+sys.exit(subprocess.call(['git', '-C', repo, 'merge', '--quiet', '--ff-only', commit], stdout=subprocess.DEVNULL) != 0)
+PY
+    [ "$code" -eq 3 ] || return "$code"
+    GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=200 -c http.lowSpeedTime=60 -C "$checkout" pull --ff-only >/dev/null 2>&1
+}
+
 # 3. Find or make a checkout: the one an earlier install recorded, else the usual folder, else ~/aiov2_ctl (where
 # the README has always said to clone it), else a new clone. Each is used only if it is this repository.
 checkout=""
@@ -158,7 +193,7 @@ if command -v git >/dev/null 2>&1; then
             note "using the checkout in $checkout as it is."
         elif [ -n "$(git -C "$checkout" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
             note "$checkout has changes of your own, so it was not updated; installing what is there."
-        elif GIT_TERMINAL_PROMPT=0 git -C "$checkout" pull --ff-only >/dev/null 2>&1; then
+        elif update_checkout; then
             note "updated the checkout in $checkout."
         else
             note "$checkout could not be updated; installing what is there."
@@ -169,7 +204,7 @@ if command -v git >/dev/null 2>&1; then
         note "$DIR is there but is not a checkout of this tool, so it was left alone."
     else
         printf 'Cloning %s into %s\n' "$REPO_URL" "$DIR"
-        if GIT_TERMINAL_PROMPT=0 git clone --quiet "$REPO_URL" "$DIR"; then
+        if GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=200 -c http.lowSpeedTime=60 clone --quiet "$REPO_URL" "$DIR"; then
             checkout=$DIR
         else
             note "the clone failed; downloading the one program file instead."

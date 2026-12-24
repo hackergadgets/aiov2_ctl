@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QPushButton, QTreeWidget, QWidget
 
 from ops_agent import files_store
 from ops_gui import dialogs, media
-from tests._settle import close_widget
+from tests._settle import close_widget, settle
 
 
 @pytest.mark.parametrize("failure", [None, files_store.Denied, OSError, ValueError, "clip", "note", "queued"])
@@ -92,3 +92,31 @@ def test_media_recovery(offline_layout, tmp_path, monkeypatch, failure):
     finally:
         close_widget(page)
         close_widget(win)
+
+
+def test_the_player_slides_down_and_back_without_changing_the_volume_chosen(offline_layout, monkeypatch):
+    Player, Output, saved = Mock(), Mock(), Mock()
+    monkeypatch.setattr(media, "_load_qt", lambda: (Player, Output, QWidget))
+    monkeypatch.setattr(media, "_buffer_output_cls", lambda: None)
+    monkeypatch.setattr(media, "load_volume", lambda *_: 50)
+    monkeypatch.setattr(media, "save_volume", saved)
+    page, set_to = media.build(QWidget()), Output.return_value.setVolume
+    try:
+        assert page.heard_volume() == 0                                   # nothing plays
+        set_to.reset_mock()
+        page.duck(.2)
+        page.duck(.2)
+        assert not set_to.called                                          # it does not jump
+        Player.return_value.playbackState.return_value = Player.PlaybackState.PlayingState
+        assert page.heard_volume() == 1                                   # still loud until the slide is over
+        seen = [1.0]
+        set_to.side_effect = seen.append
+        assert settle(until=lambda: abs(seen[-1] - .2) < 1e-6)
+        assert len(seen) >= 8 and all(0 < a - b < .101 for a, b in zip(seen, seen[1:])) and abs(page.heard_volume() - .2) < 1e-6
+        page.duck(1.0)
+        assert settle(until=lambda: seen[-1] == 1.0) and not saved.called
+        count = len(seen)
+        settle(stable=6)
+        assert len(seen) == count                                         # and then it rests
+    finally:
+        close_widget(page)

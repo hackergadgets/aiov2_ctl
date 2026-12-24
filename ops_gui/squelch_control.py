@@ -1,28 +1,33 @@
-"""What Squelch may do for you, and nothing else: read status, open a tab, play a station, tune the receiver, and ask
-to switch a rail. An assistant in the app calls run() or run_async(); one outside it uses the app's private socket.
+"""What Squelch may do for you, and nothing else: read status, open a tab, play a station, tune the receiver, read the
+data sources that are switched on, and ask to switch a rail. An assistant in the app calls run() or run_async(); one
+outside it uses the app's private socket.
 
-It only receives. Nothing here can send, open a shell, change a setting or read a file, and the tabs that can are not
-in TABS. A rail is switched only after a yes, on the screen or spoken in a conversation. The LoRa rail is never switched on here, because its
-service starts sending by itself. The tools and their rules are in ops_agent.toolbox, and every caller ends up in run()
+It only receives. Nothing here can send or open a shell, and the tabs that can are not in TABS. Saved data is read only
+through ops_agent.data_sources, which has a switch for each source: one for Local AI, one for Claude and Codex. A caller on the
+socket is always taken to be Claude or Codex. The only settings changed here are those switches, off at once or on
+after a yes. A rail is switched only after a yes, on the screen or spoken in a conversation. The LoRa rail is never switched
+on here, because its service starts sending by itself. The tools and their rules are in ops_agent.toolbox, and every caller ends up in run()
 or run_async(), which check them. Importing this needs no Qt, NumPy or app: tools/aio-mcp.py uses send()."""
 import json
 import sys
 import threading
 import time
 
-from ops_agent import toolbox
+from ops_agent import data_sources as ds, toolbox
+from ops_agent.data_sources import LOCAL, OUTSIDE
 from ops_agent.toolbox import problem
 
 REQUEST = "squelch"
 MAX_REQUEST = 4096
 HISS = .03                                  # the SDR's level in a conversation when no station is coming in
+MEDIA_LOUDNESS = .15                        # how loud music and speech are at full volume, 0 to 1. Only their volume is known
 WAKE_S = 4                                  # from the SDR's power coming on until its receiver answers
 ANSWER_S = 150                              # how long a caller outside waits: a question may be on the screen
 
 TABS = ("Home", "Shortcuts", "Wi-Fi", "Bluetooth", "Network", "Power", "Marauder", "GPS", "LoRa", "SDR", "Radio",
-        "Decoders", "Satellites", "Occupancy", "Favourites", "Files", "Tool index", "Flipper", "Map", "Offline maps",
+        "Decoders", "Satellites", "Occupancy", "Favourites", "Files", "Flipper", "Map",
         "Apps", "Windows", "Tools", "Comms plan", "Everything", "Credits", "Help", "Wiki", "Library", "Ghost hunt",
-        "IGA", "Media", "Together", "Local chat")
+        "IGA", "Media", "Together", "Local AI")
 BROWSER = "https://all.api.radio-browser.info"              # public domain, kept by its community
 TAB_RAIL = {"GPS": "GPS", "LoRa": "LORA", "SDR": "SDR", "Radio": "SDR", "Bluetooth": "USB"}
 TAB_PORT = {"GPS": "gps", "LoRa": "lora", "SDR": "sdr", "Radio": "sdr", "Wi-Fi": "wifi", "Bluetooth": "bt",
@@ -115,17 +120,27 @@ def battery_words(win):
     return f"The battery is at {percent:.0f} percent{' and charging' if state == 'CHARGING' else ''}."
 
 
-def do_status(win):
-    on = [label(name) for name, state in rails(win).items() if state == "on"]
-    parts = [f"The {win.current_name()} tab is open.",
-             (f"Rails on: {', '.join(on)}." if on else "All the rails are off.") if rails(win) else
-             "The rails have not been read yet."]
+def off_words(source, who):
+    """What an assistant is told in place of a reading whose switch is off."""
+    return f"{ds.SOURCES[source].title} is switched off for {READER[who]}. Ask for it with read_source {source}."
+
+
+def do_status(win, who=LOCAL):
+    """What is open and playing, and what the switches of the matching sources let this asker have."""
+    saved = settings_of(win)
+    battery, radios = (ds.allowed(saved, key, who) for key in ("battery", "radios"))
+    parts = [f"The {win.current_name()} tab is open."]
+    if battery or radios:                                   # both sources say which radios have power
+        on = [label(name) for name, state in rails(win).items() if state == "on"]
+        parts.append((f"Rails on: {', '.join(on)}." if on else "All the rails are off.") if rails(win) else
+                     "The rails have not been read yet.")
     engine = sdr_engine(win)
-    parts.append(f"The SDR is on {sdr_words(engine)} with its sound {'on' if engine.audio_enabled else 'off'}."
+    parts.append(off_words("radios", who) if not radios else
+                 f"The SDR is on {sdr_words(engine)} with its sound {'on' if engine.audio_enabled else 'off'}."
                  if engine else "The SDR is not running.")
-    battery = battery_words(win)
-    if battery:
-        parts.insert(0, battery)
+    charge = battery_words(win) if battery else off_words("battery", who)
+    if charge:
+        parts.insert(0 if battery else len(parts), charge)
     state, what = station_playing(win)
     parts.append(f"The player is playing {what}." if state and state["playing"] else "The player is not playing.")
     return result(True, " ".join(parts))
@@ -136,9 +151,17 @@ def do_list_tabs(win):
 
 
 def do_open_tab(win, tab):
-    name = next((known for known in TABS if known.casefold() == tab.strip().casefold()), None)
+    from . import data, rail_links
+    name = next((known for known in (*TABS, *data.MERGED_TABS) if known.casefold() == tab.strip().casefold()), None)
     if name is None:
         return refused("Squelch cannot open that tab.")
+    if name in data.MERGED_TABS:                                # once a tab, now part of another
+        place = data.MERGED_TABS[name]
+        if not rail_links.section_here(win, name):
+            return refused(f"{name} is not here. It is part of the {place} tab and may be switched off in Settings.")
+        if not win.open_tab(name) or win.current_name() != place:
+            return refused(f"{name} did not open.")
+        return result(True, f"{name} is open, in the {place} tab.", "tab", name, "", TAB_PORT.get(place))
     if name not in win.names:
         rail = TAB_RAIL.get(name)
         if rails(win).get(rail) == "off":
@@ -237,6 +260,16 @@ def duck(win, part):
     change = getattr(win.pages.get("Media"), "duck", None)
     if change is not None:
         change(part)
+
+
+def sounding(win):
+    """How loud the kit is playing at this moment, 0 to 1 of full scale, once it is turned down. His own voice is not in it."""
+    engine, level = sdr_engine(win), 0.0
+    if engine is not None:
+        heard = float(getattr(engine, "heard_level", lambda: 0)())
+        level = heard ** (1 / .6) / 5 * float(getattr(engine, "duck", 1.0))      # sdr._note_heard, the other way round
+    volume = getattr(win.pages.get("Media"), "heard_volume", lambda: 0.0)()
+    return min(1.0, level + volume * MEDIA_LOUDNESS)
 
 
 def hush_player(win):
@@ -664,14 +697,164 @@ def ask_link(win, server, tool, sends):
             lambda: result(True, "Allowed once."))
 
 
-ASKS = {"rail": ask_rail, "link": ask_link}                                   # every tool of kind "ask", and the only way to do one
-
-
 def aloud(win):
     """Squelch's view while its microphone is open, so that a question can be asked and answered by voice, else None."""
     from . import squelch_view
     view = squelch_view.opened(win)
     return view if view is not None and view.ears is not None else None
+
+
+# ---- data sources: what an assistant may read
+
+ASKER = {LOCAL: "Local AI", OUTSIDE: "Claude or Codex"}
+READER = {LOCAL: "Local AI", OUTSIDE: "Claude and Codex"}
+SLOW = "Knowledge"                                          # the group of sources that never need the window
+EXACT_KEY = ds.EXACT_KEY                                    # the switch for ds.EXACT, beside the sources' own
+NO_SOURCE = "There is no such source. The sources tool lists them."
+
+
+def settings_of(win):
+    return getattr(win, "settings", None) or {}
+
+
+def keep(win, key, value):
+    from . import squelch_view
+    squelch_view.save(win, key, value)
+
+
+def do_sources(win, who):
+    return result(True, ds.listing(settings_of(win)))
+
+
+def source_question(win, source, who):
+    """What the screen asks when an assistant wants a source whose switch is off."""
+    parts = [f"{ASKER[who]} wants to read {source.title}. {source.about}".rstrip(".") + "."]
+    if who == OUTSIDE:
+        parts.append("What it reads leaves the uConsole and goes to the company behind that assistant.")
+        if source.positions:
+            parts.append("Exact positions are included." if settings_of(win).get(ds.EXACT) is True else
+                         "Positions are given as the nearest town.")
+    else:
+        parts.append("It stays on this uConsole.")
+    return " ".join(parts) + "\n\nOnce allows this one time. Always switches it on."
+
+
+def not_allowed(win, who, source):
+    """Why this caller may not read this source now, after asking the person when its switch is off, or None."""
+    known = ds.SOURCES.get(source)
+    if known is None:
+        return refused(NO_SOURCE)
+    if not ds.allowed(settings_of(win), source, who):
+        why = held_up(win, "source_switch")                 # one question at a time
+        if why:
+            return refused(why)
+        win._squelch_busy = True
+        try:
+            answer = win.ask_which(source_question(win, known, who), "Let an assistant read this?",
+                                   (("Once", "once"), ("Always", "always")))
+        finally:
+            win._squelch_busy = False
+        if getattr(win, "_closing", False):
+            return refused("The app is closing.")
+        if not take_answer(win, who, source, answer):
+            return refused(f"The person at the uConsole said no, so {known.title} was not read.")
+    return None
+
+
+def take_answer(win, who, source, answer):
+    """Act on "once" or "always". False for anything else."""
+    if answer == "always":
+        keep(win, ds.SETTING, ds.switched(settings_of(win), source, who, True))
+    elif answer == "once":
+        ds.once(source, who)
+    return answer in ("once", "always")
+
+
+def to_ask_about(win, question):
+    """The switched-off source that best fits a question for Local AI, when the person can be asked about it now, else ''."""
+    from ops_agent import squelch_agent
+    saved = settings_of(win)
+    key = next((key for key in ds.wanted(question, saved, LOCAL, len(ds.SOURCES)) if not ds.allowed(saved, key, LOCAL)), "")
+    if not key or ds.said_no(key, LOCAL) or squelch_agent.silenced() or held_up(win, "source_switch"):
+        return ""
+    return key if squelch_agent.local_model() else ""       # with no model here, nobody would read it
+
+
+def ask_to_read(win, source, then):
+    """Ask whether Local AI may read a switched-off source for the question being asked. then(True) after a yes. In a
+    conversation it is asked and answered by voice. A no is remembered until the app is started again."""
+    view = aloud(win)
+    if view is None:
+        why = not_allowed(win, LOCAL, source)
+        if why and not getattr(win, "_closing", False):
+            ds.say_no(source, LOCAL)
+        return then(why is None)
+    known = ds.SOURCES[source]
+
+    def answered(answer):
+        win._squelch_busy = False
+        if answer == "no":                                  # silence is not a no, only not a yes
+            ds.say_no(source, LOCAL)
+        then(take_answer(win, LOCAL, source, answer))
+    win._squelch_busy = True                                # one question at a time
+    about = f"{ASKER[LOCAL]} wants to read {known.title}. It stays on this uConsole."
+    view.ask_aloud(f"{about} Once, always or no?", answered, view.once_always_no, "Was that once, always or no?")
+
+
+def read_from(win, saved, who, source, query):
+    from types import SimpleNamespace
+    return result(*ds.gather(SimpleNamespace(win=win, settings=saved), saved, source, who, query))
+
+
+def do_read_source(win, who, source, query=""):
+    return not_allowed(win, who, source) or read_from(win, settings_of(win), who, source, query)
+
+
+def later_read_source(win, done, who, source, query=""):
+    """As do_read_source, with the slow ones, which are only books and saved files, read off the Qt thread. One whose
+    switch went off in the meantime is not handed over."""
+    why, saved = not_allowed(win, who, source), dict(settings_of(win))
+    if why or ds.SOURCES[source].group != SLOW:
+        return done(why or read_from(win, saved, who, source, query))
+    from . import media
+
+    def over(got):
+        if isinstance(got, Exception):
+            return done(failed(got))
+        if ds.taken_back(saved, settings_of(win), source, who):
+            return done(refused(f"{ds.SOURCES[source].title} was switched off while it was being read, so it was not passed on."))
+        done(got)
+    media.in_background(lambda: read_from(None, saved, who, source, query), over)
+
+
+def ask_source(win, source, who, on):
+    """Off is done at once. On is a question, whoever asked."""
+    exact = source == EXACT_KEY
+    if not exact and source not in ds.SOURCES:
+        return refused(NO_SOURCE)
+    if exact and who != OUTSIDE:
+        return refused("Exact positions have a switch only for Claude and Codex. Local AI stays on this uConsole.")
+    title = "exact positions" if exact else ds.SOURCES[source].title
+    now = settings_of(win).get(ds.EXACT) is True if exact else ds.allowed(settings_of(win), source, who)
+
+    def switch():
+        if exact:
+            keep(win, ds.EXACT, on)
+        else:
+            keep(win, ds.SETTING, ds.switched(settings_of(win), source, who, on))
+        return result(True, f"{READER[who]} can now have {title}." if on else f"{READER[who]} can no longer have {title}.")
+    if not on:
+        ds.spend(source, who)                               # a yes that was not used yet goes too
+    if now == on:
+        return result(True, f"{READER[who]} {'can already' if on else 'already cannot'} have {title}.")
+    if not on:
+        return switch()
+    leaves = " What is read leaves the uConsole and goes to the company behind that assistant." if who == OUTSIDE else ""
+    return (f"An assistant asks to let {READER[who]} have {title} from now on.{leaves} Allow it?",
+            f"The person at the uConsole said no, so {READER[who]} still cannot have {title}.", switch)
+
+
+ASKS = {"rail": ask_rail, "link": ask_link, "source_switch": ask_source}      # every tool of kind "ask", and the only way to do one
 
 
 def do_ask(win, tool, args):
@@ -765,15 +948,16 @@ def failed(exc):
 def told(name, got):
     """Every result passes here once: noted by name only, and kept to a sensible length."""
     threading.Thread(target=toolbox.note, args=(name, got["ok"]), name="squelch-note", daemon=True).start()
-    return dict(got, text=toolbox.plain(got["text"]))
+    return dict(got, text=toolbox.fitted(name, got["text"]))
 
 
-def run(win, name, args):
-    return told(name, run_now(win, name, args))
+def run(win, name, args, who=LOCAL):
+    return told(name, run_now(win, name, args, who))
 
 
-def run_now(win, name, args):
-    """Do one action now. One that must wait for the receiver says so; the network ones need run_async()."""
+def run_now(win, name, args, who=LOCAL):
+    """Do one action now. `who` is the caller by its route, never by its word: OUTSIDE for the socket. One that must wait
+    for the receiver says so; the network ones need run_async()."""
     try:
         why = problem(name, args) or held_up(win, name)
         if why:
@@ -782,8 +966,10 @@ def run_now(win, name, args):
             return refused("Looking up a station takes a moment, so it cannot be answered at once.")
         if name in ("tune", "cb"):
             return do_receive(win, tuned_with(name, args))
+        if name in ("status", "sources", "read_source"):
+            return {"status": do_status, "sources": do_sources, "read_source": do_read_source}[name](win, who, **args)
         if name in READS:
-            return {"status": do_status, "list_tabs": do_list_tabs, "radios": do_radios, "nearby": do_nearby}[name](win, **args)
+            return {"list_tabs": do_list_tabs, "radios": do_radios, "nearby": do_nearby}[name](win, **args)
         win._squelch_busy = True                            # a question on the screen lets other requests in
         try:
             if toolbox.TOOLS[name].kind == toolbox.ASK:
@@ -795,11 +981,16 @@ def run_now(win, name, args):
         return failed(exc)
 
 
-def run_async(win, name, args, done):
+def run_async(win, name, args, done, who=LOCAL):
     """Do one action and give done(result) once, on the Qt thread, when it has really happened."""
     slow = {"find_stations": later_find_stations, "play_station": later_play_station, "play_media": later_play_media, "rail": later_rail}
+    if name == "read_source" and not problem(name, args) and not held_up(win, name):
+        try:
+            return later_read_source(win, lambda got: done(told(name, got)), who, **args)
+        except Exception as exc:
+            return done(told(name, failed(exc)))
     if problem(name, args) or name not in ("tune", "cb", *slow):
-        return done(run(win, name, args))
+        return done(run(win, name, args, who))
     try:
         why = held_up(win, name)
     except Exception as exc:
@@ -861,7 +1052,7 @@ def request(win, message):
             show_off(win, asked["action"], got["card"])
         later.send(json.dumps(got))
     from PyQt6.QtCore import QTimer
-    QTimer.singleShot(0, lambda: run_async(win, asked["action"], asked["args"], tell))
+    QTimer.singleShot(0, lambda: run_async(win, asked["action"], asked["args"], tell, OUTSIDE))
     return later
 
 

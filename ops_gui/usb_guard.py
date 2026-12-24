@@ -77,15 +77,18 @@ def run_detection(before, after, sag_v=DEFAULT_SAG_V):
                         before.get("volts"), after.get("volts"), sag_v)
 
 
-def warning_text(wiki_url=WIKI_URL):
-    """The plain-words warning shown for an affected unit."""
+def warning_text(wiki_url=WIKI_URL, still_on=False):
+    """The plain-words warning shown for an affected unit. `still_on`: switching the rail back off failed."""
+    left = ("The USB rail could NOT be switched off again and may still be on. Switch it off now with "
+            "'aiov2_ctl USB off'. If that fails too, save your work and shut the unit down. "
+            if still_on else "The USB rail has been left OFF to keep this unit stable. ")
     return (
         "This unit's internal USB rail cannot safely power the internal Wi-Fi and "
         "Bluetooth card. On this earlier AIO hardware the rail is current-limited "
         "(Rset, about 1 A), and when the MT7921 Wi-Fi+Bluetooth card starts "
         "Bluetooth the current spike browns the rail out: the USB controller "
         "resets, the card drops off the bus, and the unit can even power down. "
-        "The USB rail has been left OFF to keep this unit stable. The newer AIO "
+        + left + "The newer AIO "
         "hardware fixes this; if you have swapped to a fixed board, clear this "
         "with 'aiov2_ctl --usb-rail-clear'.\n"
         "See the Troubleshooting wiki (the USB rail / Rset section): " + wiki_url
@@ -174,13 +177,13 @@ def guard_usb_on(sample, turn_off, sag_v=DEFAULT_SAG_V, path=None, mark=None):
 
     `sample()` returns the (before, after) sample dicts (it owns the wait between
     them). If the brown-out symptom is seen, mark the unit affected, call
-    `turn_off()` to drop the rail again, and return the warning text. Otherwise
+    `turn_off()` to drop the rail again, and return the warning text, which says so
+    when `turn_off()` returns a failure code. Otherwise
     leave the rail on and return "". The marking and the rail toggle are injected
     so this stays testable with fakes."""
     before, after = sample()
     if run_detection(before, after, sag_v):
         (mark or mark_affected)(path)
-        turn_off()
-        return warning_text(WIKI_URL)
+        return warning_text(WIKI_URL, still_on=bool(turn_off()))
     return ""
 

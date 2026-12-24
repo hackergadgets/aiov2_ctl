@@ -28,6 +28,7 @@ _aiov2_ctl()
         --measure
         --install
         --installer
+        --extras
         --apply
         --features
         --system-updates

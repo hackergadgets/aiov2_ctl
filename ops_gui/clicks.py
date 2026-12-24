@@ -253,15 +253,17 @@ def context_menu_items(kind, state):
         items.append(("copy", "Copy position"))
     elif kind == "now_playing":
         source = s.get("source")
-        if source in ("Media", "Radio"):
+        if source in ("Media", "Radio", "SDR"):
+            named = source if source == "SDR" else source.lower()
             if s.get("toggle"):
-                items.append(("toggle", ("Pause " if s.get("playing") else "Play ") + source.lower()))
+                items.append(("toggle", ("Pause " if s.get("playing") else "Play ") + named))
             if s.get("stop_playback") and not s.get("stopped"):
-                items.append(("stop_playback", "Stop " + source.lower()))
+                items.append(("stop_playback", "Stop " + named))
             if s.get("play_next"):
                 items.append(("play_next", "Next station" if source == "Radio" else "Next item"))
             if s.get("switch"):
-                items.append(("switch", "Switch to " + ("Media" if source == "Radio" else "Radio")))
+                other = s["switch"] if isinstance(s["switch"], str) else "Media" if source == "Radio" else "Radio"
+                items.append(("switch", "Switch to " + other))
         items.append(("drawer", "Close now playing" if s.get("expanded") else "Open now playing"))
     elif kind == "app_tile":
         items.append(("open", "Open"))

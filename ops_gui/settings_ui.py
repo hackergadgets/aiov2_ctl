@@ -693,6 +693,14 @@ def build_settings(win, Bridge_signals):
     right.addStretch(1)
     lay.addStretch(1)
     sub.addTab(scroll, "General")
+
+    switch_pages = {}       # name -> (page, refresh) for the pages in settings_sections.SWITCH_PAGES
+
+    def add_switch_page(name, build):
+        switch_pages[name] = build(win, page, columns, card, onoff, setting, label, button)
+        sub.addTab(switch_pages[name][0], name)
+
+    add_switch_page("Tabs", settings_sections.build_tabs)
     modes_page, win.refresh_kit_modes = kit_modes.editor(win, page, card, label, button)
     sub.addTab(modes_page, "Kit modes")
 
@@ -751,6 +759,7 @@ def build_settings(win, Bridge_signals):
     notifications, refresh_notifications = settings_sections.build_notifications(
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(notifications, "Notifications")
+    add_switch_page("Sounds", settings_sections.build_sounds)
 
     dash_page = dashboard.build_page(win)
     switch_checkboxes(dash_page)
@@ -764,9 +773,11 @@ def build_settings(win, Bridge_signals):
     lora, ack_box = settings_sections.build_lora(win, texts, page, card, onoff, setting, label, MESH_ACK_HINT,
                                                  choices, lambda *a, **k: run_text(*a, **k), button)
     sub.addTab(lora, "LoRa")
+    add_switch_page("Mesh and GPS", settings_sections.build_mesh_gps)
 
     wifi = settings_sections.build_wifi(win, texts, page, card, onoff, setting, label)
     sub.addTab(wifi, "Wi-Fi")
+    add_switch_page("Network", settings_sections.build_network)
 
     watch_settings, refresh_watch = settings_sections.build_watchlist(win, page, card, onoff, setting, label, button)
     sub.addTab(watch_settings, "Watch list")
@@ -787,9 +798,8 @@ def build_settings(win, Bridge_signals):
     sub.addTab(flipper, "Flipper")
     follow_companion(win, Bridge_signals, sub, flipper)
 
-    platform, refresh_platform = settings_sections.build_platform(
-        win, page, columns, card, onoff, setting, label, button)
-    sub.addTab(platform, "Platform")
+    add_switch_page("Phones", settings_sections.build_phones)
+    add_switch_page("Steam", settings_sections.build_steam)
 
     # Tools you use, as opposed to preferences you set, have a tab of their own.
     from . import tools_panel
@@ -821,7 +831,8 @@ def build_settings(win, Bridge_signals):
                 elif entry and entry["key"].startswith("tools-"):
                     tool_tabs.setCurrentWidget(tool_pages[tools_panel.CHECKS])
                 elif entry and entry["key"].startswith("platform:"):
-                    sub.setCurrentWidget(platform)
+                    name = settings_sections.PAGE_OF_SWITCH[entry["key"].removeprefix("platform:")]
+                    sub.setCurrentWidget(switch_pages[name][0])
                 elif entry and entry["key"].startswith("feature:"):
                     sub.setCurrentWidget(feature_page)
 
@@ -861,6 +872,12 @@ def build_settings(win, Bridge_signals):
                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     setting(v, "The installer window", "Does several at once, shows the full plan first, and repairs what is "
                                        "missing.", window_b)
+    extras_b = button("Open extras")
+    extras_b.clicked.connect(lambda: subprocess.Popen(["aiov2_ctl", "--extras", "--window"], start_new_session=True,
+                                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    setting(v, "Extras from other people", "Programs this project cannot carry itself, such as Kismet and the Kiwix "
+                                           "reader. Nothing is ticked for you, and you see the exact commands first.",
+            extras_b)
     lists_b = button("Refresh package lists")
     setting(v, "Package lists", updates.REFRESH_HELP, lists_b)
     v = card("Updates", right)
@@ -1705,15 +1722,16 @@ def build_settings(win, Bridge_signals):
     clear_b = button("Delete")
 
     def do_clear():
-        if win.ask("Delete app and field logs, crash reports, remembered Bluetooth addresses, Flock sightings and all "
-                   "Everything sessions, including bookmarks, recovery files and CSV, GPX and GeoJSON exports?"):
+        if win.ask("Delete app and field logs, crash reports, remembered Bluetooth addresses, Flock sightings, the "
+                   "encyclopedia's recent entries and all Everything sessions, including bookmarks, recovery files and CSV, GPX and "
+                   "GeoJSON exports? Saved encyclopedia entries are kept."):
             n = reports.clear_all()
             texts["crashes"].setText(f"Deleted {n} file(s).")
             preview.clear()
 
     clear_b.clicked.connect(do_clear)
-    setting(v, "Delete local data", "Logs, crash reports, remembered Bluetooth addresses, Flock sightings and Everything "
-            "sessions with their saved exports.", clear_b)
+    setting(v, "Delete local data", "Logs, crash reports, remembered Bluetooth addresses, Flock sightings, recent "
+            "encyclopedia entries and Everything sessions with their saved exports. Saved encyclopedia entries are kept.", clear_b)
 
     # A deliberately unadvertised operator control for the opt-in Wi-Fi+ feature. It is NOT on the Features
     # list (features.visible keeps it off, on or off) and nothing points at it: it is revealed only by a
@@ -1922,7 +1940,8 @@ def build_settings(win, Bridge_signals):
         texts["fieldlog"].setVisible(bool(note))
         n = len(reports.pending_crashes())
         set_text(texts["crashes"], f"{n} saved crash report(s) on this device." if n else "No crash reports saved.")
-        refresh_platform()
+        for _page, refresh_switches in switch_pages.values():
+            refresh_switches()
         refresh_measured()
         refresh_probes()
         set_text(texts["captures"], scans_text())

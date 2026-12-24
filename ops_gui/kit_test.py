@@ -651,7 +651,8 @@ def make_overlay():
             from .kit_results import Results
             for widget in (self.title, self.skip_button, self.dismiss_button, self.description, self.bar, self.nav):
                 widget.hide()
-            self.ended = Results(self.card, self.results, tally(self.results), self.early, self.saved, self.close_up, self.report)
+            self.ended = Results(self.card, self.results, tally(self.results), self.early, self.saved, self.close_up, self.report,
+                                 self.works)
             self.card.layout().addWidget(self.ended)
             self.ended.show()                               # a layout gives no room to what has not been shown
             if getattr(self, "face", None) is not None:
@@ -679,6 +680,11 @@ def make_overlay():
             prepare = getattr(self.win, "prepare_report", None)
             if callable(prepare):
                 prepare()
+
+        def works(self):
+            from . import kit_works_page
+            self.close_up()
+            kit_works_page.open(self.win)
 
         def dismiss(self):
             """The close key, End and Escape: the first one ends the test, the next closes the results."""
@@ -835,14 +841,19 @@ def send(message, name=None, wait_s=20, most=400):
     Qt's: the python3 first on a person's PATH may be another environment's, with no Qt in it."""
     import socket
     from . import single_instance
-    # where QLocalServer puts a socket that was given a name and not a path
-    where = os.path.join(os.environ.get("TMPDIR") or "/tmp", name or single_instance.server_name())
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    for where in single_instance.places(name or single_instance.server_name()):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(wait_s)
         try:
             sock.connect(where)
+            if single_instance.peer_uid(sock) == os.getuid():   # the old place is one that anybody can put a socket in
+                break
         except OSError:
-            return None
+            pass
+        sock.close()
+    else:
+        return None
+    with sock:
         try:
             sock.sendall(message.encode() + b"\n")
             got = b""

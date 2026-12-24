@@ -5,8 +5,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "aio_controller"
 # Dependencies precede consumers so default argument expressions work just as in the package.
-MODULES = ("config", "common", "desktop", "service", "gpio", "adsb_feed", "sdr_owner", "devices", "telemetry",
-           "flipper_tools", "status", "power", "battery_size", "light_sleep", "release_check", "install", "gui", "network", "modem", "fixes",
+MODULES = ("config", "common", "rootcode", "desktop", "service", "gpio", "adsb_feed", "sdr_owner", "devices", "telemetry",
+           "flipper_tools", "status", "power", "battery_size", "light_sleep", "release_check", "install", "extras", "gui", "network", "modem", "fixes",
            "cli")
 
 

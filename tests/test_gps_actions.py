@@ -88,6 +88,14 @@ class CurrentFixTests(unittest.TestCase):
                 self.assertFalse(gps.fix_is_valid(tpv))
 
 
+def action_page(**parts):
+    """A page with the real way of saying how a press went."""
+    page = SimpleNamespace(status=mock.Mock(), **parts)
+    page.tell = lambda text: handler("ops_gui/gps_panel.py", "LivePage", "tell", time=gps.time,
+                                     NOTE_SECONDS=gps_panel.NOTE_SECONDS)(page, text)
+    return page
+
+
 class PanelActionTests(unittest.TestCase):
     def test_no_fix_reading_displays_the_last_position_with_its_age(self):
         with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
@@ -135,7 +143,7 @@ class PanelActionTests(unittest.TestCase):
         with mock.patch.object(gps.time, "time", return_value=100.0) as clock:
             engine, _ = receiver()
             clipboard, save = mock.Mock(), mock.Mock()
-            page = SimpleNamespace(gps=engine, tpv=engine.last_tpv, status=mock.Mock())
+            page = action_page(gps=engine, tpv=engine.last_tpv)
             clock.return_value += gps.FIX_TTL + 1
             copy = handler("ops_gui/gps_panel.py", "LivePage", "copy",
                            QApplication=SimpleNamespace(clipboard=lambda: clipboard))
@@ -147,7 +155,7 @@ class PanelActionTests(unittest.TestCase):
 
     def test_unconfirmed_waypoint_does_not_raise_or_retry(self):
         engine, _ = receiver()
-        page = SimpleNamespace(gps=engine, status=mock.Mock())
+        page = action_page(gps=engine)
         save = mock.Mock(side_effect=OSError("private path"))
         track = mock.Mock()
         action = handler("ops_gui/gps_panel.py", "LivePage", "save", save_waypoint=save,
@@ -163,7 +171,7 @@ class PanelActionTests(unittest.TestCase):
         with mock.patch.object(gps.time, "time", return_value=100.0):
             engine, _ = receiver(mode=2)
             clipboard, save = mock.Mock(), mock.Mock(return_value="waypoints.csv")
-            page = SimpleNamespace(gps=engine, tpv={"lat": 0, "lon": 0}, status=mock.Mock())
+            page = action_page(gps=engine, tpv={"lat": 0, "lon": 0})
             copy = handler("ops_gui/gps_panel.py", "LivePage", "copy",
                            QApplication=SimpleNamespace(clipboard=lambda: clipboard))
             save_action = handler("ops_gui/gps_panel.py", "LivePage", "save", save_waypoint=save,

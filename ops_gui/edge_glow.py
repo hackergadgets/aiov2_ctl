@@ -227,6 +227,13 @@ class EdgeGlow(QWidget):
             return QRect(0 if edge == "left" else self.width() - _DEPTH, start, _DEPTH, end - start)
         return QRect(start, 0 if edge == "top" else self.height() - _DEPTH, end - start, _DEPTH)
 
+    def marks(self):
+        """[(edge, rectangle)] of every mark that is drawn, for what must keep clear of them."""
+        if self.isHidden():
+            return []
+        return [(port["edge"], self._geometry(port)) for port in self._ports
+                if self.expansion or port["edge"] not in ("left", "bottom")]
+
     def _plate(self, port, rect):
         """Where the device icon sits: upright, centred on the socket, just inside its stripes."""
         edge = port["edge"]

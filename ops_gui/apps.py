@@ -597,7 +597,7 @@ def steam_pad_review(entry, settings):
     if existing:
         lines.append("An existing SDL layout takes priority over Apps.")
     elif settings.get(pad.SETTING) is not True:
-        lines.append("Apps mapping is off. See Settings > Platform > uConsole gamepad for Steam.")
+        lines.append("Apps mapping is off. See Settings > Steam > uConsole gamepad for Steam.")
     else:
         lines.append("Apps will supply its D-pad and face buttons on the next launch.")
     if shutil.which(argv[0]) == "/usr/bin/steamlink":
@@ -608,7 +608,7 @@ def steam_pad_review(entry, settings):
             lines.append("An existing SDL mapping file is configured. Apps cannot override saved face buttons.")
         elif (not existing and pad.SDL_CONFIG + "_FILE" not in os.environ
                 and settings.get(pad.SETTING) is True and settings.get(pad.PREFER_LINK) is not True):
-            lines.append("If B and X are swapped, see Settings > Platform > Prefer uConsole buttons in Steam Link.")
+            lines.append("If B and X are swapped, see Settings > Steam > Prefer uConsole buttons in Steam Link.")
     else:
         lines.append("Saved layouts are checked only for the native Raspberry Pi launcher.")
     lines.append("Quit and reopen Steam Link from Apps after changes. Test the controls in the client.")

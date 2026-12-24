@@ -65,13 +65,16 @@ def add(win, refresh):
 
 def one(win, link, refresh):
     from . import dialogs
-    picked = dialogs.menu(win, [("Try it", "try"), ("Turn off" if link.on else "Turn on", "switch"), ("Remove", "remove")],
+    picked = dialogs.menu(win, [("Try it", "try"), ("Turn off" if link.on else "Turn on", "switch"),
+                                ("Ask me only before a change" if link.ask else "Ask me every time", "ask"), ("Remove", "remove")],
                           link.shown, f"{link.where()}\n{'In use' if link.on else 'Off'}", cancel="Back")
     try:
         if picked == "try":
             test(win, link)
         elif picked == "switch":
             mcp_links.switched(link.name, not link.on)
+        elif picked == "ask":
+            mcp_links.changed(link.name, ask=not link.ask)
         elif picked == "remove" and dialogs.confirm(win, f"Remove {link.shown}? Its address and any key are deleted from this "
                                                          "uConsole.", "Remove an MCP server", yes="Remove"):
             mcp_links.removed(link.name)

@@ -254,15 +254,17 @@ class UninstallPackagesTests(unittest.TestCase):
         self.assertNotIn("--purge", argv)
         self.assertNotIn("autoremove", argv)
 
-    def uninstall(self, args, outcome="done"):
+    def uninstall(self, args, outcome="done", meta=None, also=(), answer="y"):
         said, calls = Said(), []
         st = {"user": "someone", "home": "/home/someone", "installed": {"gpsd", "git"}, "present": set(),
               "unavailable": set()}
 
         def execute(plan, ctx, say):
             return [(s, outcome, "") for s in plan]
-        code = a.uninstall_command(args, state=st, execute=execute, ask=lambda _: "y", isatty=True, euid=0,
-                                   say=said, forget=lambda *x: None, meta={"features": ["core", "gps"]},
+        code = a.uninstall_command(args, state=st, execute=execute, ask=lambda _: answer, isatty=True, euid=0,
+                                   say=said, forget=lambda *x: None,
+                                   meta={"features": ["core", "gps"]} if meta is None else meta,
+                                   look=lambda argv: {"upgrade": [], "install": [], "remove": ["gpsd", *also]},
                                    remove_call=lambda argv, **kw: calls.append(argv) or 0)
         return code, said.text(), calls
 
@@ -281,6 +283,31 @@ class UninstallPackagesTests(unittest.TestCase):
         code, out, calls = self.uninstall(["--only", "gps", "--packages", "--dry-run"])
         self.assertEqual(calls, [])
         self.assertIn("gpsd", out)
+
+    def test_a_feature_this_installer_never_recorded_keeps_its_packages(self):
+        for meta in ({"features": ["core"]}, {}):
+            code, out, calls = self.uninstall(["--packages", "--yes"], meta=meta)
+            self.assertEqual((code, calls), (0, []))
+            self.assertIn("No package needs removing", out)
+
+    def test_it_stops_when_other_packages_would_go_too_unless_the_person_agrees(self):
+        ask = ["--only", "gps", "--packages"]
+        for args, answer in (([*ask, "--yes"], "y"), (ask, "n")):
+            code, out, calls = self.uninstall(args, also=["my-chart-plotter:arm64"], answer=answer)
+            self.assertEqual(calls, [])
+            if "--yes" in args:
+                self.assertEqual(code, 1)
+                self.assertIn("my-chart-plotter", out)
+                self.assertIn("No package was removed", out)
+        code, out, calls = self.uninstall(ask, also=["my-chart-plotter"])
+        self.assertEqual((code, calls), (0, [a.apt_remove_argv(["gpsd"])]))
+
+    def test_a_rehearsal_that_fails_removes_nothing(self):
+        def broken(argv):
+            raise a.InstallError("dpkg was interrupted")
+        said = []
+        self.assertFalse(a._removal_agreed(["gpsd"], True, lambda _: "y", said.append, broken))
+        self.assertIn("dpkg was interrupted", said[0])
 
     def test_a_feature_that_failed_keeps_its_packages(self):
         _, _, calls = self.uninstall(["--only", "gps", "--packages", "--yes"], outcome="failed")

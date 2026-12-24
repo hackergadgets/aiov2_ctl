@@ -242,7 +242,8 @@ def test_it_does_not_repeat_itself_and_only_speaks_up_when_slow(monkeypatch):
     said, clock = [], [100.0]
     monkeypatch.setattr(sv.time, "monotonic", lambda: clock[0])
     me = SimpleNamespace(win=SimpleNamespace(settings={sv.VOICE: True}), isVisible=lambda: True, phase="idle", job=None,
-                         voice=SimpleNamespace(say=said.append), last_said=("", 0.0), asking_since=None, updates=0, pending=None)
+                         voice=SimpleNamespace(say=said.append), last_said=("", 0.0), asking_since=None, updates=0, pending=None,
+                         choosing=False)
     me.speak = lambda text: sv.View.speak(me, text)
 
     def at(when):
@@ -255,7 +256,11 @@ def test_it_does_not_repeat_itself_and_only_speaks_up_when_slow(monkeypatch):
     me.speak("A guide is running.")
     assert len(said) == 2
     said.clear()
-    me.phase = "asking"
+    me.phase, me.choosing = "asking", True                  # a question on the screen is not him being slow
+    for second in range(270, 300):
+        at(float(second))
+    assert said == []
+    me.choosing = False
     for second in range(300, 480):
         at(float(second))
     assert said == ["Still working on it.", "Still waiting for an answer.", "This one is taking a while. Press Stop to give up."]

@@ -8,6 +8,17 @@ from . import settings_sections
 
 TAB = "Tools"
 UTILITIES, CHECKS, ROOM = "Utilities", "Checks", "Room check"
+INDEX = "Tool index"
+
+
+def sync_index(win, tabs):
+    """Add the tool index after the tool groups, or take it away, to match its switch."""
+    page = win.pages[INDEX]
+    index = tabs.indexOf(page)
+    if win.flag("tool_index_on") and index < 0:
+        tabs.insertTab(3, page, INDEX)
+    elif not win.flag("tool_index_on") and index >= 0:
+        tabs.removeTab(index)
 
 
 def build(win, signals, tabs, page, columns, card, onoff, setting, label, button):

@@ -80,6 +80,7 @@ aiov2_ctl --battery [--json]
 aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]
 aiov2_ctl --report [--save FILE] [--issue-url]
 aiov2_ctl --app [status | restart | log [-n 200]]
+aiov2_ctl --what-works
 aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | together | all] [--yes]
 ```
 
@@ -91,6 +92,7 @@ aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | together | all] [--yes]
   the saved reports, log and sessions.
 - `--report` prints the same report the app's Debug page prepares, and can save it to a file or print a
   pre-filled issue link.
+- `--what-works` lists each feature as ready, bench tested, to set up or missing a part. It switches nothing on. See [What works on my kit](Ops-App#what-works-on-my-kit).
 - `--kit-test` runs the [kit test](Reporting-Problems#test-the-kit) in the open Ops app, waits and prints the results.
   The app asks on screen before it switches a rail on. `--yes` answers that from here. It exits with 0 when nothing
   failed, 1 when something did and 2 when it could not run.
@@ -613,7 +615,7 @@ sudo aiov2_ctl --fixes apply --only ant2 --yes # apply one consent-only fix by n
 ## Privileges
 
 - Anything run as root only ever executes the installed copy, `/usr/local/bin/aiov2_ctl`, which only root can change. A boot-rail or similar command run from a checkout in your home refuses and tells you to install first.
-- `sudo aiov2_ctl --setup-sudoers` adds `/etc/sudoers.d/aiov2_ctl` so the tray can change boot rails, the boot device and the `meshtasticd` and `readsb` services without a password. The rules are exact commands with no wildcards and are checked with `visudo` before they are written. `sudo aiov2_ctl --setup-sudoers --remove` takes them away.
+- `sudo aiov2_ctl --setup-sudoers` adds `/etc/sudoers.d/aiov2_ctl` so the tray can change boot rails, the boot device and the `meshtasticd` and `readsb` services without a password. The rules are exact commands with no wildcards and are checked with `visudo` before they are written. Those commands load code only from `/usr/local/lib/aiov2_ctl`, which the installer fills and only root can change, never from your checkout. `sudo aiov2_ctl --setup-sudoers --remove` takes them away.
 - Set `"require_signed_updates": true` in the system config to require a signed commit. Stable and beta also require a signed annotated release tag in this mode. Missing or unsigned releases block the update and channel switch. User settings cannot disable the system requirement.
 
 ## Radio, sensing and platform commands

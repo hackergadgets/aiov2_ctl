@@ -5,7 +5,8 @@ buttons picks the section, one list shows it, and Enter or A on a row does the o
 a channel. Listening hands a frequency to the SDR tab the way Favourites does, so the usual receiver and rail
 questions still apply. It is receive only.
 
-What is in the plan stays on this page. It is never passed to win.say() or the notifier, because those can end up
+This page keeps what is in the plan to itself. An assistant can read it only through ops_agent.data_sources, which is off
+until the person turns it on or says yes on the screen. It is never passed to win.say() or the notifier, because those can end up
 in the app log and the log goes into the debug report.
 """
 import time

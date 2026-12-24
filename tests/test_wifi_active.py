@@ -352,14 +352,6 @@ class LogAndKillTests(unittest.TestCase):
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             self.assertEqual(os.stat(caps).st_mode & 0o777, 0o700)
 
-    def test_kill_steps_cover_every_child_tool_term_then_kill(self):
-        steps = wa.kill_steps("wlan1")
-        tools = {s[-1] for s in steps}
-        for t in ("aireplay-ng", "mdk4", "hcxdumptool", "hostapd", "dnsmasq", "kismet", "bettercap"):
-            self.assertIn(t, tools)
-        self.assertTrue(any(s[1] == "-TERM" for s in steps))
-        self.assertTrue(any(s[1] == "-KILL" for s in steps))
-
 
 class ControllerCmdTests(unittest.TestCase):
     def test_transmit_needs_authorisation_and_target(self):

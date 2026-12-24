@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 from PyQt6.QtWidgets import QApplication, QWidget
-from ops_gui import app, style
+from ops_gui import app, nowplaying, style
 from ops_gui.nowplaying import NowPlayingDrawer
 
 
@@ -30,6 +30,11 @@ def test_radio_lifecycle_keeps_audio_between_tabs():
     win.names.remove("Radio")
     sync(win)
     win.radio_off.assert_called_once()
+
+
+@pytest.fixture(autouse=True)
+def settings_elsewhere(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
 
 
 @pytest.mark.parametrize("depth", [False, True])
@@ -69,7 +74,7 @@ def test_drawer_state_controls_and_auto_pip(depth):
         QApplication.processEvents()
         assert not drawer.grab().isNull()
         drawer.tab.click()
-        assert drawer.x() == -drawer.WIDTH
+        assert (drawer.x(), drawer.width()) == (0, drawer.TAB) and not drawer.panel.isVisible()
     finally:
         win.close()
         style.set_depth_controls(old)
@@ -146,9 +151,11 @@ def test_drawer_reads_album_art_and_latest_playing_source():
 
 
 @pytest.mark.parametrize("theme,motion", [("light", False), ("dark", True)])
-def test_edge_extends_on_hover_and_opens_on_activation(theme, motion):
+def test_edge_opens_on_a_resting_pointer_and_on_activation(theme, motion, monkeypatch):
     from PyQt6.QtCore import Qt, QPoint
     from PyQt6.QtTest import QSignalSpy, QTest
+
+    monkeypatch.setattr(nowplaying, "DWELL_MS", 0)
 
     def settled(animation):
         if animation.state() == animation.State.Running:
@@ -169,18 +176,15 @@ def test_edge_extends_on_hover_and_opens_on_activation(theme, motion):
         assert win.childAt(centre) is edge
         assert win.childAt(centre + QPoint(drawer.TAB, 0)) is not edge
         QTest.mouseMove(edge, edge.rect().center())
-        settled(edge.slide)
-        assert edge.width() - 2 == drawer.PEEK and not drawer.panel.isVisible()
-        assert win.childAt(centre + QPoint(drawer.TAB, 0)) is edge
-        QTest.mouseMove(win, QPoint(550, 400))
-        settled(edge.slide)
-        assert edge.width() - 2 == drawer.TAB
-        QTest.mouseClick(edge, Qt.MouseButton.LeftButton)
+        QTest.qWait(30)
         settled(drawer.animation)
-        assert drawer.x() == 0 and edge.isChecked() and drawer.panel.isVisible()
-        # The grip is part of the panel. No line or button face splits their surfaces.
+        assert drawer.expanded and not drawer.pinned and drawer.panel.isVisible()
+        QTest.mouseClick(edge, Qt.MouseButton.LeftButton)
+        assert drawer.expanded and drawer.pinned                      # the press says yes to what the pointer opened
+        assert drawer.x() == 0 and edge.isChecked()
+        # The grip is part of the panel. No line splits their surfaces.
         image = drawer.grab().toImage()
-        for x in range(drawer.WIDTH - 3, drawer.WIDTH + 2):
+        for x in range(drawer.panel.x() - 3, drawer.panel.x() + 4):
             assert image.pixelColor(x, edge.geometry().center().y()).name() == style.TOKENS[theme]["panel"]
         win.settings["reduce_motion"] = True
         edge.setFocus()
@@ -247,9 +251,6 @@ def test_tucked_activity_clears_upper_left_and_usb(height):
         edge = drawer.tab
         top = edge.mapTo(win, edge.rect().topLeft()).y()
         assert top > 162 and top + edge.height() < round(282 * height / 480)
-        # Keep the hover lip above the first SDR caption on short screens.
-        edge.set_extent(drawer.PEEK)
-        assert top + edge.height() <= height - 238
         state = {"frequency": 98.0, "playing": True}
         radio = SimpleNamespace(now_playing_state=lambda: state)
         drawer.sync(None, radio, "Home")
@@ -391,11 +392,8 @@ def test_edge_states_progress_and_audio_fallback(theme):
         active = edge.grab().toImage()
         assert active != idle and not edge.beat.isActive()
         assert "song" in edge.accessibleDescription()
-        edge.peek(True)
-        assert edge.width() == drawer.PEEK + 2
         state.update(playing=False, status="Paused")
         drawer.sync(page, None, "Home")
-        edge.peek(False)
         paused = edge.grab().toImage()
         assert paused != idle and paused != active
         state.update(status="Stopped")
@@ -425,7 +423,7 @@ def test_drawer_settles_at_resized_position_after_slide():
         win.resize(1280, 480)
         drawer.reposition()
         drawer.animation.setCurrentTime(drawer.animation.duration())
-        assert drawer.pos() == drawer.target()
+        assert drawer.part == 1 and drawer.panel.isVisible()
         assert drawer.geometry().bottom() < win.height()
     finally:
         win.close()

@@ -1,8 +1,8 @@
 # aiov2_ctl
 
-Power, radio and field tools for the HackerGadgets AIO v2 board in the uConsole. The MIT-licensed project includes the `aiov2_ctl` command, a system tray controller, the full-screen PyQt6 Ops app and a terminal Ops console.
+Power, radio and field tools for the HackerGadgets AIO v2 board in the uConsole. A good part of it also works [without the board](#without-the-aio-board). The MIT-licensed project includes the `aiov2_ctl` command, a system tray controller, the full-screen PyQt6 Ops app and a terminal Ops console.
 
-The app is receive-first. The onboard RTL-SDR is a receiver. The separate radio transmission tools use one gated, audited path through `ops_agent/txguard.py`. The Transmit tab previews a dry run. A real CLI send requires suitable transmit hardware, explicit `--yes` and a successful guard check. Ordinary mesh messaging and explicitly authorised network operations have their own controls.
+The app is receive-first. The onboard RTL-SDR is a receiver. The separate radio transmission tools use one gated, audited path through `ops_agent/txguard.py`. The kit has no transmit radio of its own. The Transmit tab previews frames without sending them, and its HAM key works only with a transmit radio added, a callsign set and **Allow sending** on. A real CLI send requires suitable transmit hardware, explicit `--yes` and a successful guard check. Ordinary mesh messaging and explicitly authorised network operations have their own controls.
 
 Original code and AIO v2 hardware by **Vileer (Vileer / Hacker Gadgets)**, with subsequent MIT-licensed contributions.
 
@@ -13,17 +13,44 @@ Original code and AIO v2 hardware by **Vileer (Vileer / Hacker Gadgets)**, with 
 - **Decoders:** operational cards for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB and SAME; recording-based EPIRB and TETRA decoding; receive-only sub-GHz survey and saved remote classification. Other cards report tool readiness. External decoder tools and suitable antennas are needed.
 - **Wi-Fi and Bluetooth:** Wi-Fi scans, channel survey, monitor-mode listening and one wardrive export system. Wi-Fi > Sense combines signal variation, supported CSI input and presence visualisations. Bluetooth scan rows include device names and decoded advertisements.
 - **Network:** wired link status, authorised diagnostics, optional passive traffic monitoring and MQTT bridge status. Optional paired HTTPS web access serves read-only kit status.
-- **GPS and maps:** position, tracks, cached maps, shared Map and Offline maps download controls, and optional GPS time discipline.
+- **GPS and maps:** position, tracks, cached maps, saving map areas for offline use from the Map tab, and optional GPS time discipline.
 - **Mesh and companions:** Meshtastic, optional MeshCore, Flipper Zero and passive ESP32 Marauder scans.
 - **Saved items and media:** one saved-items store for SDR stations, Radio presets and Favourites, and a shared capture catalogue for Files and Media. Local music and video, notes and capture management. A global now-playing drawer controls Media and FM Radio across tabs, with video picture-in-picture.
-- **Desktop:** app launcher and apt/Flathub Store with Greenlight (Xbox cloud and home streaming), Moonlight, Steam and Steam Link suggestions, interactive terminal, AI Console for an installed Claude Code or Codex CLI, offline Wiki and IGA browser. Pixel and Spectral skins, optional depth controls, themed I/O edge glow, guided introduction and section tours, and a borderless status bar. Credits beside Help offers rolling credits on Play.
+- **Desktop:** app launcher and apt/Flathub Store with Greenlight (Xbox cloud and home streaming), Moonlight, Steam and Steam Link suggestions, interactive terminal, an AI Console that installs, signs in to and runs Claude Code or Codex, offline Wiki and IGA browser. Pixel and Spectral skins, optional depth controls, themed I/O edge glow, guided introduction and section tours, and a borderless status bar. Credits beside Help offers rolling credits on Play.
+- **Assistants and reading:** [Squelch](#squelch), a face you can talk or type to, [Together and a local encyclopedia](#together-library-and-the-local-encyclopedia), and an offline Library for PDF, EPUB, text, Markdown and Kiwix books.
 - **Performance:** cached theme assets and tab painting, deferred recolouring, cached decoder tool discovery and less idle work.
+
+### Squelch
+
+Squelch is a small pixel face you can talk or type to. He opens tabs, tunes the SDR, plays radio stations and your own music, and can hold a conversation. He is off until you turn on **Show Squelch** in Settings > Accessibility. The microphone listens only after you ask it to, and speech is turned into text on the uConsole.
+
+- Fixed rules answer common requests offline.
+- **Local AI** is an optional model that runs on the uConsole, with no account and no internet. It is a download of about 1.2 GB and needs 4 GB of memory.
+- **Claude** and **Codex** can answer the rest once you have signed in to one. Your words then go over the internet to that company, and Squelch asks before the first time.
+
+You choose what the assistants can read. Every source on the uConsole, from the battery to your saved places, has one switch for Local AI and one for Claude and Codex. Anything private starts off. When an assistant wants a source that is off, the screen asks you: once, always or no. Squelch cannot transmit, and switching a power rail always asks you first. See [Squelch, Voice and Dictation](docs/wiki/Squelch.md).
+
+### Together, Library and the local encyclopedia
+
+- **Together** is an optional tab for my site [to.gether.earth](https://to.gether.earth): look up and compare places, see their weather, daylight and local time, and find radio stations and KiwiSDR receivers near them.
+- **The local encyclopedia** remembers what you open there, so it can be read and searched later with no network. You can save a place for good, and add its Wikipedia summary.
+- **Library** reads your own PDF, EPUB, text, Markdown and Kiwix books with no network, and opens each one where you left it.
+
+See [Together](docs/wiki/Together.md) and [Library](docs/wiki/Library.md).
+
+### Extras from other people
+
+Some programs the app can use have other licences or come from other package sources, so I cannot ship them. The last step of the installer window, **Extras**, lists them: Kismet, the Kiwix reader, newer decoder programs and more, with who makes each, its licence and where it comes from. Nothing is ticked for you, and you see the exact commands before anything runs. From a terminal, use `aiov2_ctl --extras`. See [Installation](docs/wiki/Installation.md#extras-from-other-people).
+
+### Without the AIO board
+
+You do not need the board for the app itself. On a plain uConsole the desktop side works: Media, Terminal, Apps, Files, Library, Together, Squelch, the AI Console, the wiki and more. Plug in a USB RTL-SDR and the SDR tab appears too. The GPS and LoRa tabs, and the power rail switches, are for the board. See [Without the AIO Board](docs/wiki/Without-the-AIO-Board.md).
 
 Availability depends on installed features, enabled settings, connected hardware and external tools. See the [Ops app guide](docs/wiki/Ops-App.md) and [wiki index](docs/wiki/_Sidebar.md) for controls and requirements.
 
 ## Install and update
 
-Use a uConsole with the HackerGadgets **AIO v2** board, Debian or Raspberry Pi OS (Bookworm or Trixie), or a Debian-derived distribution such as Kali, Python 3.11 or later and either `pinctrl` or the supported gpiod tools. Kali maps to Debian 13 for Meshtastic packages. HackerGadgets-only packages are skipped when their repository is unavailable. The GPIO map is specific to AIO v2. The original AIO v1 has no supported GPIO profile. Check the board revision before using the rail controls.
+Use a uConsole, ideally with the HackerGadgets **AIO v2** board, running Debian or Raspberry Pi OS (Bookworm or Trixie) or a Debian-derived distribution such as Kali. You need Python 3.11 or later, and either `pinctrl` or the supported gpiod tools for the power rails. Kali maps to Debian 13 for Meshtastic packages. HackerGadgets-only packages are skipped when their repository is unavailable. The GPIO map is specific to AIO v2. The original AIO v1 has no supported GPIO profile. Check the board revision before using the rail controls.
 
 Install prerequisites through apt if needed, then run the installer as your normal desktop user:
 
@@ -34,14 +61,17 @@ sh install.sh
 
 The installer uses a checkout (normally `~/aiov2_ctl-ace`) and asks for root when installing. The app and console run as your own user. A checkout is needed for the full app and automatic updates.
 
-The features described here are on the beta channel. To select it and update:
+It shows its plan and asks before it changes anything. A first run selects most features. Use `sh install.sh --pick` to choose them yourself. Anything that downloads 100 MB or more asks a second time.
+
+To update later:
 
 ```sh
-aiov2_ctl --channel beta
 aiov2_ctl --update
 ```
 
-Stable follows main; beta follows beta. Updates show incoming changes and ask before installing, and preserve your installed feature selection. Use `aiov2_ctl --channel stable` to return to stable and `aiov2_ctl --channel --json` to inspect the current channel.
+Updates show incoming changes and ask before installing, and preserve your installed feature selection.
+
+There are two channels. **Stable** follows the main branch, which is what the command above installs. **Beta** follows the beta branch, where new work lands first and is less tested. `aiov2_ctl --channel beta` switches to beta, `aiov2_ctl --channel stable` goes back, and `aiov2_ctl --channel` says which one you are on.
 
 ```sh
 aiov2_ctl --features
@@ -49,18 +79,22 @@ aiov2_ctl --install --dry-run
 aiov2_ctl --installer
 ```
 
-The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console appears when Claude Code or Codex is on PATH at startup. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
+The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console tab is always there. With neither Claude Code nor Codex installed, it is where you install one. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
 
 ### Desktop troubleshooting
 
 - If PyQt6 is installed through apt but cannot be imported, check `which python3`. The PyGPSClient installer may put its virtualenv first on PATH. The tray retries with system Python automatically.
 - On GNOME (including Ubuntu 24.04), install `gnome-shell-extension-appindicator` through apt, enable it in GNOME Extensions and sign out and back in if needed. Without a tray, the controller opens a fallback window. You can also launch **uConsole Ops** from the application menu.
 
-### Install a local wheel
+### Install with pip
 
-Build the distribution with `python3 -m build` on a machine with the Python
-build tools. This development package has not been published. From the source
-folder, use a virtual environment to install the resulting wheel.
+The package is on PyPI as [`aiov2-ctl`](https://pypi.org/project/aiov2-ctl/).
+`sh install.sh --pip` puts it in a virtual environment of its own and then runs
+its setup. It is updated less often than the checkout, which I recommend for most people.
+
+To try a wheel of your own, build it with `python3 -m build` on a machine with
+the Python build tools. From the source folder, use a virtual environment to
+install the result.
 
 ```sh
 python3 -m venv --system-site-packages ~/.local/share/aiov2_ctl/venv
@@ -106,7 +140,7 @@ Use `aiov2_ctl --help` for the full command list. Each of the following commands
 | `--lorawan` | Read the open headers of LoRaWAN frames on the LoRa radio. Receive only. Pauses Meshtastic with `--yes` and starts it again after. |
 | `--transmit` | Build and validate frames or request a guarded send; defaults to a dry run. |
 
-The controller discovers battery and mains supplies by their sysfs type, preferring the original battery when present. To select different supplies explicitly, set `"power_supplies": {"battery": "battery-name", "ac": "charger-name"}` in the system JSON configuration. Names correspond to directories under `/sys/class/power_supply`. The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.
+The controller discovers battery and mains supplies by their sysfs type, preferring the original battery when present. To choose them yourself, see [Board and power supply selection](#board-and-power-supply-selection). The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.
 
 Run `aiov2_ctl --version` for the development version and SHA-256 fingerprint of the running controller. Stable and beta update checks prefer the newest reachable channel release tag (`vX.Y.Z` or `vX.Y.Z-beta.N` respectively), falling back to the branch head when that channel has no releases unless signed updates are required. Signed mode requires a signed annotated release tag and a signed commit.
 

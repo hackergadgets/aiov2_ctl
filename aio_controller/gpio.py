@@ -175,9 +175,10 @@ class GpioController:
         backend = GpioController.gpio_backend()
         if backend == "gpiod":
             argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major())
+        elif backend is None:
+            print(GPIO_TOOL_HINT, file=sys.stderr)
+            return 1
         else:
-            if backend is None:
-                print(GPIO_TOOL_HINT, file=sys.stderr)
             argv = ["pinctrl", "set", str(pin), "op", "dh" if state else "dl"]
         status = call_command(argv, timeout=5)
         mark_rails_changed()                     # the tray and the ops app show the change at once
@@ -279,10 +280,11 @@ def _cell_volts_now() -> float | None:
     return summary.get("ocv") if summary else None
 
 
-def usb_rail_on_guarded() -> int:
+def usb_rail_on_guarded(say: Callable[[str], object] = print) -> int:
     """Turn the USB rail on, watching for the brown-out symptom on a not-yet-seen unit.
     A marked unit is enabled as asked (the app pre-warns and the user chose to override); an unmarked unit is
-    sampled once and, if it browns out, marked affected and switched straight back off."""
+    sampled once and, if it browns out, marked affected and switched straight back off. Fails when the rail could
+    not be switched back off. `say` is given anything the person has to know."""
     from .devices import MT7921_USB_ID
     from .install import usb_ids_present
     guard = _usb_guard_module()
@@ -292,8 +294,8 @@ def usb_rail_on_guarded() -> int:
         status = GpioController.set_feature("USB", True)
         if status:
             return status
-        print("Note: this unit is marked affected by the USB-rail brown-out issue "
-              "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
+        say("Note: this unit is marked affected by the USB-rail brown-out issue "
+            "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
         return 0
     if guard.is_checked():
         # already watched once on this unit with no symptom: enable straight away, no delay
@@ -312,13 +314,18 @@ def usb_rail_on_guarded() -> int:
     # fixed hardware. (symptom_seen keeps its voltage path for a future under-load monitor.)
     before = {"card": card_mid, "volts": None, "resets": None}
     after = {"card": card_after, "volts": None, "resets": None}
-    note = guard.guard_usb_on(lambda: (before, after),
-                              lambda: GpioController.set_feature("USB", False))
+    off = 0
+
+    def turn_off() -> int:
+        nonlocal off
+        off = GpioController.set_feature("USB", False)
+        return off
+    note = guard.guard_usb_on(lambda: (before, after), turn_off)
     if note:
-        print(note)
+        say(note)
     else:
         guard.mark_checked()        # clean watch: remember it so later enables are instant
-    return 0
+    return 1 if off else 0
 
 
 def usb_rail_check_command(args: Sequence[str]) -> int:

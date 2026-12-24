@@ -15,12 +15,13 @@ from PyQt6.QtGui import QBitmap, QBrush, QColor, QPainter, QPixmap, QRegion
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea,
                              QVBoxLayout, QWidget)
 
-from ops_agent import dictate, ears, squelch_agent, squelch_words, toolbox, voice
+from ops_agent import dictate, ears, mcp_links, squelch_agent, squelch_words, toolbox, voice
 
 from . import (ace_controls, data, dialogs, dither, focusnav, kit_face, pixelicon, skin, squelch_body as him, squelch_cards,
-               squelch_head, squelch_stage, style, usb_kind)
+               squelch_dance, squelch_head, squelch_stage, style, usb_kind, volume_ui)
 
 NAME = "Squelch"
+LOUD_WIDE = 136                                             # the volume in the corner of his face view
 KEYS_STAY = 5                                               # seconds his face's keys stay once nothing moves
 ON, VOICE, AGENT, TOLD = "squelch_on", "squelch_voice", "squelch_agent", "squelch_told"
 FULL, HEAD, GUIDANCE = "squelch_full", "squelch_head", "squelch_guidance"
@@ -43,15 +44,26 @@ MOODS = {him.LISTENING: kit_face.LISTENING, him.STOPPED: kit_face.LISTENING, him
 NO = re.compile(r"\b(?:no|nope|nah|not|don't|do not|cancel|stop|leave it|never ?mind|wait)\b")
 YES = re.compile(r"(?:squelch )?(?:yes|yeah|yep|yup|yea|aye|sure|ok|okay|please do|go ahead|go on|go for it|do it|allow it|that's fine|"
                  r"of course|absolutely|definitely|please)\b.{0,40}")
+ALWAYS = re.compile(r"(?:squelch )?(?:(?:yes|yeah|yep|ok|okay) )?(?:please )?always(?: please| allow it| allow)?")
+ONCE = re.compile(r"(?:squelch )?(?:(?:yes|yeah|yep|ok|okay) )?(?:just |only )?(?:this |the )?once(?: please| only| this time)?")
 WAIT_S = 25                                                 # for a spoken yes or no
-TALKED_OVER, HIS_TURN, IN_CHAT = 0.0, .1, .15               # the radio's level while a person talks, while he does, and between
+# How loud a radio, music or a film is beside a conversation, as a part of its own level.
+IN_CHAT = .5                                                # between turns: easy to hear
+HIS_TURN = .2                                               # while he speaks: under his voice
+TALKED_OVER = .12                                           # while a person speaks, so the speech reader hears them
+YES_OR_NO = .08                                             # while a spoken yes or no is waited for
+HOLD_S = .6                                                 # it comes back up only this long after the speech ends
+RADIO = "squelch_radio"                                     # the setting that scales all of those
+RADIO_LEVELS = {"quiet": .5, "balanced": 1.0, "loud": 1.6}
+RADIO_CHOICES = (("quiet", "Quiet"), ("balanced", "Balanced"), ("loud", "Loud"))
+VOICE_LOUDNESS = .12                                        # his voice at its usual volume, 0 to 1 of full scale
 SPEECH = "speech"
-SETUP_NAMES = {SPEECH: "speech", squelch_agent.LOCAL: "the local model", squelch_agent.CLAUDE: "Claude Code", squelch_agent.CODEX: "Codex"}
+SETUP_NAMES = {SPEECH: "speech", squelch_agent.LOCAL: "Local AI", squelch_agent.CLAUDE: "Claude Code", squelch_agent.CODEX: "Codex"}
 WHERE = {SPEECH: "Media has a Transcribe key that sets it up. It stays on this device.",
          squelch_agent.LOCAL: "It is in Settings, under Features. It works with no internet once it is there, and asks before the download.",
          squelch_agent.CLAUDE: "The AI Console installs it and signs you in. You need your own Claude account.",
          squelch_agent.CODEX: "The AI Console installs it and signs you in. You need your own ChatGPT account."}
-PLACES = ((squelch_agent.LOCAL, "Local model", "On this device, with no internet"), (squelch_agent.CLAUDE, "Claude Code", "With your Claude account"),
+PLACES = ((squelch_agent.LOCAL, "Local AI", "On this device, with no internet"), (squelch_agent.CLAUDE, "Claude Code", "With your Claude account"),
           (squelch_agent.CODEX, "Codex", "With your ChatGPT account"))
 
 
@@ -72,6 +84,11 @@ def go_to_setup(win, what):
 def saved_agent(settings):
     value = (settings or {}).get(AGENT)
     return value if value in squelch_agent.NAMES else squelch_agent.AUTO
+
+
+def saved_radio(settings):
+    value = (settings or {}).get(RADIO)
+    return value if isinstance(value, str) and value in RADIO_LEVELS else "balanced"
 
 
 def speaks(settings):
@@ -239,8 +256,9 @@ class View(QWidget):
         self.instead = ""                                   # what to say if an assistant cannot do better
         self.last_said, self.asking_since, self.updates = ("", 0.0), None, 0
         self.ears, self.reading, self.later, self.cut = None, 0, "", False
+        self.radio_part, self.lowered, self.kit_level = 1.0, 0.0, 0.0      # what is played now, when it was last wanted low, how loud
         self.chat_turn, self.stirred, self.spoke_at = 0, time.monotonic(), 0.0
-        self.earlier = []                                   # [(when, asked, answered)] of the last few
+        self.earlier = []                                   # [(when, asked, answered, private)] of the last few
         self.passing = ("", 0.0)                            # a state shown for a moment, and until when
         self.shown, self.shown_since, self.still_face = him.READY, time.monotonic(), None
         self.lines, self.picture, self.picture_key = [], None, None
@@ -368,10 +386,15 @@ class View(QWidget):
         self.swap_key = self.key("Just face", self.swap, 130, self.stage)
         self.to_chat = self.key("Chat", lambda: self.fill(False), 110, self.stage)
         self.to_chat.setToolTip("Show the words, and type")
+        self.data_key = self.key("Data", self.show_data, 110, self.stage)
+        self.data_key.setToolTip("Choose what Local AI, Claude and Codex can read")
         self.big_close = self.key("Close", lambda: close(win), 110, self.stage)
         self.moved = time.monotonic()                       # when the pointer or a key last moved
         self.veil = Veil(self.head)                         # his keys go under it, square by square
-        for key in self.big_keys():
+        self.loud = volume_ui.VolumeBar(stacked=True, key=(26, 24))      # the uConsole's volume, in the corner of his face view
+        self.loud.setParent(self.head)
+        self.loud.setFixedSize(LOUD_WIDE, 48)
+        for key in (*self.big_keys(), self.loud, *self.loud.findChildren(QWidget)):
             key.setMouseTracking(True)
             key.installEventFilter(self)
         self.head.setMouseTracking(True)
@@ -386,7 +409,8 @@ class View(QWidget):
         self.timer.timeout.connect(self.tick)
         self.checked = 0.0
         self.next = []                                      # the rest of a request with two parts
-        self.pending, self.by_voice = None, False           # a yes or no being waited for: [then, until, asked twice]
+        self.pending, self.by_voice = None, False           # an answer being waited for: [then, until, asked twice, reader, again]
+        self.choosing = False                               # a question about a source is on the screen
         self.make_room()
         QApplication.instance().focusChanged.connect(self.mark)
         QApplication.instance().aboutToQuit.connect(self.shutdown)
@@ -499,8 +523,14 @@ class View(QWidget):
         self.fill(True)
         self.swap_key.setFocus()
 
+    def show_data(self):
+        """What the assistants can read, over the top of him."""
+        from . import data_sources_ui
+        data_sources_ui.manage(self.win)
+        self.wake()
+
     def big_keys(self):
-        return (self.big_talk, self.big_chat, self.big_voice, self.swap_key, self.to_chat, self.big_close)
+        return (self.big_talk, self.big_chat, self.big_voice, self.swap_key, self.to_chat, self.data_key, self.big_close)
 
     def home(self):
         """Where the D-pad starts."""
@@ -513,6 +543,9 @@ class View(QWidget):
         for key in keys:
             key.move(x, self.height() + 20 if gone else self.height() - 84)
             x += key.width() + 10
+        left = self.width() - 40 - LOUD_WIDE
+        self.loud.setVisible(left >= x)                     # a narrow window has no room for it beside the keys
+        self.loud.move(left, self.height() + 20 if gone else self.height() - 86)
 
     # ---- the conversation
 
@@ -582,6 +615,11 @@ class View(QWidget):
             self.spoke_at = now
         return now - self.spoke_at < TAIL_S
 
+    def playing(self):
+        """How loud the kit is, his own voice too, 0 to 1. Called from the listening thread, so it only reads what duck() kept."""
+        volume = voice.settings(self.win.settings).get("volume", voice.SLIDERS["volume"]) / voice.SLIDERS["volume"]
+        return self.kit_level + (VOICE_LOUDNESS * volume if self.sounding() else 0.0)
+
     def state(self):
         name, until = self.passing
         if time.monotonic() < until:
@@ -596,7 +634,7 @@ class View(QWidget):
             return him.THINKING
         if self.ears is not None:
             return him.LISTENING
-        return him.ASLEEP if time.monotonic() - self.stirred > SLEEP_S else him.READY
+        return him.ASLEEP if time.monotonic() - self.stirred > SLEEP_S and not squelch_dance.awake(self, time.monotonic()) else him.READY
 
     def pass_through(self, state, seconds):
         self.passing = (state, time.monotonic() + seconds)
@@ -668,7 +706,7 @@ class View(QWidget):
 
     def progress(self):
         """A word now and then while something is slow, and never the same one twice."""
-        if self.phase != "asking" or self.pending is not None:
+        if self.phase != "asking" or self.pending is not None or self.choosing:
             self.asking_since, self.updates = None, 0
             return
         now = time.monotonic()
@@ -684,10 +722,11 @@ class View(QWidget):
         self.speak(text)
         self.show_state()
 
-    def remember(self, text):
-        """Keep what was asked and answered for a few minutes, so the next question can lean on it."""
+    def remember(self, text, private=False):
+        """Keep what was asked and answered for a few minutes, so the next question can lean on it. A private one is only
+        ever told to the model on this device."""
         if self.asked:
-            self.earlier = [*self.earlier, (time.monotonic(), self.asked, text)][-3:]
+            self.earlier = [*self.earlier, (time.monotonic(), self.asked, text, private)][-3:]
 
     # ---- talking
 
@@ -768,7 +807,7 @@ class View(QWidget):
         if self.phase != "idle" or not self.ready_to_hear():
             return
         self.hush()
-        listener = ears.Ears(self.sounding)
+        listener = ears.Ears(self.sounding, playing=self.playing)
         try:
             listener.start()
         except dictate.DictateError as exc:
@@ -779,11 +818,24 @@ class View(QWidget):
 
     # ---- a question answered by voice
 
-    def ask_aloud(self, question, then):
-        """Ask for a yes or a no. `then` gets True, False, or None when there was no clear answer."""
+    @staticmethod
+    def yes_no(bare):
+        """True or False, or None when it is neither."""
+        return False if NO.search(bare) else True if YES.fullmatch(bare) else None
+
+    @staticmethod
+    def once_always_no(bare):
+        """"once", "always" or "no", or None. A plain yes is only for this once."""
+        if NO.search(bare):
+            return "no"
+        return "always" if ALWAYS.fullmatch(bare) else "once" if ONCE.fullmatch(bare) or YES.fullmatch(bare) else None
+
+    def ask_aloud(self, question, then, reader=None, again="Was that a yes or a no?"):
+        """Ask for a yes or a no, or for what `reader` makes of the words. `then` gets the answer, or None when there was no
+        clear one."""
         self.answered(None)
         self.add(NAME, question)
-        self.pending = [then, time.monotonic() + WAIT_S, False]
+        self.pending = [then, time.monotonic() + WAIT_S, False, reader or self.yes_no, again]
         self.say_all(question)
         self.show_state()
 
@@ -794,41 +846,52 @@ class View(QWidget):
                 self.speak("")
             self.voice.say(text)
 
-    def answered(self, yes):
+    def answered(self, answer):
         pending, self.pending = self.pending, None
         if pending is not None:
-            pending[0](yes)
+            pending[0](answer)
 
-    def yes_or_no(self, bare):
+    def take_words(self, bare):
         """What was said while a question waits."""
-        if NO.search(bare):
-            return self.answered(False)
-        if YES.fullmatch(bare):
-            return self.answered(True)
-        if self.pending[2]:
-            return self.answered(None)
-        self.pending[1:] = [time.monotonic() + WAIT_S, True]
-        self.say_all("Was that a yes or a no?")
+        _then, _until, twice, reader, again = self.pending
+        answer = reader(bare)
+        if answer is not None or twice:
+            return self.answered(answer)
+        self.pending[1:3] = [time.monotonic() + WAIT_S, True]
+        self.say_all(again)
 
-    def duck(self):
-        """The kit's own sound gives way to the person, most of all while a yes or a no is waited for."""
-        if self.phase == "listening":
+    def radio_wanted(self):
+        """The level for this moment: lowest for a yes or no, then a person, then his own voice, then the time between."""
+        if self.ears is not None and self.pending is not None:
+            part = YES_OR_NO
+        elif self.phase == "listening" or self.ears is not None and self.ears.speaking():
             part = TALKED_OVER
-        elif self.ears is None:
-            part = 1.0
-        elif self.pending is not None:
-            part = 0.0
+        elif self.talking():
+            part = HIS_TURN
+        elif self.ears is not None:
+            part = IN_CHAT
         else:
-            part = TALKED_OVER if self.ears.speaking() else HIS_TURN if self.talking() else IN_CHAT
+            return 1.0
+        return min(1.0, part * RADIO_LEVELS[saved_radio(self.win.settings)])
+
+    def duck(self, over=False):
+        """The kit's own sound gives way at once, and comes back after a short hold, so it does not pump between words.
+        With `over` everything is finished and it comes back straight away."""
+        want, now = 1.0 if over else self.radio_wanted(), time.monotonic()
+        if want <= self.radio_part:
+            self.lowered = now
+        if want <= self.radio_part or over or now - self.lowered >= HOLD_S:
+            self.radio_part = want
         from . import squelch_control
-        change = getattr(squelch_control, "duck", None)
+        change, sounding = (getattr(squelch_control, name, None) for name in ("duck", "sounding"))
         if change is not None:
-            change(self.win, part)
+            change(self.win, self.radio_part)
+        self.kit_level = sounding(self.win) if sounding is not None else 0.0
 
     def end_conversation(self, why=""):
         self.answered(None)
         listener, self.ears = self.ears, None
-        self.duck()
+        self.duck(over=True)
         self.chat_turn += 1                                 # anything still being read is dropped
         self.reading, self.later, self.cut = 0, "", False
         if listener is not None:
@@ -891,7 +954,7 @@ class View(QWidget):
             return
         if self.pending is not None:
             self.add("You", text)
-            self.yes_or_no(bare)
+            self.take_words(bare)
             return
         if BYE.fullmatch(bare):
             self.halt()
@@ -941,18 +1004,55 @@ class View(QWidget):
         control(self.win, name, args, lambda result: self.found.put(("done", turn, result, name, agent)))
 
     def ask(self, text, skip_local=False):
+        """Ask the chosen assistant. Local AI may need a yes first, when what fits the question is switched off."""
         self.phase, self.asked, turn = "asking", text, self.turn
+        source = "" if skip_local or self.instead else self.needs_yes(text)
+        if not source:
+            return self.put(text, skip_local)
+        self.show_state()
+
+        def chosen(yes):
+            if turn == self.turn:                           # not stopped while the question was open
+                self.put(text, skip_local, source if yes else "")
+        from . import squelch_control
+        self.choosing = True
+        try:
+            squelch_control.ask_to_read(self.win, source, chosen)
+        finally:
+            self.choosing = False
+
+    def needs_yes(self, text):
+        """The switched-off source to ask the person about before Local AI gets this question, or ''."""
+        choice = saved_agent(self.win.settings)
+        if choice not in (squelch_agent.AUTO, squelch_agent.LOCAL) or self.power_block():
+            return ""
+        from . import squelch_control
+        source = getattr(squelch_control, "to_ask_about", lambda *_: "")(self.win, text)
+        if source and choice == squelch_agent.AUTO and mcp_links.meant(text, mcp_links.active()):
+            return ""                                       # it goes straight to Claude or Codex
+        return source
+
+    def put(self, text, skip_local=False, allowed=""):
+        """Send the question off. `allowed` is a source the person has just let Local AI read."""
+        turn = self.turn
         job = self.job = squelch_agent.Job()
         now = time.monotonic()
-        job.earlier = tuple((asked, said) for when, asked, said in self.earlier if now - when < EARLIER_S)
+        recent = [row for row in self.earlier if now - row[0] < EARLIER_S]
+        job.own = tuple((asked, said) for _when, asked, said, _private in recent)
+        job.earlier = tuple((asked, said) for _when, asked, said, private in recent if not private)
         job.spoken = self.by_voice
         job.guidance = str(self.win.settings.get(GUIDANCE) or "")
         choice, told = saved_agent(self.win.settings), tuple(self.win.settings.get(TOLD) or ())
         block = self.power_block() if choice != squelch_agent.CLAUDE else ""
         tabs, session = tuple(getattr(self.win, "names", ())), self.session
+        local, settings = choice in (squelch_agent.AUTO, squelch_agent.LOCAL) and not block and not skip_local, dict(self.win.settings)
+        if local:
+            job.readings = squelch_agent.readings(text, settings, self.win, also=allowed)
 
         def work():
             try:
+                if local:
+                    job.readings = squelch_agent.readings(text, settings, given=job.readings, also=allowed)
                 reply = squelch_agent.ask(text, choice, job, session, told, block, tabs, skip_local)
             except Exception as exc:
                 reply = squelch_agent.Reply(False, f"That did not work: {type(exc).__name__}")
@@ -982,7 +1082,7 @@ class View(QWidget):
             yes = dialogs.confirm(
                 self.win, f"I cannot answer that on the uConsole. To ask {name}, your words go over the internet to {company}.\n\n"
                 f"{name} can also read what the kit's controls report, such as the battery, radios and stations. This is asked "
-                f"once. You can choose Local model at any time.", f"Send this to {company}?", yes="Send", no="Cancel")
+                f"once. You can choose Local AI at any time.", f"Send this to {company}?", yes="Send", no="Cancel")
             if turn != self.turn or not self.isVisible():
                 return
             if yes:
@@ -1000,7 +1100,7 @@ class View(QWidget):
             self.show_state()
         else:
             if reply.ok:
-                self.remember(reply.text)
+                self.remember(reply.text, reply.private)
             self.answer(reply.text, reply.agent)
 
     def offer_setup(self, what, why):
@@ -1060,8 +1160,8 @@ class View(QWidget):
     def halt(self):
         """Give up on the question being asked, and on nothing else."""
         self.next = []
+        self.turn += 1                                      # first, so that an open question does not carry on
         self.answered(None)
-        self.turn += 1
         if self.job is not None:
             self.job.stop()
             self.job = None
@@ -1076,6 +1176,7 @@ class View(QWidget):
         self.into_field = False
         self.end_conversation()
         self.hush()
+        self.duck(over=True)
         if self.isVisible():
             self.show_state()
 
@@ -1159,7 +1260,7 @@ class View(QWidget):
 
     def controls(self):
         found = [self.chat_key, self.talk_key, self.stop_key, self.picker, self.voice_key, self.face_key, self.close_key, self.scroll,
-                 self.field, self.mic_key, self.send_key, *self.big_keys()]
+                 self.field, self.mic_key, self.send_key, *self.big_keys(), *self.loud.keys()]
         found += [c.stop_key for c in squelch_cards.deck(self.win).cards if c.stop_key is not None]
         return [w for w in found if w.isVisible() and w.isEnabled()]
 
@@ -1167,7 +1268,7 @@ class View(QWidget):
         if sip.isdeleted(self) or not self.isVisible():
             return
         focus = QApplication.focusWidget()
-        if focus is None or not self.isAncestorOf(focus) or self.faded() and focus in self.big_keys():
+        if focus is None or not self.isAncestorOf(focus) or self.faded() and self.head.isAncestorOf(focus):
             self.ring.hide()
             return
         self.ring.setGeometry(QRect(focus.mapTo(self, QPoint(0, 0)), focus.size()).adjusted(-3, -3, 3, 3))

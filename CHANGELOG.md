@@ -1,6 +1,72 @@
 # Changelog
 
+## Highlights
+
+The short version of the list below.
+
+**Assistants**
+
+- Squelch: a pixel face you can talk or type to. He opens tabs, tunes the radio, plays stations and your own music, and holds a conversation. He cannot transmit.
+- Local AI, an optional model that runs on the uConsole with no internet, or Claude and Codex if you sign in to one. The AI Console installs and runs both.
+- You choose what the assistants can read, source by source. Anything private starts off, and the screen asks when one wants more.
+
+**Radio and signals**
+
+- A Decoders tab that starts and stops the receivers for sensors, ships, aircraft, APRS, pagers, DAB radio, NAVTEX and more, once their programs are installed.
+- A retro FM Radio tab, satellite passes, long recordings of how busy a band is, and scheduled captures.
+- USB receivers beside the one on the board, and a choice of which program gets it.
+- LoRaWAN listening, MeshCore as a second mesh, trackers and drones nearby, and a guided room check.
+
+**Places and reading**
+
+- Together, a tab for places, weather and world moments, with a local encyclopedia of what you have looked up.
+- A Library for PDF, EPUB, text, Markdown and Kiwix books, all offline.
+- Offline maps, covered ground and shared saved places.
+
+**The app and the kit**
+
+- Pixel and Spectral looks, depth controls, edge glow, guided tours and more screensavers.
+- Media, Terminal, Apps, Files, Comms plan and Open windows tabs.
+- Battery size and calibration, light sleep, a CM5 fan curve and 4G through a USB modem.
+- Kit tests that check the board and what you plug in, and can be read aloud.
+
+**Installing**
+
+- An installer window with a preview of every change, a second question for big downloads, and a last step for extras from other people.
+- Updates that check a release against its own checksums before anything runs as root.
+
 ## Unreleased on fork beta
+
+- Settings: the Platform page is split up so things can be found. Its switches are now on **Tabs**, **Sounds**, **Mesh and GPS**, **Network**, **Phones** and **Steam**, and everything you had saved still applies. The switch for the Windows tab is now called Windows, and Quiet mode says exactly what it silences.
+- Fewer tabs: Offline maps is now a key on the Map tab, and the Tool index is a page of the Tools tab. Their old names still open them, from Squelch, saved shortcuts, the start screen and `--tab`, and your saved tab order and kit layouts carry over.
+- **What works on my kit**: a page that lists each feature as ready, only bench tested, still to set up, or missing a part, and names the part. It works without the AIO board too, and switches nothing on to look. It opens once after a first install, and from Help, the Tool index and the kit test's results. `aiov2_ctl --what-works` prints the same list.
+- Features now say whether they are proven in use, which means seen working on a uConsole with a real signal or device, or only bench tested. The words are on that page, in the Tool index and on each card in Decoders.
+- A **What's new** card shows once after an update, with the main changes and a key to read more.
+- Installer: a first run on a fresh image fetches the package lists before it works out the plan, and packages are found on systems set to German, French and other languages. Running `install.sh` again takes the same checked release as `aiov2_ctl --update`, and a download that stands still is given up instead of waiting for ever.
+- `--uninstall --packages` removes only packages of features this installer recorded, and stops if apt would take others with them. A failed retry of an extra leaves its working package source alone. A token in the git address is no longer written to the install record.
+- USB rail: switching it on from the tray goes through the brown-out guard too, and you are told if it could not be switched off again. Slow tray actions no longer freeze the tray. With no GPIO tool installed, a rail switch fails with the reason.
+- Home acts only when you press and release on the same control. In Everything, the question on Delete belongs to one session. Enter tunes an SDR preset, Escape stops the DAB station, "copied" and "saved" stay readable on the GPS tab, and names on the mesh radar no longer overlap.
+- Offline maps no longer measures every tile on disk several times a second, and Squelch tries the other sound player when the first one fails.
+
+- Security: commands that run as root without a password, such as the Bluetooth scan, no longer load code from your own checkout. The installer keeps a root-owned copy in `/usr/local/lib/aiov2_ctl`, and root refuses anything that someone else could change. If a command says that code is not there, run `sudo aiov2_ctl --repair`.
+- Squelch: a data source that is on no longer gives away one that is off. This covers notifications, check-ins among the mesh messages, towns looked at in Together, and the battery, rails and SDR frequency in an assistant's status reading. A switch turned off during a read stops it.
+- Squelch: positions for Claude and Codex are made vague before their question is matched, and many more ways of writing a position are recognised, such as APRS, NMEA and long locators.
+- Squelch: what an assistant would send to your own MCP server is shown whole or not sent, and each server can be set to ask you every time.
+- The app's private socket is now in the session's own folder, and only programs of the same user are answered.
+- Installer: a last step called **Extras from other people**. It lists programs the app can use but this project cannot carry, such as Kismet, the Kiwix reader and the decoder programs, with who makes each, its licence, its size and where it comes from. Nothing is ticked for you. You see the exact commands and say yes before anything runs, and programs that must be built by hand are only described. Open it later from Settings > Features, or with `aiov2_ctl --extras`.
+- Squelch: a radio, music or a film stays on under a conversation. It drops while either of you speaks and comes back shortly after. **Radio under the conversation** in Settings > Accessibility > Squelch makes it Quiet, Balanced or Loud. He also allows for how loud the uConsole itself is playing, so a radio is less likely to be taken for you.
+- Squelch dances to music. While a station or your own music plays and nothing else needs him, he finds the beat and moves to it: all of him bobs, steps, points and waves his arms, and his face sways, nods and winks. He only sways gently to talk, and stops at once when you speak to him. **Squelch dances to music** in Settings turns it off, and Reduce motion keeps him still.
+- Volume: the uConsole's own volume is now in the Media tab, the mini player and the corner of Squelch's face view, with a mute key and the percentage. It moves in steps of five and never goes past 100%. The Media player no longer has a separate level of its own.
+- The Now playing tab is a mini player: a rolling title, moving bars, how far through the track is, Previous, Play, Stop, Next, the volume and a key that opens the right tab. It opens when the pointer rests on it and closes after five idle seconds. It shows the SDR's sound too, by its frequency.
+- The mini player can be dragged to any edge of the window, or moved with the arrows. It keeps clear of the glowing port marks, the tabs and the status bar, and stays where you put it.
+
+- The assistant on the device is now called Local AI everywhere: the tab, Squelch's choices, Settings and the wiki. Saved tab places and shortcuts carry over.
+- Together: a local encyclopedia that works with no network. The places and world moments you open are remembered, the newest 60 of them. **Save to encyclopedia** keeps one for good, and **Look up on Wikipedia** fetches the summary of the open place and saves it. The Kiwix books on the device are searched with it. The Squelch card in Settings says how much it holds, with a **Clear recent** key, and **Delete local data** clears the recent entries too. Saved ones are kept.
+- Squelch: you choose what the assistants can read. Every data source on the uConsole, from the battery to saved places, logs and the comms plan, has a switch for Local AI and one for Claude and Codex. The list is in Settings > Accessibility > Squelch, and behind the new **Data** key in his full view.
+- Anything private starts off. When an assistant asks for a source that is off, the screen says which one and who is asking, and you answer once, always or no. Local AI asks as well, before it answers, and out loud in a conversation. It asks about one source at most for each question, and not again after a no until the app is restarted.
+- Claude and Codex get the nearest town in place of a position, unless you turn on **Exact positions for Claude and Codex**.
+- Local AI can answer about the uConsole itself: it gets up to three readings that match the question. They are never passed on to Claude or Codex.
+- MCP: new tools `sources`, which describes every source and its switches, `read_source` and `source_switch`. An assistant can turn a source off, but turning one on always asks you.
 
 - Squelch's face is drawn again, closer to anime. His eyes are wedge shaped under a heavy lash, with a big iris in the colour of his mood, a dark pupil and one catchlight. His brows are thick and slant with each mood. His nose is a small dash in place of the button. He blushes in slanted strokes, has a fang in his grin, and a bead of sweat when something has gone wrong.
 - Squelch's face view: the keys along the bottom go after five seconds with nothing moving, and his face comes down to the middle of the screen. Moving the trackball or pressing a key brings them back, and the first press only brings them back. With Reduce motion on they go and come at once. The view of all of him keeps its keys.

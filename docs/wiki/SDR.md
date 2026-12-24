@@ -48,7 +48,7 @@ aiov2_ctl --sdr-owner sdrpp        # what giving it to SDR++ would stop and star
 aiov2_ctl --sdr-owner sdrpp --yes  # do it
 ```
 
-The choices are `app`, `adsb` (`readsb`), `ais` (AIS-catcher) and `sdrpp`. The same four are in the Ops app under **Settings, SDR, Who has the dongle**, and behind **CHOOSE** on the SDR tab when the dongle is busy. The app names everything it would stop and asks first. The SDR rail is switched on if it is off.
+The choices are `app`, `adsb` (`readsb`), `ais` (AIS-catcher) and `sdrpp`. The same four are in the Ops app under **Settings > SDR > Who has the dongle**, and behind **CHOOSE** on the SDR tab when the dongle is busy. The app names everything it would stop and asks first. The SDR rail is switched on if it is off.
 
 - Nothing is saved and nothing starts again by itself. A service that was stopped stays stopped until you start it, choose it again or restart the uConsole with it enabled.
 - The command does not stop a receiver the app itself is running. Stop it in the app, or make the choice there.

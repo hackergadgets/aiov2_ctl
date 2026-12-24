@@ -5,7 +5,8 @@ There is one list for every decoder. Each rule has a type, so an ICAO hex is onl
 addresses and an MMSI only with ship numbers, while a word is looked for in any text a decoder produced.
 The matcher reads a normalised decoder event and returns the rules it hit; a short window drops the same hit
 heard again a moment later, and each hit becomes a payload for the notification centre (ops_gui/notify.py).
-Nothing here touches a radio, and nothing is ever sent anywhere: it only reads what was already received.
+Nothing here touches a radio or sends anything: it only reads what was already received. An assistant can read the
+list through ops_agent.data_sources only once the person turns that on or says yes on the screen.
 
 The event shape it reads (any part may be missing):
     {"source": "adsb",                       which decoder heard it

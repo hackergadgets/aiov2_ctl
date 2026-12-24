@@ -60,6 +60,8 @@ A decoder whose program is not installed is not listed. When some can be added, 
 ### 433 and 868 MHz sensors
 The card uses `rtl_433` at **433.92 MHz**. The backend also knows 868 MHz presets. The card does not switch between bands.
 
+Two of those presets are for **Wireless M-Bus**, the radio that many European gas, water and heat meters use, at 868.95 and 868.3 MHz. No card or command tunes to them yet, so the app does not read these meters.
+
 Select your sensor with the arrows or trackball. **R** renames it and **P** pins it above the other rows. A blank name restores the original label. The table groups readings by model, ID and channel. The detail pane shows the latest 12 readings and charts up to four numeric fields from the last 120 readings.
 
 Names and pins stay in the local settings. Reading history stays in memory for the session. An unpinned sensor disappears after 30 minutes of silence. This screen draws on Stephen Paul's [Spectral Sensors screen](https://github.com/stephenbuildsstuff/spectral/blob/03bb220081a10cb979cd83a4a0694973f77b7489/native/qml/Sensors.qml), released under the MIT licence.

@@ -433,6 +433,40 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(p.session)
         self.assertFalse(p.export.isEnabled())
 
+    def two_sessions(self, p):
+        """Two saved sessions, read as the page reads them. The first is on the page."""
+        for _ in range(2):
+            p.start()
+            self.seconds(11)
+            p.stop()
+            self.seconds(3)
+        one, two = sorted(ev.files())
+        p.show_loaded(ev.load(one))
+        return p.session.path, two
+
+    def test_the_question_on_delete_does_not_carry_over_to_another_session(self):
+        p = self.page()
+        one, two = self.two_sessions(p)
+        p.remove.clicked.emit()
+        self.assertEqual(p.remove.text(), "Really delete?")
+        p.show_loaded(ev.load(two))
+        self.assertEqual(p.remove.text(), "Delete")
+        p.remove.clicked.emit()                                    # the first press for this session: it only asks
+        self.assertEqual(sorted(ev.files()), sorted([one, two]))
+        self.assertEqual(p.remove.text(), "Really delete?")
+        p.remove.clicked.emit()
+        self.assertEqual(ev.files(), [one])
+
+    def test_a_load_that_finishes_after_a_newer_one_is_ignored(self):
+        p = self.page()
+        one, two = self.two_sessions(p)
+        slow, quick = ev.load(one), ev.load(two)
+        slow.load_turn, quick.load_turn = p.load_turn + 1, p.load_turn + 2
+        p.load_turn += 2                                           # both were asked for, the second last
+        p.show_loaded(quick)
+        p.show_loaded(slow)
+        self.assertEqual(p.session.path, two)
+
     def test_a_saved_session_can_be_opened_from_the_picker(self):
         p = self.page()
         p.start()

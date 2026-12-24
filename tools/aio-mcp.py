@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """AIO over MCP stdio: read-only discovery, and what Squelch may do in the running Ops app. Run as the ordinary
-device user. Nothing here transmits, and the app asks on its screen before it switches a rail."""
+device user. Nothing here transmits, and the app asks on its screen before it switches a rail or reads a data source that is off."""
 import json
 from pathlib import Path
 import subprocess
@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aio_capabilities as catalogue
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
-from ops_agent import toolbox
+from ops_agent import data_sources as ds, toolbox
 from ops_gui import squelch_control as squelch
+from ops_gui.data import settings_path
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,10 +23,11 @@ TOOLS = toolbox.offered(toolbox.CONTROLLER)
 FLAGS = {"board_status": "--status", "feature_inventory": "--features", "update_channel": "--channel"}
 APP_TOOLS = toolbox.offered(toolbox.APP)    # done by the running app, over its private socket
 MAX_LINE = 1024 * 1024
+LOOKUP_FAILED = "The update server could not be asked. The reason is on the uConsole, in Settings."
 
 
 def app_hints(name):
-    """Only a rail can take something away that is in use, and it is asked for on the screen."""
+    """What asks on the screen is marked, as it can take away something in use or let more be read."""
     tool = APP_TOOLS[name]
     return {"readOnlyHint": not tool.changes, "destructiveHint": tool.kind == toolbox.ASK, "idempotentHint": True,
             "openWorldHint": tool.network}
@@ -44,7 +46,7 @@ def content(name, text):
 
 def call_app(name, args):
     got = squelch.send(name, args)
-    return {"isError": not got["ok"], "content": content(name, toolbox.plain(got["text"]))}
+    return {"isError": not got["ok"], "content": content(name, toolbox.fitted(name, got["text"]))}
 
 
 def call_controller(name):
@@ -63,20 +65,44 @@ def select(data, fields):
     return {k: data[k] for k in fields.split() if k in data}
 
 
+def switch_on(source):
+    """Whether Claude and Codex may have a source, from the settings the app has saved. When they cannot be read, no."""
+    try:
+        with open(settings_path(), encoding="utf-8") as file:
+            return ds.allowed(json.load(file), source, ds.OUTSIDE)
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def board_status(data, battery, radios):
+    """The parts whose switches are on, and a note on what is off."""
+    out = {**(select(data, "rails") if battery or radios else {}),
+           **(select(data, "power gauge_ignored gauge_warning") if battery else {})}
+    if not battery:
+        out["note"] = squelch.off_words("battery", ds.OUTSIDE)
+    return out
+
+
 def read_tool(name):
+    on = {key: switch_on(key) for key in ("battery", "radios")} if name == "board_status" else {}
+    if on and not any(on.values()):
+        return board_status({}, **on)
     proc = subprocess.run(["aiov2_ctl", FLAGS[name], "--json"], capture_output=True,
                           timeout=45, check=True)
     data = json.loads(proc.stdout)
     if not isinstance(data, dict):
         raise ValueError("Invalid controller response")
     if name == "board_status":
-        return select(data, "rails power gauge_ignored gauge_warning")
+        return board_status(data, **on)
     if name == "feature_inventory":
         out = select(data, "version unfinished")
         out["features"] = [select(row, "key title tier installed usable hardware_found hardware")
                            for row in data["features"]]
         return out
-    return select(data, "version channel branch incoming error")
+    out = select(data, "version channel branch incoming error")
+    if out.get("error"):
+        out["error"] = LOOKUP_FAILED                        # git's own words can hold the remote's address
+    return out
 
 
 def capability_report():
@@ -119,7 +145,7 @@ def capability_report():
 
 TOOL_FIELDS = {
     "board_status": {"rails": {"type": "object"}, "power": {"type": ["object", "null"]},
-                     "gauge_ignored": {"type": "object"}, "gauge_warning": {"type": "boolean"}},
+                     "gauge_ignored": {"type": "object"}, "gauge_warning": {"type": "boolean"}, "note": {"type": "string"}},
     "feature_inventory": {"version": {"type": "integer"}, "unfinished": {"type": "boolean"},
                           "features": {"type": "array", "items": {"type": "object"}}},
     "update_channel": {"version": {"type": "integer"}, "channel": {"type": ["string", "null"]},

@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -9,7 +10,24 @@ from types import SimpleNamespace
 
 import pytest
 
-from ops_agent import together as tg
+from ops_agent import encyclopedia, together as tg
+
+
+@pytest.fixture(autouse=True)
+def private_encyclopedia(tmp_path, monkeypatch):
+    """What a test opens is never remembered in the encyclopedia of whoever runs it."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(encyclopedia, "silenced", lambda: False)
+    yield
+    written()
+
+
+def written():
+    """Wait for anything still being remembered, before its folder is the real one again."""
+    for thread in threading.enumerate():
+        if thread.name.startswith("remember "):
+            thread.join(10)
+
 
 NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
 SOURCE = {"name": "Together", "attribution": "Compiled by Together", "datasets": [
@@ -413,14 +431,19 @@ def made(app, tmp_path):
     win = SimpleNamespace(names=["Media"], pages={}, media_on=True, snap={}, went=[])
     win.goto = win.went.append
     win.together = together_panel.Service(site.client(), tg.Keep(str(tmp_path / "p.json")))
-    said, yes, opened = [], [True], []
+    said, yes, opened, wiki = [], [True], [], {}
+
+    def wikipedia(url):
+        wiki.setdefault("asked", []).append(urllib.parse.unquote(url.rsplit("/", 1)[1]))
+        return json.dumps(wiki[wiki["asked"][-1]]).encode()          # a KeyError stands for no such page
     page = together_panel.build(
         win, confirm=lambda text: said.append(text) or yes[0], open_link=lambda url: opened.append(url.toString()) or True,
-        where=lambda: (53.381234567, -1.471234567), resolve=lambda *a: [(2, 1, 6, "", ("93.184.216.34", 0))])
+        where=lambda: (53.381234567, -1.471234567), resolve=lambda *a: [(2, 1, 6, "", ("93.184.216.34", 0))],
+        wikipedia=wikipedia)
     page.resize(1240, 400)
     page.show()
     app.processEvents()
-    yield SimpleNamespace(page=page, win=win, site=site, said=said, yes=yes, opened=opened,
+    yield SimpleNamespace(page=page, win=win, site=site, said=said, yes=yes, opened=opened, wiki=wiki,
                           wait=lambda test: wait(app, test))
     page.stop()
     page.close()
@@ -434,6 +457,61 @@ def open_sheffield(made):
     made.wait(lambda: made.page.found.count() == 2)
     made.page.open_b.click()
     made.wait(lambda: made.page.card is not None)
+
+
+def test_an_opened_place_is_remembered_and_can_be_saved(made):
+    made.page.save_b.click()
+    assert "Open a place first" in made.page.note.text() and encyclopedia.entries() == []
+    open_sheffield(made)
+    made.wait(lambda: encyclopedia.entries(False))
+    entry = encyclopedia.get("Sheffield, United Kingdom")
+    assert entry["source"] == "together" and "light rain" in entry["text"] and "Weather from MET Norway" in entry["text"]
+    made.page.save_b.click()
+    made.wait(lambda: "is saved" in made.page.note.text())
+    assert [e["title"] for e in encyclopedia.entries(True)] == ["Sheffield, United Kingdom"]
+
+
+def test_the_kit_test_and_a_failed_answer_are_not_remembered(made):
+    made.page.visit()
+    made.page.open_place(PLACES["city:2"])
+    made.wait(lambda: made.page.card is not None)
+    made.page.show_section("world")
+    made.wait(lambda: made.page.world.count())
+    made.page.leave()
+    assert encyclopedia.entries() == [] and not any(name.startswith("remember") for name in made.page.jobs.turns)
+
+
+def test_world_moments_are_remembered_by_day(made):
+    made.page.show_section("world")
+    made.wait(lambda: encyclopedia.entries())
+    entry, = encyclopedia.entries()
+    assert entry["title"].startswith("World moments, ") and "The Moon is full." in entry["text"]
+
+
+def test_a_place_is_looked_up_on_wikipedia_shown_and_saved(made, monkeypatch):
+    page = made.page
+    open_sheffield(made)
+    page.wiki_b.click()
+    made.wait(lambda: page.note.text() and not page.note.text().endswith("..."))
+    assert "gave no page" in page.note.text() and made.wiki["asked"] == ["Sheffield", "Sheffield,_United_Kingdom"]
+    made.wiki["Sheffield"] = {"title": "Sheffield", "extract": "A town in Alabama.", "coordinates": {"lat": 34.8, "lon": -87.7}}
+    made.wiki["Sheffield,_United_Kingdom"] = {"title": "Sheffield", "extract": "A city\x07 in South Yorkshire.",
+                                              "coordinates": {"lat": 53.38, "lon": -1.47}}
+    page.wiki_b.click()
+    made.wait(lambda: "is saved" in page.note.text())
+    text = page.words.toPlainText()
+    assert text.startswith("Sheffield\n\nA city in South Yorkshire.") and "https://en.wikipedia.org/wiki/Sheffield" in text
+    assert "light rain" in text and "Alabama" not in text
+    assert encyclopedia.get("Sheffield")["saved"] and "wikipedia" not in "".join(made.site.urls())
+    monkeypatch.setattr(encyclopedia, "silenced", lambda: True)
+    before = len(made.wiki["asked"])
+    page.wiki_b.click()
+    assert "Radio silence" in page.note.text() and len(made.wiki["asked"]) == before
+
+
+def test_a_country_is_looked_up_by_its_own_name():
+    from ops_gui import together_panel
+    assert together_panel.wikipedia_names({"key": "country:PE", "label": "Peru"}) == ["Peru"]
 
 
 def test_opening_the_page_asks_for_nothing(made):

@@ -35,6 +35,7 @@ class Link:
     words: tuple = ()                                       # words in a question that mean it is about this server
     reads: tuple = ()                                       # tools the owner says only read, "site_get_*" style
     on: bool = True
+    ask: bool = False                                       # ask on the screen every time, even for what only reads
 
     @property
     def shown(self):
@@ -59,7 +60,7 @@ def _words(value, most, longest, what):
 
 def checked(row):
     """A Link from one entry of the file or from the form, or LinkError."""
-    if not isinstance(row, dict) or set(row) - {"name", "title", "command", "url", "token", "words", "reads", "on"}:
+    if not isinstance(row, dict) or set(row) - {"name", "title", "command", "url", "token", "words", "reads", "on", "ask"}:
         raise LinkError("An entry has something in it that is not understood.")
     name = row.get("name")
     if not isinstance(name, str) or not NAME.fullmatch(name) or name in TAKEN:
@@ -77,9 +78,12 @@ def checked(row):
         check_url(url)
     if not isinstance(row.get("on", True), bool):
         raise LinkError(f"{name}: on must be true or false.")
+    if not isinstance(row.get("ask", False), bool):
+        raise LinkError(f"{name}: ask must be true or false.")
     return Link(name, title.strip(), command, url, token,
                 tuple(w.lower() for w in _words(row.get("words", ()), MOST_WORDS, 40, f"{name}: its words")),
-                _words(row.get("reads", ()), MOST_READS, 80, f"{name}: its list of reading tools"), row.get("on", True))
+                _words(row.get("reads", ()), MOST_READS, 80, f"{name}: its list of reading tools"), row.get("on", True),
+                row.get("ask", False))
 
 
 def check_url(url):
@@ -135,6 +139,8 @@ def save(links, at=None):
     for link in links:
         row = {"name": link.name, "title": link.title, "command": list(link.command), "url": link.url, "token": link.token,
                "words": list(link.words), "reads": list(link.reads), "on": link.on}
+        if link.ask:                                        # only when set: an older version refuses a word it does not know
+            row["ask"] = True
         checked(row)
         rows.append({key: value for key, value in row.items() if value not in ("", [])})
     at.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -159,11 +165,15 @@ def find(name, at=None):
     return next((link for link in active(at) if link.name == name), None)
 
 
-def switched(name, on, at=None):
+def changed(name, at=None, **fields):
     links, why = load(at)
     if why:
         raise LinkError(why)
-    save(tuple(replace(link, on=on) if link.name == name else link for link in links), at)
+    save(tuple(replace(link, **fields) if link.name == name else link for link in links), at)
+
+
+def switched(name, on, at=None):
+    changed(name, at, on=on)
 
 
 def added(link, at=None):

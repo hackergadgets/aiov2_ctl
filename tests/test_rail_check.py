@@ -233,9 +233,38 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(self.switch(False)[2], [])
         self.assertEqual(self.switch(True, status=1)[2], [])
 
+    def test_usb_goes_on_through_its_brown_out_guard_and_nothing_else_does(self):
+        said = []
+        with mock.patch.object(a, "usb_rail_on_guarded", side_effect=lambda say: say("Browned out.") or 0) as guard, \
+                mock.patch.object(a.GpioController, "set_feature", return_value=0) as plain:
+            a.tray_switch_rail("USB", True, said.append, lambda ms, fn: None)
+            self.assertEqual((said, plain.call_count), (["Browned out."], 0))
+            a.tray_switch_rail("USB", False, said.append, lambda ms, fn: None)
+            a.tray_switch_rail("SDR", True, said.append, lambda ms, fn: None)
+        self.assertEqual(guard.call_count, 1)
+        self.assertEqual([c.args for c in plain.call_args_list], [("USB", False), ("SDR", True)])
+
+    def test_slow_tray_work_runs_off_the_trays_thread_and_answers_on_it(self):
+        import threading
+        ran, posted, got = [], [], []
+        a.tray_work(lambda: ran.append(threading.current_thread()) or 7, got.append, posted.append).join(5)
+        self.assertIsNot(ran[0], threading.current_thread())
+        self.assertEqual(got, [], "nothing is shown from the other thread")
+        posted[0]()
+        with mock.patch("builtins.print"):
+            a.tray_work(lambda: 1 / 0, got.append, posted.append).join(5)
+        posted[1]()
+        self.assertEqual(got, [7, None])
+
+    def test_no_tray_menu_action_waits_for_a_command_itself(self):
+        src = inspect.getsource(a.run_gui)
+        self.assertEqual(src.count("call_command("), src.count("tray_work(lambda: call_command("))
+        self.assertEqual(src.count("GpioController._run_service("), src.count("tray_work(lambda: GpioController._run_service("))
+
     def test_both_tray_switches_go_through_it(self):
         src = inspect.getsource(a.run_gui)
-        self.assertEqual(src.count("tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)"), 2)
+        self.assertEqual(src.count("lambda checked, f=f: switch_rail(f, checked)"), 2)
+        self.assertEqual(src.count("tray_work(lambda: tray_switch_rail(f, checked,"), 1)
         self.assertNotIn("GpioController.set_feature(f, checked)", src)
 
     def test_the_tray_note_is_one_look_at_a_rail_that_is_on(self):

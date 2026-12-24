@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Callable, Mapping
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Callable, Sequence
+from collections.abc import Iterable
 from collections.abc import Iterable, Mapping
 from collections.abc import Mapping
 from collections.abc import Mapping, MutableMapping
@@ -36,8 +37,10 @@ from typing import Literal
 from typing import Literal, TypedDict
 from typing import NoReturn
 from typing import Protocol, TypeAlias
+from typing import TYPE_CHECKING, Any, NamedTuple
 from typing import TypedDict
 import argparse
+import base64
 import collections
 import errno
 import fcntl
@@ -1091,6 +1094,116 @@ def branch_from_head(text: str | None) -> str | None:
     return text[len(prefix):] if text.startswith(prefix) and len(text) > len(prefix) else None
 
 
+# aio_controller/rootcode.py
+"""The app's code that root may load: a root-owned copy, never the person's own checkout."""
+
+
+# Some commands run as root without a password. Loading the app's modules from the checkout there would let anything
+# that can edit a file of the person's become root. The installer puts these files here, and root loads only them.
+ROOT_CODE_DIR = "/usr/local/lib/aiov2_ctl"
+ROOT_CODE_PACKAGES = ("ops_gui", "ops_agent")
+ROOT_CODE_FILES = (
+    "ops_gui/assess.py", "ops_gui/assess_drilldown.py", "ops_gui/keyboard_fw.py", "ops_gui/registry.py",
+    "ops_gui/usb_guard.py", "ops_gui/wifi_active.py",
+    "ops_agent/bleadv.py", "ops_agent/btnames.py", "ops_agent/cli_common.py", "ops_agent/cli_sense.py", "ops_agent/csi.py",
+    "ops_agent/flock.py", "ops_agent/gps.py", "ops_agent/handoff.py", "ops_agent/macmakers.py", "ops_agent/persistence.py",
+    "ops_agent/power.py", "ops_agent/remoteid.py", "ops_agent/traffic.py", "ops_agent/wardrive16.py",
+    "ops_agent/data/macmakers.tsv.gz", "ops_agent/data/radar-names.json",
+    "ops_agent/flock_signatures.json",
+)
+ROOT_CODE_ADVICE = ("Root only loads this tool's own root-owned code, and that part is not there. Run it without sudo, "
+                    "or put the code back with: sudo aiov2_ctl --repair")
+
+
+def _root_alone(path: str | Path) -> bool:
+    """True when only root can change this entry itself. A link counts by its owner, as its mode says nothing."""
+    st = os.lstat(path)
+    return st.st_uid == 0 and (stat.S_ISLNK(st.st_mode) or not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+
+def root_only_path(path: str | Path) -> bool:
+    """True when only root can change this path: the entry, where it leads, and every folder above both."""
+    try:
+        asked = Path(path)
+        if not asked.is_absolute():
+            return False
+        real = asked.resolve(strict=True)
+        return all(_root_alone(p) for p in {asked, *asked.parents, real, *real.parents})
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def root_only_code(base: str | Path) -> bool:
+    """True when `base` holds the app's packages and only root can change anything in them. Links are refused."""
+    base = Path(base)
+    packages = [base / name for name in ROOT_CODE_PACKAGES if os.path.lexists(base / name)]
+    if not packages or not root_only_path(base):
+        return False
+
+    def refuse(error: OSError) -> None:
+        raise error
+    try:
+        for package in packages:
+            if package.is_symlink() or not _root_alone(package):
+                return False
+            for folder, folders, files in os.walk(package, onerror=refuse):
+                for name in folders + files:
+                    entry = Path(folder) / name
+                    if entry.is_symlink() or not _root_alone(entry):
+                        return False
+    except OSError:
+        return False
+    return True
+
+
+def code_bases(bases: Iterable[str | Path], euid: int | None = None) -> list[Path]:
+    """Where the app's modules may be loaded from. Anyone but root: the places given. Root: its own copy first, then
+    those of the places that only root can change. Root's import path then keeps only such places as well."""
+    found = [Path(base) for base in bases]
+    if (os.geteuid() if euid is None else euid) != 0:
+        return found
+    safe = [base for base in (Path(ROOT_CODE_DIR), *found) if root_only_code(base)]
+    if safe:
+        sys.path[:] = [entry for entry in sys.path if root_only_path(entry)]
+    return safe
+
+
+def install_root_code(source: str | Path) -> bool:
+    """Copy what root may load from the checkout being installed. True when something changed. A source without the
+    app (a lone file) changes nothing."""
+    source, target = Path(source), Path(ROOT_CODE_DIR)
+    if not all((source / name).is_file() for name in ROOT_CODE_FILES):
+        return False
+    wanted = {name: b"" for name in ("ops_gui/__init__.py", "ops_agent/__init__.py")}      # the app's own start more than root needs
+    for name in ROOT_CODE_FILES:
+        fd = os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            wanted[name] = f.read()
+    same = root_only_code(target)
+    if not same and os.path.lexists(target):
+        # Someone else could change it, so nothing in it is kept.
+        if target.is_symlink() or not target.is_dir():
+            target.unlink()
+        else:
+            shutil.rmtree(target)
+    for folder in (target, *(target / name for name in ROOT_CODE_PACKAGES), target / "ops_agent" / "data"):
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chmod(folder, 0o755)
+    changed = not same
+    for name, data in wanted.items():
+        path = target / name
+        if not path.is_file() or path.read_bytes() != data:
+            _atomic_write(path, data, 0o644, binary=True)
+            changed = True
+    for path in [p for p in target.rglob("*") if p.is_file()]:
+        if str(path.relative_to(target)) not in wanted and "__pycache__" not in path.parts:
+            path.unlink()
+            changed = True
+    if not root_only_code(target):
+        raise OSError(f"{target} could be changed by someone other than root, so root will not use it")
+    return changed
+
+
 # aio_controller/desktop.py
 # ---- one backend, three ways in -----------------------------------------------------------------------------------
 # The tray, the command line and the ops app all switch the same rails. Whichever one does it leaves a mark (a small
@@ -1974,9 +2087,10 @@ class GpioController:
         backend = GpioController.gpio_backend()
         if backend == "gpiod":
             argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major())
+        elif backend is None:
+            print(GPIO_TOOL_HINT, file=sys.stderr)
+            return 1
         else:
-            if backend is None:
-                print(GPIO_TOOL_HINT, file=sys.stderr)
             argv = ["pinctrl", "set", str(pin), "op", "dh" if state else "dl"]
         status = call_command(argv, timeout=5)
         mark_rails_changed()                     # the tray and the ops app show the change at once
@@ -2076,10 +2190,11 @@ def _cell_volts_now() -> float | None:
     return summary.get("ocv") if summary else None
 
 
-def usb_rail_on_guarded() -> int:
+def usb_rail_on_guarded(say: Callable[[str], object] = print) -> int:
     """Turn the USB rail on, watching for the brown-out symptom on a not-yet-seen unit.
     A marked unit is enabled as asked (the app pre-warns and the user chose to override); an unmarked unit is
-    sampled once and, if it browns out, marked affected and switched straight back off."""
+    sampled once and, if it browns out, marked affected and switched straight back off. Fails when the rail could
+    not be switched back off. `say` is given anything the person has to know."""
     guard = _usb_guard_module()
     if guard is None:
         return GpioController.set_feature("USB", True)
@@ -2087,8 +2202,8 @@ def usb_rail_on_guarded() -> int:
         status = GpioController.set_feature("USB", True)
         if status:
             return status
-        print("Note: this unit is marked affected by the USB-rail brown-out issue "
-              "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
+        say("Note: this unit is marked affected by the USB-rail brown-out issue "
+            "(internal Wi-Fi/BT card). Wiki: " + guard.WIKI_URL)
         return 0
     if guard.is_checked():
         # already watched once on this unit with no symptom: enable straight away, no delay
@@ -2107,13 +2222,18 @@ def usb_rail_on_guarded() -> int:
     # fixed hardware. (symptom_seen keeps its voltage path for a future under-load monitor.)
     before = {"card": card_mid, "volts": None, "resets": None}
     after = {"card": card_after, "volts": None, "resets": None}
-    note = guard.guard_usb_on(lambda: (before, after),
-                              lambda: GpioController.set_feature("USB", False))
+    off = 0
+
+    def turn_off() -> int:
+        nonlocal off
+        off = GpioController.set_feature("USB", False)
+        return off
+    note = guard.guard_usb_on(lambda: (before, after), turn_off)
     if note:
-        print(note)
+        say(note)
     else:
         guard.mark_checked()        # clean watch: remember it so later enables are instant
-    return 0
+    return 1 if off else 0
 
 
 def usb_rail_check_command(args: Sequence[str]) -> int:
@@ -10745,7 +10865,8 @@ def _ops_package_present(base: Path, package: str) -> bool:
 
 
 def _ops_bases() -> list[Path]:
-    """Where the app can be: beside the controller, then the recorded checkout for a lone-file install."""
+    """Where the app can be: beside the controller, then the recorded checkout for a lone-file install. Root gets
+    only places that root alone can change (see rootcode.py)."""
     bases = [Path(CONTROLLER_PATH).parent]
     try:
         source = app_source(source_repo())
@@ -10753,7 +10874,12 @@ def _ops_bases() -> list[Path]:
             bases.append(Path(source))
     except Exception:
         pass
-    return bases
+    return code_bases(bases)
+
+
+def _ops_missing(text: str) -> str:
+    """What to say when a module is not there. Root is told why, as the person's own checkout may well hold it."""
+    return ROOT_CODE_ADVICE if os.geteuid() == 0 else text
 
 
 def _ops_module(package: str, name: str) -> ModuleType | None:
@@ -10784,7 +10910,8 @@ def _ops_agent_cli(name: str, argv: list[str]) -> int | None:
     full checkout is not beside the lone-file install."""
     mod = _ops_agent_module(name)
     if mod is None:
-        print("This feature needs the full ops_agent checkout beside the controller; it is not available on this install.")
+        print(_ops_missing("This feature needs the full ops_agent checkout beside the controller; "
+                           "it is not available on this install."))
         sys.exit(1)
     return mod.main(argv)
 
@@ -10792,7 +10919,7 @@ def _ops_agent_cli(name: str, argv: list[str]) -> int | None:
 def _reports_module() -> ModuleType:
     m = _ops_gui_module("reports")
     if m is None:
-        print("The debug reports module (ops_gui.reports) could not be found beside the controller here.")
+        print(_ops_missing("The debug reports module (ops_gui.reports) could not be found beside the controller here."))
         sys.exit(1)
     return m
 
@@ -10873,6 +11000,15 @@ def kit_test_command(args: Sequence[str]) -> int:
     module = _ops_gui_module("kit_test")
     if module is None:
         print("The kit test needs the Ops app, which is not installed here.")
+        return 2
+    return int(module.command(list(args)))
+
+
+def what_works_command(args: Sequence[str]) -> int:
+    """--what-works: which features are ready on this kit, as the Ops app's page says it. Switches nothing."""
+    module = _ops_gui_module("kit_works")
+    if module is None:
+        print("This list needs the Ops app, which is not installed here.")
         return 2
     return int(module.command(list(args)))
 
@@ -14407,7 +14543,7 @@ def hackergadgets_repo_available(run: Callable[..., subprocess.CompletedProcess[
     as on Kali or plain Debian, so --add-apps can say so instead of failing every install."""
     try:
         r = run(["apt-cache", "policy", HACKERGADGETS_PACKAGES[0]],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15)
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15, env=english_env())
     except (OSError, subprocess.SubprocessError):
         return False
     out = r.stdout or ""
@@ -15372,14 +15508,14 @@ FEATURES = (
      "required": False, "default": False, "apt": (), "hardware": "aio_board", "needs": ("gps",)},
     {"key": "windows", "title": "Open windows",
      "summary": "wlrctl, a very small program that lets the Ops app list, switch and close windows on a Wayland desktop. "
-                "Turn the tab on in Settings > Platform.",
+                "Turn the tab on in Settings > Tabs.",
      "required": False, "default": False, "apt": ("wlrctl",), "hardware": "desktop", "needs": ("app",)},
     {"key": "voice", "title": "Spoken voice",
      "summary": "espeak-ng, a small robotic voice that works offline. The Ops app uses it to read kit tests aloud, once "
                 "you turn that on in Settings > Accessibility.",
      "required": False, "default": False, "apt": ("espeak-ng",), "hardware": "desktop", "needs": ("app",)},
     {"key": "localai", "title": "Local AI model",
-     "summary": "A small language model that runs on the uConsole, for Squelch and Local chat. It works offline and "
+     "summary": "A small model that runs on the uConsole, for Squelch and the Local AI tab. It works offline and "
                 "needs no account. It is a big download, about 1.2 GB, and its engine is built here, which takes about six "
                 "minutes on a CM5 and longer on a CM4. It needs 4 GB of memory or more.",
      "required": False, "default": False,
@@ -15455,8 +15591,8 @@ FEATURES = (
      "apt": ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog", "qsstv"),
      "hardware": None, "needs": ("core",)},
     {"key": "library", "title": "Offline library",
-     "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in Settings, "
-                "Platform.",
+     "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in "
+                "Settings > Tabs.",
      "required": False, "default": False, "apt": ("poppler-utils", "python3-libzim", "kiwix-tools"), "hardware": None,
      "needs": ("app",)},
     {"key": "together", "title": "Together",
@@ -15496,8 +15632,7 @@ SKIPPABLE_PACKAGES = {f["key"]: tuple(p for p in f["apt"] if p not in NETWORK_TA
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
-    "kismet": "Kismet ships from its own source at kismetwireless.net, not Debian's; the feature installs and "
-              "works without it, the other capture tools cover the same ground.",
+    "kismet": "The other capture tools work without it. You can add it at the end, under Extras from other people.",
     "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",
     "kiwix-tools": "The Library tab works without it.",
 }
@@ -15878,10 +16013,23 @@ def is_ops_remote(url: str) -> bool:
         "git://github.com/"))
 
 
+# Programs whose words are read here, not only shown. Each of them translates its output to the system's language.
+READ_IN_ENGLISH = frozenset(("apt", "apt-cache", "apt-get", "apt-mark", "dpkg", "dpkg-query", "systemctl"))
+
+
+def english_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment for a command whose words are read: untranslated, whatever language the system is in."""
+    env = dict(os.environ if environ is None else environ, LC_ALL="C")
+    env.pop("LANGUAGE", None)
+    return env
+
+
 def _run_text(cmd: list[str], cwd: str | Path | None = None, timeout: float = 60) -> tuple[int, str, str]:
-    """(return code, stdout, stderr). A command that cannot be started counts as failed."""
+    """(return code, stdout, stderr). A command that cannot be started counts as failed. The package tools and
+    systemctl always answer in English, so their words can be read."""
+    env = english_env() if Path(cmd[0]).name in READ_IN_ENGLISH else None
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout, env=env)
         return done.returncode, done.stdout or "", done.stderr or ""
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)
@@ -16592,11 +16740,11 @@ def local_ai_present(home: PlannerPath) -> bool:
 def _local_ai_steps(key: str, state: PlannerState) -> list[PlanStep]:
     user, home, source = state.get("user"), state.get("home"), state.get("app_source")
     if not user or not home:
-        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the local model"), False, "",
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "Local AI"), False, "",
                       blocks=True)]
     if not source:
         return [_step(key, "no-files", "note",
-                      "The local model is set up by this tool's git checkout, and this install is not running from one. "
+                      "Local AI is set up by this tool's git checkout, and this install is not running from one. "
                       "Install git and run install.sh, and choose it again.", False, "", skips=True)]
     here, folder = "local-ai" in state.get("present", ()), local_ai_home(home)
     return [_step(key, "model", "local-ai",
@@ -17020,7 +17168,8 @@ def install_plan(
             plan.append(_step(key, "sudoers", "sudoers",
                               f"Write {SUDOERS_PATH} for {who}: exact commands only, for rails, the boot "
                               f"device and the mesh and aircraft services"
-                              + (", and passive listening." if listening else "; no listening rules."), True,
+                              + (", and passive listening." if listening else "; no listening rules.")
+                              + f" The code they load is copied to {ROOT_CODE_DIR}, where only root can change it.", True,
                               "sudo aiov2_ctl --setup-sudoers --remove", listening=listening))
             plan.append(_step(key, "meta", "copy",
                               f"Note where this was installed from in {INSTALL_META_PATH}, for --update.", True,
@@ -17526,6 +17675,27 @@ def age_text(seconds: float | None) -> str:
     return "just fetched"
 
 
+LISTS_KEEP_SECONDS = 86400          # older than this, the versions in a plan may no longer be there to fetch
+LISTS_UPDATE = ("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+
+
+def fetch_lists_for(plan: _planner.Sequence[PlanStep], state: PlannerState, say: PlannerSay = print,
+                    lists: AptLists | None = None, call: PlannerCall | None = None) -> bool:
+    """Fetch the package lists before a plan is worked out, when it has packages to install and the lists are
+    missing or old. True when they were fetched, so that what is installable has to be read again. Needs root."""
+    installed = state.get("installed", ())
+    if not any(step["kind"] == "apt" and any(p not in installed for p in step["packages"]) for step in plan):
+        return False
+    lists = lists_info() if lists is None else lists
+    if lists["present"] and lists["age"] < LISTS_KEEP_SECONDS:
+        return False
+    say("\nFetching the package lists first, to see what can be installed. Nothing is installed yet.")
+    if _apt_call(list(LISTS_UPDATE), call) == 0:
+        return True
+    say("The package lists could not be fetched. Check the network connection.")
+    return False
+
+
 def lists_text(lists: AptLists) -> str:
     if not lists["present"]:
         return "The package lists have never been fetched. Refresh them with: sudo aiov2_ctl --features refresh"
@@ -17802,7 +17972,9 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
     preview = package_preview(commands, unavailable, dirs, owners=owners)
     preview["notes"].extend(prerequisite_notes)
     if (commands or unavailable) and state.get("no_package_lists"):
-        preview["errors"].append("Package lists are missing. Run sudo aiov2_ctl --features refresh and preview again.")
+        # This can be the very first run, before aiov2_ctl is installed: name only what the system already has.
+        preview["errors"].append("This system has not fetched its package lists yet. Check the network connection, run "
+                                 "sudo apt-get update, and try again.")
     return preview
 
 
@@ -17869,6 +18041,20 @@ def packages_to_remove(
             if pkg in installed and pkg not in keep and pkg not in gone:
                 gone.append(pkg)
     return gone
+
+
+def listed_features(meta: object) -> list[str]:
+    """The features this installer wrote down as installed. Empty with no record: what is merely in place may be
+    the person's own."""
+    listed = meta.get("features") if isinstance(meta, dict) else None
+    return [k for k in feature_keys() if k in listed] if isinstance(listed, list) else []
+
+
+def removed_besides(packages: _planner.Collection[str], look: Callable[[list[str]], AptChanges] | None = None) -> list[str]:
+    """What apt would take away along with these packages, from a rehearsal that changes nothing. Raises
+    InstallError when apt cannot rehearse it."""
+    changes = (look or feature_simulation)(apt_remove_argv(packages))
+    return sorted({name.split(":")[0] for name in changes["remove"]} - set(packages))
 
 
 def _confirm(ask: PlannerAsk, question: str) -> bool:
@@ -18509,6 +18695,30 @@ def source_checkout(this_file: str | Path, installed_path: str | Path, git_root:
 InstallSource = tuple[str, str | None, dict[str, object]]
 
 
+def without_credentials(url: object) -> object:
+    """A git address with any user name, password or token taken out. The plain user of an ssh address stays, since
+    the address does not work without it."""
+    if not isinstance(url, str) or "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    host, slash, path = rest.partition("/")
+    login, at, name = host.rpartition("@")
+    if at and scheme.lower() in ("ssh", "git+ssh"):
+        host = login.partition(":")[0] + "@" + name
+    else:
+        host = name
+        path = re.split(r"[?#]", path, maxsplit=1)[0]
+    return f"{scheme}://{host}{slash}{path}"
+
+
+def install_record_text(meta: Mapping[str, Any]) -> str:
+    """The install record as it is written. Anybody on the system can read it, so no address in it keeps a token."""
+    record = dict(meta)
+    if "remote" in record:
+        record["remote"] = without_credentials(record["remote"])
+    return json.dumps(record, indent=2)
+
+
 class CoreCopyContext(TypedDict):
     source: InstallSource
 
@@ -19022,10 +19232,17 @@ def _act_core_sudoers(step: InstallStep, ctx: InstallContext) -> tuple[InstallSt
             before = f.read()
     except OSError:
         pass
+    # The commands these rules allow run as root, so the code they load is put where only root can change it.
+    copied = False
+    if os.geteuid() == 0:
+        try:
+            copied = install_root_code(Path(ctx["source"][0]).parent)
+        except OSError as exc:
+            return "failed", f"the code root may load could not be put in place: {exc}"
     # Exact, validated rules for the invoking user only (see build_sudoers).
     if setup_sudoers(listening=step.get("listening", True)) != 0:
         return "failed", "the rules were not written. Run 'sudo aiov2_ctl --setup-sudoers' from your own account"
-    return ("already" if _file_is(SUDOERS_PATH, before) else "done"), ""
+    return ("already" if _file_is(SUDOERS_PATH, before) and not copied else "done"), ""
 
 
 def _act_core_meta(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
@@ -19042,7 +19259,7 @@ def _act_core_meta(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatu
                         "completed": False})
         meta["journal"] = journal
     ctx["meta"] = meta
-    text = json.dumps(meta, indent=2)
+    text = install_record_text(meta)
     return ("done" if _write_system_file(INSTALL_META_PATH, text) else "already"), ""
 
 
@@ -19567,7 +19784,7 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
     meta["journal"] = build_install_journal(ctx.get("stamp"), ctx.get("requested") or [], outcomes, completed)
     if completed and ctx.get("stamp"):
         meta["installed_by"] = ctx["stamp"]
-    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+    _write_system_file(INSTALL_META_PATH, install_record_text(meta))
     return meta
 
 
@@ -19613,6 +19830,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         return 1
     meta = (load_install_meta() or {}) if known is None else {"features": known}
     facts = hardware_facts() if facts is None else facts
+    read_here = state is None
     state = install_state(euid=euid) if state is None else state
     # Re-running either wrapper honours recorded choices and legacy feature markers.
     fresh_bootstrap = opts.get("bootstrap") and not recorded_features(meta, state) and not features_in_place(state)
@@ -19637,6 +19855,19 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             say("Nothing was chosen and nothing was changed.")
             return 0
     plan = install_plan(selected, facts, state)
+    if read_here and execute is run_install and not opts["dry_run"]:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+        try:
+            fetched = fetch_lists_for(plan, state, say)
+        finally:
+            release_lock(lock)
+        if fetched:
+            state = install_state(euid=euid)
+            plan = install_plan(selected, facts, state)
     say(format_plan(plan, selected))
     preview = None
     if execute is run_install:
@@ -19796,7 +20027,7 @@ MARKER_WORDS = {
     "media-on": "the Media tab's switch",
     "terminal-on": "the Terminal tab's switch",
     "together-on": "the Together tab's switch",
-    "local-ai": "the local model or its engine",
+    "local-ai": "the Local AI model or its engine",
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
@@ -21059,7 +21290,8 @@ UNINSTALL_USAGE = (
     "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--packages] [--purge-browser-profile] [--dry-run] [--yes]\n"
     "       With no LIST everything this tool installed is removed. LIST is feature keys separated by commas;\n"
     "       whatever cannot work without them is removed too. See them with: aiov2_ctl --features\n"
-    "       --packages also removes their apt packages that nothing staying installed uses (never a protected one)"
+    "       --packages also removes the apt packages of features this installer recorded, when nothing staying\n"
+    "       installed uses them (never a protected one). It stops if other packages would go too."
 )
 SUDO_LINK_DIRS = ("/usr/bin", "/usr/sbin")
 
@@ -21132,7 +21364,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     False, blocks=True))
         elif key == "localai":
             if not home:
-                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the local model"),
+                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "Local AI"),
                                     False, blocks=True))
             else:
                 folder = local_ai_home(home)
@@ -21293,8 +21525,9 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
             plan.append(_unstep(key, "firmware-gpio", "firmware-gpio",
                                 "Remove the managed GPIO settings from config.txt, keeping the original backup.", True))
             plan.append(_unstep(key, "sudoers", "files",
-                                f"Remove {SUDOERS_PATH}: rails and services will ask for a password again.", True,
-                                paths=(SUDOERS_PATH,)))
+                                f"Remove {SUDOERS_PATH}, and root's own copy of the code in {ROOT_CODE_DIR}: rails and "
+                                "services will ask for a password again.", True,
+                                paths=(SUDOERS_PATH,), trees=(ROOT_CODE_DIR,)))
             plan.append(_unstep(key, "rails-boot", "units",
                                 f"Switch off and remove {RAILS_BOOT_SERVICE}. Rails are no longer set at boot; "
                                 f"none is switched now.", True,
@@ -21346,7 +21579,8 @@ def format_uninstall_plan(plan: Iterable[Mapping[str, Any]], selected: Sequence[
         lines.append(("These packages are removed too, with apt-get remove (their settings files are kept): "
                       + ", ".join(removing) + ".") if removing else "No package needs removing.")
         if kept:
-            lines.append("These stay installed, being protected, used by a feature that stays, or not installed: "
+            lines.append("These are left alone, being protected, used by a feature that stays, not installed, or not put "
+                         "there by this installer as far as its record says: "
                          + ", ".join(kept) + ".")
     elif packages:
         lines.append("No package is removed. These stay installed, since other things may use them: "
@@ -21565,7 +21799,7 @@ def _un_local_ai(step: Mapping[str, Any], ctx: Mapping[str, Any],
         return "failed", NO_USER_MESSAGE
     root = Path(local_ai_home(home))
     if step["path"] != str(root):
-        return "failed", f"{step['path']} is not where the local model goes; nothing was removed"
+        return "failed", f"{step['path']} is not where Local AI goes; nothing was removed"
     gone = [str(p) for p in (root / "chat-runtime", root / "models" / LOCAL_AI_MODEL[0]) if _uninstall_entry_exists(p)]
     if not gone:
         return "already", ""
@@ -21820,7 +22054,25 @@ def forget_features(removed: Iterable[str], state: Mapping[str, Any]) -> None:
     meta = load_install_meta() or {}
     kept = [k for k in recorded_features(meta, state) if k not in removed]
     meta["features"] = kept
-    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+    _write_system_file(INSTALL_META_PATH, install_record_text(meta))
+
+
+def _removal_agreed(packages: list[str], may_ask: bool, ask: Callable[[str], str], say: Callable[[str], None],
+                    look: Callable[[list[str]], AptChanges] | None = None) -> bool:
+    """False when removing these packages would take others with them and nobody agreed to that."""
+    try:
+        others = removed_besides(packages, look)
+    except InstallError as exc:
+        say(f"\nNo package was removed: apt could not say what else would go. {exc}")
+        return False
+    if not others:
+        return True
+    say("\nRemoving " + ", ".join(packages) + " would also remove these, which are not part of this tool: "
+        + ", ".join(others))
+    if may_ask and _confirm(ask, "Remove those too? [y/N]: "):
+        return True
+    say("No package was removed. To do it yourself: sudo apt-get remove " + " ".join(packages))
+    return False
 
 
 def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = None,
@@ -21828,7 +22080,8 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
                       ask: Callable[[str], str] = input, isatty: bool | None = None, euid: int | None = None,
                       say: Callable[[str], None] = print,
                       forget: Callable[[list[str], Mapping[str, Any]], None] = forget_features,
-                      meta: Mapping[str, Any] | None = None, remove_call: Callable[..., int] | None = None) -> int:
+                      meta: Mapping[str, Any] | None = None, remove_call: Callable[..., int] | None = None,
+                      look: Callable[[list[str]], AptChanges] | None = None) -> int:
     """aiov2_ctl --uninstall. Returns the exit code: 0 done, 1 something failed or was refused, 2 bad arguments."""
     try:
         opts = parse_uninstall_args(args)
@@ -21853,7 +22106,10 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
     state = install_state(euid=euid) if state is None else state
     plan = uninstall_plan(selected, state, opts.get("purge_browser_profile", False))
     kept = recorded_features(reviewed_meta, state)
-    removing = (packages_to_remove(selected, kept, state.get("installed", ())) if opts["packages"] else None)
+    # Only what this installer put in: a feature it never recorded may use programs the person installed.
+    ours = listed_features(reviewed_meta)
+    removing = (packages_to_remove([k for k in selected if k in ours], kept, state.get("installed", ()))
+                if opts["packages"] else None)
     say(format_uninstall_plan(plan, selected, removing))
     if opts["dry_run"]:
         say("\nDry run: nothing was changed.")
@@ -21886,9 +22142,11 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
         failed = [key for key, status, _ in rows if status == "failed"]
         if removing:
             # Only the packages of features that really went, and still none that a staying feature uses.
-            gone = packages_to_remove([k for k in selected if k not in failed], kept + failed,
+            gone = packages_to_remove([k for k in selected if k in ours and k not in failed], kept + failed,
                                       state.get("installed", ()))
-            if gone:
+            if gone and not _removal_agreed(gone, interactive and not opts["yes"], ask, say, look):
+                failed.append("packages")
+            elif gone:
                 say("\nRemoving packages: " + ", ".join(gone))
                 if _apt_call(apt_remove_argv(gone), remove_call) != 0:
                     say("apt-get remove did not finish. Try: sudo apt-get remove " + " ".join(gone))
@@ -22081,7 +22339,7 @@ def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded:
     return text
 
 
-INSTALLER_STEPS = ("Choose", "Review", "Install", "Done")
+INSTALLER_STEPS = ("Choose", "Review", "Install", "Done", "Extras")
 INSTALLER_KEY_PADDING = 56          # clear space either side of a key's words, in total, on a full key
 INSTALLER_SMALL_KEY_PADDING = 40    # and on a small one, such as "Show details"
 INSTALLER_TALL_KEY_SCALE = 2
@@ -22312,6 +22570,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.stack.addWidget(self.choose_page())
             self.stack.addWidget(self.plan_page())
             self.stack.addWidget(self.run_page())
+            self.extras_page = build_extras_page(self.how, self.program, self.leave_extras, self.close, style=self.tone)
+            self.stack.addWidget(self.extras_page)
             self.show_ticks()
             self.show_step(0)
 
@@ -22547,11 +22807,21 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
             self.preview_generation += 1
             generation, state = self.preview_generation, self.state
+            chosen, facts, how = self.chosen, self.facts, self.how
             self.plan_text.appendPlainText("Checking readiness and resolving packages…")
 
             def resolve() -> None:
+                nonlocal plan, state
                 try:
+                    if state.get("no_package_lists"):
+                        # A fresh system. Where root needs no password the lists are fetched here, else the message says how.
+                        if how == "sudo" and not package_lists_present():
+                            _apt_call(["sudo", "-n", *LISTS_UPDATE])
+                        if package_lists_present():
+                            state = install_state()
+                            plan = install_plan(chosen, facts, state)
                     report = plan_package_preview(plan, state)
+                    report["plan"] = plan
                 except Exception as exc:
                     report = {"errors": [str(exc)], "notes": []}
                 self.preview_finished.emit(generation, report)
@@ -22567,6 +22837,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, True, "the full plan")
             if not report["errors"]:
                 self.approval = report["token"]
+                self.plan = report.get("plan", self.plan)
                 self.downloads = big_downloads(self.plan, report)
                 self.go_button.setEnabled(self.how is not None)
 
@@ -22612,6 +22883,12 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.again_button.clicked.connect(self.back_to_list)
             keys.addWidget(self.again_button)
             keys.addStretch(1)
+            self.extras_button = QPushButton("Extras from other people")
+            self.tone(self.extras_button, "plain")
+            self.extras_button.setProperty("installerTall", True)
+            self.extras_button.setToolTip("Programs this project cannot carry, such as Kismet. Nothing is ticked for you")
+            self.extras_button.clicked.connect(self.open_extras)
+            keys.addWidget(self.extras_button)
             self.close_button = QPushButton("Done")
             self.close_button.setObjectName("next")
             self.tone(self.close_button, "go")
@@ -22662,6 +22939,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")
             self.again_button.setEnabled(False)
             self.close_button.setEnabled(False)
+            self.extras_button.setEnabled(False)
             self.bar.setValue(0)
             self.set_details(self.log, self.log_fill, self.log_toggle, False, "details")
             self.show_progress("")
@@ -22710,9 +22988,26 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.done_label.setText(installer_finished_text(self.mode, code))
             self.again_button.setEnabled(True)
             self.close_button.setEnabled(True)
+            self.extras_button.setEnabled(True)
             self.close_button.setDefault(True)
             self.close_button.setFocus()
             self.show_step(3)
+
+        def open_extras(self) -> None:
+            """The last step, from Done or straight from the app."""
+            self.before_extras = (self.stack.currentIndex(), self.step)
+            self.stack.setCurrentIndex(3)
+            self.show_step(4)
+            self.extras_page.show_list()
+
+        def leave_extras(self) -> None:
+            page, step = self.before_extras
+            self.stack.setCurrentIndex(page)
+            self.show_step(step)
+            if page < 2:
+                self.place_focus()
+            else:
+                self.close_button.setFocus()
 
         def back_to_list(self) -> None:
             self.state = install_state()
@@ -22724,7 +23019,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
         def closeEvent(self, event: "QCloseEvent") -> None:
             # An install that is under way is never cut off half done by closing the window.
-            if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+            if self.extras_page.busy() or (self.process is not None
+                                           and self.process.state() != QProcess.ProcessState.NotRunning):
                 event.ignore()
                 return
             super().closeEvent(event)
@@ -22732,8 +23028,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
     return InstallerWindow()
 
 
-def run_installer() -> int:
-    """aiov2_ctl --installer. Returns an exit code."""
+def run_installer(extras: bool = False) -> int:
+    """aiov2_ctl --installer, or with `extras` its last step on its own. Returns an exit code."""
     if os.geteuid() == 0:
         print("Run the installer window as yourself, not as root: it asks for root when it installs.")
         return 1
@@ -22765,6 +23061,8 @@ def run_installer() -> int:
     room = app.primaryScreen().availableGeometry()
     window.resize(min(900, room.width()), min(620, room.height() - 40))        # 40 for the title bar
     window.show()
+    if extras:
+        window.open_extras()
     return app.exec()
 
 
@@ -23215,6 +23513,841 @@ def check_update_available(repo: str) -> bool:
         return False
 
 
+# aio_controller/extras.py
+"""Extras from other people: programs the app can use that this project cannot carry itself.
+
+Each has its own makers and its own licence, so nothing here is bundled and nothing is chosen for anybody. An entry
+of kind "source" is installed with apt, from the project's own signed package source or from the system's. An entry
+of kind "manual" is only described: its commands are shown to read and copy, and are never run from here.
+"""
+
+
+if TYPE_CHECKING:
+    from PyQt6.QtWidgets import QWidget
+
+EXTRAS_TITLE = "Extras from other people"
+EXTRAS_ABOUT = ("These programs are made by other people and have their own licences, so they do not come with this "
+                "project. Nothing is ticked for you. Tick what you want and you see the exact commands first.")
+EXTRAS_USAGE = ("Usage: aiov2_ctl --extras                     list them\n"
+                "       aiov2_ctl --extras NAME...             show the exact commands, changing nothing\n"
+                "       sudo aiov2_ctl --extras NAME... --yes  run them\n"
+                "       aiov2_ctl --extras --window            open them in the installer window")
+EXTRAS_APT_DIR = "/etc/apt"
+EXTRAS_KEY_LIMIT = 256 * 1024
+EXTRAS_RELEASES = {"bookworm": "Debian 12", "trixie": "Debian 13", "kali": "Kali"}
+
+
+class ExtraRepo(NamedTuple):
+    """A project's own signed apt source. {suite} in `uri` is the release's name in that source."""
+    key_url: str
+    uri: str
+    suites: Mapping[str, str]
+    machines: tuple[str, ...]
+    known_by: str               # part of the address that shows the source is already set up here
+    fingerprint: str = ""       # the signing key's, when the project publishes one: a key that differs is refused
+
+
+class Extra(NamedTuple):
+    key: str
+    title: str
+    about: str
+    maker: str
+    licence: str
+    homepage: str
+    size: str
+    helps: str
+    programs: tuple[str, ...]   # all of them must be here for it to count as installed; "a|b" is either
+    kind: str                   # "source" or "manual"
+    packages: tuple[str, ...] = ()
+    repo: ExtraRepo | None = None
+    commands: tuple[tuple[str, ...], ...] = ()
+    note: str = ""
+    private: str = ""           # the folder of the app's own build of it, under ~/.local/share/aiov2_ctl
+
+
+def _extra_needs(*packages: str) -> tuple[str, ...]:
+    return ("sudo", "apt", "install", "git", "build-essential", "cmake", "pkg-config", *packages)
+
+
+def _extra_cmake(url: str, name: str, *options: str) -> tuple[tuple[str, ...], ...]:
+    """The usual way to fetch and build a CMake project, as commands to show."""
+    return (("git", "clone", "--depth", "1", url), ("cmake", "-S", name, "-B", f"{name}/build", *options),
+            ("cmake", "--build", f"{name}/build", "-j", "2"), ("sudo", "cmake", "--install", f"{name}/build"))
+
+
+_EXTRA_LIBACARS = (*_extra_cmake("https://github.com/szpajder/libacars", "libacars"), ("sudo", "ldconfig"))
+_EXTRA_APP_BUILDS = ("The app can build this one for you, with checked downloads and nothing put in the system "
+                     "folders: Decoders, Add decoders, Set up. The commands here are the project's own way.")
+
+EXTRAS = (
+    # ---- one press: a signed package source of the project's own
+    Extra("kismet", "Kismet", "Finds and records Wi-Fi networks and Bluetooth devices, listening only.",
+          "Mike Kershaw and the Kismet project", "GPL-2.0-or-later", "https://www.kismetwireless.net/packages/",
+          "about 50 MB", "Authorised Wi-Fi testing", ("kismet",), "source", ("kismet",),
+          # Repository paths, suites, arm64 and the key address were read from the project's package page and its
+          # directory listing in December 2026.
+          # CHECK: the key's fingerprint, from a page of the project's own, to fill in `fingerprint`. Not known here.
+          # CHECK: a real install on arm64 for each of Debian 12, Debian 13 and Kali.
+          # CHECK: the size, and which way the package's root capture question falls when it cannot ask.
+          ExtraRepo("https://www.kismetwireless.net/repos/kismet-release.gpg.key",
+                    "https://www.kismetwireless.net/repos/apt/release/{suite}",
+                    {"bookworm": "bookworm", "trixie": "trixie", "kali": "kali"}, ("arm64", "amd64"),
+                    "kismetwireless.net/repos/apt"),
+          note="To capture without root, add yourself to its group and log in again: sudo usermod -aG kismet "
+               "and your user name."),
+    Extra("meshcore", "MeshCore console for the uConsole", "A desktop window and terminal program for the MeshCore "
+          "mesh, on the LoRa radio of the AIO board.", "cwill747", "MIT",
+          "https://github.com/cwill747/meshcore-uconsole", "about 60 MB", "LoRa radio owner switch",
+          ("meshcore-console",), "source", ("meshcore-uconsole",),
+          # Address, key and suites are from the project's README in December 2026. It names no Kali build.
+          # CHECK: the key's fingerprint, from a page of the project's own, to fill in `fingerprint`. Not known here.
+          # CHECK: a real install, that KEY.gpg is a text (armoured) key as the README's own steps imply, and the size.
+          ExtraRepo("https://cwill747.github.io/meshcore-uconsole/KEY.gpg",
+                    "https://cwill747.github.io/meshcore-uconsole", {"bookworm": "bookworm", "trixie": "trixie"},
+                    ("arm64",), "cwill747.github.io/meshcore-uconsole"),
+          note="It needs the AIO board's LoRa radio. Only one mesh program can use that radio at a time."),
+
+    # ---- one press: already in the system's own package sources, but not installed by any feature
+    Extra("kiwix", "Kiwix reader", "Reads whole websites such as Wikipedia with no network, and serves them to other "
+          "devices.", "The Kiwix project", "GPL-3.0", "https://kiwix.org", "about 100 MB",
+          "Offline library and encyclopedia", ("kiwix-desktop", "kiwix-serve"), "source", ("kiwix", "kiwix-tools"),
+          note="The books are separate. See Books for Kiwix."),
+    Extra("sox", "SoX", "Converts sound between programs.", "The SoX project", "GPL-2.0-or-later",
+          "https://sox.sourceforge.net", "about 5 MB", "Radiosonde decoder", ("sox",), "source", ("sox",)),
+    Extra("dablin", "DABlin", "Plays DAB and DAB+ stations. The app uses it when welle.io is missing.",
+          "Opendigitalradio", "GPL-3.0", "https://github.com/Opendigitalradio/dablin", "about 5 MB",
+          "DAB and DAB+ radio", ("dablin",), "source", ("dablin",), note="It also needs dab2eti, further down."),
+    Extra("wtype", "wtype", "Types text into the window in front.", "Josef Gajdusek", "MIT",
+          "https://github.com/atx/wtype", "under 1 MB", "Dictation into other windows", ("wtype",), "source", ("wtype",)),
+    Extra("wmctrl", "wmctrl", "Lists and switches windows on an X11 desktop.", "Tomas Styblo", "GPL-2.0-or-later",
+          "https://packages.debian.org/wmctrl", "under 1 MB", "Open windows on X11", ("wmctrl",), "source", ("wmctrl",)),
+    Extra("swaylock", "swayidle and swaylock", "Lock a Wayland desktop after a time.", "The Sway project", "MIT",
+          "https://github.com/swaywm/swaylock", "under 1 MB", "Desktop lock timeout", ("swayidle", "swaylock"),
+          "source", ("swayidle", "swaylock")),
+    Extra("age", "age", "Encrypts files with a passphrase.", "Filippo Valsorda and contributors", "BSD-3-Clause",
+          "https://github.com/FiloSottile/age", "about 10 MB", "Vault for private files", ("age",), "source", ("age",)),
+    Extra("ffmpeg", "FFmpeg", "Reads almost every sound and video format.", "The FFmpeg project",
+          "LGPL-2.1-or-later and GPL-2.0-or-later", "https://ffmpeg.org", "about 100 MB with its libraries",
+          "Subtitles and transcripts in Media", ("ffmpeg",), "source", ("ffmpeg",)),
+
+    # ---- by hand: books, and programs that are built from source
+    # CHECK: sizes of the books change with every edition.
+    Extra("kiwix-books", "Books for Kiwix", "Wikipedia, repair guides and more, as one .zim file each. Put them in the "
+          "Kiwix folder in your home folder and the Library tab finds them.", "The Kiwix project and each book's authors",
+          "see each book", "https://library.kiwix.org", "from a few MB to over 100 GB each",
+          "Offline library and encyclopedia", (), "manual",
+          note="Nothing is downloaded from here. Pick a book on the site, check its size against your free space, and "
+               "save it in the Kiwix folder in your home folder."),
+    Extra("readsb", "readsb, newest", "Decodes aircraft positions. Debian 12 does not have it, and Debian 13's is older.",
+          "wiedehopf, from work by Mictronics and others", "GPL-3.0-or-later", "https://github.com/wiedehopf/readsb",
+          "about 10 MB to build", "Aircraft receiver", ("readsb",), "manual",
+          commands=(("sudo", "apt", "install", "git", "build-essential", "debhelper", "libusb-1.0-0-dev", "pkg-config",
+                     "fakeroot", "libncurses-dev", "zlib1g-dev", "libzstd-dev", "librtlsdr-dev", "help2man"),
+                    ("git", "clone", "--depth", "20", "https://github.com/wiedehopf/readsb.git"), ("cd", "readsb"),
+                    ("dpkg-buildpackage", "-b", "-ui", "-uc", "-us", "--build-profiles=rtlsdr")),
+          note="It makes a readsb .deb file in the folder above. Install that file with sudo apt install and its path."),
+    # CHECK: the build libraries SatDump asks for change often, so the project's page has the list.
+    Extra("satdump", "SatDump, newest", "Turns weather satellite signals into pictures. Debian 12 does not have it.",
+          "The SatDump project", "GPL-3.0", "https://github.com/SatDump/SatDump", "about 500 MB to build",
+          "Weather satellite pictures", ("satdump",), "manual",
+          commands=_extra_cmake("https://github.com/SatDump/SatDump.git", "SatDump", "-DCMAKE_BUILD_TYPE=Release"),
+          note="Install the libraries on the project's page first. The build is long and wants a charger."),
+    Extra("rtl433", "rtl_433, newest", "Reads weather stations, tyre sensors and other small radio devices. New devices "
+          "are added often.", "Benjamin Larsson and contributors", "GPL-2.0-or-later",
+          "https://github.com/merbanan/rtl_433", "about 50 MB to build", "433 MHz sensors", ("rtl_433",), "manual",
+          commands=(_extra_needs("librtlsdr-dev", "libusb-1.0-0-dev", "libssl-dev"),
+                    *_extra_cmake("https://github.com/merbanan/rtl_433.git", "rtl_433"))),
+    Extra("multimon", "multimon-ng, newest", "Decodes pager messages and signalling tones.",
+          "Elias Oenal and contributors", "GPL-2.0-or-later", "https://github.com/EliasOenal/multimon-ng",
+          "about 10 MB to build", "Pager decoder", ("multimon-ng",), "manual",
+          commands=(_extra_needs(), *_extra_cmake("https://github.com/EliasOenal/multimon-ng.git", "multimon-ng"))),
+    Extra("direwolf", "Dire Wolf, newest", "Decodes amateur radio position reports.", "John Langner, WB2OSZ",
+          "GPL-2.0-or-later", "https://github.com/wb2osz/direwolf", "about 50 MB to build", "APRS receiver",
+          ("direwolf",), "manual",
+          commands=(_extra_needs("libasound2-dev", "libudev-dev"),
+                    *_extra_cmake("https://github.com/wb2osz/direwolf.git", "direwolf"))),
+    Extra("aiscatcher", "AIS-catcher", "Receives ship positions.", "jvde-github", "GPL-3.0",
+          "https://github.com/jvde-github/AIS-catcher", "about 50 MB to build", "Ships in Decoders", ("AIS-catcher",),
+          "manual", commands=(_extra_needs("librtlsdr-dev", "libusb-1.0-0-dev"),
+                              *_extra_cmake("https://github.com/jvde-github/AIS-catcher.git", "AIS-catcher")),
+          note=_EXTRA_APP_BUILDS, private="ais"),
+    # CHECK: the project has been archived and names no licence that could be read automatically.
+    Extra("acarsdec", "acarsdec", "Receives short text messages from aircraft.", "Thierry Leconte", "see project",
+          "https://github.com/TLeconte/acarsdec", "about 20 MB to build", "ACARS in Decoders", ("acarsdec",), "manual",
+          commands=(_extra_needs("librtlsdr-dev", "zlib1g-dev", "libxml2-dev"), *_EXTRA_LIBACARS,
+                    *_extra_cmake("https://github.com/TLeconte/acarsdec.git", "acarsdec", "-Drtl=ON")),
+          note=_EXTRA_APP_BUILDS, private="acars"),
+    Extra("dumpvdl2", "dumpvdl2", "Receives aircraft data messages on VDL Mode 2.", "Tomasz Lemiech",
+          "GPL-3.0-or-later", "https://github.com/szpajder/dumpvdl2", "about 20 MB to build", "VDL Mode 2 in Decoders",
+          ("dumpvdl2",), "manual",
+          commands=(_extra_needs("libglib2.0-dev", "librtlsdr-dev", "zlib1g-dev", "libxml2-dev"), *_EXTRA_LIBACARS,
+                    *_extra_cmake("https://github.com/szpajder/dumpvdl2.git", "dumpvdl2")),
+          note=_EXTRA_APP_BUILDS, private="vdl2"),
+    Extra("dumphfdl", "dumphfdl", "Receives aircraft data messages on short wave.", "Tomasz Lemiech",
+          "GPL-3.0", "https://github.com/szpajder/dumphfdl", "about 20 MB to build", "HFDL in Decoders",
+          ("dumphfdl",), "manual",
+          commands=(_extra_needs("libglib2.0-dev", "libconfig++-dev", "libliquid-dev", "libfftw3-dev",
+                                 "libsoapysdr-dev", "zlib1g-dev", "libxml2-dev"), *_EXTRA_LIBACARS,
+                    *_extra_cmake("https://github.com/szpajder/dumphfdl.git", "dumphfdl")),
+          note=_EXTRA_APP_BUILDS, private="hfdl"),
+    Extra("rs41", "RS41 weather balloon decoder", "Follows the commonest weather balloons.", "rs1729", "GPL-3.0",
+          "https://github.com/rs1729/RS", "about 20 MB to build", "Radiosondes in Decoders", ("rs41mod",), "manual",
+          note=_EXTRA_APP_BUILDS.replace("The commands here are the project's own way.",
+                                         "It needs SoX, further up."), private="rs41"),
+    # CHECK: that demod/mod still builds with plain make, and which programs it leaves there.
+    Extra("sondes", "Other weather balloon decoders", "Follow the RS92, DFM and M10 balloons as well as the RS41.",
+          "rs1729", "GPL-3.0", "https://github.com/rs1729/RS", "about 20 MB to build", "Radiosondes in Decoders",
+          ("rs92mod", "dfm09mod", "m10mod"), "manual",
+          commands=(_extra_needs(), ("git", "clone", "--depth", "1", "https://github.com/rs1729/RS.git"),
+                    ("make", "-C", "RS/demod/mod"),
+                    ("sudo", "install", "-m", "755", "RS/demod/mod/rs92mod", "RS/demod/mod/dfm09mod",
+                     "RS/demod/mod/m10mod", "/usr/local/bin/")), note="They need SoX, further up."),
+    # CHECK: the project says it is no longer maintained, and the folder the program is built in was not confirmed.
+    Extra("dab2eti", "dab2eti (dabtools)", "Feeds DAB radio from the receiver to DABlin.",
+          "Dave Chapman and Opendigitalradio", "GPL-3.0", "https://github.com/Opendigitalradio/dabtools",
+          "about 10 MB to build", "DAB and DAB+ radio", ("dab2eti",), "manual",
+          commands=(_extra_needs("librtlsdr-dev", "libfftw3-dev"),
+                    ("git", "clone", "--depth", "1", "https://github.com/Opendigitalradio/dabtools.git")),
+          note="Follow the project's page to build it. The DAB feature's welle.io does the same job with less work."),
+    # CHECK: the source folder and program name after a build.
+    Extra("osmotetra", "osmo-tetra", "Reads the network details of TETRA radio systems.", "The Osmocom project",
+          "AGPL-3.0", "https://osmocom.org/projects/tetra/wiki", "about 20 MB to build", "TETRA in Decoders",
+          ("tetra-rx",), "manual",
+          commands=(_extra_needs("libosmocore-dev"),
+                    ("git", "clone", "--depth", "1", "https://gitea.osmocom.org/tetra/osmo-tetra.git"),
+                    ("make", "-C", "osmo-tetra/src"),
+                    ("sudo", "install", "-m", "755", "osmo-tetra/src/tetra-rx", "/usr/local/bin/")),
+          note="This or tetra-kit is enough."),
+    # CHECK: the build steps are on the project's page only; the app looks for a program called tetra-decoder.
+    Extra("tetrakit", "tetra-kit", "Another reader for TETRA radio systems.", "Larry (larryth)", "GPL-3.0",
+          "https://gitlab.com/larryth/tetra-kit", "about 20 MB to build", "TETRA in Decoders", ("tetra-decoder",),
+          "manual", commands=(("git", "clone", "--depth", "1", "https://gitlab.com/larryth/tetra-kit.git"),),
+          note="Follow the project's page to build it, then put its decoder on your PATH as tetra-decoder."),
+    # CHECK: the licence could not be read from the project's front page, and its own notes name Ubuntu releases only.
+    Extra("op25", "OP25", "Follows P25 digital voice systems. The app reads the calls it reports.",
+          "The Osmocom OP25 project and boatbod", "see project", "https://github.com/boatbod/op25",
+          "over 1 GB with GNU Radio", "Police / P25 and DMR in Decoders", ("op25|rx.py|multi_rx.py",), "manual",
+          commands=(("sudo", "apt", "install", "git"), ("git", "clone", "https://github.com/boatbod/op25"),
+                    ("cd", "op25"), ("./install.sh",)),
+          note="Its script installs GNU Radio and asks for your password. Read it first."),
+    # CHECK: SDR++ Brown arrives through the board maker's own package source, which only their images have.
+    Extra("sdrpp", "SDR++ Brown", "A full software radio window with a waterfall.", "sannysanoff, from SDR++ by Ryzerth",
+          "GPL-3.0", "https://github.com/sannysanoff/SDRPlusPlusBrown", "about 100 MB", "SDR receiver owner switch",
+          ("sdrpp",), "manual", commands=(("sudo", "aiov2_ctl", "--add-apps"),),
+          note="That command brings in the board maker's other programs too, and needs their package source."),
+    Extra("meshtasticd", "Meshtastic service", "Runs the Meshtastic mesh on the LoRa radio of the AIO board.",
+          "The Meshtastic project", "GPL-3.0", "https://meshtastic.org/docs/hardware/devices/linux-native-hardware/",
+          "about 20 MB", "LoRa mesh", ("meshtasticd",), "manual", commands=(("sudo", "aiov2_ctl", "--add-apps"),),
+          note="That command sets up its signed package source and the board maker's programs."),
+    # CHECK: pipx puts rnsd in ~/.local/bin, so log in again if the app does not see it at first.
+    Extra("reticulum", "Reticulum", "A private mesh network that runs over many kinds of link.", "Mark Qvist",
+          "Reticulum License (has limits on use, read it first)", "https://github.com/markqvist/Reticulum",
+          "about 30 MB", "LoRa radio owner switch", ("rnsd",), "manual",
+          commands=(("sudo", "apt", "install", "pipx"), ("pipx", "install", "rns"))),
+    # CHECK: the project's address and that it builds on Debian 12, whose own sources do not have it.
+    Extra("wlrctl", "wlrctl", "Lists and switches windows on a Wayland desktop. Debian 12 does not have it.",
+          "Ronan Pigott", "MIT", "https://git.sr.ht/~brocellous/wlrctl", "about 5 MB to build", "Open windows",
+          ("wlrctl",), "manual",
+          commands=(("sudo", "apt", "install", "git", "build-essential", "meson", "pkg-config", "scdoc",
+                     "libwayland-dev", "libxkbcommon-dev"),
+                    ("git", "clone", "--depth", "1", "https://git.sr.ht/~brocellous/wlrctl"),
+                    ("meson", "setup", "wlrctl/build", "wlrctl"), ("ninja", "-C", "wlrctl/build"),
+                    ("sudo", "ninja", "-C", "wlrctl/build", "install")),
+          note="On Debian 13 and Kali, tick the Open windows feature instead."),
+    # CHECK: Raspberry Pi's own package source has it; plain Debian and Kali may not.
+    Extra("steamlink", "Steam Link", "Plays games from your PC on this screen.", "Valve",
+          "proprietary, needs a Steam account", "https://store.steampowered.com/app/353380/Steam_Link/", "about 50 MB",
+          "Gamepad and Steam Link checks", ("steamlink",), "manual",
+          commands=(("sudo", "apt", "install", "steamlink"),),
+          note="It is in Raspberry Pi's package source. On other systems use the project's page."),
+    Extra("claude", "Claude Code", "Lets Squelch ask Claude. It sends what you ask to its makers.", "Anthropic",
+          "proprietary, needs a paid account", "https://code.claude.com/docs", "about 350 MB to download",
+          "Squelch and the AI tab", ("claude",), "manual",
+          note="The app sets this up for you and asks first: open the AI tab."),
+    Extra("codex", "Codex", "Lets Squelch ask ChatGPT. It sends what you ask to its makers.", "OpenAI",
+          "Apache-2.0, needs an account", "https://github.com/openai/codex", "about 200 MB to download",
+          "Squelch and the AI tab", ("codex",), "manual",
+          note="The app sets this up for you and asks first: open the AI tab."),
+)
+EXTRAS_BY_KEY = {extra.key: extra for extra in EXTRAS}
+
+
+class ExtraPlan(NamedTuple):
+    """What installing one extra would do here. `problem` says why it cannot be."""
+    extra: Extra
+    commands: tuple[tuple[str, ...], ...] = ()
+    source_path: str = ""
+    source_text: str = ""
+    key_path: str = ""
+    problem: str = ""
+
+
+def extras_release(info: Mapping[str, str] | None = None) -> str:
+    """'bookworm', 'trixie' or 'kali' for the systems this page knows, else an empty string."""
+    info = read_os_release() if info is None else info
+    if info.get("ID", "").lower() == "kali":
+        return "kali"
+    codename = info.get("VERSION_CODENAME", "").lower()
+    return codename if codename in ("bookworm", "trixie") else ""
+
+
+def extras_machine() -> str:
+    code, out, _ = _run_text(["dpkg", "--print-architecture"], timeout=10)
+    return out.strip() if code == 0 else ""
+
+
+def extra_installed(extra: Extra, which: Callable[[str], str | None] = shutil.which, home: str | Path | None = None) -> bool:
+    """True when every program of it is here, on the PATH or as the app's own build in the home folder."""
+    base = Path.home() if home is None else Path(home)
+
+    def here(name: str) -> bool:
+        places = [base / ".local/bin" / name]
+        if extra.private:
+            build = base / ".local/share/aiov2_ctl" / extra.private
+            places += [build / "current/bin" / name, build / name]      # the balloon decoder is a single file
+        return bool(which(name)) or any(os.access(p, os.X_OK) and p.is_file() for p in places)
+    return bool(extra.programs) and all(any(here(name) for name in group.split("|")) for group in extra.programs)
+
+
+def _extra_source_known(marker: str, apt_dir: str | Path, ours: Path) -> bool:
+    """True when one of the person's own source files already names this project's packages."""
+    folder = Path(apt_dir)
+    files = [folder / "sources.list", *sorted((folder / "sources.list.d").glob("*"))]
+    for path in files:
+        if path == ours or path.suffix not in (".list", ".sources"):
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if any(marker in line and not line.lstrip().startswith("#") for line in lines):
+            return True
+    return False
+
+
+def extra_plan(extra: Extra, release: str | None = None, machine: str | None = None,
+               apt_dir: str | Path = EXTRAS_APT_DIR) -> ExtraPlan:
+    """The exact commands for one extra on this system. Reads the apt folder and changes nothing."""
+    if extra.kind != "source":
+        return ExtraPlan(extra, problem="This one is set up by hand. Nothing here runs its commands.")
+    release = extras_release() if release is None else release
+    if not release:
+        return ExtraPlan(extra, problem="This page knows Debian 12, Debian 13 and Kali, and this is none of them. "
+                                        f"See {extra.homepage}")
+    install = apt_install_argv(extra.packages)
+    # An extra may never take something else away.
+    commands = [("apt-get", "-o", "APT::Update::Error-Mode=any", "update"),
+                (*install[:3], "--no-remove", *(word for word in install[3:] if word != "--no-remove"))]
+    repo = extra.repo
+    if repo is None:
+        return ExtraPlan(extra, tuple(commands))
+    if release not in repo.suites:
+        return ExtraPlan(extra, problem=f"{extra.maker} has no packages for {EXTRAS_RELEASES[release]}. See {extra.homepage}")
+    machine = extras_machine() if machine is None else machine
+    if machine not in repo.machines:
+        return ExtraPlan(extra, problem=f"{extra.maker} has no packages for this processor ({machine or 'unknown'}). "
+                                        f"See {extra.homepage}")
+    source = Path(apt_dir) / "sources.list.d" / f"aiov2-extra-{extra.key}.sources"
+    if _extra_source_known(repo.known_by, apt_dir, source):
+        return ExtraPlan(extra, tuple(commands))
+    key = Path(apt_dir) / "keyrings" / f"aiov2-extra-{extra.key}.asc"
+    suite = repo.suites[release]
+    text = (f"# {extra.title}, added by aiov2_ctl --extras. Delete this file to remove the source.\n"
+            f"Types: deb\nURIs: {repo.uri.format(suite=suite)}\nSuites: {suite}\nComponents: main\n"
+            f"Architectures: {machine}\nSigned-By: {key}\n")
+    # The limit is on the file itself, so the download stops there even when the site does not say how long it is.
+    fetch = ("prlimit", f"--fsize={EXTRAS_KEY_LIMIT}", "curl", "-fsSL", "--max-filesize", str(EXTRAS_KEY_LIMIT), "--proto", "=https", "--proto-redir",
+             "=https", "--max-time", "55", "-o", f"{key}.part", repo.key_url)
+    return ExtraPlan(extra, (fetch, *commands), str(source), text, str(key))
+
+
+def extra_details(extra: Extra) -> str:
+    """Who made it, under what licence, where from and what for."""
+    return "\n".join((extra.about, f"Made by: {extra.maker}. Licence: {extra.licence}.",
+                      f"Size: {extra.size}. Helps: {extra.helps}.", f"From: {extra.homepage}"))
+
+
+def extras_review(plans: Iterable[ExtraPlan]) -> str:
+    """The exact commands and files, for a person to read before saying yes."""
+    parts = []
+    for plan in plans:
+        lines = [plan.extra.title, f"Licence: {plan.extra.licence}. From: {plan.extra.homepage}"]
+        if plan.problem:
+            lines.append(plan.problem)
+        else:
+            commands = [shlex.join(command) for command in plan.commands]
+            if plan.source_path:
+                lines += ["As root, fetch the project's signing key and keep it for this source only:", "  " + commands.pop(0),
+                          f"  It is checked and kept as {plan.key_path}", f"Write {plan.source_path}:",
+                          *("  " + line for line in plan.source_text.splitlines())]
+            lines += ["As root, run:", *("  " + command for command in commands)]
+        if plan.extra.note:
+            lines.append(plan.extra.note)
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def extra_howto(extra: Extra) -> str:
+    """A manual entry's own instructions. These are only ever shown."""
+    lines = [extra_details(extra)]
+    if extra.commands:
+        lines += ["", "Commands to run yourself:", *("  " + shlex.join(command) for command in extra.commands)]
+    if extra.note:
+        lines += ["", extra.note]
+    return "\n".join([*lines, "", f"The project's own instructions: {extra.homepage}"])
+
+
+def key_fingerprints(data: bytes) -> set[str]:
+    """The fingerprints of every main key in a text signing key file. Empty when it cannot be read as one."""
+    found: set[str] = set()
+    try:
+        for block in re.findall(r"-----BEGIN PGP PUBLIC KEY BLOCK-----(.*?)-----END PGP PUBLIC KEY BLOCK-----",
+                                data.decode("ascii").replace("\r\n", "\n"), re.S):
+            body = block.partition("\n\n")[2]            # the block's own notes end at the first empty line
+            raw = base64.b64decode("".join(line for line in body.split() if not line.startswith("=")), validate=True)
+            at = 0
+            while at < len(raw):
+                head, first = raw[at], raw[at + 1]
+                if head & 0x40:
+                    kind = head & 0x3f
+                    if first < 192:
+                        size, start = first, at + 2
+                    elif first < 224:
+                        size, start = ((first - 192) << 8) + raw[at + 2] + 192, at + 3
+                    elif first == 255:
+                        size, start = int.from_bytes(raw[at + 2:at + 6], "big"), at + 6
+                    else:
+                        return set()
+                else:
+                    kind, width = (head >> 2) & 0xf, 1 << (head & 3)
+                    if not head & 0x80 or width == 8:
+                        return set()
+                    size, start = int.from_bytes(raw[at + 1:at + 1 + width], "big"), at + 1 + width
+                packet = raw[start:start + size]
+                if len(packet) != size or not packet:
+                    return set()
+                if kind == 6:                               # a main key. Kind 14 is a key under it
+                    if packet[0] != 4:
+                        return set()
+                    found.add(hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + packet).hexdigest().upper())
+                at = start + size
+    except (ValueError, IndexError, OverflowError):
+        return set()
+    return found
+
+
+def _extra_key_ready(part: Path, key: Path, fingerprint: str = "") -> None:
+    """Move a fetched key into place, or say why it cannot be trusted."""
+    data = part.read_bytes()
+    if len(data) > EXTRAS_KEY_LIMIT or b"-----BEGIN PGP PUBLIC KEY BLOCK-----" not in data:
+        raise ValueError("what came back from the project's site is not a signing key")
+    if fingerprint and key_fingerprints(data) != {fingerprint.replace(" ", "").upper()}:
+        raise ValueError("the signing key from the project's site is not the one that was expected, so it was not used")
+    os.chmod(part, 0o644)
+    os.replace(part, key)
+
+
+def run_extra(plan: ExtraPlan, yes: bool = False, run: Callable[..., int] = install_call) -> tuple[str, str]:
+    """Run exactly the reviewed commands: ('done' or 'failed' or 'refused', words). When anything fails, the package
+    source and its key go back to what they were before: gone, or as an earlier run left them."""
+    if plan.extra.kind != "source" or plan.problem:
+        return "refused", plan.problem or "This one is set up by hand."
+    if not yes:
+        return "refused", "Nothing was changed: it needs a yes."
+    commands = list(plan.commands)
+    source, key, part = Path(plan.source_path), Path(plan.key_path), Path(plan.key_path + ".part")
+    finished = False
+    before: dict[Path, bytes | None] = {}           # what was there when this run began
+
+    def step(command: tuple[str, ...], trouble: str) -> None:
+        if run(list(command), env=apt_quiet_env(), stdin=subprocess.DEVNULL) != 0:
+            raise ValueError(trouble)
+    try:
+        if plan.source_path:
+            for path in (source, key):
+                before[path] = path.read_bytes() if path.exists() else None
+            key.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            step(commands.pop(0), "the project's site could not be reached for its signing key. Check the network")
+            _extra_key_ready(part, key, plan.extra.repo.fingerprint if plan.extra.repo else "")
+            _atomic_write(str(source), plan.source_text, 0o644)
+        step(commands.pop(0), "the package lists could not be refreshed. Check the network, and that this release "
+                              "is still supported")
+        step(commands.pop(0), "apt could not install it. The lines above say why")
+        finished = True
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        words = str(exc).rstrip(".")
+        kept = any(data is not None for data in before.values())
+        return "failed", words + (". Its package source was already here and is as it was." if kept else
+                                  ". Its package source was taken out again." if plan.source_path else ".")
+    finally:
+        if plan.source_path:
+            part.unlink(missing_ok=True)
+            for path, data in ({} if finished else before).items():
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != data:
+                    _atomic_write(str(path), data, 0o644, binary=True)
+    return "done", plan.extra.note
+
+
+def extras_state(extra: Extra, plan: ExtraPlan, installed: bool) -> str:
+    """The few words beside an extra in a list."""
+    if installed:
+        return "installed"
+    if extra.kind != "source":
+        return "by hand"
+    return "not for this system" if plan.problem else "one press"
+
+
+def format_extras(extras: Sequence[Extra] = EXTRAS, installed: Callable[[Extra], bool] = extra_installed,
+                  release: str | None = None, machine: str | None = None) -> str:
+    """The list for the terminal."""
+    release = extras_release() if release is None else release
+    machine = extras_machine() if machine is None else machine
+    parts = [f"{EXTRAS_TITLE}\n{EXTRAS_ABOUT}"]
+    for extra in extras:
+        state = extras_state(extra, extra_plan(extra, release, machine), installed(extra))
+        parts.append(f"{extra.key}: {extra.title} [{state}]\n" + "\n".join("  " + line for line in extra_details(extra).split("\n")))
+    return "\n\n".join([*parts, EXTRAS_USAGE])
+
+
+def extras_command(args: Iterable[str] | None = (), run: Callable[..., int] = install_call, euid: int | None = None) -> int:
+    """aiov2_ctl --extras: list them, show one's exact commands, or install the named ones with --yes."""
+    args = list(args or ())
+    names = list(dict.fromkeys(a for a in args if not a.startswith("-")))
+    flags = {a for a in args if a.startswith("-")}
+    if flags - {"--yes", "--window"} or ("--window" in flags and len(args) > 1) or (flags and not names and "--yes" in flags):
+        print(EXTRAS_USAGE)
+        return 1
+    unknown = [name for name in names if name not in EXTRAS_BY_KEY]
+    if unknown:
+        print(f"There is no extra called {', '.join(unknown)}. See them with: aiov2_ctl --extras")
+        return 1
+    if "--window" in flags:
+        return run_installer(extras=True)
+    if not names:
+        print(format_extras())
+        return 0
+    chosen = [EXTRAS_BY_KEY[name] for name in names]
+    if "--yes" not in flags:
+        for extra in chosen:
+            print((extras_review([extra_plan(extra)]) if extra.kind == "source" else extra_howto(extra)) + "\n")
+        if any(extra.kind == "source" for extra in chosen):
+            print(f"Nothing was changed. To run this: sudo aiov2_ctl --extras {' '.join(names)} --yes")
+        return 0
+    wanted = [extra for extra in chosen if extra.kind == "source"]
+    for extra in chosen:
+        if extra.kind != "source":
+            print(extra_howto(extra) + f"\n\n{extra.title} is set up by hand, so nothing was run for it.\n")
+    if not wanted:
+        return 1
+    if (os.geteuid() if euid is None else euid) != 0:
+        rerun_with_sudo(["--extras", *names, "--yes"])
+    try:
+        lock = acquire_privileged_lock()
+    except (AlreadyRunning, OSError) as exc:
+        print(str(exc))
+        return 1
+    results = []
+    try:
+        for number, extra in enumerate(wanted, 1):
+            print(f"Extra {number} of {len(wanted)}: {extra.title}", flush=True)
+            plan = extra_plan(extra)
+            print(extras_review([plan]) + "\n", flush=True)
+            status, words = run_extra(plan, True, run)
+            label = {"done": "installed", "failed": "not installed", "refused": "not installed"}[status]
+            results.append((status, f"{extra.title}: {label}" + (f". {words}" if words else ".")))
+            print("Finished: " + results[-1][1] + "\n", flush=True)
+    finally:
+        release_lock(lock)
+    print("Result")
+    for _status, line in results:
+        print("  " + line)
+    return 0 if len(wanted) == len(chosen) and all(status == "done" for status, _ in results) else 1
+
+
+def extras_progress(text: str) -> tuple[int, str]:
+    """How far a run has got, from what it has printed: a percentage and what it is doing."""
+    started = re.findall(r"^Extra (\d+) of (\d+): (.+)$", text, re.M)
+    if not started:
+        return 3, "Asking for root."
+    number, count, title = int(started[-1][0]), max(1, int(started[-1][1])), started[-1][2]
+    share = 100 / count
+    tail = text[text.rindex(f"Extra {number} of {count}: "):]
+    part = 0.9 if "Finished: " in tail else 0.6 if re.search(r"^(Unpacking|Setting up) ", tail, re.M) else 0.2
+    return min(99, int(share * (number - 1 + part))), f"{title} ({number} of {count})"
+
+
+def extras_results(text: str) -> list[str]:
+    """The plain result lines at the end of a run."""
+    _, found, tail = text.replace("\r\n", "\n").rpartition("\nResult\n")
+    return [line.strip() for line in tail.splitlines() if line.startswith("  ")] if found else []
+
+
+def build_extras_page(how: str | None, program: str | None = None, on_back: Callable[[], object] | None = None,
+                      on_close: Callable[[], object] | None = None, installed: Callable[[Extra], bool] = extra_installed,
+                      plan_for: Callable[[Extra], ExtraPlan] | None = None,
+                      style: Callable[[Any, str], object] | None = None) -> "QWidget":
+    """The installer's last step as a page: a list to tick, the exact commands, then the run and its results.
+    `style` gives a key its tone, as the installer window does for its own."""
+    from PyQt6.QtCore import QProcess, Qt
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
+                                 QProgressBar, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+    program = program or CONTROLLER_PATH
+    release, machine = (extras_release(), extras_machine()) if plan_for is None else ("", "")
+    make_plan = plan_for or (lambda extra: extra_plan(extra, release, machine))
+
+    def words(text: str, name: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName(name)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        return label
+
+    class ExtrasPage(QWidget):
+        def __init__(self) -> None:
+            super().__init__()
+            self.process: QProcess | None = None
+            self.boxes: dict[str, QCheckBox] = {}
+            self.how_keys: dict[str, QPushButton] = {}
+            self.states: dict[str, QLabel] = {}
+            self.stack = QStackedWidget()
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(self.stack)
+            for page in (self.list_page(), self.review_page(), self.result_page()):
+                self.stack.addWidget(page)
+            self.show_states()
+
+        def key(self, text: str, tone: str, pressed: Callable[[], object], small: bool = False) -> QPushButton:
+            button = QPushButton(text)
+            if small:
+                button.setProperty("aceCompact", True)
+            button.setProperty("aceTone", tone)
+            button.clicked.connect(lambda _=False: pressed())
+            return button
+
+        def list_page(self) -> QWidget:
+            page = QWidget()
+            col = QVBoxLayout(page)
+            col.addWidget(words(EXTRAS_TITLE, "heading"))
+            col.addWidget(words(EXTRAS_ABOUT, "summary"))
+            inner = QWidget()
+            grid = QGridLayout(inner)
+            grid.setColumnStretch(0, 1)
+            grid.setVerticalSpacing(2)
+            row = 0
+            for kind, title in (("source", "Installed for you after a yes"), ("manual", "Set up by hand")):
+                grid.addWidget(words(title, "message"), row, 0, 1, 2)
+                row += 1
+                for extra in (e for e in EXTRAS if e.kind == kind):
+                    if kind == "source":
+                        box = QCheckBox(extra.title)
+                        box.toggled.connect(lambda _on: self.count())
+                        self.boxes[extra.key] = box
+                        grid.addWidget(box, row, 0)
+                    else:
+                        grid.addWidget(words(extra.title, "message"), row, 0)
+                    state = QLabel()
+                    state.setObjectName("note")
+                    self.states[extra.key] = state
+                    side = QHBoxLayout()
+                    side.addWidget(state)
+                    if kind == "manual":
+                        show = self.key("Show how", "plain", lambda e=extra: self.show_how(e), small=True)
+                        show.setAccessibleName(f"Show how to set up {extra.title}")
+                        self.how_keys[extra.key] = show
+                        side.addWidget(show)
+                    grid.addLayout(side, row, 1, Qt.AlignmentFlag.AlignRight)
+                    about = words(extra_details(extra), "summary")
+                    about.setContentsMargins(34, 0, 0, 8)
+                    grid.addWidget(about, row + 1, 0, 1, 2)
+                    row += 2
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(inner)
+            col.addWidget(scroll, 1)
+            self.message = words("", "message")
+            col.addWidget(self.message)
+            keys = QHBoxLayout()
+            self.back_button = self.key("Back", "back", on_back or (lambda: None))
+            self.close_key = self.key("Close", "plain", on_close or (lambda: None))
+            self.review_button = self.key("Review the commands", "go", self.review)
+            keys.addWidget(self.back_button)
+            keys.addStretch(1)
+            keys.addWidget(self.close_key)
+            keys.addWidget(self.review_button)
+            col.addLayout(keys)
+            return page
+
+        def review_page(self) -> QWidget:
+            page = QWidget()
+            col = QVBoxLayout(page)
+            self.review_head = words("", "heading")
+            col.addWidget(self.review_head)
+            self.review_text = QPlainTextEdit()
+            self.review_text.setReadOnly(True)
+            self.review_text.setTabChangesFocus(True)
+            col.addWidget(self.review_text, 1)
+            self.review_note = words("", "message")
+            col.addWidget(self.review_note)
+            keys = QHBoxLayout()
+            self.no_button = self.key("Back to the extras", "back", self.show_list)
+            self.copy_button = self.key("Copy", "plain", self.copy)
+            self.yes_button = self.key("Yes, install these", "go", self.start)
+            keys.addWidget(self.no_button)
+            keys.addStretch(1)
+            keys.addWidget(self.copy_button)
+            keys.addWidget(self.yes_button)
+            col.addLayout(keys)
+            return page
+
+        def result_page(self) -> QWidget:
+            page = QWidget()
+            col = QVBoxLayout(page)
+            self.run_head = words("", "heading")
+            col.addWidget(self.run_head)
+            self.stage = words("", "message")
+            col.addWidget(self.stage)
+            self.bar = QProgressBar()
+            self.bar.setRange(0, 100)
+            self.bar.valueChanged.connect(self.bar_moved)
+            col.addWidget(self.bar)
+            self.log = QPlainTextEdit()
+            self.log.setReadOnly(True)
+            self.log.setTabChangesFocus(True)
+            col.addWidget(self.log, 1)
+            self.again_button = self.key("Back to the extras", "back", self.show_list)
+            keys = QHBoxLayout()
+            keys.addWidget(self.again_button)
+            keys.addStretch(1)
+            self.finish_button = self.key("Close", "plain", on_close or (lambda: None))
+            keys.addWidget(self.finish_button)
+            col.addLayout(keys)
+            return page
+
+        def busy(self) -> bool:
+            return self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning
+
+        def chosen(self) -> list[Extra]:
+            return [EXTRAS_BY_KEY[key] for key, box in self.boxes.items() if box.isChecked()]
+
+        def show_states(self) -> None:
+            """Look again at what is here. Anything installed or not for this system cannot be ticked."""
+            for extra in EXTRAS:
+                there = installed(extra)
+                plan = make_plan(extra)
+                self.states[extra.key].setText(extras_state(extra, plan, there))
+                box = self.boxes.get(extra.key)
+                if box is not None:
+                    ready = not there and not plan.problem
+                    box.setEnabled(ready)
+                    box.setToolTip("" if there else plan.problem)
+                    if not ready:
+                        box.setChecked(False)
+            self.count()
+
+        def count(self) -> None:
+            chosen = self.chosen()
+            self.message.setText("Ticked: " + ", ".join(extra.title for extra in chosen) + "." if chosen
+                                 else "Nothing is ticked. You can leave this step out.")
+            self.review_button.setEnabled(bool(chosen))
+
+        def show_list(self) -> None:
+            self.show_states()
+            self.stack.setCurrentIndex(0)
+            self.back_button.setFocus()
+
+        def show_review(self, head: str, text: str, note: str, install: bool) -> None:
+            self.review_head.setText(head)
+            self.review_text.setPlainText(text)
+            self.review_note.setText(note)
+            self.yes_button.setVisible(install)
+            self.yes_button.setEnabled(install and how is not None)
+            self.stack.setCurrentIndex(1)
+            self.no_button.setFocus()           # so a stray press goes back and installs nothing
+
+        def review(self) -> None:
+            self.asked = [extra.key for extra in self.chosen()]
+            if not self.asked:
+                return
+            note = "Nothing has been changed yet. A yes runs exactly this as root."
+            if how is None:
+                note = ("This window cannot get root on this system. Run this in a terminal instead: "
+                        f"sudo aiov2_ctl --extras {' '.join(self.asked)} --yes")
+            self.show_review("These are the exact commands",
+                             extras_review(make_plan(EXTRAS_BY_KEY[key]) for key in self.asked), note, True)
+
+        def show_how(self, extra: Extra) -> None:
+            self.show_review(extra.title, extra_howto(extra), "You run these yourself. Nothing here runs them.", False)
+
+        def copy(self) -> None:
+            clipboard = QApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(self.review_text.toPlainText())
+                self.review_note.setText("Copied.")
+
+        def start(self) -> None:
+            if how is None or self.busy() or not self.asked:
+                return
+            lead = ["sudo", "-n"] if how == "sudo" else ["pkexec"]
+            argv = [*lead, "/usr/bin/python3", "-u", program, "--extras", *self.asked, "--yes"]
+            self.run_head.setText("Installing extras")
+            self.log.setPlainText("")
+            self.bar.setValue(0)
+            self.stage.setText("Asking for root.")
+            self.again_button.setEnabled(False)
+            self.finish_button.setEnabled(False)
+            self.stack.setCurrentIndex(2)
+            self.process = QProcess(self)
+            self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            self.process.readyReadStandardOutput.connect(self.read_output)
+            self.process.finished.connect(lambda code, _status: self.finished(code))
+            self.process.errorOccurred.connect(
+                lambda error: self.finished(127) if error == QProcess.ProcessError.FailedToStart else None)
+            self.process.start(argv[0], argv[1:])
+
+        def read_output(self) -> None:
+            if self.process is not None:
+                self.log.moveCursor(self.log.textCursor().MoveOperation.End)
+                self.log.insertPlainText(bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
+                self.log.ensureCursorVisible()
+                percent, stage = extras_progress(self.log.toPlainText())
+                self.bar.setValue(max(self.bar.value(), percent))
+                self.stage.setText(stage)
+
+        def bar_moved(self, percent: int) -> None:
+            """Tell the look when the filled part has reached the figure, so it stays readable."""
+            if bool(self.bar.property("past")) != (percent >= 50):
+                self.bar.setProperty("past", percent >= 50)
+                look = self.bar.style()
+                if look is not None:
+                    look.unpolish(self.bar)
+                    look.polish(self.bar)
+
+        def finished(self, code: int) -> None:
+            results = extras_results(self.log.toPlainText())
+            self.run_head.setText("Extras installed" if code == 0 else "Finished, with problems")
+            if code == 0:
+                self.bar.setValue(100)
+            self.stage.setText("\n".join(results) if results else
+                               "It did not start: root was refused or the password was not given. Nothing was changed."
+                               if code in (126, 127) else "It stopped before the end. The lines below say where.")
+            for box in self.boxes.values():
+                box.setChecked(False)
+            self.again_button.setEnabled(True)
+            self.finish_button.setEnabled(True)
+            self.finish_button.setFocus()
+
+    page = ExtrasPage()
+    if style is not None:
+        for button in page.findChildren(QPushButton):
+            style(button, str(button.property("aceTone")))
+    return page
+
+
 # aio_controller/gui.py
 # ==============================
 # GUI (Tray + Left-click window)
@@ -23374,13 +24507,36 @@ def themed_panel(panel: object, module: Callable[[str], object] | None = None, a
     return True
 
 
+def tray_set_rail(feature: str, checked: bool, notify: Callable[[str], object]) -> int:
+    """Switch one rail as the command line does: USB goes on through its brown-out guard, which can take seconds."""
+    if feature == "USB" and checked:
+        return usb_rail_on_guarded(notify)
+    return GpioController.set_feature(feature, checked)
+
+
+def tray_work(work: Callable[[], object], finish: Callable[[typing.Any], object],
+              post: Callable[[Callable[[], object]], object]) -> threading.Thread:
+    """Do slow work on its own thread, then hand `finish` its result through `post`, which runs it on the tray's own.
+    Work that raised gives None."""
+    def run() -> None:
+        try:
+            result = work()
+        except Exception as exc:
+            print(f"Tray: {exc}", file=sys.stderr)
+            result = None
+        post(lambda: finish(result))
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
 def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object],
                      later: Callable[[int, Callable[[], None]], object],
                      switch: Callable[[str, bool], int] | None = None,
                      missing: Callable[[str], str | None] | None = None) -> int:
     """Switch a rail from the tray. After switching one on, look once for its device a few seconds later and
     tell the user if it has not turned up: the pin being on is not the device being there."""
-    status = (switch or GpioController.set_feature)(feature, checked)
+    status = switch(feature, checked) if switch else tray_set_rail(feature, checked, notify)
     if checked and status == 0:
         def look() -> None:
             note = (missing or rail_missing_note)(feature)
@@ -23516,14 +24672,35 @@ def run_gui() -> None:
     update_action.setEnabled(False)
 
 
+    class TrayReply(QObject):
+        ready = pyqtSignal(object)
+
+    # Slow commands run on a thread of their own. What they have to show comes back here, to the tray's thread.
+    tray_reply = TrayReply()
+    tray_reply.ready.connect(lambda call: call(), Qt.ConnectionType.QueuedConnection)
+    post = tray_reply.ready.emit
+
     def rail_notice(note: str) -> None:
         tray.showMessage("AIOv2 rail", note, QSystemTrayIcon.MessageIcon.Warning, 15000)
+
+    def switch_rail(f: str, checked: bool) -> None:
+        controls = (actions[f], checkboxes[f])
+        for control in controls:
+            control.setEnabled(False)
+
+        def finish(_status: object) -> None:
+            for control in controls:
+                control.setEnabled(True)
+            refresh(force=True)
+
+        tray_work(lambda: tray_switch_rail(f, checked, lambda note: post(lambda: rail_notice(note)),
+                                           lambda ms, look: post(lambda: QTimer.singleShot(ms, look))), finish, post)
 
     for f in GPIO_MAP:
         a = QAction(f)
         a.setCheckable(True)
         a.triggered.connect(
-            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
+            lambda checked, f=f: switch_rail(f, checked)
         )
         menu.addAction(a)
         actions[f] = a
@@ -23537,19 +24714,24 @@ def run_gui() -> None:
         a.setCheckable(True)
         def on_boot_toggled(checked: bool, f: str = f) -> None:
             state = "on" if checked else "off"
-            rc = call_command(
+            boot_menu.menuAction().setEnabled(False)
+
+            def finish(rc: int | None) -> None:
+                boot_menu.menuAction().setEnabled(True)
+                if rc != 0:
+                    tray.showMessage(
+                        "AIOv2 Boot Rails",
+                        "Boot rail changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
+                        QSystemTrayIcon.MessageIcon.Warning,
+                        5000,
+                    )
+                refresh()
+
+            tray_work(lambda: call_command(
                 ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-rail", f, state],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-            )
-            if rc != 0:
-                tray.showMessage(
-                    "AIOv2 Boot Rails",
-                    "Boot rail changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    5000,
-                )
-            refresh()
+            ), finish, post)
 
         a.triggered.connect(on_boot_toggled)
         boot_menu.addAction(a)
@@ -23577,27 +24759,32 @@ def run_gui() -> None:
         a = QAction(text)
         a.setCheckable(True)
         def on_boot_device_selected(checked: bool, mode: str = mode) -> None:
-            rc = call_command(
+            boot_device_menu.menuAction().setEnabled(False)
+
+            def finish(rc: int | None) -> None:
+                boot_device_menu.menuAction().setEnabled(True)
+                if rc != 0:
+                    tray.showMessage(
+                        "AIOv2 Boot Device",
+                        "Boot device changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
+                        QSystemTrayIcon.MessageIcon.Warning,
+                        5000,
+                    )
+                else:
+                    tray.showMessage(
+                        "AIOv2 Boot Device",
+                        "Boot order updated. Reboot for it to take effect.",
+                        QSystemTrayIcon.MessageIcon.Information,
+                        5000,
+                    )
+                refresh_boot_device()
+
+            tray_work(lambda: call_command(
                 ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-device", mode],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-            )
-            if rc != 0:
-                tray.showMessage(
-                    "AIOv2 Boot Device",
-                    "Boot device changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    5000,
-                )
-            else:
-                tray.showMessage(
-                    "AIOv2 Boot Device",
-                    "Boot order updated. Reboot for it to take effect.",
-                    QSystemTrayIcon.MessageIcon.Information,
-                    5000,
-                )
-            refresh_boot_device()
+            ), finish, post)
 
         a.triggered.connect(on_boot_device_selected)
         boot_device_group.addAction(a)
@@ -23728,7 +24915,7 @@ def run_gui() -> None:
     for f in GPIO_MAP:
         cb = QCheckBox(f)
         cb.toggled.connect(
-            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
+            lambda checked, f=f: switch_rail(f, checked)
         )
         layout.addWidget(cb)
         checkboxes[f] = cb
@@ -23750,11 +24937,17 @@ def run_gui() -> None:
         return seen[1], seen[2]
 
     def change_service(action: str, name: str) -> None:
-        if GpioController._run_service(action, name) != 0:
-            tray.showMessage("AIOv2 App Services",
-                             f"Could not {action} {name}. Check service status and sudoers permissions.",
-                             QSystemTrayIcon.MessageIcon.Warning, 5000)
-        service_changed(name)
+        app_services_menu.menuAction().setEnabled(False)
+
+        def finish(rc: int | None) -> None:
+            app_services_menu.menuAction().setEnabled(True)
+            if rc != 0:
+                tray.showMessage("AIOv2 App Services",
+                                 f"Could not {action} {name}. Check service status and sudoers permissions.",
+                                 QSystemTrayIcon.MessageIcon.Warning, 5000)
+            service_changed(name)
+
+        tray_work(lambda: GpioController._run_service(action, name), finish, post)
 
     def service_changed(name: str) -> None:
         # The user just started or stopped it: forget the old answer.
@@ -24065,25 +25258,8 @@ _WIFI_ACTIVE_MODES = ("recon", "handshake", "pmkid", "deauth", "wps", "evil-ap",
 
 
 def _wifi_active_import() -> ModuleType | None:
-    """Locate the pure ops_gui.wifi_active module. The installed controller is a lone file, so look beside it
-    (the checkout, for the app and the dev box) and then at the recorded install source."""
-    import importlib
-    bases = [os.path.dirname(CONTROLLER_PATH)]
-    try:
-        s = app_source(source_repo())
-        if s:
-            bases.append(s)
-    except Exception:
-        pass
-    for base in bases:
-        if base and os.path.isdir(os.path.join(base, "ops_gui")):
-            if base not in sys.path:
-                sys.path.insert(0, base)
-            try:
-                return importlib.import_module("ops_gui.wifi_active")
-            except Exception:
-                continue
-    return None
+    """The pure ops_gui.wifi_active module. Root gets it only from the root-owned copy (see rootcode.py)."""
+    return _ops_gui_module("wifi_active")
 
 
 def _wifi_active_installed(state: Mapping[str, Any] | None = None) -> bool:
@@ -24133,19 +25309,51 @@ def _wifi_active_status(as_json: bool = False) -> int:
     return 0
 
 
-def _wifi_active_left(wa: ModuleType, wait: float = 3.0) -> list[str]:
-    """The child tools still running after the kill, looked for until they are gone or `wait` is up. A tool that
-    cannot be looked for counts as running: a stop is only a stop when it was seen."""
+# Every tool a run starts carries this in its environment, and so does whatever that tool starts, even one that puts
+# itself in the background. It is how a stop finds what this feature started and nothing else.
+WIFI_ACTIVE_MARK = "AIOV2_WIFI_ACTIVE_RUN"
+
+
+def _wifi_active_ours(run: str | None = None, proc: str = "/proc") -> dict[int, str]:
+    """{pid: name} of the processes started by a run (every run, or the one named) that have not ended."""
+    found = {}
+    for entry in Path(proc).iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            marks = [e for e in (entry / "environ").read_bytes().split(b"\0") if e.startswith(WIFI_ACTIVE_MARK.encode() + b"=")]
+            if not marks or (run is not None and marks[0].partition(b"=")[2] != run.encode()):
+                continue
+            name, _, rest = (entry / "stat").read_text(errors="replace").partition("(")[2].rpartition(")")
+            if rest.split()[0] not in ("Z", "X"):
+                found[int(entry.name)] = name
+        except (FileNotFoundError, ProcessLookupError):
+            continue                                    # it ended while being looked at
+    return found
+
+
+def _wifi_active_end(run: str | None = None, wait: float = 1.5) -> None:
+    """Ask what a run started to end, then make it."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in _wifi_active_ours(run):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        end = time.monotonic() + wait
+        while _wifi_active_ours(run) and time.monotonic() < end:
+            time.sleep(0.1)
+
+
+def _wifi_active_left(wait: float = 3.0) -> list[str]:
+    """The names of what is still running after the kill, looked for until it is gone or `wait` is up. When the
+    look itself fails something counts as running: a stop is only a stop when it was seen."""
     end = time.monotonic() + wait
     while True:
-        left = []
-        for tool in wa.CHILD_TOOLS:
-            try:
-                code = call_command(["pgrep", "-x", tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                code = 0
-            if code != 1:
-                left.append(tool)
+        try:
+            left = sorted(set(_wifi_active_ours().values()))
+        except OSError:
+            left = ["a tool that could not be looked for"]
         if not left or time.monotonic() >= end:
             return left
         time.sleep(0.2)
@@ -24169,26 +25377,50 @@ def _wifi_active_stop(wa: ModuleType | None) -> int:
         rerun_with_sudo(["--wifi-active", "stop"])
         return 1
     iface = MONITOR_IFACE
-    if wa is not None:
-        for step in wa.kill_steps(iface):
-            try:
-                call_command(step, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
+    try:
+        _wifi_active_end()
+    except OSError:
+        pass                                            # said below, by the look afterwards
     monitor_restore(iface)
-    if wa is None:
-        print("STOP NOT CONFIRMED: the list of tools to stop could not be read. Restart the uConsole to be sure.")
-        return 1
-    left, managed = _wifi_active_left(wa), _wifi_active_managed(iface)
-    print(wa.stop_note(iface, left, managed))
+    left, managed = _wifi_active_left(), _wifi_active_managed(iface)
+    if wa is not None:
+        print(wa.stop_note(iface, left, managed))
+    elif left or managed is False:
+        print("STOP NOT CONFIRMED. Switch the USB rail off to cut the radio's power.")
+    else:
+        print("Stopped and checked: nothing started here is running.")
     return 1 if left or managed is False else 0
+
+
+def _wifi_active_owner(who: pwd.struct_passwd) -> tuple[int, int] | None:
+    """Who the run log and the captures belong to when root writes them, or None when this is not root."""
+    return (who.pw_uid, who.pw_gid) if os.geteuid() == 0 else None
+
+
+def _wifi_active_keep(wa: ModuleType, spool: str, folder: str, owner: tuple[int, int] | None) -> list[str]:
+    """Hand the captures a tool wrote over to the person. The tool runs as root and opens its files by name, so it
+    writes in a folder of root's, and the copy goes through the opened captures folder, following no link."""
+    kept = []
+    into = wa.open_folder(folder, owner)
+    try:
+        for name in sorted(os.listdir(spool)):
+            source = os.open(os.path.join(spool, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(source, "rb") as f:
+                if not stat.S_ISREG(os.fstat(source).st_mode):
+                    continue
+                with wa.open_private(into, name, owner) as out:
+                    shutil.copyfileobj(f, out.buffer)
+            kept.append(name)
+    finally:
+        os.close(into)
+    return kept
 
 
 def _wifi_active_refusal(wa: ModuleType, who: pwd.struct_passwd, sub: str, target: str | None, reason: str) -> None:
     """Keep a private line for a run that was refused, beside the runs that were not."""
     started = time.time()
     try:
-        _path, log = wa.open_log(str(Path(wifi_active_home(who.pw_dir)) / "captures"), started)
+        _path, log = wa.open_log(str(Path(wifi_active_home(who.pw_dir)) / "captures"), started, _wifi_active_owner(who))
         with log:
             log.write(wa.log_header_line(started, target or "", sub, "") + "\n")
             log.write(wa.log_event_line("refused", reason=reason) + "\n")
@@ -24196,12 +25428,12 @@ def _wifi_active_refusal(wa: ModuleType, who: pwd.struct_passwd, sub: str, targe
         print(f"The refusal could not be written to the run log ({exc.strerror or exc}).")
 
 
-def _wifi_active_build(wa: ModuleType, mode: str, opts: Mapping[str, str | bool | None], home: str) -> list[str]:
+def _wifi_active_build(wa: ModuleType, mode: str, opts: Mapping[str, str | bool | None], folder: str) -> list[str]:
     iface = MONITOR_IFACE
     target = opts["target"]
     channel = opts.get("channel")
     client = opts.get("client")
-    prefix = str(Path(wifi_active_home(home)) / "captures" / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
+    prefix = str(Path(folder) / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
     if mode == "recon":
         return wa.airodump_recon_argv(iface, channel or 6, prefix,
                                       bssid=target if wa.norm_mac(target) else None)
@@ -24238,7 +25470,7 @@ def wifi_active_command(args: Iterable[str] | None) -> int:
         print(WIFI_ACTIVE_USAGE)
         return 2
     if wa is None:
-        print("The wifi-active tools are not available here (ops_gui.wifi_active could not be found).")
+        print(_ops_missing("The wifi-active tools are not available here (ops_gui.wifi_active could not be found)."))
         return 1
     opts = {"authorised": False, "target": None, "target-kind": None, "client": None, "channel": None,
             "count": None, "seconds": None, "ssid": None}
@@ -24287,20 +25519,23 @@ def wifi_active_command(args: Iterable[str] | None) -> int:
         print("Refused: " + reason)
         _wifi_active_refusal(wa, who, sub, opts["target"], reason)
         return 1
+    spool = tempfile.mkdtemp(prefix="aiov2-wifi-active-", dir="/var/tmp")      # root's alone (mode 0700)
     try:
-        argv = _wifi_active_build(wa, sub, opts, who.pw_dir)
+        argv = _wifi_active_build(wa, sub, opts, spool)
     except wa.Refused as exc:
+        os.rmdir(spool)
         print("Refused: " + str(exc))
         _wifi_active_refusal(wa, who, sub, opts["target"], str(exc))
         return 1
     started = time.time()
     caps = str(Path(wifi_active_home(who.pw_dir)) / "captures")
     try:
-        _path, log = wa.open_log(caps, started)
+        _path, log = wa.open_log(caps, started, _wifi_active_owner(who))
         log.write(wa.log_header_line(started, wa.require_target(auth_state), sub, wa.ACK_PROMPT) + "\n")
         log.write(wa.log_event_line("argv", argv=argv) + "\n")
         log.flush()
     except OSError as exc:
+        os.rmdir(spool)
         print(f"Could not open the run log ({exc}); refusing so nothing runs unlogged.")
         return 1
 
@@ -24314,21 +25549,34 @@ def wifi_active_command(args: Iterable[str] | None) -> int:
 
     print("Authorised run. " + wa.AUTHORISED_USE_NOTICE)
     print("$ " + " ".join(argv))
-    rc = 1
+    rc, run = 1, os.path.basename(spool)
     try:
-        rc = call_command(argv)
+        rc = call_command(argv, env=dict(os.environ, **{WIFI_ACTIVE_MARK: run}))
     except OSError as exc:
         print(f"Could not run the tool: {exc}")
         note("error", message=str(exc))
     finally:
         try:
             note("stop", exit=rc)
+            try:
+                _wifi_active_end(run)                   # what the tool left in the background goes with it
+            except OSError as exc:
+                print(f"What the tool left running could not be looked for ({exc.strerror or exc}).")
         finally:
             monitor_restore(MONITOR_IFACE)      # a transmit mode always leaves the radio managed and silent
             restored = _wifi_active_managed(MONITOR_IFACE)
             note("cleanup", restored=restored)
             if restored is False:
                 print(f"{MONITOR_IFACE} did not go back to managed mode. Run: sudo aiov2_ctl --wifi-active stop")
+                rc = rc or 1
+            try:
+                kept = _wifi_active_keep(wa, spool, caps, _wifi_active_owner(who))
+                note("captures", files=kept)
+                if kept:
+                    print(f"Saved in {caps}: {', '.join(kept)}")
+                shutil.rmtree(spool)
+            except OSError as exc:
+                print(f"The captures could not be moved ({exc.strerror or exc}). They are still in {spool}.")
                 rc = rc or 1
             try:
                 log.close()
@@ -24359,8 +25607,7 @@ def _assess_module() -> ModuleType:
 def _assess_registry() -> dict[str, dict[str, Any]]:
     """The saved BSSID registry as a baseline (newest facts per address), or {} when it cannot be read."""
     try:
-        from ops_gui import registry
-        reg = registry.Registry()
+        reg = _ops_gui_module("registry").Registry()
         reg.load()
         return reg.entries
     except Exception:
@@ -25586,7 +26833,7 @@ APP_HEADER = f"""{BANNER}
 aiov2_ctl: HackerGadgets uConsole AIOv2 control + telemetry tool
 """
 
-BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local cur prev opts features\n\n    COMPREPLY=()\n    cur="${COMP_WORDS[COMP_CWORD]}"\n    prev="${COMP_WORDS[COMP_CWORD-1]}"\n\n    opts="\n        --help\n        --status\n        --power\n        --watch\n        --crash\n        --report\n        --home\n        --battery\n        --app\n        --mode\n        --power-report\n        --power-profile\n        --power-auto\n        --light-sleep\n        --benchmark\n        --gui\n        --measure\n        --install\n        --installer\n        --apply\n        --features\n        --system-updates\n        --repair\n        --uninstall\n        --update\n        --channel\n        --check-update\n        --autostart\n        --no-autostart\n        --mesh-on-boot\n        --mesh-off-boot\n        --boot-rail\n        --boot-rails-status\n        --sync-firmware-gpio\n        --firmware-gpio\n        --boot-device\n        --add-apps\n        --remove-apps\n        --setup-sudoers\n        --companions\n        --doctor\n        --fixes\n        --marauder\n        --wifi\n        --modem\n        --assess\n        --fix-sdr\n        --sdr-biastee\n        --sdr-owner\n        --wifi-monitor\n        --sync-rtc\n    "\n\n    features="GPS LORA SDR USB"\n\n    if [[ ${COMP_CWORD} -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W "${opts} ${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" =~ ^(GPS|LORA|SDR|USB)$ ]] && [[ "${COMP_WORDS[1]}" != "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -eq 3 ]] && [[ "${COMP_WORDS[1]}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--light-sleep" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--sdr-owner" ]]; then\n        COMPREPLY=( $(compgen -W "status app adsb ais sdrpp --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then\n        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then\n        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--fixes" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "apply --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--only --yes --on-battery" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--repair" ]]; then\n        COMPREPLY=( $(compgen -W "--dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--install" ]]; then\n        COMPREPLY=( $(compgen -W "--pick --all --only --without --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--modem" ]]; then\n        COMPREPLY=( $(compgen -W "status setup up down forget" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--modem" ]]; then\n        COMPREPLY=( $(compgen -W "--auto --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--iface" ]]; then\n        COMPREPLY=( $(compgen -W "wlan0 wlan1" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mode" ]]; then\n        COMPREPLY=( $(compgen -W "list aircraft mesh-only walk-survey low-power off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--app" ]]; then\n        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then\n        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then\n        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-device" ]]; then\n        COMPREPLY=( $(compgen -W "status sd nvme toggle" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "--seconds --interval --settle" -- "${cur}") )\n        return 0\n    fi\n}\n\ncomplete -F _aiov2_ctl aiov2_ctl\n'
+BASH_COMPLETION = '# Bash completion for aiov2_ctl\n\n_aiov2_ctl()\n{\n    local cur prev opts features\n\n    COMPREPLY=()\n    cur="${COMP_WORDS[COMP_CWORD]}"\n    prev="${COMP_WORDS[COMP_CWORD-1]}"\n\n    opts="\n        --help\n        --status\n        --power\n        --watch\n        --crash\n        --report\n        --home\n        --battery\n        --app\n        --mode\n        --power-report\n        --power-profile\n        --power-auto\n        --light-sleep\n        --benchmark\n        --gui\n        --measure\n        --install\n        --installer\n        --extras\n        --apply\n        --features\n        --system-updates\n        --repair\n        --uninstall\n        --update\n        --channel\n        --check-update\n        --autostart\n        --no-autostart\n        --mesh-on-boot\n        --mesh-off-boot\n        --boot-rail\n        --boot-rails-status\n        --sync-firmware-gpio\n        --firmware-gpio\n        --boot-device\n        --add-apps\n        --remove-apps\n        --setup-sudoers\n        --companions\n        --doctor\n        --fixes\n        --marauder\n        --wifi\n        --modem\n        --assess\n        --fix-sdr\n        --sdr-biastee\n        --sdr-owner\n        --wifi-monitor\n        --sync-rtc\n    "\n\n    features="GPS LORA SDR USB"\n\n    if [[ ${COMP_CWORD} -eq 1 ]]; then\n        COMPREPLY=( $(compgen -W "${opts} ${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" =~ ^(GPS|LORA|SDR|USB)$ ]] && [[ "${COMP_WORDS[1]}" != "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -eq 3 ]] && [[ "${COMP_WORDS[1]}" == "--boot-rail" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mesh-on-boot" || "${prev}" == "--light-sleep" || "${prev}" == "--sdr-biastee" || "${prev}" == "--wifi-monitor" ]]; then\n        COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--sdr-owner" ]]; then\n        COMPREPLY=( $(compgen -W "status app adsb ais sdrpp --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--uninstall" ]]; then\n        COMPREPLY=( $(compgen -W "--only --packages --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--features" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "packages update refresh --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--system-updates" ]]; then\n        COMPREPLY=( $(compgen -W "apply --full --on-battery --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--fixes" ]]; then\n        if [[ "${COMP_CWORD}" == 2 ]]; then\n            COMPREPLY=( $(compgen -W "apply --json" -- "${cur}") )\n        else\n            COMPREPLY=( $(compgen -W "--only --yes --on-battery" -- "${cur}") )\n        fi\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--repair" ]]; then\n        COMPREPLY=( $(compgen -W "--dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--install" ]]; then\n        COMPREPLY=( $(compgen -W "--pick --all --only --without --dry-run --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "radios scan" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--modem" ]]; then\n        COMPREPLY=( $(compgen -W "status setup up down forget" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--modem" ]]; then\n        COMPREPLY=( $(compgen -W "--auto --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "posture devices link explain" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--assess" ]]; then\n        COMPREPLY=( $(compgen -W "--mine --iface --bssid --channel --seconds --yes --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--iface" ]]; then\n        COMPREPLY=( $(compgen -W "wlan0 wlan1" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--wifi" ]]; then\n        COMPREPLY=( $(compgen -W "--iface --json --save" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "list show latest clear --json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--mode" ]]; then\n        COMPREPLY=( $(compgen -W "list aircraft mesh-only walk-survey low-power off" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--app" ]]; then\n        COMPREPLY=( $(compgen -W "status restart log" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--report" ]]; then\n        COMPREPLY=( $(compgen -W "--save --issue-url" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--home" || "${COMP_WORDS[1]}" == "--battery" ]]; then\n        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${COMP_WORDS[1]}" == "--crash" ]]; then\n        COMPREPLY=( $(compgen -W "--json --yes" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--boot-device" ]]; then\n        COMPREPLY=( $(compgen -W "status sd nvme toggle" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ "${prev}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "${features}" -- "${cur}") )\n        return 0\n    fi\n\n    if [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[1]}" == "--measure" ]]; then\n        COMPREPLY=( $(compgen -W "--seconds --interval --settle" -- "${cur}") )\n        return 0\n    fi\n}\n\ncomplete -F _aiov2_ctl aiov2_ctl\n'
 
 
 
@@ -25676,6 +26923,7 @@ USAGE:
   aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
   aiov2_ctl --app [status|restart|log [-n 200]]
   aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|flipper|iphone|android|devices|all] [--yes] [--speak|--quiet]   (the Debug page's kit test, in the open Ops app)
+  aiov2_ctl --what-works                           (each feature, and whether its part and programs are here)
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
@@ -25773,6 +27021,7 @@ COMMANDS:
   --dictate    Press to talk: run it once to listen and again to stop, and the words are typed where the cursor is.
                Bind it to a key on your desktop. `--dictate setup` sets up offline speech
   --kit-test   Run the kit test in the open Ops app and print the results. --yes agrees to switching rails
+  --what-works Each feature: ready, only bench tested, to set up, or missing a part. Switches nothing
   --app        Is the app running and where; restart it; tail its log: status | restart | log [-n 200]
   --power-report   Read only report of CPU, temperature, throttling, battery, radios and services, with suggestions
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
@@ -25791,6 +27040,8 @@ COMMANDS:
   --install    Install everything: the controller, tray, ops app and console, and the radio packages
                [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]
   --installer  The same installer as a window: tick features, see the plan, install or repair
+  --extras     Extras from other people, such as Kismet: list them, or NAME... to see the exact commands
+               [NAME... [--yes]] [--window]   --yes installs them (sudo)
   --apply      Make the installed features exactly a list: the rest are removed, these installed
                --keep LIST [--dry-run] [--yes]
   --features   What can be installed, what is on by default and what is installed now
@@ -25897,7 +27148,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--restore-previous": restore_command, "--channel": channel_command,
         "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
         "--crash": crash_command, "--report": report_command, "--home": home_command,
-        "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
+        "--kit-test": kit_test_command, "--what-works": what_works_command, "--dictate": dictate_command, "--fan": fan_command,
         "--battery-size": battery_size_command, "--battery-calibrate": battery_calibrate_command,
         "--ethernet-port": ethernet_port_command, "--sdrpp-sound": sdrpp_sound_command,
         "--battery": battery_cli_command, "--app": app_command,
@@ -25909,7 +27160,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--wifi-active": wifi_active_command, "--bt-scan": bt_command,
         "--marauder": marauder_tools_command, "--flipper": flipper_tools_command,
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
-        "--fixes": fixes_command,
+        "--fixes": fixes_command, "--extras": extras_command,
         "--update-status": update_status_command, "--finish-update": finish_update_command,
         "--sync-firmware-gpio": sync_firmware_gpio_command, "--firmware-gpio": firmware_gpio_command,
     }

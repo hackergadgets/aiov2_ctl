@@ -44,6 +44,21 @@ def _tool_calls_elsewhere(tmp_path_factory):
     toolbox.log_path = lambda: real() if os.environ.get("XDG_STATE_HOME") else path
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _encyclopedia_elsewhere(tmp_path_factory):
+    """Delete local data clears its recent entries too, and must not reach those of whoever runs a test."""
+    from ops_agent import encyclopedia
+    path, real = str(tmp_path_factory.mktemp("encyclopedia")), encyclopedia.folder
+    encyclopedia.folder = lambda: real() if os.environ.get("XDG_DATA_HOME") else path
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_card_by_itself():
+    """The first-run page and the What's new card open by themselves in the app. In a test they would take the keys."""
+    from ops_gui import welcome
+    welcome.AUTO = False
+
+
 @pytest.fixture(scope="module")
 def offline_layout(tmp_path_factory):
     """Exercise the actual Qt window without talking to the host board.

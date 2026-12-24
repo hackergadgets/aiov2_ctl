@@ -6,7 +6,7 @@ Two tabs for the things you keep: Favourites, your saved frequencies, channels a
 
 One plain list of everything you have saved, with a **Go** action that opens each item in the tool that suits it.
 
-Turn the tab on in **Settings > Platform**; it needs no hardware and no receiver.
+Turn the tab on in **Settings > Tabs**; it needs no hardware and no receiver.
 
 The list is flat: every saved item across the groups, each shown as its name (or its frequency or coordinates) and the group it belongs to. A band's channels are shown too, read only, as the engine only lets a band's channels be renamed, never removed one by one.
 
@@ -32,7 +32,7 @@ One preferences store holds SDR stations, [Radio](Radio) presets and Favourites,
 
 Browse your own captures and notes, open a text file to read it, rename or delete one, and jot a quick note. Files and [Media](Media-Player) use the same capture catalogue. Media lists audio and I/Q recordings and can play recorded audio, trim or delete recordings. Changes made through either view are reflected in the catalogue.
 
-Turn the tab on in **Settings > Platform**; it needs no hardware.
+Turn the tab on in **Settings > Tabs**; it needs no hardware.
 
 Pick a folder from the list at the top. The folders are the receiver's own output and a notes folder:
 

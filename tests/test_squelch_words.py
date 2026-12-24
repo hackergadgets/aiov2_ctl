@@ -58,6 +58,11 @@ def test_nothing_about_sending_gives_an_action(said):
     assert parse(said, ("Transmit",)) is None
 
 
+def test_local_ai_opens_by_its_name_and_its_old_one():
+    for said in ("open local AI", "Open Local A.I.", "open local chat", "show me the local AI tab"):
+        assert parse(said) == ("open_tab", {"tab": "Local AI"})
+
+
 def test_names_on_the_screen_can_be_opened():
     assert parse("open weather radar") is None
     assert parse("open weather radar", ("Weather radar",)) == ("open_tab", {"tab": "Weather radar"})

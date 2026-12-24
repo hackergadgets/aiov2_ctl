@@ -65,7 +65,8 @@ def start_screen_index(names, chosen):
     """Where the app opens: the chosen tab's position, or None (stay on the first tab, the default) when
     nothing is chosen or the chosen tab is not shown (switched off, its hardware absent)."""
     names = list(names or ())
-    return names.index(chosen) if isinstance(chosen, str) and chosen in names else None
+    chosen = data.MERGED_TABS.get(chosen, chosen) if isinstance(chosen, str) else None
+    return names.index(chosen) if chosen in names else None
 
 
 def closing_listeners(win):
@@ -101,7 +102,7 @@ def closing_listeners(win):
         page = getattr(win, "pages", {}).get(terminal.TAB)
         if page is not None and callable(getattr(page, "stop", None)):
             out.append(page)
-    for tab in ("AI Console", "Local chat", "Together"):
+    for tab in ("AI Console", "Local AI", "Together"):
         page = getattr(win, "pages", {}).get(tab)
         if callable(getattr(page, "stop", None)):
             out.append(page)
@@ -312,7 +313,7 @@ def build_window(plugin_registry=None):
     def tab_icon(name):
         icon = QIcon()
         for size in (32, 64):
-            path = data.tab_icon_path("Terminal" if name in ("AI Console", "Local chat") else name, size)
+            path = data.tab_icon_path("Terminal" if name in ("AI Console", "Local AI") else name, size)
             if path:
                 icon.addFile(path)
         return icon
@@ -449,6 +450,8 @@ def build_window(plugin_registry=None):
             self.notifier = notify.build(self, self.settings)
             from . import device_check
             self.device_offers = device_check.build_offers(self)
+            from . import welcome                             # the kit page after a first install, the card after an update
+            self.welcome = welcome.build(self)
             self.fieldlog = fieldlog.attach(self)             # writes only while Settings > Debug logging is on
             self.warn_watch, self.gps_watch, self.prev_rails = notify.WarningWatcher(), notify.GpsWatcher(), None
             self.ethernet_watch = notify.EthernetWatcher()
@@ -502,8 +505,6 @@ def build_window(plugin_registry=None):
                 ("ai_console_on", ai_console.wanted, ai_console.TAB, ai_console.build),
                 ("together_on", together_panel.wanted, together_panel.TAB, together_panel.build),
                 ("wifi_active_on", wifi_active.wanted, wifi_active.TAB, wifi_active.build),
-                ("offline_tiles", lambda: bool((self.settings or {}).get("offline_tiles")), "Offline maps",
-                 lambda w: w.make_tiles_page()),
                 ("library_tab", lambda: library_panel.wanted(self.settings), library_panel.TAB, library_panel.build),
             )
             from . import comms_plan_page, mapview, shortcuts_panel
@@ -572,12 +573,10 @@ def build_window(plugin_registry=None):
             webaccess_widget, self.webaccess_on, self.webaccess_off = webaccess_panel.build_panel(self, Switch)
             self.pages["Web access"] = webaccess_widget
             self._webaccess_active = False
-            from . import tool_index_page                       # the searchable index of every tool and tab
+            from . import tool_index_page                       # the searchable index of every tool, a page of the Tools tab
             toolindex_widget, self.toolindex_on, self.toolindex_off = tool_index_page.build_panel(self, Switch)
             self.pages["Tool index"] = toolindex_widget
             self._toolindex_active = False
-            self.tiles_on = self.tiles_off = None               # the Offline maps tab is lazy; its lifecycle is set when built
-            self._tiles_active = False
             self.marauder_shown = False
             marauder_widget, self.marauder_on, self.marauder_off = marauder_panel.build_panel(self)
             self.marauder_busy = lambda: marauder_widget.proc is not None
@@ -589,6 +588,9 @@ def build_window(plugin_registry=None):
             self.pages["Tools"] = self.tools_page         # built with Settings, from the same widget factories
             from . import sectools_panel
             sectools_panel.sync(self, self.tools_page)
+            from . import tools_panel
+            tools_panel.sync_index(self, self.tools_page)
+            self.tools_page.currentChanged.connect(lambda _=0: self.toolindex_sync())
             for page in self.pages.values():      # pages are not attached to the window yet, so go page by page
                 panel_widgets.dress_cards(page)
                 pixelise_titles(page)
@@ -683,6 +685,8 @@ def build_window(plugin_registry=None):
             self.open_start_screen()
             self.lazy_pages_ready = True
             self.open_selected_page()
+            if self.settings.get(START_SCREEN_KEY) in data.MERGED_TABS:
+                self.open_tab(self.settings[START_SCREEN_KEY])  # the start screen is a part of the tab just opened
             self.sync_edge_glow()
             self.sync_squelch()
             self.refresh()
@@ -938,6 +942,7 @@ def build_window(plugin_registry=None):
 
             Only the tabs that appeared or went away are touched, with repainting held off, so
             switching a rail on or off does not make the whole bar flash."""
+            from . import mapview
             names = data.tab_names(self.display_snapshot(), self.flip_shown, self.marauder_shown,
                                   self.settings.get("home_tab") is not False, data.has_ethernet() or data.has_modem(),
                                   self.bt_available(), everything=True, tools=True,
@@ -953,14 +958,12 @@ def build_window(plugin_registry=None):
                                   decoders=bool(self.settings.get("decoders_tab")),
                                   transmit=bool(self.settings.get("transmit_tab")),
                                   power=self.settings.get("power_tab") is not False,
-                                  map_tab=bool(self.settings.get("map_tab")),
+                                  map_tab=mapview.wanted(self.settings),
                                   apps=bool(self.settings.get("apps_tab") or self.settings.get("games_tab")),
                                   satellites=bool(self.flag("satpass_on")),
                                   favourites=bool(self.flag("favourites_on")),
                                   files=bool(self.flag("files_notes_on")),
-                                  offline_maps=getattr(self, "offline_tiles", False),
                                   webaccess=bool(self.flag("webaccess_enabled")),
-                                  tool_index=bool(self.flag("tool_index_on")),
                                   occupancy=bool(self.flag("occupancy_on")),
                                   comms_plan=bool(self.flag("comms_plan_on")),
                                   open_windows=bool(self.flag("open_windows_on")))
@@ -968,10 +971,10 @@ def build_window(plugin_registry=None):
                 anchor = "Terminal" if "Terminal" in names else "Media"
                 names = list(names)
                 names.insert(names.index(anchor) + 1 if anchor in names else names.index("Settings"), "AI Console")
-            if getattr(self, "local_chat_on", False) and "Local chat" not in names:
+            if getattr(self, "local_chat_on", False) and "Local AI" not in names:
                 names = list(names)
                 anchor = "AI Console" if "AI Console" in names else "Terminal"
-                names.insert(names.index(anchor) + 1 if anchor in names else names.index("Settings"), "Local chat")
+                names.insert(names.index(anchor) + 1 if anchor in names else names.index("Settings"), "Local AI")
             names = data.apply_order(names, self.settings.get("tab_order"))   # #158: the remembered order
             mode, saved = kit_modes.current_layout()
             names = kit_modes.layout(names, mode, saved)
@@ -1027,10 +1030,28 @@ def build_window(plugin_registry=None):
 
         def open_tab(self, name, then=None):
             """Go to a tab by name, for links from other pages (Shortcuts, the Tool index, Favourites). A tab
-            hidden only because its rail is off is offered through the usual rail question (rail_links)."""
+            hidden only because its rail is off is offered through the usual rail question (rail_links). A tab
+            that is now part of another one (data.MERGED_TABS) opens that one, at its part."""
             from . import rail_links
-            return rail_links.open_tab(self, name, then, later=QTimer.singleShot,
+            tab = data.MERGED_TABS.get(name, name)
+            if tab != name and not rail_links.section_here(self, name):
+                return False
+
+            def arrive():
+                self.show_section(tab, name)
+                if then is not None:
+                    then()
+            return rail_links.open_tab(self, tab, arrive, later=QTimer.singleShot,
                                        note=lambda rail: data.rail_warning(rail, True, self.snap))
+
+        def show_section(self, tab, name):
+            """Bring forward the part of `tab` that `name` opens. The Map's own name goes back to the map."""
+            page = self.pages.get(tab)
+            if tab == "Map" and page is not None:
+                page.show_offline(name != tab)
+            elif name == "Tool index":
+                page.setCurrentWidget(self.pages[name])
+                self.pages[name].search.setFocus()
 
         def resume_pending_tab(self):
             from . import rail_links
@@ -1106,14 +1127,6 @@ def build_window(plugin_registry=None):
                 if hasattr(decoder, "rescan"):
                     decoder.rescan()
 
-        def make_tiles_page(self):
-            """Build the Offline maps tab lazily and remember its activate/deactivate, so a stock,
-            feature-off install never builds a TileCache or walks the cache. tiles_sync drives the
-            lifecycle from the tab selection once the page exists."""
-            from . import tiles_panel
-            widget, self.tiles_on, self.tiles_off = tiles_panel.build_panel(self, Switch)
-            return widget
-
         def read_optional_tabs(self):
             for flag, want, _, _ in self.optional_tabs:
                 setattr(self, flag, bool(want()))
@@ -1121,7 +1134,7 @@ def build_window(plugin_registry=None):
         def sync_optional_tabs(self):
             """Re-read feature switches and reconcile the tab strip without building unopened pages."""
             self.read_optional_tabs()
-            for flag, tab in (("ai_console_on", "AI Console"), ("local_chat_on", "Local chat"),
+            for flag, tab in (("ai_console_on", "AI Console"), ("local_chat_on", "Local AI"),
                               ("together_on", "Together")):
                 if getattr(self, flag, False):
                     continue
@@ -1396,25 +1409,23 @@ def build_window(plugin_registry=None):
             (self.webaccess_on if active else self.webaccess_off)()
 
         def toolindex_sync(self):
-            """Drive the Tool index tab from the tab selection. Entering it re-reads the features report and
-            repaints; leaving it is a no-op. The index holds no radio."""
-            active = self.current_name() == "Tool index" and "Tool index" in getattr(self, "names", [])
+            """Drive the Tool index page of the Tools tab from the tab selection. Entering it re-reads the features
+            report and repaints; leaving it is a no-op. The index holds no radio."""
+            active = self.current_name() == "Tools" and self.tools_page.currentWidget() is self.pages["Tool index"]
             if active == getattr(self, "_toolindex_active", False):
                 return
             self._toolindex_active = active
             (self.toolindex_on if active else self.toolindex_off)()
 
         def tiles_sync(self):
-            """Drive the lazy Offline maps tab from the tab selection. Its activate/deactivate exist only once
-            the page has been built on first open, so guard for that; leaving it stops any running download."""
-            active = self.current_name() == "Offline maps" and "Offline maps" in getattr(self, "names", [])
-            if active == getattr(self, "_tiles_active", False):
-                return
-            on, off = getattr(self, "tiles_on", None), getattr(self, "tiles_off", None)
-            if on is None or off is None:
-                return
-            self._tiles_active = active
-            (on if active else off)()
+            """Leaving the Map tab closes its Offline maps part, which stops a running download."""
+            if self.current_name() != "Map":
+                self.tiles_off()
+
+        def tiles_off(self):
+            page = self.pages.get("Map")            # not there until the tab is first opened
+            if page is not None:
+                page.show_offline(False)
 
         def sdr_sync(self):
             """Share the exclusive radios across tabs through resources.plan(): keep a
@@ -1553,6 +1564,9 @@ def build_window(plugin_registry=None):
             style.crisp_fonts(self)
 
         def recolour_page(self, name):
+            for part, tab in data.MERGED_TABS.items():
+                if tab == name and part in self._needs_recolour:
+                    self.recolour_page(part)
             self._needs_recolour.discard(name)
             page = self.pages.get(name)
             if page is None:
@@ -2122,6 +2136,8 @@ def build_window(plugin_registry=None):
                                       not self.names or self.current_name() == self.names[0], web=web)
             if step == "drawer":
                 self.drawer.close_drawer()
+            elif getattr(getattr(self, "nowplaying", None), "moving", False):
+                self.nowplaying.end_move()
             elif getattr(self, "nowplaying", None) and self.nowplaying.isVisible() and self.nowplaying.expanded:
                 self.nowplaying.toggle()
                 if self.nav_on:
@@ -3004,7 +3020,8 @@ def build_window(plugin_registry=None):
             if not self.mini_timer.isActive():
                 self.mini_timer.start()
             page = self.media_page()
-            drawer.sync(page, getattr(self, "pages", {}).get("Radio"), self.current_name())
+            pages = getattr(self, "pages", {})
+            drawer.sync(page, pages.get("Radio"), self.current_name(), pages.get("SDR"))
             # Reuse the drawer snapshot, including paused/stopped ownership of the SDR.
             self.radio_activity.set_motion(not self.settings.get("reduce_motion"))
             self.radio_activity.set_playback(drawer.sources.get("Radio", (None, None))[1])
@@ -3210,12 +3227,15 @@ def build_window(plugin_registry=None):
                 if wa is not None:
                     webaccess_panel.stop(wa)
                 self.webaccess_off()
-            if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "tool_index_on",
+            if key in ("satpass_on", "occupancy_on", "favourites_on", "files_notes_on", "webaccess_enabled", "offline_tiles",
                        "radio_tab", "decoders_tab", "transmit_tab", "map_tab", "comms_plan_on", "open_windows_on"):
                 self.rebuild_tabs()                             # an eager opt-in tab appears or goes on its toggle
             if key == "security_tools":
                 from . import sectools_panel
                 sectools_panel.sync(self, self.tools_page)
+            if key == "tool_index_on":
+                from . import tools_panel
+                tools_panel.sync_index(self, self.tools_page)
             if key == "squelch_on":
                 self.sync_squelch()
             if key == "edge_glow_v2" and getattr(self, "edge_overlay", None) is not None:
@@ -3224,8 +3244,8 @@ def build_window(plugin_registry=None):
                 sync = getattr(self, "sync_edge_glow", None)
                 if sync is not None:
                     sync()
-            if key in ("offline_tiles", "library_on"):
-                self.sync_optional_tabs()                       # the lazy tabs, re-read then reconcile
+            if key == "library_on":
+                self.sync_optional_tabs()                       # a lazy tab, re-read then reconcile
 
             # Do not undo live changes such as revoking web access on a failed save.
             if saved is False:
@@ -3405,6 +3425,10 @@ def build_window(plugin_registry=None):
             from . import dialogs
             return dialogs.confirm(self, text)
 
+        def ask_which(self, text, title, options):
+            from . import dialogs
+            return dialogs.which(self, text, title, options)
+
         def arbitrate_rail(self, name, on):
             """Switch a rail for the tab arbitration without re-prompting (sdr_sync already asked).
             The periodic battery guard still governs the board, and a rail-on still defers on low
@@ -3542,6 +3566,8 @@ def build_window(plugin_registry=None):
                 self.pending_tab = ""
                 self.rebuild_tabs()
                 top, _, subname = want.partition("/")
+                if top in data.MERGED_TABS and self.open_tab(top):
+                    top = data.MERGED_TABS[top]
                 if top not in self.names:
                     self.late_tab = top  # a tab that appears once the radios are known
                 if top in self.names:
@@ -3609,7 +3635,7 @@ def build_window(plugin_registry=None):
                     pass                                        # one that fails to stop must not block the rest
             self.radio_off()
             for stop in (self.satpass_off, self.credits_off, self.favourites_off, self.files_off,
-                         self.webaccess_off, self.toolindex_off, getattr(self, "tiles_off", None),
+                         self.webaccess_off, self.toolindex_off, self.tiles_off,
                          getattr(getattr(self, "alert_watch", None), "close", None)):
                 if stop is not None:
                     try:

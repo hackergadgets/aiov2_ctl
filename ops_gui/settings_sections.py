@@ -660,7 +660,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
     from ops_agent import voice
 
-    from . import squelch_view
+    from . import squelch_dance, squelch_view
     v = card("Squelch", right)
     squelch_box = onoff(lambda on: win.set_flag(squelch_view.ON, on))
     squelch_box.setAccessibleName("Show Squelch")
@@ -669,12 +669,23 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     reply_box = onoff(lambda on: win.set_flag(squelch_view.VOICE, on))
     reply_box.setAccessibleName("Squelch speaks its replies")
     setting(v, "Speak replies", "Says short answers out loud as well as showing them.", reply_box)
+    radio_box = QComboBox()
+    radio_box.setAccessibleName("Radio under the conversation")
+    for value, name in squelch_view.RADIO_CHOICES:
+        radio_box.addItem(name, value)
+    radio_box.currentIndexChanged.connect(lambda _index: squelch_view.save(win, squelch_view.RADIO, radio_box.currentData()))
+    setting(v, "Radio under the conversation", "How loud a radio, music or a film stays while you talk with Squelch. It drops "
+                                               "while either of you speaks, then comes back.", radio_box)
+    dance_box = onoff(lambda on: win.set_flag(squelch_dance.SETTING, on))
+    dance_box.setAccessibleName("Squelch dances to music")
+    setting(v, "Squelch dances to music", "He moves to the beat while a station or your music plays and nothing else needs him. "
+                                          "Reduce motion keeps him still.", dance_box)
     agent_box = QComboBox()
     agent_box.setAccessibleName("Assistant Squelch asks")
     for value, name in squelch_view.CHOICES:
         agent_box.addItem(name, value)
     agent_box.currentIndexChanged.connect(lambda _index: squelch_view.save(win, squelch_view.AGENT, agent_box.currentData()))
-    setting(v, "Assistant", "Simple requests always work offline. Automatic then tries the model on this device, "
+    setting(v, "Assistant", "Simple requests always work offline. Automatic then tries Local AI on this device, "
                             "then Claude or Codex, whichever is signed in. Those two need the internet.", agent_box)
     from . import mcp_links_ui
     links_key = QPushButton("Choose")
@@ -684,6 +695,32 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     setting(v, "Your own MCP servers", "Give Claude and Codex a server of your own to use through Squelch. You are asked "
                                        "on the screen before anything there is changed.", links_key)
     v.addWidget(links_said)
+    from . import data_sources_ui
+    sources_key = QPushButton("Choose")
+    sources_key.clicked.connect(lambda: data_sources_ui.manage(win, refresh_sources))
+    sources_said = QLabel()
+    sources_said.setWordWrap(True)
+    setting(v, "What the assistants can read", "Each source has a switch for Local AI and one for Claude and Codex. Anything "
+                                               "private is off until you turn it on or say yes on the screen.", sources_key)
+    v.addWidget(sources_said)
+    from ops_agent import encyclopedia
+    recent_key = QPushButton("Clear recent")
+    recent_key.clicked.connect(lambda: clear_recent())
+    ency_said = QLabel()
+    ency_said.setWordWrap(True)
+    setting(v, "Encyclopedia", "What you opened in Together, and what you saved. Clear recent keeps the saved entries.", recent_key)
+    v.addWidget(ency_said)
+
+    def refresh_encyclopedia():
+        _set_text(ency_said, encyclopedia.summary())
+
+    def clear_recent():
+        gone = encyclopedia.clear_recent()
+        refresh_encyclopedia()
+        win.say(f"Cleared {gone} recent {'entry' if gone == 1 else 'entries'}. Saved entries are kept.")
+
+    def refresh_sources():
+        _set_text(sources_said, data_sources_ui.summary(getattr(win, "settings", None)))
 
     def refresh_links():
         _set_text(links_said, mcp_links_ui.summary())
@@ -757,6 +794,8 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     def refresh_squelch():
         dress_sliders()
         refresh_links()
+        refresh_sources()
+        refresh_encyclopedia()
         saved = getattr(win, "settings", None) or {}
         guide_box.setText(str(saved.get(squelch_view.GUIDANCE) or ""))
         for name, slider in sliders.items():
@@ -764,6 +803,9 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
                 slider.setValue(voice.settings(saved).get(name, voice.SLIDERS[name]))
         squelch_box.setChecked(bool(win.flag(squelch_view.ON)))
         reply_box.setChecked(squelch_view.speaks(getattr(win, "settings", None)))
+        with QSignalBlocker(radio_box):
+            radio_box.setCurrentIndex(radio_box.findData(squelch_view.saved_radio(saved)))
+        dance_box.setChecked(squelch_dance.wanted(win))
         with QSignalBlocker(agent_box):
             agent_box.setCurrentIndex(agent_box.findData(squelch_view.saved_agent(getattr(win, "settings", None))))
 
@@ -1247,15 +1289,15 @@ def build_watchlist(win, page, card, onoff, setting, label, button):
     return scroll, refill
 
 
-# ---- Platform and mesh: off-by-default features for the phone, mesh, time, satellites and tools.
+# ---- Tabs, Mesh and GPS, Network, Phones, Sounds and Steam: off-by-default features, a page for each subject.
 #
 # Every control here is a persisted flag read through win.flag()/win.set_flag(). All default OFF, so
 # with nothing switched on the app behaves exactly as before. The backends (ops_agent.meshcore_engine,
 # phone_charge, phone_link, gpstime, tiles, mqtt_bridge, alert_tones, favourites, selfcheck, satpass,
 # files_store, webaccess) read these same flags to decide whether to act. Styling comes entirely from
-# the shared setting()/onoff()/card() helpers, so the page repaints with either skin.
+# the shared setting()/onoff()/card() helpers, so the pages repaint with either skin.
 
-# (flag key, title, hint). The order is the order shown.
+# (flag key, title, hint). SWITCH_PAGES below says which page shows each one, and in what order.
 PLATFORM_TOGGLES = (
     ("meshcore_engine", "MeshCore as an engine",
      "Offer MeshCore as a choice of mesh engine in the LoRa tab alongside Meshtastic. Off keeps Meshtastic only."),
@@ -1278,7 +1320,7 @@ PLATFORM_TOGGLES = (
      "Keep a list of favourite frequencies and tune to them quickly. Off hides the list."),
     ("files_notes_on", "Files and notes",
      "A screen for browsing saved files and keeping short notes. Off keeps it out of the way."),
-    ("open_windows_on", "Open windows",
+    ("open_windows_on", "Windows",
      "A tab with a card for each open window, to switch to or close from the D-pad. Off hides the tab."),
     ("satpass_on", "Satellite passes",
      "List upcoming amateur and weather satellite passes and tune to one. Off hides the list."),
@@ -1292,7 +1334,8 @@ PLATFORM_TOGGLES = (
     ("alert_tones", "Alert tones",
      "Play a short tone when a watch-list or Flock hit comes in. Off stays silent."),
     ("quiet_mode", "Quiet mode",
-     "Silence notification alert tones while keeping notices visible."),
+     "Silences the alert tones above and nothing else. Notices still show, and button sounds, speech and media "
+     "still play."),
     ("ui_sounds", "Button and toggle sounds",
      "Play a soft click when you press a button or flip a toggle. Off is silent."),
     ("tool_index_on", "Tool index",
@@ -1309,6 +1352,18 @@ PLATFORM_TOGGLES = (
     ("steamlink_hint", "Steam Link Wi-Fi hint",
      "When Steam Link is streaming, offer to power the stronger Wi-Fi for a smoother picture. Off never prompts."),
 )
+
+# (Settings page, the switches it shows). Everything that names the page of a switch reads it from here.
+SWITCH_PAGES = (
+    ("Tabs", ("satpass_on", "occupancy_on", "offline_tiles", "comms_plan_on",
+              "favourites_on", "files_notes_on", "library_on", "open_windows_on", "tool_index_on", "security_tools")),
+    ("Mesh and GPS", ("meshcore_engine", "meshcore_send", "gpstime_apply")),
+    ("Network", ("mqtt_bridge", "traffic_monitor")),
+    ("Phones", ("webaccess_enabled", "iphone_charge_control", "tether_keeper")),
+    ("Sounds", ("alert_tones", "quiet_mode", "ui_sounds")),
+    ("Steam", ("steamlink_gamepad", "steamlink_prefer_uconsole", "steamlink_hint")),
+)
+PAGE_OF_SWITCH = {key: name for name, keys in SWITCH_PAGES for key in keys}
 
 
 def antenna_calculation(frequency):
@@ -1511,55 +1566,151 @@ def build_utilities(win, page, columns, card, onoff, setting, label, button):
     return scroll
 
 
-def build_platform(win, page, columns, card, onoff, setting, label, button):
-    """The Platform and mesh Settings page. Returns (scroll, refresh)."""
+def feature_switches(win, v, keys, onoff, setting, changed=None):
+    """Add the switches for these PLATFORM_TOGGLES keys to the card layout `v`. Returns {key: switch}."""
+    boxes = {}
+    for key in keys:
+        title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
+        box = onoff(lambda on, k=key: (changed or win.set_flag)(k, bool(on)))
+        setting(v, title, hint, box)
+        boxes[key] = box
+    return boxes
+
+
+def show_flags(win, boxes):
+    """Set each switch to its saved flag."""
+    for key, box in boxes.items():
+        box.setChecked(bool(win.flag(key)))
+
+
+def build_tabs(win, page, columns, card, onoff, setting, label, button):
+    """The Tabs Settings page: the optional tabs and pages. Returns (scroll, refresh)."""
+    from . import library_panel
+
+    scroll, lay = page()
+    left, right = columns(lay)
+    v = card("Radio and map", left)
+    boxes = feature_switches(win, v, ("satpass_on", "occupancy_on", "offline_tiles", "comms_plan_on"), onoff, setting)
+    v = card("Other tabs", left)
+    v.addWidget(label("Home, Shortcuts, Power, Apps and Decoders are in Settings > General. Radio is in Settings > SDR. "
+                      "Transmit and Map have pages of their own, and Web access is in Settings > Phones.", True))
+    v = card("Files and tools", right)
+    boxes.update(feature_switches(win, v, ("favourites_on", "files_notes_on", "library_on"), onoff, setting))
+    library_panel.build_folder_rows(v, setting, label, button)
+    boxes.update(feature_switches(win, v, ("open_windows_on", "tool_index_on", "security_tools"), onoff, setting))
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
+
+    def refresh():
+        show_flags(win, boxes)
+
+    refresh()
+    return scroll, refresh
+
+
+def build_mesh_gps(win, page, columns, card, onoff, setting, label, button):
+    """The Mesh and GPS Settings page. Returns (scroll, refresh)."""
+    scroll, lay = page()
+    left, right = columns(lay)
+    boxes = feature_switches(win, card("MeshCore", left), ("meshcore_engine", "meshcore_send"), onoff, setting)
+    boxes.update(feature_switches(win, card("GPS", right), ("gpstime_apply",), onoff, setting))
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
+
+    def refresh():
+        show_flags(win, boxes)
+
+    refresh()
+    return scroll, refresh
+
+
+def build_phones(win, page, columns, card, onoff, setting, label, button):
+    """The Phones Settings page. Returns (scroll, refresh)."""
+    from . import power_tools
+
+    def changed(key, on):
+        win.set_flag(key, on)
+        if on and key in power_tools.PHONE_SERVICES:
+            power_tools.offer_phone_service(win, key)
+
+    scroll, lay = page()
+    left, right = columns(lay)
+    boxes = feature_switches(win, card("Charging and tethering", left), ("iphone_charge_control", "tether_keeper"),
+                             onoff, setting, changed)
+    boxes.update(feature_switches(win, card("Web access", right), ("webaccess_enabled",), onoff, setting, changed))
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
+
+    def refresh():
+        show_flags(win, boxes)
+
+    refresh()
+    return scroll, refresh
+
+
+def build_sounds(win, page, columns, card, onoff, setting, label, button):
+    """The Sounds Settings page. Returns (scroll, refresh)."""
     from PyQt6.QtWidgets import QSpinBox
     from ops_agent import alert_tones
 
     scroll, lay = page()
     left, right = columns(lay)
-    boxes = {}
+    v = card("Alerts", left)
+    boxes = feature_switches(win, v, ("alert_tones",), onoff, setting)
+    volume = QSpinBox()
+    volume.setRange(0, 100)
+    volume.setSuffix("%")
+    volume.setStyleSheet("font-size: 13pt;")
 
-    def set_phone(key, on):
-        from . import power_tools
-        win.set_flag(key, bool(on))
-        if on and key in power_tools.PHONE_SERVICES:
-            power_tools.offer_phone_service(win, key)
+    def volume_changed(value):
+        win.settings["alert_volume"] = value
+        data.save_settings(dict(data.load_settings(), alert_volume=value))
 
-    v = card("Mesh and phone", left)
-    for key in ("meshcore_engine", "meshcore_send", "webaccess_enabled",
-                "iphone_charge_control", "tether_keeper"):
-        title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
-        box = onoff(lambda on, k=key: set_phone(k, on))
-        setting(v, title, hint, box)
-        boxes[key] = box
+    volume.valueChanged.connect(volume_changed)
+    setting(v, "Alert volume", "Volume of notification alert tones. 0% is silent.", volume)
+    boxes.update(feature_switches(win, v, ("quiet_mode",), onoff, setting))
+    boxes.update(feature_switches(win, card("Buttons", right), ("ui_sounds",), onoff, setting))
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
 
-    v = card("Location, time and tools", right)
-    for key in ("gpstime_apply", "offline_tiles", "mqtt_bridge", "satpass_on", "occupancy_on",
-                "favourites_on", "files_notes_on", "comms_plan_on", "library_on", "open_windows_on",
-                "alert_tones", "quiet_mode", "ui_sounds",
-                "tool_index_on", "security_tools", "traffic_monitor", "steamlink_hint", "steamlink_gamepad",
-                "steamlink_prefer_uconsole"):
-        title, hint = next((t, h) for k, t, h in PLATFORM_TOGGLES if k == key)
-        box = onoff(lambda on, k=key: win.set_flag(k, bool(on)))
-        setting(v, title, hint, box)
-        boxes[key] = box
+    def refresh():
+        show_flags(win, boxes)
+        volume.blockSignals(True)
+        volume.setValue(alert_tones.volume_percent(win.settings.get("alert_volume")))
+        volume.blockSignals(False)
 
-        if key == "library_on":
-            from . import library_panel
-            library_panel.build_folder_rows(v, setting, label, button)
-        if key == "alert_tones":
-            volume = QSpinBox()
-            volume.setRange(0, 100)
-            volume.setSuffix("%")
-            volume.setStyleSheet("font-size: 13pt;")
+    refresh()
+    return scroll, refresh
 
-            def volume_changed(value):
-                win.settings["alert_volume"] = value
-                data.save_settings(dict(data.load_settings(), alert_volume=value))
 
-            volume.valueChanged.connect(volume_changed)
-            setting(v, "Alert volume", "Volume of notification alert tones. 0% is silent.", volume)
+def build_steam(win, page, columns, card, onoff, setting, label, button):
+    """The Steam Settings page. Returns (scroll, refresh)."""
+    scroll, lay = page()
+    left, right = columns(lay)
+    boxes = feature_switches(win, card("Gamepad", left), ("steamlink_gamepad", "steamlink_prefer_uconsole"),
+                             onoff, setting)
+    boxes.update(feature_switches(win, card("Streaming", right), ("steamlink_hint",), onoff, setting))
+    left.addStretch(1)
+    right.addStretch(1)
+    lay.addStretch(1)
+
+    def refresh():
+        show_flags(win, boxes)
+
+    refresh()
+    return scroll, refresh
+
+
+def build_network(win, page, columns, card, onoff, setting, label, button):
+    """The Network Settings page: the MQTT bridge and the traffic monitor. Returns (scroll, refresh)."""
+    scroll, lay = page()
+    left, right = columns(lay)
+    boxes = feature_switches(win, card("Home Assistant", left), ("mqtt_bridge",), onoff, setting)
+    boxes.update(feature_switches(win, card("Traffic", left), ("traffic_monitor",), onoff, setting))
 
     # MQTT broker config (#465): host, port, topic and credentials for ops_agent.mqtt_bridge, which keeps its
     # own store (mqtt_bridge.json). The fields are live only when the mqtt_bridge gate is on.
@@ -1754,14 +1905,9 @@ def build_platform(win, page, columns, card, onoff, setting, label, button):
     right.addStretch(1)
     lay.addStretch(1)
 
-    def refresh_platform():
-        for key, box in boxes.items():
-            on = bool(win.flag(key))
-            box.setChecked(on)
-        volume.blockSignals(True)
-        volume.setValue(alert_tones.volume_percent(win.settings.get("alert_volume")))
-        volume.blockSignals(False)
+    def refresh_network():
+        show_flags(win, boxes)
         gate_mqtt()
 
-    refresh_platform()
-    return scroll, refresh_platform
+    refresh_network()
+    return scroll, refresh_network

@@ -43,7 +43,7 @@ class Short(QLabel):
 
 
 class Results(QWidget):
-    def __init__(self, parent, results, summary, early, saved, close, report):
+    def __init__(self, parent, results, summary, early, saved, close, report, works):
         super().__init__(parent)
         self.results = sorted(results, key=lambda r: ORDER[r["state"]])
         self.failed = any(r["state"] == "fail" for r in results)
@@ -58,16 +58,20 @@ class Results(QWidget):
         column.addWidget(self.rows)
         self.lines.append((self.words(advice(results) + ("" if saved else " The results could not be saved.")), 16))
         column.addWidget(self.lines[-1][0])
-        self.close_key, self.report_key = (ace_controls.DepthButton(t, self) for t in ("Close", "Prepare report"))
+        self.close_key, self.report_key, self.works_key = (
+            ace_controls.DepthButton(t, self) for t in ("Close", "Prepare report", "What works"))
+        self.works_key.setAccessibleName("What works on my kit")
+        self.works_key.setToolTip("What works on my kit")
+        self.works_key.clicked.connect(works)
         self.close_key.clicked.connect(close)
         self.report_key.clicked.connect(report)
         self.primary, self.other = ((self.report_key, self.close_key) if self.failed else (self.close_key, self.report_key))
-        self.buttons = (self.other, self.primary)               # what to press is always on the right
+        self.buttons = (self.other, self.primary, self.works_key)
         keys = QHBoxLayout()
         keys.setProperty("aceCassette", False)                  # two separate keys, never one joined strip
         keys.setSpacing(16)
         keys.addStretch(1)
-        for key in self.buttons:
+        for key in (self.works_key, self.other, self.primary):  # what to press is always on the right
             key.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             key.setProperty("aceFixed", True)
             key.setFixedSize(KEY_W, KEY_H)
@@ -109,6 +113,7 @@ class Results(QWidget):
                          f"QPushButton:focus {{ border: 4px solid {t['text']}; min-height: {tall - 4}px; max-height: {tall - 4}px; }}")
             key.setStyleSheet(sheet)
             key.setFixedHeight(KEY_H)
+            key.setFixedWidth(min(KEY_W, (wide - 24 - 2 * 16) // len(self.buttons)))
         self.setFixedWidth(wide)
         for size, whole in ((24, True), (16, True), (16, False)):
             self.fill(size, whole, t)

@@ -23,12 +23,14 @@ SLIDERS = {"volume": 80, "pitch": 45, "speed": 45, "tone": 40, "expression": 40}
 PLAIN = ("mid", "open", "narrow", "closed", "round", "narrow")
 
 
+def players(rate, which=shutil.which):
+    """The command for each player that is installed, the preferred one first."""
+    found = ((which(name), options) for name, options in PLAYERS)
+    return [[path, *(o.format(rate) for o in options)] for path, options in found if path]
+
+
 def player(rate, which=shutil.which):
-    for name, options in PLAYERS:
-        path = which(name)
-        if path:
-            return [path, *(o.format(rate) for o in options)]
-    return None
+    return next(iter(players(rate, which)), None)
 
 
 def make(line, sound=None, run=subprocess.run):
@@ -75,24 +77,44 @@ class Voice(narrate.Narrator):
 
     def _speak(self, turn, line):
         made = self.make(line, self.sound())
-        argv = player(made[0], self.which) if made else None
+        ways = players(made[0], self.which) if made else []
         try:
             self.words = line
-            if argv is None:
+            if not ways:
                 self.playing = (time.monotonic() + LAG, [])
                 super()._speak(turn, line)
-            else:
-                self._play(turn, argv, *made)
+                return
+            tried = []
+            for argv in ways[:2]:                           # one that fails gives way to the next, once
+                tried.append(Path(argv[0]).name)
+                heard = self._play(turn, argv, *made)
+                if heard is None:                           # it hung: too late to say the line again
+                    self.fault = f"{tried[-1]} stopped answering while the voice was playing. Check the sound output."
+                    return
+                if heard:
+                    self.fault = ""
+                    return
+            self.fault = f"The voice could not be played with {' or '.join(tried)}. Check the sound output."
         finally:
             self.playing, self.words = None, ""
 
     def _play(self, turn, argv, rate, mouth, samples):
+        """Play one line. False when the player failed, so another may be tried, None when it had to be stopped
+        because it never finished. A hush is not a failure."""
         with self.lock:
             if turn != self.turn:
-                return
-            self.proc = proc = self.popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            try:
+                self.proc = proc = self.popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                return False
         length = len(samples) / 2 / rate
-        guard = threading.Timer(length + 10, proc.kill)     # a player that never finishes must not hold the voice
+        late = threading.Event()
+
+        def stop():
+            late.set()
+            proc.kill()
+        guard = threading.Timer(length + 10, stop)          # a player that never finishes must not hold the voice
         guard.daemon = True
         guard.start()
         try:
@@ -116,6 +138,7 @@ class Voice(narrate.Narrator):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-        if proc.returncode and turn == self.turn:
-            self.fault = f"exit {proc.returncode}"
+        if turn != self.turn or not proc.returncode:
+            return True
+        return None if late.is_set() else False
 

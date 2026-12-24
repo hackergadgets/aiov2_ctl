@@ -112,11 +112,13 @@ def test_the_question_shows_what_will_be_sent(home, monkeypatch):
     from ops_gui import squelch_control as sc
     sent = []
     monkeypatch.setattr(sc, "send", lambda name, args: sent.append((name, args)) or {"ok": False, "text": "no"})
-    assert gate.ask_on_screen(program(), "site_deploy", {"note": "a\nb" + "x" * 5000}) == (False, "no")
+    ok, why = gate.ask_on_screen(program(), "site_deploy", {"note": "a\nb" + "x" * 5000})
+    assert not ok and "do not fit" in why and not sent                       # nobody can say yes to what they were not shown
+    assert gate.ask_on_screen(program(), "site_deploy", {"note": "a\nb" + "x" * 600}) == (False, "no")
     name, args = sent[0]
-    assert name == "link" and toolbox.problem(name, args, outside=True) == "" and "does not fit" in args["sends"]
+    assert name == "link" and toolbox.problem(name, args, outside=True) == "" and "x" * 600 in args["sends"]
     question, no, act = sc.ask_link(None, **args)
-    assert "My Host" in question and "site_deploy" in question and act()["ok"]
+    assert "My Host" in question and "site_deploy" in question and args["sends"] in question and act()["ok"]
 
 
 def test_no_assistant_is_offered_the_question_itself():
@@ -258,6 +260,10 @@ def test_adding_one_in_settings(home, monkeypatch):
     assert len(ml.load()[0]) == 1 and "https://" in said[0] and "quote" in said[1]
     options = []
     monkeypatch.setattr(dialogs, "menu", lambda _win, rows, *a, **k: options.append(rows) or picks.pop(0))
+    for asks in (True, False):
+        picks = ["mybox", "ask"]
+        ui.manage(win, lambda: None)
+        assert ml.find("mybox").ask is asks
     picks = ["mybox", "switch"]
     ui.manage(win, lambda: None)
     assert ml.active() == () and ui.summary() == "None in use." and "KEY" not in str(options)

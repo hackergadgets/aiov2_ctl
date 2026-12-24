@@ -4,7 +4,7 @@ The Media tab is a small player for the video and audio files already on the uCo
 the [Ops App](Ops-App), in the app's pixel style, with a file list, play and pause, a seek bar, elapsed and total
 time, next and previous, a repeat control and a volume slider.
 
-Media is recommended and selected on a fresh standard install. If you left it out, add it under **Settings → Features**.
+Media is recommended and selected on a fresh standard install. If you left it out, add it under **Settings > Features**.
 
 ## What it plays, and how well
 
@@ -52,7 +52,9 @@ Music is grouped by artist, album and track. Expand a heading to browse or type 
   finishes, the player rolls on to the next one by itself.
 - **Repeat** sets what happens at the end of a track, cycling through three: off plays to the end of the list and
   stops, all loops the whole list, and one replays the current file.
-- **Vol** sets the volume for the app's audio.
+- The **volume** slider sets the uConsole's own volume, the same one the keyboard's volume keys change, in steps of five
+  up to 100%. The speaker key beside it mutes. With the slider highlighted, **Left** and **Right** change it, as do **-**
+  and **=**, and **M** mutes.
 
 Audio keeps playing when you move to another tab, so you can have music on while you do something else. Closing the
 app stops playback.
@@ -71,27 +73,33 @@ Double-click the visualiser or video picture to enter fullscreen and double-clic
 
 ### Now playing
 
-Look for the **Now playing** tab on the left edge of the Ops window, just above the midpoint.
-Hover over it to bring it further out. Left-click or tap to open the drawer, then click the tab again
-to close it. You can also press **Left** from the first tab in the top row, then **Enter**, **Space**
-or the controller's **A** button. Press **Escape** or **B** to close the drawer.
+Look for the small **Now playing** tab on the left edge of the Ops window. Rest the pointer on it, or
+press it, and it opens into a mini player. It closes again after five seconds with nothing moving.
+You can also press **Left** from the first tab in the top row, then **Enter**, **Space** or the
+controller's **A** button. Press **Escape** or **B** to close it.
 
-While the drawer is closed, the little waveform above the arrow moves when either player is playing.
-It indicates playback rather than sound level. Turn on **Reduce motion** to keep the bars still.
+The mini player shows the title, which rolls along when it is too long, the artwork, the time and how
+far through the track is. Its keys are Previous, Play or Pause, Stop and Next, with the uConsole's
+volume and a mute key under them. The FM radio shows its station and frequency, and the SDR shows the
+frequency it is playing. When more than one is available, choose **Source** to switch which one you
+control. The key at the top right opens the tab the sound comes from.
 
-The drawer shows the track title, available artwork and elapsed and total time, or the FM station
-and frequency. When both players are available, choose **Source** to switch which one you control.
+The bars move while something plays. They indicate playback rather than sound level. Turn on
+**Reduce motion** to keep the bars and the title still.
 
-Right-click the tab to control the selected player without opening the drawer. Depending on the
+To move it, hold the tab or the player's title bar and drag it to any edge of the window. Without a
+pointer, press the key with four arrows, move it with the arrow keys and press **Enter**. It always
+settles clear of the glowing port marks, the tabs and the status bar, and it stays there next time.
+
+Right-click the tab to control the selected player without opening it. Depending on the
 source and playback state, you can play, pause, stop or choose **Next item** or **Next station**.
-The menu also lets you open or close the drawer and switch between **Media** and **Radio** when
-both are available.
+The menu also lets you open or close the player and switch source.
 
 Audio continues across tabs. When you leave Media, video moves into picture-in-picture and returns
 to the main player when you reopen Media. Minimising the window suspends cosmetic animation while
 audio continues.
 
-In fullscreen the drawer is hidden. Right-click the picture or visualiser for **Play** or **Pause**
+In fullscreen the mini player is hidden. Right-click the picture or visualiser for **Play** or **Pause**
 and **Exit fullscreen**. Leaving fullscreen keeps playback going.
 
 ## Battery
@@ -102,7 +110,7 @@ battery, audio is the kinder choice.
 
 ## What it sends
 
-Artwork lookup is off by default. To enable it, turn on **Settings → General → Media → Automatically look up missing album artwork**. During playback AIO prefers embedded art, a folder cover and previously cached artwork, in that order. For a missing cover, it sends the tagged artist and album name to MusicBrainz and tries the Cover Art Archive for an exact release match. Missing tags or an unavailable cover leave the placeholder visible. Audio files and filenames stay on your device. You can switch lookup off again and keep using downloaded covers offline.
+Artwork lookup is off by default. To enable it, turn on **Settings > General > Media > Automatically look up missing album artwork**. During playback AIO prefers embedded art, a folder cover and previously cached artwork, in that order. For a missing cover, it sends the tagged artist and album name to MusicBrainz and tries the Cover Art Archive for an exact release match. Missing tags or an unavailable cover leave the placeholder visible. Audio files and filenames stay on your device. You can switch lookup off again and keep using downloaded covers offline.
 
 ## SDR recordings
 

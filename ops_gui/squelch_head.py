@@ -12,7 +12,7 @@ except ImportError:                                         # everything but the
 from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 
-from . import squelch_body as him, squelch_stage as stage, style
+from . import squelch_body as him, squelch_dance, squelch_stage as stage, style
 
 WIDE, HIGH = 98, 50                                         # the face
 EYE_AT, CHEEKS = ((38, 21), (60, 21)), ((25, 32), (67, 32))  # the middle of each eye, and the corner of each cheek
@@ -20,7 +20,8 @@ MOUTH_X, MOUTH_Y, BARS = 49, 43, 23                         # the middle of his 
 NOSE_AT = (49.5, 32)                                        # the middle of its top row
 HOLLOW = (49, 20, 82, 34)                                   # its middle, width and height
 BRAIN_Y = 17                                                # the brain's middle: above his eyes and behind them
-REST, FLASH = .26, .55                                      # how far the brain is from the dark of the hollow to its colour
+REST, FLASH, PULSE = .26, .55, .16                          # how far the brain is from the dark of the hollow to its colour
+SWAY = 4                                                    # squares his face keeps to while it dances
 # Each mouth while he talks: columns, rows, rows of teeth, rows of tongue.
 MOUTHS = {"closed": (25, 3, 0, 0), "teeth": (31, 7, 2, 0), "narrow": (35, 7, 1, 0), "mid": (37, 9, 1, 0), "open": (41, 13, 2, 2),
           "round": (17, 13, 0, 1), "small": (11, 9, 0, 0), "tongue": (37, 11, 1, 3)}
@@ -232,6 +233,11 @@ class Head(stage.Stage):
         """The face where it is now. The brain, the hollow and the wires stay with `case`."""
         return self.case().translated(0, self.drop())
 
+    def swayed(self, look):
+        """The face where it is while it dances. The wires and his words stay where they were."""
+        u, groove = self.unit(), look.groove
+        return self.face_case().translated(groove.dx * u, groove.dy * u) if groove else self.face_case()
+
     def eyes(self):
         """The room each eye takes when it looks straight ahead."""
         u, face, big = self.unit(), self.face_case(), self.eye_unit()
@@ -267,10 +273,14 @@ class Head(stage.Stage):
         wide, top = min(self.width() - 80, max(case.width(), 520)), case.top() + (MOUTH_Y + 8) * u
         return QRect((self.width() - wide) // 2, top, wide, max(28, self.height() - top - round(88 - 76 * self.sunk)))
 
-    def areas(self):
-        """{part: the room it is drawn in}"""
+    def areas(self, moving=None):
+        """{part: the room it is drawn in}, with more round his face while it dances."""
         case, u = self.face_case(), self.unit()
-        return {"brain": self.brain(), "eyes": QRect(case.left(), 0, case.width(), case.top() + (MOUTH_Y - 2) * u), "mouth": self.mouth_rect()}
+        out = {"brain": self.brain(), "eyes": QRect(case.left(), 0, case.width(), case.top() + (MOUTH_Y - 2) * u), "mouth": self.mouth_rect()}
+        if self.look.groove if moving is None else moving:
+            for part in ("eyes", "mouth"):
+                out[part] = out[part].adjusted(-SWAY * u, -2 * u, SWAY * u, 2 * u)
+        return out
 
     # ---- moving
 
@@ -299,7 +309,7 @@ class Head(stage.Stage):
         moved = self.receive() if self.steps % EVERY == 0 else False
         if words != self.words:
             self.words, moved = words, True
-        look = self.look_of()
+        look = self.dance(self.look_of(), squelch_dance.face)
         self.steps += 1
         if self.key is None or self.steps % 5 == 0 and self.wanted() != self.key:
             self.key, self.look = None, look
@@ -316,7 +326,7 @@ class Head(stage.Stage):
             self.setAccessibleName("Squelch: " + him.WORDS[look.state] + (", playing " + words if words else ""))
         dirty, old = QRegion(), self.dots
         fresh = self.parts(look)
-        for part, area in self.areas().items():
+        for part, area in self.areas(look.groove or self.look.groove).items():
             if fresh[part] != self.squares.get(part):
                 dirty += area
         self.look, self.squares, self.dots = look, fresh, self.find_dots(look)
@@ -332,18 +342,22 @@ class Head(stage.Stage):
 
     def parts(self, look):
         """{"brain": squares, "eyes": squares, "mouth": squares}"""
-        u, case, box = self.unit(), self.face_case(), self.brain()
+        u, case, box, groove = self.unit(), self.swayed(look), self.brain(), look.groove
+        tilt, places, rest = groove.tilt if groove else 0, EYE_AT, self.face_case()
         eyes, lips = (him.List(case.left(), case.top(), u, self.ink) for _ in range(2))
-        for eye in self.eyes():                             # clear of the brain, so nothing behind an eye can take from it
-            eyes.cut((eye.left() - case.left()) / u + 1, (eye.top() - case.top()) / u + 1, eye.width() / u - 2, eye.height() / u + 1, 3, self.dark())
-        him.face(eyes, look, mouthed=False, big=(self.eye_unit(), EYE_AT, CHEEKS))
-        middle, top = NOSE_AT
+        cheeks, (middle, top) = CHEEKS, NOSE_AT
+        if tilt:                                            # one side of his face up and the other down, and his chin to one side
+            places, cheeks = ([(x, y + way) for (x, y), way in zip(spots, (-tilt, tilt), strict=True)] for spots in (EYE_AT, CHEEKS))
+            lips.x -= tilt * u
+        for eye, way in zip(self.eyes(), (-tilt, tilt), strict=True):       # clear of the brain, so nothing behind an eye can take from it
+            eyes.cut((eye.left() - rest.left()) / u + 1, (eye.top() - rest.top()) / u + 1 + way, eye.width() / u - 2, eye.height() / u + 1, 3, self.dark())
+        him.face(eyes, look, mouthed=False, big=(self.eye_unit(), places, cheeks))
         eyes.cut(middle - 3.5, top - 2, 7, 6, 2, self.dark())      # and nothing of the brain touches his nose
         him.nose(eyes, look, middle, top)
         mouth(lips, look, self.steps, bool(self.words) and look.state in (him.READY, him.LISTENING, him.ASLEEP), self.wave() if self.words else ())
         brain = him.List(box.left(), box.top(), box.width() // LOBE_W, self.ink)
         hue = {him.THINKING: "info", him.LISTENING: "good", him.HEARD: "good", him.ERROR: "warn", him.ASLEEP: "muted"}.get(look.state, "accent")
-        base = him.mix(self.dark(), self.ink[hue], REST)
+        base = him.mix(self.dark(), self.ink[hue], REST + PULSE * groove.pulse if groove else REST)
         for y, row in enumerate(BRAIN):
             for long, x in him.runs(row):
                 brain.box(x, y, long, 1, base)
@@ -357,7 +371,7 @@ class Head(stage.Stage):
     def flashes(self, look):
         """[(which sixth of the brain, how bright from 0 to 1)] that is lit now: one every seven seconds or so, and more often
         while he thinks or takes something in. Never with Reduce motion on."""
-        if look.still or look.state == him.ASLEEP:
+        if look.still or look.groove or look.state == him.ASLEEP:
             return []
         busy = look.state == him.THINKING or any(self.flow(name) for name in self.wires)
         every, out = (45 if look.state == him.THINKING else 80) if busy else 175, []

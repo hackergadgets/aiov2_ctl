@@ -189,7 +189,7 @@ def test_tool_index_offers_the_rail_and_the_installer(app):
     from ops_gui import tool_index_page
     report = {"features": [{"key": "gps", "title": "GPS", "installed": True},
                            {"key": "mesh", "title": "LoRa mesh", "installed": False}]}
-    win = SimpleNamespace(names=["Home", "Tool index"], snap={"rails": {"GPS": "off", "LORA": "on"}},
+    win = SimpleNamespace(names=["Home", "Tools"], snap={"rails": {"GPS": "off", "LORA": "on"}},
                           features_report=lambda: report, goto=Mock(), open_tab=Mock(), show_decoder_feature=Mock())
     panel, activate, _ = tool_index_page.build_panel(win)
 

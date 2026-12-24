@@ -122,7 +122,7 @@ def test_labels_say_phone_where_not_apple_specific():
     assert "not running yet" not in pt.tether_text(True, "")
 
 
-# ---- the same switches in Settings > Platform
+# ---- the same switches in Settings > Phones
 def offer(monkeypatch, link, answer=True, code=0, flag=True):
     """offer_phone_service with a scripted systemctl and pkexec. Returns (window, the commands it ran)."""
     ran = []
@@ -159,7 +159,7 @@ def test_settings_says_when_enabling_fails_or_there_is_nothing_to_ask(monkeypatc
     win.ask.assert_called_once()
 
 
-def test_the_platform_switches_are_the_ones_that_offer(monkeypatch):
+def test_the_phones_page_switches_are_the_ones_that_offer(monkeypatch):
     widgets = pytest.importorskip("PyQt6.QtWidgets")
     from ops_gui import settings_sections
     offered, made = [], {}
@@ -175,14 +175,14 @@ def test_the_platform_switches_are_the_ones_that_offer(monkeypatch):
 
     settings = {}
     win = SimpleNamespace(settings=settings, flag=settings.get, set_flag=settings.__setitem__)
-    settings_sections.build_platform(
+    settings_sections.build_phones(
         win, lambda: (root, layout), lambda parent: (layout, layout), lambda title, parent: layout, onoff,
         lambda parent, title, hint, control: made.setdefault(title, control), lambda text="", muted=False: widgets.QLabel(text),
         widgets.QPushButton)
     made["Phone tether keeper"].click()
     made["iPhone charge control"].click()
-    made["Favourites"].click()
-    assert offered == ["tether_keeper", "iphone_charge_control"] and settings["favourites_on"] is True
+    made["Phone web access"].click()
+    assert offered == ["tether_keeper", "iphone_charge_control"] and settings["webaccess_enabled"] is True
     made["Phone tether keeper"].click()
     assert offered == ["tether_keeper", "iphone_charge_control"] and settings["tether_keeper"] is False
     root.deleteLater()

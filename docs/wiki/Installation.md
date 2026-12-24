@@ -50,18 +50,29 @@ I group the features into Required (core), Recommended (the usual set, ticked by
 | `browser` | [IGA browser](IGA-Browser): a small web browser as a tab in the ops app (an open page takes about 350 MB) | no |
 | `media` | [Media player](Media-Player): a native player for local video and audio as a tab in the ops app | yes |
 | `terminal` | A real terminal (your own login shell) as a tab in the ops app | yes |
-| `together` | [Together](Together): places, weather and world moments from to.gether.earth as a tab in the ops app | no |
 | `gps` | GPS (`gpsd`) | yes |
+| `gpsspeed` | Steady GPS: fixes `gpsd` at the board receiver's speed (9600), so the GPS is heard about a second after its rail comes on. It applies to every GPS `gpsd` reads, so leave it off if you also use a serial GPS at another speed | no |
+| `windows` | [Open windows](Open-Windows): `wlrctl`, a very small program that lets the ops app list, switch and close windows on a Wayland desktop. Turn the tab on in Settings > Tabs | no |
+| `voice` | Spoken voice: `espeak-ng`, a small robotic voice that works offline. The ops app uses it to read kit tests aloud, once you turn that on in Settings > Accessibility | no |
+| `localai` | Local AI: a small model that runs on the uConsole, for [Squelch](Squelch) and the Local AI tab. About 1.2 GB to download, and the engine is built on the device, which takes about six minutes on a CM5 and longer on a CM4. Needs 4 GB of memory | no |
 | `mesh` | LoRa mesh (`meshtasticd`) | yes |
 | `sdr` | Software radio (`rtl-sdr`, and a check that recovers `readsb`) | yes |
 | `adsb` | Aircraft receiver (`readsb`) | no |
+| `wxsat` | Weather satellite pictures: decodes Meteor-M pictures with SatDump. Pass predictions and saved pictures work without it | no |
+| `dab` | DAB and DAB+ radio: digital radio stations with `welle-cli`, supplied by `welle.io` | no |
+| `iqfiles` | Beacon recordings: reads saved EPIRB recordings with NumPy. No receiver needed | no |
+| `wxalerts` | NAVTEX and SAME weather alerts: marine broadcasts and weather alerts with the SDR, NumPy and SciPy | no |
+| `aprs` | APRS receiver: amateur radio position reports on the map and in Decoders, using Direwolf | no |
+| `sensors433` | 433 MHz sensors: local weather station and sensor readings with `rtl_433` | no |
+| `pagers` | Pager decoder: POCSAG and FLEX pager messages in Decoders with `multimon-ng` | no |
 | `listening` | Passive Wi-Fi and Bluetooth listening without a password | yes |
 | `nettools` | Network tools: the programs the Network tab runs, and network discovery programs for the terminal | no |
 | `webtools` | Web and DNS tools for the terminal | no |
 | `passtools` | Password and hash tools for the terminal | no |
 | `wirelesstools` | Wireless and capture tools for the terminal | no |
 | `hamradio` | Amateur radio programs: WSJT-X, JS8Call, fldigi, QSSTV, Pat, CHIRP and KLog | no |
-| `localai` | A small language model that runs on the uConsole, for Squelch and Local chat. About 1.2 GB to download, and the engine is built on the device, which takes about six minutes on a CM5 and longer on a CM4. Needs 4 GB of memory | no |
+| `library` | Offline library: what the [Library](Library) tab uses for PDF pages and Kiwix books. Switch the tab on in Settings > Tabs | no |
+| `together` | [Together](Together): places, weather and world moments from to.gether.earth as a tab in the ops app | no |
 | `flipper` | The rule that lets you open a Flipper Zero or ESP32 board on USB | no |
 | `autostart` | Start the tray when you log in | no |
 
@@ -166,6 +177,30 @@ The installer records where it installed from in `/usr/local/share/aiov2_ctl/ins
 aiov2_ctl --features
 ```
 
+## Extras from other people
+
+This project is MIT licensed, so it cannot carry programs with other licences or from other package sources. The last step of the installer window, **Extras**, lists the ones the app can use: Kismet, the Kiwix reader, newer decoder programs and more. Each row says what it is, who makes it, its licence, about how big it is, where it comes from and what it helps.
+
+Nothing is ticked for you. There are two kinds:
+
+- **Installed for you after a yes.** Tick it and press **Review the commands**. The next page shows the exact commands and any file they write. Only **Yes, install these** runs them. A project's own package source is added with a signing key that is used for that source alone. If anything fails, that source and its key are taken out again.
+- **Set up by hand.** These are built from source or need an account. **Show how** gives the commands to copy and the project's own page. The installer never runs them.
+
+Open the page later from Settings > Features > Installer, or in a terminal:
+
+```bash
+aiov2_ctl --extras                     # list them
+aiov2_ctl --extras kismet              # show the exact commands, changing nothing
+sudo aiov2_ctl --extras kismet --yes   # run them
+aiov2_ctl --extras --window            # open the page in a window
+```
+
+It works on Debian 12, Debian 13 and Kali, and does not need the AIO board. When a project has no packages for your system, its row says so.
+
+Books for Kiwix are big, so nothing downloads one for you. Pick a book at [library.kiwix.org](https://library.kiwix.org), check its size, and save the .zim file in the `Kiwix` folder in your home folder. The Library tab finds it there.
+
+To remove an extra, use `sudo apt remove` with its package name, then delete its file in `/etc/apt/sources.list.d` whose name starts with `aiov2-extra-`.
+
 ## 7. Choose a channel and update
 
 I keep stable on the main branch and beta on the beta branch. Stable gets the tested version and beta gets changes earlier. Run these as yourself.
@@ -215,7 +250,7 @@ A failed prerequisite is recorded against its step. The installer skips dependen
 
 ### Feature readiness and apt preview
 
-Run `aiov2_ctl --install --only media --dry-run` to check a selection without root. For machine-readable output use `aiov2_ctl --features preview add media` or `aiov2_ctl --features preview update media`. Settings → Features and the standalone installer also show a preview before asking for approval.
+Run `aiov2_ctl --install --only media --dry-run` to check a selection without root. For machine-readable output use `aiov2_ctl --features preview add media` or `aiov2_ctl --features preview update media`. Settings > Features and the standalone installer also show a preview before asking for approval.
 
 The check reads the local package lists, checks dpkg and dependencies, checks the destination filesystems and budgets the archive and unpacked sizes with 128 MiB of working space. Connect external power if the device reports battery operation. If dpkg reports an interruption, inspect `dpkg --audit` and follow the proposed recovery command before trying again.
 

@@ -5,7 +5,7 @@ lists them, asks for a preset's fields and hands the finished line to the Termin
 prompt and leaves Enter to the person. The page starts no tool itself: the one command it runs is `ip`, to read
 this kit's own addresses and routes for the suggestions.
 
-Off by default, behind Settings > Platform > Security tools. The page is built the first time it is switched on.
+Off by default, behind Settings > Tabs > Security tools. The page is built the first time it is switched on.
 """
 import os
 import subprocess

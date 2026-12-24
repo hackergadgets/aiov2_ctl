@@ -55,7 +55,7 @@ I check Power and Services if setup fails. The layout only changes after verific
 
 The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs. Settings is the last tab until you move it.
 
-The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web access and Tool index tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, and the rest, Offline maps included, are on Settings > Platform. Satellites also needs the SDR and GPS rails. See the sections below for each.
+The Radio, Satellites, Decoders, Transmit, Favourites, Files, Map and Web access tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, Map on Settings > Map, and the rest are on Settings > Tabs. Satellites also needs the SDR and GPS rails. See the sections below for each.
 
 | Tab | When it is there |
 |---|---|
@@ -71,7 +71,7 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Offline maps, Web 
 | Wiki | when the Local wiki feature is installed |
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
-| Local chat | when the local models folder exists |
+| Local AI | when the Local AI models folder exists |
 | AI Console | always; it can install Claude Code and Codex for you |
 
 Most of the pictures below were taken with every rail off, so the hardware tabs are not in their tab bar.
@@ -167,7 +167,7 @@ Home does not mention a Flipper Zero unless one is plugged in. While one is, a s
 
 ### Shortcuts
 
-A grid of nine tiles, each opening one of your tabs. It sits after Home. The first grid is filled from the tabs you have, starting with GPS, Radio, Decoders, Files, Media, Local chat, Map, Apps and Settings. Press a tile, or highlight it and press `Enter`, to open its tab. The arrow keys and the D-pad move between tiles.
+A grid of nine tiles, each opening one of your tabs. It sits after Home. The first grid is filled from the tabs you have, starting with GPS, Radio, Decoders, Files, Media, Local AI, Map, Apps and Settings. Press a tile, or highlight it and press `Enter`, to open its tab. The arrow keys and the D-pad move between tiles.
 
 Choose **Edit**, then a tile, to pick its tab, **Move** it to another slot or **Clear** it. A right-click on a tile opens the same choices. **Add row** adds three more tiles and the grid scrolls. **Reset** brings back the default grid after asking. Your grid is saved with your settings. A tile whose tab is not there at the moment, such as GPS with its rail off, reads **Unavailable** until the tab comes back. Nothing is switched on or started by a tile.
 
@@ -276,7 +276,7 @@ The wired link (cable, speed, address) and the hosts the system already knows ab
 
 The MAC addresses are covered in this picture.
 
-Enable **Passive traffic monitor** in Settings > Platform to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Platform.
+Enable **Passive traffic monitor** in Settings > Network to listen on your own private wired subnet from Network. It shows traffic summaries with no capture saved. The same tab shows MQTT bridge status; configure the broker, topic and credentials under Settings > Network.
 
 **Scan** runs nmap, a **Speed test** against your own server runs iperf3 and the traffic monitor runs tcpdump. They come with the optional **Network tools** feature and are not installed by default. When one is missing, the tab names it, its control says so in place of starting, and **Set up network tools** opens that feature in Settings > Features. Nothing is installed until you review and approve the packages there. The download speed test and the rest of the tab work without them.
 
@@ -284,7 +284,7 @@ A **4G modem** card appears when a USB modem is plugged in or a connection has b
 
 ### MQTT and Home Assistant
 
-I turn on **MQTT and Home Assistant** in Settings > Platform, enter the broker
+I turn on **MQTT and Home Assistant** in Settings > Network, enter the broker
 and choose sources. **Save broker settings** does not connect. **Start bridge**
 saves the choices and starts publication for this session. **Stop bridge**,
 turning the feature off or closing the app ends it. The desktop and CLI share
@@ -371,6 +371,24 @@ The tabs with their number keys, the keys, each rail's key with whether that rai
 
 [![Help](img/app/app-07-help.webp)](img/app/app-07-help.webp)
 
+#### What works on my kit
+
+**Help > What works on my kit** goes through each feature and says where it stands:
+
+| Word | What it means |
+|---|---|
+| Ready | Its part and its programs are here, and it has been seen working on a uConsole with a real signal or device |
+| Bench tested | Everything it needs is here, but it has only been tested with recordings or pretend devices |
+| Set up | Something is missing or switched off. The key beside it opens the right place, and nothing is installed until you agree |
+| Needs a part | It needs hardware that was not found, and the line names it |
+| Not known | It could not be checked |
+
+Nothing is switched on to look, so a part whose rail is off can look as if it is missing. Switch the rail on in Home and press **Check again**. The page opens by itself once after a first install. It is in the Tool index and on the kit test's results too, and `aiov2_ctl --what-works` prints the same list.
+
+#### What's new
+
+After an update, a small card lists the main changes once. **Read more** shows the newest lines of the changelog.
+
 ### Credits
 
 Beside Help, the Credits panel thanks Vileer (Vileer / Hacker Gadgets) for the original code and hardware, along with other contributors. Press **Play** for rolling credits and a chiptune, and **Stop** to end them. See [Credits](Credits).
@@ -446,7 +464,7 @@ are left alone. Add `--pps` for a verified direct input.
 If the restart fails, the file may already have changed. Check the service
 and refresh the status before relying on the clock.
 
-### Local chat
+### Local AI
 
 The easy way is the **Local AI model** feature in the installer or in
 **Settings > Features**. It downloads Qwen2.5 1.5B Instruct (Apache 2.0, 1.1 GB)
@@ -479,7 +497,7 @@ on Send, review the model and press **Refresh** before trying again.
 
 Choose **Battery and charger**, **Board rails** or **Include radio states**
 to use readings already held by Ops. **RAM and storage** reads the available
-memory and the free space where the local models are stored. It shows ranges
+memory and the free space where Local AI's models are stored. It shows ranges
 of 128 MiB without paths or process names. A model can need more memory
 than its file size suggests. Press **Send** and check each preview.
 Cancelling any preview cancels the whole question. If a reading changes,
@@ -573,11 +591,23 @@ An operational receive-only decoder panel. Start and stop supported receivers, v
 
 ### Transmit
 
-A screen over the gated builders where a frame is built and previewed only. No transmit-capable radio is fitted, so every path runs through the one audited transmit guard. See [Transmit](Transmit).
+A page that builds frames and previews them without sending, and a HAM key for a licensed operator. The kit has no transmit radio, so the key does nothing until you add one, set your callsign and turn on **Allow sending**. Every path runs through the one audited transmit guard. See [Transmit](Transmit).
 
 ### Favourites and Files
 
 Favourites uses the same saved-items store as SDR stations and Radio presets. Each frequency, channel or place has a Go action. Files browses the capture catalogue shared with Media and keeps short notes. Both are opt-in. See [Saved Items](Saved-Items).
+
+### Comms plan
+
+Your PACE plan, check-in times, contacts and repeaters in a private file, with a list of UK channels to listen to. Opt-in and receive only. See [Comms Plan](Comms-Plan).
+
+### Occupancy
+
+Leaves the SDR sweeping one band for hours and draws what was busy, and when. Opt-in. See [Occupancy](Occupancy).
+
+### Library
+
+Reads your own PDF, EPUB, text, Markdown and Kiwix books with no network. Opt-in. See [Library](Library).
 
 ### Windows
 
@@ -585,7 +615,7 @@ A card for each open window with its running time, processor and memory, to swit
 
 ### Offline maps
 
-Saves map tiles for an area to disk so the Map tab can draw it with no signal. The Map and Offline maps tabs share their download controls and cache. See [Offline Maps](Offline-Maps).
+Press **Offline maps** on the Map tab to save map tiles for an area to disk, so the map can be drawn with no signal. It was a tab of its own before. See [Offline Maps](Offline-Maps).
 
 ### Web access
 
@@ -609,7 +639,7 @@ It misses anything that is switched off, wired, recording to a card or sending o
 
 ### Security tools
 
-Enable **Security tools** in Settings > Platform for a Security page in the Tools tab. It lists the network, web,
+Enable **Security tools** in Settings > Tabs for a Security page in the Tools tab. It lists the network, web,
 password and wireless tools in four groups, says which are installed, and points to the installer group for the
 rest. It works the same on Debian and Kali.
 
@@ -621,19 +651,20 @@ it. The page needs the Terminal feature. Use it only on systems you own or have 
 
 ### Tool index
 
-Enable **Tool index** in Settings > Platform. Search by name, alias or decoder program.
+Enable **Tool index** in Settings > Tabs for a Tool index page in the Tools tab. It was a tab of its own before,
+and asking Squelch for the tool index or pressing a saved shortcut still opens it. Search by name, alias or decoder program.
 The Tool index button in Help carries your search across. Select a result to see its
 location and choose **Go** to open a visible tab. The index includes the registered
-decoder cards and Platform controls. It refreshes installer status in the background
+decoder cards and the optional switches in Settings. It refreshes installer status in the background
 each time you open it. Check Decoders for the individual programs each card needs.
-The remaining groups explain planned tools, deliberate exclusions and tools specific
-to PortaPack hardware.
+The remaining groups explain what is left out on purpose and what belongs only to
+PortaPack hardware.
 
 ## Settings pages
 
 ### System
 
-Open **Settings → System** to view SSH, network time and the time zone. Enabling SSH starts the Debian listener and enables it at boot. Disabling it may interrupt remote access. Network time controls automatic clock synchronisation. Choose a listed time zone and press **Apply time zone** to change it. Changes use the operating system’s authorisation prompt and the panel reads the actual state afterwards. **Refresh system settings** checks for changes made elsewhere.
+Open **Settings > System** to view SSH, network time and the time zone. Enabling SSH starts the Debian listener and enables it at boot. Disabling it may interrupt remote access. Network time controls automatic clock synchronisation. Choose a listed time zone and press **Apply time zone** to change it. Changes use the operating system’s authorisation prompt and the panel reads the actual state afterwards. **Refresh system settings** checks for changes made elsewhere.
 
 ### Accessibility
 
@@ -647,7 +678,7 @@ The switch just below enables hold-for-right-click. With both switches on, hold 
 
 The display (light, dark or following the system; high contrast; the background as a dotted gradient, one flat colour or solid black; a font from the uConsole in place of the app's own), the feature colour used for borders and highlights on every screen, whether to show the Home tab, whether to show the Apps tab, whether to open in full screen at login, a screensaver (which one, and after how long), how often the app checks the hardware, and whether the tray icon starts when you log in.
 
-[![Settings, General](img/app/settings-01-general.webp)](img/app/settings-01-general.webp)
+[![Settings > General](img/app/settings-01-general.webp)](img/app/settings-01-general.webp)
 
 High contrast, then the plain and black backgrounds:
 
@@ -655,7 +686,7 @@ High contrast, then the plain and black backgrounds:
 
 The screensaver is off until you switch it on here. Choose which one and how long to wait (1, 2, 5, 10 or 30 minutes); Show brings it up straight away. After that long with nothing touched it covers the app's window. Any key, button, click or movement of the pointer takes it away, and that touch does nothing else. It only draws: no rail is switched and nothing is saved.
 
-[![Settings, General: the screensaver's options](img/app/settings-01-general-screensaver.webp)](img/app/settings-01-general-screensaver.webp)
+[![Settings > General: the screensaver's options](img/app/settings-01-general-screensaver.webp)](img/app/settings-01-general-screensaver.webp)
 
 Mandelbrot is a steady, endless dive into the set, in a vivid spread of hues built from your feature colour. It always fills the screen, and steers its zoom towards the detail at the edges rather than into flat areas, so it never runs out of places to go and never bottoms out: it keeps its bearings far below the depth ordinary floating point can hold. Here a minute and a half of it is played back in a few seconds; on the uConsole it glides:
 
@@ -677,19 +708,19 @@ Starfield (most stars plain, one in four in the feature colour and one in twelve
 
 What to tell you about, as pop-up notices inside the app and, if you want, desktop notifications too. New SAME weather and emergency alerts can appear here even while another tab is open. See [Decoders](Decoders). **Send a test notice** shows what one looks like. Mesh notices need the LoRa rail on.
 
-[![Settings, Notifications](img/app/settings-02-notifications.webp)](img/app/settings-02-notifications.webp)
+[![Settings > Notifications](img/app/settings-02-notifications.webp)](img/app/settings-02-notifications.webp)
 
 ### Dashboard
 
 What shows along the bottom status bar, which is on every screen, Home included. Tick the items you want. **Reset to the defaults** puts it back.
 
-[![Settings, Dashboard](img/app/settings-03-dashboard.webp)](img/app/settings-03-dashboard.webp)
+[![Settings > Dashboard](img/app/settings-03-dashboard.webp)](img/app/settings-03-dashboard.webp)
 
 ### Power
 
 Which rails come on at boot, and the measured power of each rail, with **Clear measurements**. Rails stay off at boot unless you choose otherwise with `sudo aiov2_ctl --boot-rail GPS on` (or `off`). On a CM5, **Fan** sets the [fan curve](Power-Tools#fan-curve-on-a-cm5).
 
-[![Settings, Power](img/app/settings-04-power.webp)](img/app/settings-04-power.webp)
+[![Settings > Power](img/app/settings-04-power.webp)](img/app/settings-04-power.webp)
 
 ### LoRa
 
@@ -697,19 +728,19 @@ Switching the LoRa rail on manually starts `meshtasticd`. To start the mesh at b
 
 **Ask for acknowledgement** is off unless you switch it on. When it is on, each message you send asks for an acknowledgement and the mesh retries a message that is not acknowledged, so the radio sends more. See [LoRa Mesh](LoRa-Mesh).
 
-[![Settings, LoRa](img/app/settings-05-lora.webp)](img/app/settings-05-lora.webp)
+[![Settings > LoRa](img/app/settings-05-lora.webp)](img/app/settings-05-lora.webp)
 
 ### Wi-Fi
 
 Saved scans. They are kept private to your account.
 
-[![Settings, Wi-Fi](img/app/settings-06-wi-fi.webp)](img/app/settings-06-wi-fi.webp)
+[![Settings > Wi-Fi](img/app/settings-06-wi-fi.webp)](img/app/settings-06-wi-fi.webp)
 
 ### Flipper
 
 Everything Flipper related is optional and only appears when one is plugged in.
 
-[![Settings, Flipper](img/app/settings-07-flipper.webp)](img/app/settings-07-flipper.webp)
+[![Settings > Flipper](img/app/settings-07-flipper.webp)](img/app/settings-07-flipper.webp)
 
 ### Features
 
@@ -717,7 +748,7 @@ I check **Installed release** in the Updates card for the release on disk. It ma
 
 What the installer has set up, with a button to add or remove each feature. Adding or removing one runs the same installer as the command line and asks first. Removing never uninstalls a package, switches a rail or deletes your saved settings. **Open the installer window** does several at once and repairs what is missing. The update channel is here too: **Switch channel** moves between stable and beta, and switching to beta turns on crash saving. If an update was left unfinished, a note says which kind: a newer version fetched into the checkout but never put in place (the old one is still running), or a new version in place whose installer has not run. Update finishes either. A feature whose packages have updates waiting, or are missing, says so ("2 updates", "1 missing") and has an **Update** button that updates only that feature's packages. **Refresh package lists** fetches fresh lists, the one step that contacts the package servers. See [Installation](Installation) and [Updates and Channels](Updates-and-Channels).
 
-[![Settings, Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
+[![Settings > Features](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
 
 ### Updates
 
@@ -729,17 +760,17 @@ The system's own package updates, read from the package lists already on the uCo
 - **Save crash reports** controls local crash capture separately.
 - **Prepare report** shows a preview. I review it for private details before sharing. **Open a GitHub issue** copies the report for me to paste.
 - **Find this crash on GitHub** searches for reports with the same crash code.
-- **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses, saved Flock sightings and Everything sessions, including bookmarks, recovery files and exports in the session folder.
+- **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses, saved Flock sightings, recent encyclopedia entries and Everything sessions, including bookmarks, recovery files and exports in the session folder. Encyclopedia entries you saved are kept.
 
 Logs are under `$XDG_STATE_HOME/ops_gui`, normally `~/.local/state/ops_gui`.
 
 See [Reporting Problems](Reporting-Problems).
 
-[![Settings, Debug](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
+[![Settings > Debug](img/app/settings-09-debug.webp)](img/app/settings-09-debug.webp)
 
 ### Watch list
 
-The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Platform.
+The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Sounds.
 
 ### SDR
 
@@ -747,19 +778,39 @@ The receiver's own preferences: the saved ppm oscillator correction, the upconve
 
 ### Transmit
 
-The gate for the one audited transmit path, off by default. It stays off until you switch it on, and no transmit-capable radio is fitted, so nothing is ever sent. See [Transmit](Transmit).
+Shows the Transmit tab and holds your station callsign. The tab is off by default. The kit has no transmit radio of its own, so nothing can be sent until you add one. See [Transmit](Transmit).
 
 ### Map
 
-Whether the Map tab is shown, and its tile source. Save offline area opens the same controls used by the Offline maps tab, enabled under Settings > Platform. See [Offline Maps](Offline-Maps).
+Whether the Map tab is shown, and its tile source. **Save offline area** opens the same controls as **Offline maps** on the Map tab. See [Offline Maps](Offline-Maps).
 
-### Platform
+### Tabs
 
-The opt-in features for the phone, mesh, time, satellites and tools, each a switch that is off by default: MeshCore as an engine and its gated sending, phone web access, offline map tiles, the MQTT and Home Assistant bridge, GPS time, iPhone charging and Bluetooth tether keeper, Favourites, Files and notes, satellite passes, alert tones, the tool index, passive traffic monitoring and the [Steam Link Wi-Fi hint](Steam-Link). The Power tab shows the phone controls and status. See [MeshCore](MeshCore), [Web Access](Web-Access) and [Saved Items](Saved-Items).
+The optional tabs and pages, each off until you switch it on: Satellite passes, Spectrum occupancy, offline map tiles, Comms plan, Favourites, Files and notes, the Offline library and its folders, Windows, the Tool index and the Security tools page. The page also says where the switches for the other tabs are. See [Saved Items](Saved-Items) and [Open Windows](Open-Windows).
+
+### Sounds
+
+**Alert tones** play when a watch list or Flock hit comes in, at the **Alert volume** you set. **Quiet mode** silences those tones and nothing else: notices still show, and button sounds, speech and media still play. **Button and toggle sounds** is separate.
+
+### Mesh and GPS
+
+MeshCore as a second mesh engine, its separate switch for sending, and the GPS time controls. All are off by default. See [MeshCore](MeshCore).
+
+### Network
+
+The MQTT and Home Assistant bridge with its broker settings, and the passive traffic monitor.
+
+### Phones
+
+iPhone charge control, the Bluetooth tether keeper and phone web access. The Power tab shows the charging and tether status. See [Web Access](Web-Access).
+
+### Steam
+
+The uConsole gamepad for Steam, the button preference for Steam Link and the [Steam Link Wi-Fi hint](Steam-Link).
 
 ## Notification history
 
-Open **Settings → Notifications → Open history**, or choose **History** in the drawer. Filter by source or severity to find a missed notice. Each row shows its time and severity in text. Opening history clears the unread count. History stays in memory for the current app session.
+Open **Settings > Notifications > Open history**, or choose **History** in the drawer. Filter by source or severity to find a missed notice. Each row shows its time and severity in text. Opening history clears the unread count. History stays in memory for the current app session.
 
 ## Tab help and shortcuts
 
@@ -767,7 +818,7 @@ Select **?** next to the top tabs to see what the current tab does and which key
 
 ## Motion and reading preferences
 
-In **Settings → Accessibility**, **Reduce motion** opens the activity drawer and pop-up notices without sliding and moves switches directly to their new positions. **Notice duration** sets how long new informational pop-ups stay visible. Pop-ups that ask for a decision stay open until answered. The **Reading preset** uses 24-pixel Spleen text for Settings labels and stacks Settings cards in a single scrolling column.
+In **Settings > Accessibility**, **Reduce motion** opens the activity drawer and pop-up notices without sliding and moves switches directly to their new positions. **Notice duration** sets how long new informational pop-ups stay visible. Pop-ups that ask for a decision stay open until answered. The **Reading preset** uses 24-pixel Spleen text for Settings labels and stacks Settings cards in a single scrolling column.
 
 ## Screensavers
 
@@ -775,7 +826,7 @@ In **Settings → Accessibility**, **Reduce motion** opens the activity drawer a
 
 **World globe** is the world turning slowly in your theme's colours, one turn in about a minute and a half, with day, twilight and night where they really are now. It works with no signal and draws less often on a smaller computer that cannot keep up. The coastlines are made with [Natural Earth](https://www.naturalearthdata.com/).
 
-**Liquid blobs** is a slow moving pixel saver. Choose it under **Settings → General → Screensaver** or use **Try** to preview it. On compatible Wayland desktops with swayidle, the timeout follows desktop input even after you close AIO. The first supported run registers a per-user autostart entry for later logins. AIO falls back to its window idle timer when swayidle is unavailable. The Signals saver always uses the in-app timer because it reads the app’s current radio data.
+**Liquid blobs** is a slow moving pixel saver. Choose it under **Settings > General > Screensaver** or use **Try** to preview it. On compatible Wayland desktops with swayidle, the timeout follows desktop input even after you close AIO. The first supported run registers a per-user autostart entry for later logins. AIO falls back to its window idle timer when swayidle is unavailable. The Signals saver always uses the in-app timer because it reads the app’s current radio data.
 
 The selector also lists standalone screensavers registered by installed applications with the Screensaver desktop category. Choose **Desktop lock timeout** to add a swaylock deadline measured from the same desktop idle start. It is off by default. An earlier or equal lock takes priority over the saver. Changing the setting replaces the AIO deadlines without changing separate lock services or display power management.
 
@@ -783,7 +834,7 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 
 ## Capture storage
 
-**Settings → General → Capture storage** shows the saved total, space used by kept files and available disk space. **Capture retention** is off by default. If you set an age limit, starting an Everything recording clears older ordinary capture logs and exports. Bookmarks and recovery files are kept.
+**Settings > General > Capture storage** shows the saved total, space used by kept files and available disk space. **Capture retention** is off by default. If you set an age limit, starting an Everything recording clears older ordinary capture logs and exports. Bookmarks and recovery files are kept.
 
 ## Display
 

@@ -17,6 +17,8 @@ import shutil
 import time
 from collections import namedtuple
 
+from ops_agent import proven
+
 TAB = "Decoders"
 
 # key:    unique id.
@@ -1418,7 +1420,7 @@ def build_panel(win, Switch=None):
     and every running decoder, so the dongle is released when the tab is left. Qt is imported here so the
     pure helpers above load on a dev box with no screen.
     """
-    from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                                  QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
@@ -1621,7 +1623,7 @@ def build_panel(win, Switch=None):
             self.header = CardHeader(spec.title)
             lay.addWidget(self.header)
             self.details = []
-            for text in (spec.purpose, spec.note):
+            for text in (f"{proven.mark(spec.key)}. {spec.purpose}", spec.note):     # whether it has been seen working
                 if text:
                     label = QLabel(text)
                     label.setWordWrap(True)
@@ -2110,11 +2112,18 @@ def build_panel(win, Switch=None):
             card = self
 
             class Stations(QListWidget):
+                def event(self, event):
+                    # Take Escape before the window's own does, but only while there is a station to stop.
+                    if event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape and card.on_air():
+                        event.accept()
+                        return True
+                    return super().event(event)
+
                 def keyPressEvent(self, event):
                     if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                         card.play_current()
                         return
-                    if event.key() == Qt.Key.Key_Escape:
+                    if event.key() == Qt.Key.Key_Escape and card.on_air():
                         card.stop_play()
                         return
                     super().keyPressEvent(event)
@@ -2163,9 +2172,11 @@ def build_panel(win, Switch=None):
             self.tick()
             return True
 
+        def on_air(self):
+            return self.adapter is not None and (self.adapter.running() or self.adapter.playing_station() is not None)
+
         def stop_play(self):
-            if self.adapter is not None and (self.adapter.running()
-                                             or self.adapter.playing_station() is not None):
+            if self.on_air():
                 self.adapter.stop_play()
                 self.message = "Stopped"
                 self.tick()

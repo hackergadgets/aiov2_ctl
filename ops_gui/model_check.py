@@ -60,5 +60,5 @@ def summary():
         first = "Offline transcription check unavailable. Check Python and NumPy."
     gguf = ("GGUF file found" if any(readable(p) for p in local_chat.models())
             else "check for a readable GGUF in ~/.local/share/aiov2_ctl/models")
-    return (f"{first}\nLocal chat: llama-cpp-python {chat_package()} in isolated Python, {gguf}.\n"
+    return (f"{first}\nLocal AI: llama-cpp-python {chat_package()} in isolated Python, {gguf}.\n"
             "File checks only. Model compatibility and speed remain untested.")

@@ -4,12 +4,13 @@ A wire is lit and carries pixels only while something really moves through that 
 he thinks, a second colour runs in along every connected wire. The wires, the case and the background are drawn once;
 after that only the pixels, the face and the lamps are painted again."""
 import time
+from dataclasses import replace
 
 from PyQt6.QtCore import QPoint, QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygon, QRegion
 from PyQt6.QtWidgets import QWidget
 
-from . import squelch_body as him, style
+from . import squelch_body as him, squelch_dance, style
 
 GLASS = 178
 PERIOD_MS, SPEED, SPACING, THOUGHT = 40, 170, 104, 260      # pixels a second, and pixels between two dots
@@ -145,6 +146,7 @@ class Stage(QWidget):
         self.look_of, self.overlay, self.backdrop, self.clock = look_of, overlay, backdrop, clock
         self.look, self.caption, self.key, self.pixmap = him.Look(), "", None, None
         self.wires, self.dots, self.steps, self.squares, self.ink = {}, [], 0, {}, None
+        self.dancer, self.groove, self.bare, self.shell, self.pose = squelch_dance.dancer_of(parent), None, None, None, None
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAccessibleName("Squelch: Ready")
         self.timer = QTimer(self)
@@ -201,7 +203,25 @@ class Stage(QWidget):
 
     def hideEvent(self, event):
         self.timer.stop()
+        self.dancer.music.close()
+        self.groove = None
         super().hideEvent(event)
+
+    def dance(self, look, pose=squelch_dance.body):
+        """The same look, dancing when there is music and nobody needs him."""
+        if look.still:
+            self.dancer.music.close()
+            self.groove = None
+            return look
+        now = self.clock()
+        level = self.dancer.music.level(getattr(self.parentWidget(), "win", None), now)
+        place = self.dancer.step(level, now) if level is not None or self.dancer.size else None
+        if place is not None and look.state == him.READY:
+            fresh = pose(place)                             # from a standstill the first of it is half as far
+            self.groove = replace(fresh, dx=int(fresh.dx / 2), dy=int(fresh.dy / 2), lean=int(fresh.lean / 2)) if self.groove is None else fresh
+        elif self.groove is not None:
+            self.groove = squelch_dance.eased(self.groove)
+        return look if self.groove is None else replace(look, groove=self.groove)
 
     def set_caption(self, text):
         if text != self.caption:
@@ -213,7 +233,7 @@ class Stage(QWidget):
                 tuple((*port, bool(self.flow(port[0]))) for port in self.ports()))
 
     def step(self):
-        look, u, case = self.look_of(), self.unit(), self.case()
+        look, u, case = self.dance(self.look_of()), self.unit(), self.case()
         self.steps += 1
         if self.key is None or self.steps % 5 == 0 and self.wanted() != self.key:
             self.key, self.look = None, look
@@ -224,7 +244,10 @@ class Stage(QWidget):
             if look.state != self.look.state:
                 self.setAccessibleName("Squelch: " + him.WORDS[look.state])
                 dirty += QRect(case.left(), case.top() - 3, 40 * u, 32)
-            fresh, area = him.squares(case, u, self.ink, look), him.ground(u)
+            if look.groove != self.look.groove:
+                dirty += self.floor()
+                self.pose = None
+            fresh, area = him.squares(case, u, self.ink, look) if look.groove is None else {}, him.ground(u)
             for part, squares in fresh.items():
                 if squares != self.squares.get(part):
                     for rect in area[part]:
@@ -236,6 +259,16 @@ class Stage(QWidget):
                 dirty += QRect(x, y, size, size)
         if not dirty.isEmpty():
             self.update(dirty)
+
+    def floor(self):
+        """The room he dances in."""
+        u, room, case = self.unit(), him.ROOM, self.case()
+        return QRect(case.left() + room.left() * u, case.top() + room.top() * u, room.width() * u, room.height() * u)
+
+    def poses(self, look):
+        """{part: its squares} of him dancing."""
+        u, case = self.unit(), self.case()
+        return {part: pen.kept for part, pen in him.dancing(lambda: him.List(case.left(), case.top(), u, self.ink), look).items()}
 
     def dot_unit(self):
         return self.unit()
@@ -298,9 +331,51 @@ class Stage(QWidget):
                 p.fillRect(x - pad // 2, y - pad // 2, pad, pad, QColor(t["border"]))
                 p.fillRect(x - pad // 2 + 2, y - pad // 2 + 2, pad - 4, pad - 4, QColor(colour) if joined else QColor(t["bg"]))
         self.ink = self.inks()
+        p.end()
+        self.bare, self.shell = self.without_him(ports, lines, wide), None
+        p = QPainter(self.pixmap)
         him.body(him.Pen(p, case.left(), case.top(), u, self.ink))
         p.end()
-        self.dots, self.squares = self.find_dots(self.look), him.squares(case, u, self.ink, self.look)
+        self.dots, self.squares, self.pose = self.find_dots(self.look), him.squares(case, u, self.ink, self.look), None
+
+    def without_him(self, ports, lines, wide):
+        """What is behind him where he dances, with the wires going a little further in, so that none comes loose."""
+        u, floor, ratio = self.unit(), self.floor(), self.pixmap.devicePixelRatio()
+        bare = self.pixmap.copy(QRect(*(round(side * ratio) for side in floor.getRect())))
+        bare.setDevicePixelRatio(ratio)
+        p = QPainter(bare)
+        p.translate(-floor.topLeft())
+        for name, edge, _middle, _colour, _joined in ports:
+            (x, y), (dx, dy) = lines[name][-1], {"top": (0, 1), "left": (1, 0), "right": (-1, 0)}.get(edge, (0, -1))
+            for more, shade in ((4, him.mix(style.TOKENS[style.theme()]["bg"], "#000000", .35)), (0, style.TOKENS[style.theme()]["border"])):
+                self.trace(p, (x, y), (x + dx * 9 * u, y + dy * 9 * u), wide + more, shade)
+        p.end()
+        return bare
+
+    def dancer_parts(self, p, case, u):
+        """Him, dancing: his legs, then his case in three pieces that lean, then his face and lamps, then his arms."""
+        groove, moves, ratio = self.look.groove, self.poses(self.look), self.pixmap.devicePixelRatio()
+        if self.shell is None:                              # his case on its own, drawn once
+            self.shell = QPixmap(round(him.WIDE * u * ratio), round((him.HIGH + 3) * u * ratio))
+            self.shell.setDevicePixelRatio(ratio)
+            self.shell.fill(QColor(0, 0, 0, 0))
+            q = QPainter(self.shell)
+            him.shell(him.Pen(q, 0, 3 * u, u, self.ink))
+            q.end()
+
+        def squares(part):
+            for x, y, w, h, ink in moves[part]:
+                p.fillRect(x, y, w, h, QColor.fromRgba(ink))
+        squares("feet")
+        for first, last, across in him.leaning(groove):
+            upper, lower = (round((row + 3) * u * ratio) for row in (first, last))
+            p.drawPixmap(QPoint(case.left() + across * u, case.top() + (first + groove.dy) * u), self.shell,
+                         QRect(0, upper, self.shell.width(), lower - upper))
+        tip = case.top() + (groove.dy - 11) * u             # the aerial's tip comes after the rest of him
+        for x, y, w, h, ink in moves["top"]:
+            p.fillRect(x + (groove.whip * u if y < tip else 0), y, w, h, QColor.fromRgba(ink))
+        tab(p, case.translated((groove.dx + groove.lean) * u, groove.dy * u), u, self.ink, self.look)
+        squares("arms")
 
     def around(self):
         """What the bottom wires go round: the caption and the keys."""
@@ -323,13 +398,27 @@ class Stage(QWidget):
         p, u, case, t = QPainter(self), self.unit(), self.case(), style.TOKENS[style.theme()]
         region = event.region()
         p.drawPixmap(0, 0, self.pixmap)                     # Qt keeps it to the parts that need it
+        dancing = self.look.groove is not None
+        if dancing:
+            p.drawPixmap(self.floor().topLeft(), self.bare)
         for x, y, size, ink in self.dots:                   # Qt keeps these to the parts that need them too
             p.fillRect(x, y, size, size, QColor.fromRgba(ink))
+        if dancing and region.intersects(self.floor()):
+            if self.pose is None:                           # drawn once, however often a wire's pixels run past him
+                floor, ratio = self.floor(), self.pixmap.devicePixelRatio()
+                self.pose = QPixmap(floor.size() * ratio)
+                self.pose.setDevicePixelRatio(ratio)
+                self.pose.fill(QColor(0, 0, 0, 0))
+                q = QPainter(self.pose)
+                q.translate(-floor.topLeft())
+                self.dancer_parts(q, case, u)
+                q.end()
+            p.drawPixmap(self.floor().topLeft(), self.pose)
         for part, rects in him.ground(u).items():
-            if any(region.intersects(rect.translated(case.topLeft())) for rect in rects):
+            if not dancing and any(region.intersects(rect.translated(case.topLeft())) for rect in rects):
                 for x, y, w, h, ink in self.squares[part]:
                     p.fillRect(x, y, w, h, QColor.fromRgba(ink))
-        if region.intersects(QRect(case.left(), case.top() - 3, 40 * u, 32)):
+        if not dancing and region.intersects(QRect(case.left(), case.top() - 3, 40 * u, 32)):
             tab(p, case, u, self.ink, self.look)
         box = self.caption_rect()
         if self.caption and region.intersects(box):

@@ -934,28 +934,3 @@ def build_panel(win, Switch=None):
 
     panel = SatPass()
     return panel, panel.activate, panel.deactivate
-
-
-# ==========================================================================================# WIRING (for the shared-file register pass, not done here so no existing file is edited)
-# -------------------------------------------------------------------------------------------------
-# 1. Register beside the Radio tab in ops_gui/app.py, the same eager way as radio_tuner/sdr_panel:
-#        from . import satpass_panel
-#        satpass_widget, self.satpass_on, self.satpass_off = satpass_panel.build_panel(self, Switch)
-#        self.pages["Satellites"] = satpass_widget
-#    and drive satpass_on()/satpass_off() from the currentChanged handler like sdr_on()/sdr_off().
-#    The tab is opt in: show it only when self.flag("satpass_on") is true, exactly as the other gated
-#    tabs are read in read_optional_tabs()/sync_optional_tabs(), and add a Platform Settings toggle that
-#    writes the "satpass_on" flag (another agent owns settings_*.py).
-#
-# 2. resources.CONSUMERS needs an entry: "Satellites": Need(frozenset({"sdr", "gps"})). It reads the GPS
-#    fix and, only on a tune, hands a frequency to the shared SDR. It is not background=True: unlike the
-#    SDR/Radio audio there is nothing to keep running once you leave it.
-#
-# 3. data.TAB_ICONS: reuse an existing bitmap, "Satellites": "compass" (the GPS tab's icon; passes are a
-#    position-and-sky feature, so the compass bitmap reads right and no new art is needed).
-#
-# 4. helpview.TAB_PURPOSE: "Satellites": "See upcoming satellite passes and tune to a downlink."
-#
-# 5. Both skins for free: every colour is read live from style.TOKENS[theme()] and style.good_colour()
-#    in PassList.paintEvent and in tick(), so style.switch(app, look_id) repaints the list in the
-#    Spectral palette on the next tick with no change here.

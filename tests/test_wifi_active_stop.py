@@ -15,15 +15,12 @@ from ops_gui import wifi_active as wa
 
 @pytest.fixture
 def radio(monkeypatch):
-    """A controller with every command faked. `running` is what pgrep still finds."""
+    """A controller with every command faked. `running` is what a run started that is still there."""
     held = SimpleNamespace(running=set(), managed=True, ran=[])
-
-    def call(argv, **_):
-        held.ran.append(argv)
-        return 0 if argv[0] != "pgrep" or argv[-1] in held.running else 1
     now = [0.0]
     monkeypatch.setattr(ctl.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(ctl, "call_command", call)
+    monkeypatch.setattr(ctl, "_wifi_active_ours", lambda run=None: held.ran.append(["look"]) or dict(enumerate(held.running, 1)))
+    monkeypatch.setattr(ctl.os, "kill", lambda pid, sig: held.ran.append(["kill", pid]))
     monkeypatch.setattr(ctl, "monitor_restore", lambda iface: held.ran.append(["restore", iface]))
     monkeypatch.setattr(ctl, "_wifi_active_managed", lambda iface: held.managed)
     monkeypatch.setattr(ctl.time, "monotonic", lambda: now[0])
@@ -34,8 +31,14 @@ def radio(monkeypatch):
 def test_a_stop_is_confirmed_only_after_looking(radio, capsys):
     assert ctl._wifi_active_stop(wa) == 0
     assert "Stopped and checked" in capsys.readouterr().out
-    kinds = [argv[0] for argv in radio.ran]
-    assert kinds.index("pkill") < kinds.index("restore") < kinds.index("pgrep")
+    assert radio.ran[-2:] == [["restore", wa.AIR_IFACE], ["look"]]
+
+
+def test_a_stop_works_without_the_app(radio, capsys):
+    assert ctl._wifi_active_stop(None) == 0
+    radio.running = {"mdk4"}
+    assert ctl._wifi_active_stop(None) == 1
+    assert "STOP NOT CONFIRMED" in capsys.readouterr().out and ["kill", 1] in radio.ran
 
 
 @pytest.mark.parametrize("running, managed", [({"mdk4"}, True), (set(), False)])
@@ -53,11 +56,9 @@ def test_no_radio_is_not_a_failure(radio, capsys):
     assert "no " + wa.AIR_IFACE in capsys.readouterr().out
 
 
-def test_a_tool_that_cannot_be_looked_for_counts_as_running(monkeypatch):
-    def missing(argv, **_):
-        raise FileNotFoundError
-    monkeypatch.setattr(ctl, "call_command", missing)
-    assert ctl._wifi_active_left(wa, wait=0) == list(wa.CHILD_TOOLS)
+def test_a_look_that_fails_counts_as_running(monkeypatch):
+    monkeypatch.setattr(ctl, "_wifi_active_ours", lambda run=None: (_ for _ in ()).throw(PermissionError()))
+    assert ctl._wifi_active_left(wait=0)
 
 
 def test_a_refusal_is_logged_and_a_log_that_cannot_be_written_is_said(tmp_path, capsys):

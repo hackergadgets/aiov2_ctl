@@ -17,6 +17,8 @@ Turn on **Show Squelch** in **Settings > Accessibility**, then press the face at
 
 In a conversation, talk over him and he stops to listen. Say more while he is thinking and he takes both together. Say "goodbye" or press **End** to finish. The microphone also goes off when you close the view, or after two minutes of quiet. Talking over him needs PipeWire's echo canceller, which Raspberry Pi OS and Debian include. Without it he does not listen while he talks.
 
+A radio, music or a film stays on under the conversation. It drops while either of you speaks, and comes back shortly after. **Radio under the conversation** in Settings > Accessibility > Squelch sets how loud that is: Quiet, Balanced or Loud. If he takes the radio for you, choose Quiet.
+
 Press **Face** to see him on his own, with a wire to each glowing port. Pixels run along a wire when something really moves through that port, in the direction it moves. Press **Chat** to bring the words back.
 
 | Say something like | What happens |
@@ -37,15 +39,15 @@ Squelch **cannot transmit**. It never sends a mesh message or keys a radio, howe
 
 In a conversation the SDR and the Media player turn down so that he can hear you, and dip further while you speak. They come back up when you end it. Ask him to tune while the SDR rail is off and he offers to switch it on. He never turns the LoRa rail on, because its service starts sending by itself.
 
-**Voice on** turns his voice on and off. In the full view, **Just face** fills the screen with his face, button nose and all. His mouth is a waveform: it follows the radio's sound, the room while he listens, and his own words. Every port is wired into his brain, which is dim behind his eyes and lights up now and then. While a radio plays, the station is on a plate over his eyes and the SDR's waterfall runs behind him.
+**Voice on** turns his voice on and off. In the full view, **Just face** fills the screen with his face: wedge-shaped eyes in the colour of his mood, heavy brows, a small dash for a nose, a blush, and one fang when he grins. The keys along the bottom go after five seconds with nothing moving. Move the trackball or press a key to bring them back. That first press does nothing else. His mouth is a waveform: it follows the radio's sound, the room while he listens, and his own words. Every port is wired into his brain, which is dim behind his eyes and lights up now and then. While a radio plays, the station is on a plate over his eyes and the SDR's waterfall runs behind him. He dances to a station or to your own music in both views, and sways gently to talk. Turn off **Squelch dances to music** in **Settings > Accessibility > Squelch** if you would rather he did not. The bottom right corner has the uConsole's volume, with quieter, louder and mute keys that come and go with the others.
 
 ### Who answers
 
 1. **Fixed rules** handle common requests straight away, offline.
-2. **The local model** handles ordinary wording, offline, when you have installed one.
+2. **Local AI** handles ordinary wording, offline, when you have installed it.
 3. **Claude or Codex** can be asked for the rest if you have signed in to one. Your words go over the internet to that company. Squelch asks you before the first time.
 
-Choose Automatic, Local model, Claude or Codex at the top of the view or in the same settings card. If your choice is not set up, he offers to take you to the right place.
+Choose Automatic, Local AI, Claude or Codex at the top of the view or in the same settings card. If your choice is not set up, he offers to take you to the right place.
 
 ### His voice and your guidance
 
@@ -53,15 +55,27 @@ Choose Automatic, Local model, Claude or Codex at the top of the view or in the 
 
 **Guidance for Squelch** is a line or two about how he should treat you, such as "keep it short, and call me Sam". It goes with each question, including to Claude or Codex if you ask them.
 
-An assistant gets the uConsole's own controls, any [server of your own](#your-own-mcp-servers) that you added, and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations.
+An assistant gets the uConsole's own controls, any [server of your own](#your-own-mcp-servers) that you added, and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations, and any [data source](#what-the-assistants-can-read) you allow.
 
-What the radios can hear, and the names of devices and networks nearby, stay on the uConsole. Squelch shows them to you but does not pass them to Claude or Codex, and does not keep them for your next question.
+When you ask Squelch what the radios can hear, or which devices and networks are nearby, he shows you the answer but does not pass it to Claude or Codex, and does not keep it for your next question.
 
 A device or station can be named anything, even an order such as "turn on the GPS". Squelch treats those names only as words to show. Switching a rail always asks you on the screen, whoever or whatever asked for it.
 
+### What the assistants can read
+
+The uConsole holds a lot that can help an answer: the battery, your saved places, tracks, logs, the comms plan and more. Each one is a source with two switches, **Local AI** and **Claude and Codex**. Open the list with **Choose** beside **What the assistants can read** in the same settings card, or with the **Data** key in the full view.
+
+- Sources with nothing private in them start on for Local AI. Everything else is off until you turn it on.
+- Local AI stays on the uConsole. It gets up to three readings that match your question, taken as you ask. Those readings, and what it answered from them, are never passed on to Claude or Codex.
+- What Claude and Codex read goes over the internet to Anthropic or OpenAI. They get the nearest town in place of a position, unless you turn on **Exact positions for Claude and Codex**.
+- If an assistant wants a source that is off, the screen asks you. **Once** allows that one time, **Always** turns its switch on, and **No** refuses.
+- Local AI asks the same way before it answers, about one source at most for each question. In a conversation Squelch asks out loud: say "once", "always" or "no". After a no he answers without it, and does not ask about that source again until the app is restarted. You are not asked while radio silence is on.
+- An assistant can turn a switch off by itself. Turning one on always asks you.
+- One source never gives away another. Notifications about mesh messages need the mesh messages switch as well, check-ins have their own, and the towns you looked at in Together stay out of the encyclopedia's answers unless you saved them. The battery, the rails and the SDR's frequency follow the **Battery and power** and **Radios now** switches wherever an assistant asks.
+
 Squelch keeps a short private list of the tools used, by you or an assistant: the time, the tool's name and whether it was done or refused. It never holds what you said or what was found. It is `~/.local/state/ops_gui/tool-calls.log`, and **Settings > Debug > Delete local data** removes it.
 
-### Add the local model
+### Add Local AI
 
 Choose **Local AI model** in the installer or in **Settings > Features**, or run:
 
@@ -88,9 +102,10 @@ Go to **Settings > Accessibility > Squelch**, press **Choose** beside **Your own
 
 The app tries it straight away and says how many tools it found.
 
-- Tools the server marks as only reading are used freely. **Anything else asks you on the screen every time**, and shows what will be sent.
+- Tools the server marks as only reading are used freely. **Anything else asks you on the screen every time**, and shows all of what will be sent. Something too long to show is refused.
+- The server decides what it marks. If you would rather be asked each time, pick the server in the list and press **Ask me every time**.
 - What the server answers goes to Anthropic or OpenAI, whichever you asked.
-- Use its name in your question. With **Automatic** chosen, that takes the question past the local model, which cannot use these servers.
+- Use its name in your question. With **Automatic** chosen, that takes the question past Local AI, which cannot use these servers.
 - The list is `~/.config/aiov2_ctl/mcp-links.json`. It can hold a key, so only you can read it. If other people can, it is not used.
 
 You can also edit that file. `words` are other words that mean this server, and `reads` names tools you know only read:

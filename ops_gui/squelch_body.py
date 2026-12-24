@@ -61,6 +61,7 @@ class Look:
     mouth: str = "rest"
     level: float = 0.0                                      # how loud the room is, 0 to 1
     still: bool = False                                     # Reduce motion
+    groove: object = None                                   # squelch_dance.Groove while he dances, else None
 
 
 def mix(one, other, part):
@@ -145,13 +146,30 @@ def runs(row):
 # ---- the parts that stay put
 
 def body(pen):
+    feet(pen)
+    shell(pen)
+
+
+def feet(pen, steps=((0, 0), (0, 0)), dx=0, dy=0):
+    """His feet, each (outwards, up) from its place, and legs that reach from them to a body that has gone (dx, dy)."""
+    b = pen.box
+    for side, x in enumerate((22, 78)):
+        out, up = steps[side]
+        at, hip, top = x + (out if side else -out), x + dx, HIGH - 1 + dy
+        knee = HIGH + 3 - up
+        for wide, ink, inset in ((9, "line", 3), (7, "raised", 4)):
+            if at == hip:
+                b(at + inset, top, wide, HIGH + 4 - up - top, ink)
+                continue
+            for row in range(top, knee + 1):                # a row at a time, from his hip to his foot
+                b(round(hip + (at - hip) * (row - top + 1) / (knee - top + 2)) + inset, row, wide, 1, ink)
+        pen.cut(at, HIGH + 3 - up, 17, 6, 1, "line")
+        b(at + 1, HIGH + 4 - up, 15, 4, "raised")
+        b(at + 2, HIGH + 4 - up, 13, 1, "lit")
+
+
+def shell(pen):
     b, u = pen.box, pen.u
-    for x in (22, 78):                                      # feet
-        b(x + 3, HIGH - 1, 9, 5, "line")
-        b(x + 4, HIGH - 1, 7, 5, "raised")
-        pen.cut(x, HIGH + 3, 17, 6, 1, "line")
-        b(x + 1, HIGH + 4, 15, 4, "raised")
-        b(x + 2, HIGH + 4, 13, 1, "lit")
     b(AERIAL - 3, -2, 8, 3, "line")
     b(AERIAL - 2, -1, 6, 2, "raised")
     c = 2 * u                                               # Home's panel: two corners cut, two square
@@ -198,7 +216,7 @@ def body(pen):
 
 def lid(look, side):
     """How far one eye is shut: 0 open, 1 half, 2 shut. A blink comes down, and the second eye opens a moment late."""
-    if look.still or look.state not in (READY, TALKING, LISTENING):
+    if look.still or look.groove or look.state not in (READY, TALKING, LISTENING):
         return 0
     if side and look.tick % 141 > 94:                       # now and then a wink
         return 0
@@ -207,6 +225,8 @@ def lid(look, side):
 
 def pupil(look, side):
     """(columns, rows) a pupil is from the middle of its eye. They dart, then rest."""
+    if look.groove:
+        return look.groove.glance, 0
     if look.state == THINKING:                              # up and to one side, then the other
         return (-2 if look.still or look.tick // 14 % 3 != 2 else 2), -1
     if look.still or look.state not in (READY, TALKING):
@@ -222,7 +242,7 @@ def spring(look):
 
 def grinning(look):
     """Now and then his resting smile shows a tooth."""
-    return look.state == READY and not look.still and 60 <= look.tick % 170 < 74
+    return look.state == READY and not look.still and not look.groove and 60 <= look.tick % 170 < 74
 
 
 def white(inks):
@@ -243,8 +263,9 @@ def eye(pen, look, side, dy=0):
 
     def column(x):
         return x if side == 0 else EYE_W - 1 - x
-    if s in (ASLEEP, HEARD) or shut == 2:
-        arc = SMILING if s == HEARD else SLEEPING
+    happy = look.groove is not None and look.groove.eyes in ("happy", ("left", "right")[side])
+    if s in (ASLEEP, HEARD) or shut == 2 or happy:
+        arc = SMILING if s == HEARD or happy else SLEEPING
         for x in range(EYE_W):
             pen.box(left + x, top + arc[column(x)], 1, 2, lash)
         return
@@ -300,6 +321,8 @@ def brow(pen, look, side, dy=0, ceiling=None):
         up, slant = ((3, 0), (0, 2))[(side + t // 36) % 2]
     if s in (LISTENING, STOPPED, THINKING) and not look.still:
         up += {0: -3, 1: 2, 2: 1}.get(t, 0)
+    if look.groove:
+        up, slant = up + look.groove.brow, 1 if look.groove.laugh else slant
     for c in range(-1, EYE_W - 1):                          # one row clear of the lid, and as slanted
         thick, on = (1 if c < 1 else 2), max(0, c)
         y = EYE_Y + dy - 4 - up + (round(slant * on / 12) if slant > 0 else round(-slant * (12 - on) / 12)) + 2 - thick
@@ -313,7 +336,7 @@ def nose(pen, look, x, y):
     s, t = look.state, None if look.still else look.tick
     dx, dy, lean, rows = 0, 0, 0, list(NOSE)
     middle = len(rows) // 2
-    if s == READY and t is not None:
+    if s == READY and t is not None and not look.groove:
         dx = {70: -1, 71: 1, 72: -1}.get(t % 113, 0)
     elif s == LISTENING:
         rows.insert(middle, rows[middle])
@@ -391,6 +414,9 @@ def face(face, look, mouthed=True, big=None):
 def mouth(face, look, nod, drop):
     s = look.state
     x, y = MOUTH_X, MOUTH_Y + nod
+    if s == READY and look.groove and look.groove.laugh:
+        laugh(face, x, y - 3)
+        return
     if s == READY:
         face.rows(x - 10, y - 2, SMILE, "accent")
         if grinning(look):
@@ -427,6 +453,17 @@ def mouth(face, look, nod, drop):
         face.box(x - 3, y - 2, 6, 5, "accent2")             # up behind the teeth
 
 
+def laugh(face, x, y, half=10):
+    """A wide open grin with a flat top, with y its top row: teeth along the top, and his tongue."""
+    dark = mix(face.inks["screen"], face.inks["accent"], .35)
+    sides = [round(half * (1 - (row / 8) ** 2) ** .5) for row in range(8)]
+    for row, reach in enumerate(sides):
+        face.box(x - reach, y + row, 2 * reach, 1, "accent")
+    for row, reach in enumerate(sides[1:-1]):
+        face.box(x - reach + 1, y + 1 + row, 2 * reach - 2, 1, white(face.inks) if row < 2 else dark)
+    face.box(x - 3, y + 5, 6, 2, "accent2")
+
+
 def blob(face, x, y, wide, high, teeth, tongue):
     left, top = x - wide / 2, y - high / 2
     c = 2 if high > 6 else 1 if high > 3 else 0
@@ -448,9 +485,9 @@ def blob(face, x, y, wide, high, teeth, tongue):
 
 def lamps(pen, look):
     """The three lights over the screen, the grilles either side of it and the aerial's tip."""
-    s, t = look.state, look.tick
+    s, t, groove = look.state, look.tick, look.groove
     for i in range(3):
-        on = i == t // 2 % 3 if s == THINKING and not look.still else s in (THINKING, HEARD) or i == 1 and s != ASLEEP
+        on = i == groove.lamp if groove and groove.lamp >= 0 else i == t // 2 % 3 if s == THINKING and not look.still else s in (THINKING, HEARD) or i == 1 and s != ASLEEP
         ink = {THINKING: "info", HEARD: "good", LISTENING: "good", ERROR: "warn", STOPPED: "accent2"}.get(s, "accent")
         pen.box(51 + i * 5, 3, 4, 2, ink if on else "off")
     if s == LISTENING:
@@ -458,13 +495,15 @@ def lamps(pen, look):
     elif s == TALKING:
         lit = max(1, min(6, MOUTHS.get(look.mouth, (0, 2))[1] // 2 + 1))
     else:
-        lit = 0
+        lit = round(groove.pulse * 6) if groove else 0      # they jump with the beat
     for left in (2, WIDE - 6):
         for i in range(6):
             pen.box(left, 46 - i * 6, 4, 3, ("good" if s == LISTENING else "accent") if i < lit else "off")
     glow = {LISTENING: "good", THINKING: "info", TALKING: "accent", ERROR: "warn", STOPPED: "accent2", HEARD: "good"}.get(s, "muted")
     if s == ASLEEP and t // 10 % 2:
         glow = "off"
+    elif groove and groove.pulse > .5:
+        glow = "accent"
     pen.box(AERIAL, -11, 2, 10, "line")
     pen.cut(AERIAL - 2, -16, 6, 6, 1, "line")
     pen.box(AERIAL - 1, -15, 4, 4, glow)
@@ -501,6 +540,71 @@ def arms(pen, look):
         piece(2, y - 1 if lift < 0 else y + 2, 2, 2, "lit")
         for gap in (5, 8):                                  # and the lines between the fingers
             piece(gap, y if lift < 0 else y + 5, 1, 2, "line")
+
+
+# ---- all of him, dancing
+
+ROOM = QRect(-34, -26, WIDE + 68, HIGH + 26 + BELOW)        # what no pose goes past, in squares from the case's corner
+WAIST, ANKLE = 61, 84                                       # the rows he bends at: under his screen, and under his keys
+
+
+def leaning(groove):
+    """[(first row, last row, how far across)] of each part of him that moves as one."""
+    half = int(groove.lean / 2)
+    return ((-3, WAIST, groove.dx + groove.lean), (WAIST, ANKLE, groove.dx + half), (ANKLE, HIGH, groove.dx))
+
+
+def dancing(pen, look):
+    """{"feet", "arms", "top"}: a pen's squares for each part that dances, in the order to fill them."""
+    groove = look.groove
+    out = {}
+    out["feet"] = pen()
+    feet(out["feet"], groove.feet, groove.dx, groove.dy)
+    top = groove.dx + groove.lean
+    out["top"] = pen()
+    head(out["top"].inside(top, groove.dy), look)
+    lamps(out["top"].inside(top, groove.dy), look)
+    out["arms"] = pen()
+    across = groove.dx + int(groove.lean / 2)
+    if groove.arms is None:
+        arms(out["arms"].inside(across, groove.dy), look)
+    else:
+        for side, (elbow, hand, does) in enumerate(groove.arms):
+            limb(out["arms"].inside(across, groove.dy), side, elbow, hand, does, groove.squash)
+    return out
+
+
+def limb(pen, side, elbow, hand, does, squash=False):
+    """An arm from his shoulder over its elbow to a hand: a "mitt", a "fist", or one that is out to "point"."""
+    def piece(out, y, w, h, ink):
+        pen.box(-out - w if side == 0 else WIDE + out, y, w, h, ink)
+    line, last = [], (1, 66)
+    for spot in (elbow, hand):
+        long = max(abs(spot[0] - last[0]), abs(spot[1] - last[1])) or 1
+        line += [(round(last[0] + (spot[0] - last[0]) * i / long), round(last[1] + (spot[1] - last[1]) * i / long)) for i in range(long)]
+        last = spot
+    for grow, ink in ((3, "line"), (2, "raised")):          # a dark edge all round, then the arm
+        for x, y in line:
+            piece(x - grow, y - grow, 2 * grow, 2 * grow, ink)
+    x, y, up = hand[0], hand[1], hand[1] < 62
+    wide = (9 if does == "fist" else 11) + (2 if squash else 0)
+    left, top = x - wide // 2, y - 4
+    piece(left, top, wide, 9, "line")
+    piece(left + 1, top + 1, wide - 2, 7, "lit")
+    if does == "point":                                     # one finger, up and out
+        for step in range(4):
+            piece(x + step, top - 2 - 2 * step, 4, 4, "line")
+        for step in range(4):
+            piece(x + 1 + step, top - 1 - 2 * step, 2, 3, "lit")
+    elif does == "fist":
+        for gap in (2, 5):
+            piece(left + gap, top + 3, 1, 3, "line")
+        return
+    else:
+        for gap in (3, 6):                                  # the lines between his fingers
+            piece(left + gap, top if up else top + 6, 1, 3, "line")
+    piece(left - 2, y - 1, 3, 4, "line")                    # the thumb, on the side of his head
+    piece(left - 1, y, 2, 2, "lit")
 
 
 def extent(unit):

@@ -18,7 +18,7 @@ SETTING = "library_on"
 SAVE_MS = 1200                          # after the last scroll, so a long read is not a write for every line
 DARK, LIGHT = ("#101216", "#cfd3d8", "#7fb4ff"), ("#ffffff", "#1b1f24", "#0b57a4")      # paper, ink, link
 EMPTY = ("No books found yet. Put PDF, EPUB, text, Markdown or Kiwix (.zim) files in Books, Documents, Downloads or "
-         "Kiwix in your home folder, or add a folder in Settings > Platform.")
+         "Kiwix in your home folder, or add a folder in Settings > Tabs.")
 
 
 def wanted(settings):

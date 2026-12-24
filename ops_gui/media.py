@@ -48,6 +48,7 @@ HINT = ("Up and down: browse artists, albums and tracks.  A or Enter: play.  Spa
 
 CASSETTE_KEY = "cassette"
 FULLSCREEN_IDLE_SECONDS = 3.0
+DUCK_SLIDE_MS, DUCK_STEP_MS = 250, 25                          # from silent to full while Squelch turns it down or up, and each step
 ARTWORK_LIMIT = 8 * 1024 * 1024
 ARTWORK_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "front.jpg", "front.png")
 
@@ -707,7 +708,7 @@ def build(win):
     from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider, QStyle,
                                  QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     import types
-    from . import ace_controls, music, style, visualisers
+    from . import ace_controls, music, style, visualisers, volume as sound_level, volume_ui
     from .context_popup import ContextMenu as QMenu
 
     def tokens():
@@ -1201,15 +1202,16 @@ def build(win):
             row.addWidget(button)
         return row
 
-    vol_label = QLabel("Vol")
-    vol_label.setStyleSheet("font-size: 10pt;")
-    volume = QSlider(Qt.Orientation.Horizontal)
+    # The one volume a person sees is the uConsole's own. The player itself stays at full, and only Squelch turns it down.
+    loudness = sound_level.system()
+    volume_bar = volume_ui.VolumeBar(loudness, keys=False, knob=True, key=(40, 34))
+    volume_bar.setMinimumWidth(270)
+    volume = QSlider(Qt.Orientation.Horizontal, box)
     volume.setRange(0, 100)
-    volume.setValue(load_volume())
-    volume.setMaximumWidth(140)
-    controls.addWidget(vol_label)
-    controls.addWidget(volume)
-    controls.addStretch(1)
+    volume.setValue(100)
+    volume.hide()
+    controls.addSpacing(8)
+    controls.addWidget(volume_bar, 1)
     rlay.addLayout(controls)
     # Keep recording actions on their own line so the longest labels still fit.
     for options in (action_row(refresh_b, repeat_b, vis_b, fullscreen_b),
@@ -1232,7 +1234,7 @@ def build(win):
     audio = QAudioOutput(box)
     player.setAudioOutput(audio)
     player.setVideoOutput(video)
-    ducked = [1.0]                                             # Squelch turns it down while somebody talks to him
+    ducked, duck_to = [1.0], [1.0]                             # Squelch turns it down: where the slide is, and where to
     audio.setVolume(volume.value() / 100.0)
 
     # Where the Qt build and numpy allow, feed the visualiser the real audio so it shows a true spectrum. On the
@@ -1980,9 +1982,26 @@ def build(win):
 
     def duck(part):
         """Turn the player down for a while. The volume that was chosen is kept."""
-        if ducked[0] != part:
-            ducked[0] = part
-            audio.setVolume(volume.value() / 100.0 * part)
+        if duck_to[0] != part:
+            duck_to[0] = part
+            duck_timer.start()
+
+    def slide():
+        gap = duck_to[0] - ducked[0]
+        step = DUCK_STEP_MS / DUCK_SLIDE_MS
+        ducked[0] = duck_to[0] if abs(gap) <= step else ducked[0] + (step if gap > 0 else -step)
+        audio.setVolume(volume.value() / 100.0 * ducked[0])
+        if ducked[0] == duck_to[0]:
+            duck_timer.stop()
+
+    duck_timer = QTimer(box)
+    duck_timer.setInterval(DUCK_STEP_MS)
+    duck_timer.timeout.connect(slide)
+
+    def heard_volume():
+        """0 to 1, how far up the player is while something plays. A slide counts as its louder end."""
+        playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        return volume.value() / 100.0 * max(ducked[0], duck_to[0]) if playing else 0.0
 
     def cycle_repeat():
         state["repeat"] = next_repeat(state["repeat"])
@@ -2148,7 +2167,7 @@ def build(win):
             self.volume.setRange(0, 100)
             self.volume.setMaximumWidth(180)
             self.volume.setAccessibleName("Fullscreen volume")
-            self.volume.valueChanged.connect(volume.setValue)
+            self.volume.valueChanged.connect(loudness.set)
             row.addWidget(self.time_label)
             row.addWidget(self.seek, 2)
             row.addWidget(QLabel("Vol"))
@@ -2313,7 +2332,8 @@ def build(win):
                 self.seek.setValue(player.position())
                 self.seek.blockSignals(False)
             self.volume.blockSignals(True)
-            self.volume.setValue(volume.value())
+            self.volume.setValue(loudness.level or 0)
+            self.volume.setEnabled(loudness.ready)
             self.volume.blockSignals(False)
             if self.active and self.isVisible() and not win.isMinimized() and playing:
                 if not self.timer.isActive():
@@ -2321,6 +2341,10 @@ def build(win):
             else:
                 self.timer.stop()
                 self.reveal()
+
+        def volume_moved(self):
+            if self.active:
+                self.sync_controls()
 
         def seek_release(self):
             state["seeking"] = False
@@ -2419,7 +2443,7 @@ def build(win):
                 player.setPosition(max(0, min(player.duration(), player.position() +
                                               (-10000 if action == "left" else 10000))))
             elif action in ("up", "down"):
-                volume.setValue(max(0, min(100, volume.value() + (5 if action == "up" else -5))))
+                loudness.step(1 if action == "up" else -1)
             elif action == "x":
                 populate()
             else:
@@ -2449,7 +2473,7 @@ def build(win):
 
     fullscreen = Fullscreen()
     fullscreen_b.clicked.connect(fullscreen.open)
-    volume.valueChanged.connect(lambda _value: fullscreen.sync_controls() if fullscreen.active else None)
+    loudness.changed.connect(fullscreen.volume_moved)
 
     # ---- picture-in-picture (issue #370) -------------------------------------------------------------------------
     # True always-on-top PiP is unreliable on this Wayland setup, so the film pops out into a small frame that is a
@@ -2552,7 +2576,7 @@ def build(win):
     box.player, box.side = player, side
     # Playback controls exposed to the window-wide drawer.
     box.toggle = toggle
-    box.duck = duck
+    box.duck, box.heard_volume = duck, heard_volume
     box.play_video = play_video
     box.pip_raise = pip.raise_
     box.pip_use = lambda room: pip_room.__setitem__(0, room)
@@ -2568,6 +2592,7 @@ def build(win):
     box.fullscreen_action = fullscreen.action
     box.fullscreen_view = fullscreen
     box.search = search
+    box.volume_bar = volume_bar
     populate()
     sync_transport()
     return box

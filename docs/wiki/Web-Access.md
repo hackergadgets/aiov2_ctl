@@ -16,7 +16,7 @@ The GPS card says whether there is a fix, yes or no. It never shares the positio
 
 ## Switching it on
 
-The tab is opt-in and off by default. Turn on **Phone web access** in Settings > Platform; the tab then appears next to the Network tab. With the flag off the Open button will not start a listener, and any window still open is shut at once, so a stock install serves nothing.
+The tab is opt-in and off by default. Turn on **Phone web access** in Settings > Phones; the tab then appears next to the Network tab. With the flag off the Open button will not start a listener, and any window still open is shut at once, so a stock install serves nothing.
 
 ## Opening a window
 

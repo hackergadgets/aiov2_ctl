@@ -102,7 +102,7 @@ def native_link_status(launcher, data_home, guid, name=None):
         if shared:
             note += " Shared inputs: " + ", ".join(shared) + "."
         if buttons and missing:
-            note += " For the Apps layout, check both gamepad options in Settings > Platform."
+            note += " For the Apps layout, check both gamepad options in Settings > Steam."
         lines.append("Steam Link has a saved mapping for this pad." + note +
                      " Check the active layout inside the client before playing.")
     return lines
@@ -126,7 +126,7 @@ def report(settings, entries, guid, env, names, ports, which):
     elif not apps.wanted(prefs):
         mode = "Apps tab disabled"
     elif not enabled:
-        mode = "off, see Settings > Platform > uConsole gamepad for Steam"
+        mode = "off, see Settings > Steam > uConsole gamepad for Steam"
     else:
         mode = "Apps can supply the mapping to recognised launchers"
     direct = [name for name in ("steamlink", "steam-link", "steam", "proton", "umu-run") if which(name)]

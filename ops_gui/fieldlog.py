@@ -7,8 +7,9 @@ estimates, satellites and their signal), every half minute the rails, battery, t
 listening page has gathered, plus anything the kernel said about the radios, and every line of the activity log.
 
 It follows the same switch as the debug log (Settings > Debug) and the same rules: off until switched on, kept
-only on this uConsole in a private file, never sent anywhere, never put into a problem report (it holds
-positions), and removed by the same Clear button. One file a day, one JSON object a line, written straight
+only on this uConsole in a private file, never put into a problem report (it holds positions), and removed by the
+same Clear button. The app sends it nowhere by itself. An assistant can read from it through ops_agent.data_sources
+only once the person turns that on or says yes on the screen. One file a day, one JSON object a line, written straight
 away so a flat battery loses nothing. A day's file stops growing at FILE_CAP.
 
 The helpers at the top are pure so they can be tested without a receiver or a window.

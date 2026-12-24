@@ -263,7 +263,7 @@ def test_one_button_is_plainly_the_one_to_press(window, monkeypatch, depth, fail
     assert not overlay.dismiss_button.isVisible() and not overlay.nav.isVisible()
     middle = [k.grab().toImage().pixelColor(12, k.height() // 2).name() for k in (ended.primary, ended.other)]
     assert middle[0] != middle[1]
-    assert [k.height() for k in overlay.buttons] == [52, 52]
+    assert [k.height() for k in overlay.buttons] == [52, 52, 52]
     went = []
     monkeypatch.setattr(window.win, "goto_settings", went.append)
     monkeypatch.setattr(window.win, "prepare_report", lambda: went.append("made"), raising=False)

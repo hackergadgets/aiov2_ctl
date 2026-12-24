@@ -76,7 +76,8 @@ Reuse the existing implementations:
 - `ops_agent.wardrive16` owns the shared survey log format and writer.
 - `ops_agent.files_store.FilesStore` supplies the capture catalogue to Files and Media.
 - `ops_agent.bleadv` and `btnames` supply advert labels and name tables for Bluetooth.
-- `tiles_panel.build_download_controls()` serves Map and Offline maps using the same tile cache.
+- `tiles_panel.build_download_controls()` serves the Offline maps part of the Map tab and Settings > Map using the same tile cache.
+- `data.MERGED_TABS` lists old tabs that are now part of another one. `win.open_tab()` still takes the old name and opens that part.
 
 Headless commands belong in the appropriate `ops_agent/cli_*.py` family. Register the flag in the controller help and dispatch through `_ops_agent_cli()` in `aiov2_ctl.py`. Follow the family's argument convention and reuse `cli_common` helpers, existing engines and injectable dependencies. Provide per-command help, plain errors and JSON output where appropriate.
 

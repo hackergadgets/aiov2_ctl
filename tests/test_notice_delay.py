@@ -23,7 +23,7 @@ def editor(monkeypatch):
         lambda callback: QCheckBox(), lambda col, title, note, widget: col.addWidget(widget),
         lambda options, chosen: (QWidget(), {}))
     yield win, next(
-        box for box in root.findChildren(QComboBox) if box.accessibleName() != "Assistant Squelch asks"), refresh, save
+        box for box in root.findChildren(QComboBox) if box.accessibleName() not in ("Assistant Squelch asks", "Radio under the conversation")), refresh, save
     root.close()
     root.deleteLater()
 

@@ -57,12 +57,13 @@ def test_every_tool_is_typed_strict_and_short():
         for rule in tool.schema["properties"].values():     # no argument is an open box
             assert rule["type"] == "boolean" or "enum" in rule or {"minLength", "maxLength"} <= set(rule) or \
                 {"minimum", "maximum"} <= set(rule)
+        assert tool.longest == toolbox.LONGEST_TEXT or name in ("sources", "read_source")
         assert not re.search(r"transmit|send|install\b|delete|remove|shell|command|exec|write|\bpath\b", name + tool.about, re.I)
 
 
 def test_rails_ask_and_only_what_asks_can_reach_a_rail():
     asks = {name for name, tool in toolbox.TOOLS.items() if tool.kind == toolbox.ASK}
-    assert asks == set(sq.ASKS) == {"rail", "link"}
+    assert asks == set(sq.ASKS) == {"rail", "link", "source_switch"}
     source = (ROOT / "ops_gui/squelch_control.py").read_text()
     assert source.count("win.ask(") == 1 and source.count("toggle_rail(") == 1
 

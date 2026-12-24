@@ -190,14 +190,14 @@ class FullscreenPolicyTests(unittest.TestCase):
     def test_fullscreen_gamepad_and_keyboard_share_playback_operations(self):
         full = SimpleNamespace(reveal=mock.Mock(), leave=mock.Mock())
         player = SimpleNamespace(position=lambda: 15000, duration=lambda: 60000, setPosition=mock.Mock())
-        volume = SimpleNamespace(value=lambda: 40, setValue=mock.Mock())
+        loudness = SimpleNamespace(step=mock.Mock())
         toggle, populate = mock.Mock(), mock.Mock()
-        act = production("action", owner="Fullscreen", player=player, volume=volume,
+        act = production("action", owner="Fullscreen", player=player, loudness=loudness,
                          toggle=toggle, populate=populate)
         for action in ("left", "right", "up", "down", "a", "b", "x", "y"):
             self.assertTrue(act(full, action))
         self.assertEqual(player.setPosition.call_args_list, [mock.call(5000), mock.call(25000)])
-        self.assertEqual(volume.setValue.call_args_list, [mock.call(45), mock.call(35)])
+        self.assertEqual(loudness.step.call_args_list, [mock.call(1), mock.call(-1)])
         toggle.assert_called_once()
         populate.assert_called_once()
         self.assertEqual(full.leave.call_count, 2)

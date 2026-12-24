@@ -38,7 +38,8 @@ TABS = {"home": "Home", "shortcuts": "Shortcuts", "everything": "Everything", "w
         "ghost hunt": "Ghost hunt", "together": "Together", "iga": "IGA", "browser": "IGA", "media": "Media",
         "terminal": "Terminal", "satellites": "Satellites", "occupancy": "Occupancy", "favourites": "Favourites",
         "favorites": "Favourites", "files": "Files", "comms plan": "Comms plan", "windows": "Windows",
-        "offline maps": "Offline maps", "web access": "Web access", "tool index": "Tool index"}
+        "offline maps": "Offline maps", "offline map": "Offline maps", "web access": "Web access", "tool index": "Tool index",   # parts of Map and Tools
+        "local ai": "Local AI", "local a i": "Local AI", "local chat": "Local AI"}   # the last is its old name
 RAILS = {"gps": "GPS", "lora": "LORA", "sdr": "SDR", "usb": "USB"}
 VAGUE = re.compile(r"\b(?:it|that|this|them|something|anything|some|music|game|games|recording|video|file|song|sound|"
                    r"message|a|an|again|back)\b")

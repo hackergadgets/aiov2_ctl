@@ -9,10 +9,11 @@ import aiov2_ctl as a
 
 
 def test_steps_are_done_now_and_still_to_come():
-    assert a.INSTALLER_STEPS == ("Choose", "Review", "Install", "Done")
-    assert a.installer_step_states(0) == ["now", "todo", "todo", "todo"]
-    assert a.installer_step_states(2) == ["done", "done", "now", "todo"]
-    assert a.installer_step_states(3) == ["done", "done", "done", "now"]
+    assert a.INSTALLER_STEPS == ("Choose", "Review", "Install", "Done", "Extras")
+    assert a.installer_step_states(0) == ["now", "todo", "todo", "todo", "todo"]
+    assert a.installer_step_states(2) == ["done", "done", "now", "todo", "todo"]
+    assert a.installer_step_states(3) == ["done", "done", "done", "now", "todo"]
+    assert a.installer_step_states(4) == ["done", "done", "done", "done", "now"]
 
 
 def test_progress_follows_the_landmarks_in_the_output():
@@ -118,7 +119,7 @@ def test_window_walks_the_steps_offscreen(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     window = a.build_installer_window(how=None)
     try:
-        assert [lab.property("state") for lab in window.step_labels] == ["now", "todo", "todo", "todo"]
+        assert [lab.property("state") for lab in window.step_labels] == ["now", "todo", "todo", "todo", "todo"]
         assert window.plan_text.isHidden() and window.log.isHidden()
         window.plan_toggle.click()
         assert not window.plan_text.isHidden() and window.plan_toggle.text() == "Hide the full plan"
@@ -136,6 +137,11 @@ def test_window_walks_the_steps_offscreen(monkeypatch, tmp_path):
         window.finished(0)
         assert window.run_head.text() == "All done" and window.bar.value() == 100
         assert window.close_button.isEnabled() and window.close_button.text() == "Done"
+        window.extras_button.click()
+        assert window.step == 4 and window.stack.currentWidget() is window.extras_page
+        assert not any(box.isChecked() for box in window.extras_page.boxes.values())
+        window.extras_page.back_button.click()
+        assert window.step == 3
     finally:
         window.close()
         app.processEvents()

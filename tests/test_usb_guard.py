@@ -144,6 +144,27 @@ class GuardUsbOnTests(unittest.TestCase):
         self.assertEqual(self.turned_off, [True])
         self.assertTrue(usb_guard.is_affected(self.path))
 
+    def test_a_rail_that_would_not_go_off_again_is_said_plainly(self):
+        before, after = {"card": True}, {"card": False}
+        note = usb_guard.guard_usb_on(lambda: (before, after), lambda: 1, path=self.path)
+        self.assertIn("could NOT be switched off", note)
+        self.assertNotIn("left OFF", note)
+        self.assertIn("left OFF", usb_guard.guard_usb_on(lambda: (before, after), lambda: 0, path=self.path))
+
+    def test_the_command_fails_when_the_rail_would_not_go_off_again(self):
+        from unittest import mock
+        from aio_controller import devices, gpio, install
+        for off, code in ((0, 0), (1, 1)):
+            said, seen = [], iter([{devices.MT7921_USB_ID}, set()])
+            guard = mock.Mock(wraps=usb_guard, WIKI_URL=usb_guard.WIKI_URL)
+            guard.is_affected.side_effect = guard.is_checked.side_effect = lambda: False
+            guard.guard_usb_on.side_effect = lambda sample, turn_off: usb_guard.guard_usb_on(sample, turn_off, path=self.path)
+            with mock.patch.object(gpio, "_usb_guard_module", return_value=guard), mock.patch.object(gpio.time, "sleep"), \
+                    mock.patch.object(install, "usb_ids_present", side_effect=lambda: next(seen)), \
+                    mock.patch.object(gpio.GpioController, "set_feature", side_effect=lambda f, on: 0 if on else off):
+                self.assertEqual(gpio.usb_rail_on_guarded(said.append), code)
+            self.assertEqual("could NOT" in said[0], bool(off))
+
     def test_no_symptom_stays_silent(self):
         before = {"card": True, "volts": 3.85, "resets": None}
         after = {"card": True, "volts": 3.84, "resets": None}

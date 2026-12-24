@@ -1640,7 +1640,7 @@ class UninstallTests(unittest.TestCase):
         plan = a.uninstall_plan(a.uninstall_selection(), self.st())
         paths = [p for s in plan for p in s.get("paths", ()) + s.get("trees", ())]
         allowed = ("/etc/sudoers.d/aiov2_ctl", "/etc/systemd/system/aiov2-", "/etc/systemd/system/readsb.service.d/10-aiov2-",
-                   "/etc/bash_completion.d/aiov2_ctl", "/usr/local/share/aiov2_ctl/", "/usr/share/applications/aiov2_ctl.desktop",
+                   "/etc/bash_completion.d/aiov2_ctl", "/usr/local/share/aiov2_ctl/", a.ROOT_CODE_DIR, "/usr/share/applications/aiov2_ctl.desktop",
                    "/usr/share/applications/aiov2_ctl-installer.desktop", a.INSTALL_META_PATH,
                    "/home/shane/.config/autostart/aiov2_ctl.desktop", "/home/shane/.local/share/applications/uconsole-ops",
                    "/home/shane/.config/autostart/uconsole-ops-fullscreen.desktop",

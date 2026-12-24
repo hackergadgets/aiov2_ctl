@@ -3,6 +3,7 @@
 - [Home](Home)
 - [Installation](Installation)
 - [OS Compatibility](OS-Compatibility-&-Requirements)
+- [Without the AIO Board](Without-the-AIO-Board)
 - [Updates and Channels](Updates-and-Channels)
 - [Uninstall](Uninstall)
 
@@ -20,10 +21,12 @@
 
 - [Applications](Applications)
 - [Media player](Media-Player)
+- [Library](Library)
 - [IGA Browser](IGA-Browser)
 - [Steam Link](Steam-Link)
 - [Saved Items](Saved-Items)
 - [Open Windows](Open-Windows)
+- [Comms Plan](Comms-Plan)
 - [Ghost Hunt (for fun)](Ghost-Hunt)
 - [Web Access](Web-Access)
 - [Together](Together)
@@ -36,6 +39,7 @@
 - [Decoders](Decoders)
 - [Transmit](Transmit)
 - [Satellites](Satellites)
+- [Occupancy](Occupancy)
 
 **Connectivity and mapping**
 

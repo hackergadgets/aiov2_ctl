@@ -76,6 +76,8 @@ def test_tile_settings_and_switch():
     kw = mapview.tile_settings({"map_cache_mb": 64, "map_contact": "me@example.org"})
     assert kw["max_bytes"] == 64 * 1024 * 1024 and kw["user_agent"].endswith("me@example.org")
     assert not mapview.wanted({}) and mapview.wanted({"map_tab": True})
+    assert mapview.wanted({"offline_tiles": True})              # Offline maps alone was on: it is in the Map now
+    assert not mapview.wanted({"offline_tiles": True, "map_tab": False})
     assert "Map" not in data.tab_names({}, False)
     assert "Map" in data.tab_names({}, False, map_tab=True)
 
@@ -156,7 +158,8 @@ def test_shared_offline_download_controls(tmp_path, monkeypatch):
 
     win = Win()
     cache = mapview.shared_cache(win.settings)
-    offline, activate, deactivate = tiles_panel.build_panel(win)
+    scroll, activate, deactivate = tiles_panel.build_panel(win)
+    offline = scroll.panel
     activate()
     page = mapview.build(win)
     settings = mapview.build_settings(win)
@@ -184,18 +187,22 @@ def test_shared_offline_download_controls(tmp_path, monkeypatch):
         offline._do_estimate()
         assert offline.coverage.text().startswith(tiles_panel.format_size(len(tiles.TILE_BLANK)))
         assert "1 already cached" in offline.estimate.text()
-        for host in (page, settings):
-            button = next(b for b in host.findChildren(qt.QPushButton)
-                          if b.text() == "Save offline area")
-            button.click()
-        assert len(seen) == 2
-        assert seen[0] == seen[1]
+        next(b for b in settings.findChildren(qt.QPushButton) if b.text() == "Save offline area").click()
+        assert len(seen) == 1
+        page.offline_btn.click()                    # on the Map tab the same controls take the place of the map
+        assert page.currentWidget().isAncestorOf(page.offline) and page.offline.timer.isActive()
+        assert page.offline._area() == offline._area()
+        assert page.offline.coverage.text() == offline.coverage.text() == seen[0]
+        page.canvas.view = dict(page.canvas.view, lat=10.0)
+        assert page.offline._area() != offline._area()          # it follows the map, saved or not
+        page.back_btn.click()
+        assert page.currentIndex() == 0 and not page.offline.timer.isActive() and page.offline._stop.is_set()
     finally:
         deactivate()
         page.canvas.shutdown()
         _dispose_page(page)
         settings.deleteLater()
-        offline.deleteLater()
+        scroll.deleteLater()
         app.processEvents()
 
 

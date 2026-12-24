@@ -6,17 +6,17 @@ import stat
 from pathlib import Path
 
 from ops_agent.persistence import atomic_write_text
-from .data import settings_path
+from .data import merged_order, settings_path
 from . import kit_setup
 
 
 MODES = {
     "aircraft": ("Aircraft", ("Map", "SDR")),
     "mesh-only": ("Mesh only", ("LoRa", "Power")),
-    "walk-survey": ("Walk survey", ("GPS", "Map", "Offline maps")),
+    "walk-survey": ("Walk survey", ("GPS", "Map")),
     "low-power": ("Low power", ("Power", "Home")),
 }
-TABS = ("Home", "Shortcuts", "Tools", "Everything", "Map", "Offline maps", "Power", "GPS", "LoRa", "SDR", "Files", "Favourites")
+TABS = ("Home", "Shortcuts", "Tools", "Everything", "Map", "Power", "GPS", "LoRa", "SDR", "Files", "Favourites")
 OFF = "off"
 _MISSING = object()
 
@@ -125,6 +125,8 @@ def _layout_settings(key):
     doc = _read(key)
     if doc is _MISSING:
         return defaults, choices[0]
+    if isinstance(doc, dict) and isinstance(doc.get("tabs"), list):
+        doc["tabs"] = merged_order(doc["tabs"])                 # a layout saved when Offline maps was a tab
     if not isinstance(doc, dict) or not _valid(doc.get("tabs")):
         return defaults, OFF
     # Layout files from before hardware support only ever described tabs.

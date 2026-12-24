@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import aiov2_ctl as a
 
@@ -32,7 +33,8 @@ class RailsMarkTests(unittest.TestCase):
         a.command_status = lambda args, **kw: calls.append(args) or 0
         a.mark_rails_changed = lambda *args, **kw: marks.append(1) or True
         try:
-            a.GpioController.set_gpio(27, True)
+            with mock.patch.object(a.GpioController, "gpio_backend", return_value="pinctrl"):
+                a.GpioController.set_gpio(27, True)
         finally:
             a.command_status, a.mark_rails_changed = real_call, real_mark
         self.assertEqual(calls, [["pinctrl", "set", "27", "op", "dh"]])

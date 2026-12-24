@@ -1,4 +1,4 @@
-"""Shared offline map download controls for the Map and Offline maps tabs.
+"""Shared offline map download controls for the Map tab and Settings > Map.
 
 The controls use the Map tab's shared TileCache and centre the save area on the
 current or last map view. Downloads run on a worker thread, with Qt signals for
@@ -10,10 +10,12 @@ policy: a server that permits bulk downloads must be configured in Settings.
 """
 import math
 import threading
+import time
 
 from ops_agent import tiles
 
 TICK_MS = 400                 # how often the progress readout refreshes while a download runs
+SIZE_SECONDS = 30             # how long the size on disk is remembered: adding it up looks at every tile
 DEFAULT_RADIUS_KM = 5.0       # starting half-width of the save area around the map centre
 DEFAULT_ZOOMS = (10, 15)      # starting zoom span
 EARTH_KM_PER_DEG = 111.195    # mean metres per degree of latitude, in kilometres
@@ -131,8 +133,9 @@ def build_download_controls(win, map_centre=None):
             self.signals.progress.connect(self._on_progress)
             self.signals.done.connect(self._on_done)
             self.signals.failed.connect(self._on_failed)
+            self._sized = None                       # (cache, when, bytes) of the last sum
             self.timer = QTimer(self)
-            self.timer.timeout.connect(self._refresh_coverage)
+            self.timer.timeout.connect(lambda: self._refresh_coverage(idle=True))
             self._build()
 
         def _build(self):
@@ -216,9 +219,16 @@ def build_download_controls(win, map_centre=None):
             self.estimate.setText(est.describe())
             self._estimated = (bbox, zooms, cache().upstream)
 
-        def _refresh_coverage(self):
+        def _disk_size(self, c, idle):
+            """The size of the tiles on disk. An idle tick adds it up again only when the last sum is old."""
+            now = time.monotonic()
+            if not idle or self._sized is None or self._sized[0] is not c or now - self._sized[1] >= SIZE_SECONDS:
+                self._sized = (c, now, c.size())
+            return self._sized[2]
+
+        def _refresh_coverage(self, idle=False):
             c = cache()
-            self.coverage.setText(coverage_summary(c.size(), getattr(c, "max_bytes", 0)))
+            self.coverage.setText(coverage_summary(self._disk_size(c, idle), getattr(c, "max_bytes", 0)))
             self._restyle()
 
         # ---- the download, on a worker thread
@@ -317,13 +327,22 @@ def build_download_controls(win, map_centre=None):
 
 
 
-def build_panel(win, Switch=None):
-    """Offline maps tab, using the same download controls as the Map tab."""
-    return build_download_controls(win)
+def build_panel(win, map_centre=None):
+    """The Offline maps part of the Map tab: the download controls, in a page that scrolls on a short screen, with
+    the panel itself as its .panel. Returns (page, activate, deactivate)."""
+    from PyQt6.QtWidgets import QFrame, QScrollArea
+
+    panel, activate, deactivate = build_download_controls(win, map_centre)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidget(panel)
+    scroll.panel = panel
+    return scroll, activate, deactivate
 
 
 def download_button(win, parent, map_centre=None):
-    """Compact entry point to the shared controls, without taking space from the map."""
+    """The shared controls in a dialog, for Settings > Map."""
     from PyQt6.QtWidgets import QDialog, QPushButton, QVBoxLayout
 
     button = QPushButton("Save offline area")

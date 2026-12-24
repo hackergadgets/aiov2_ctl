@@ -267,8 +267,9 @@ def test_changed_area_requires_a_fresh_estimate(tmp_path):
     from types import SimpleNamespace
     from ops_gui import tiles_panel
 
-    panel, activate, deactivate = tiles_panel.build_panel(
+    scroll, activate, deactivate = tiles_panel.build_panel(
         SimpleNamespace(settings={'map_cache_dir': str(tmp_path)}))
+    panel = scroll.panel
     activate()
     try:
         before = panel.estimate.text()
@@ -279,4 +280,4 @@ def test_changed_area_requires_a_fresh_estimate(tmp_path):
         assert 'Estimate updated' in panel.status.text()
     finally:
         deactivate()
-        panel.close()
+        scroll.close()

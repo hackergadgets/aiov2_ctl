@@ -12,6 +12,7 @@ import time
 COMPASS = ("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
 FIX_NAMES = {0: "Unknown", 1: "No fix", 2: "2D fix", 3: "3D fix"}
 TICK_MS = 500
+NOTE_SECONDS = 4          # how long "copied" or "saved" stays before the receiver's state returns
 
 
 # ---- the hardware clock (#529) ---------------------------------------------------------------------------------
@@ -862,6 +863,7 @@ def build_panel(win, Switch=None):
             self.reset_gnss()
             self.set_position_ready(False)
             self.tpv = None
+            self.note_until = 0.0
             self.status.setText("GPS inactive")
             self.fix.setText("No fix")
             self.coords.clear()
@@ -904,7 +906,8 @@ def build_panel(win, Switch=None):
                         # No report is not a measured loss of satellite signals.
                         gnss.sky_verdicts.clear()
                 self.show_gnss(gnss.verdicts())
-            self.status.setText(g.get_status())
+            if time.monotonic() >= getattr(self, "note_until", 0.0):
+                self.status.setText(g.get_status())
             tpv = g.last_valid_tpv or {}
             now = time.time()
             live = g.has_live_fix(now)
@@ -970,35 +973,40 @@ def build_panel(win, Switch=None):
             win.gps_format = self.format.currentData()
             self.tick()
 
+        def tell(self, text):
+            """Say how a press went, and leave it there long enough to read before the receiver's own state returns."""
+            self.status.setText(text)
+            self.note_until = time.monotonic() + NOTE_SECONDS
+
         def copy(self):
             t = self.gps.current_fix() if self.gps else None
             if t is None:
-                self.status.setText("A live GPS fix is needed to copy coordinates.")
+                self.tell("A live GPS fix is needed to copy coordinates.")
                 return
             QApplication.clipboard().setText(f"{t.get('lat'):.6f}, {t.get('lon'):.6f}")
-            self.status.setText("Coordinates copied.")
+            self.tell("Coordinates copied.")
 
         def copy_grid(self):
             t = self.gps.current_fix() if self.gps else None
             grid = gps_track.maidenhead(t.get("lat"), t.get("lon")) if t else ""
             if not grid:
-                self.status.setText("A live GPS fix is needed to copy the grid square.")
+                self.tell("A live GPS fix is needed to copy the grid square.")
                 return
             QApplication.clipboard().setText(grid)
-            self.status.setText(f"Grid square {grid} copied.")
+            self.tell(f"Grid square {grid} copied.")
 
         def save(self):
             t = self.gps.current_fix() if self.gps else None
             if t is None:
-                self.status.setText("A live GPS fix is needed to save a waypoint.")
+                self.tell("A live GPS fix is needed to save a waypoint.")
                 return
             try:
                 path = save_waypoint(t)
             except OSError:
                 # A failed directory sync can follow a successful append.
-                self.status.setText("Waypoint save unconfirmed. Check the file before retrying.")
+                self.tell("Waypoint save unconfirmed. Check the file before retrying.")
                 return
-            self.status.setText(f"Waypoint saved to {path}" if path else "No position to save.")
+            self.tell(f"Waypoint saved to {path}" if path else "No position to save.")
             if path:
                 win.gps_track_page.load_waypoints()
 

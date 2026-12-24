@@ -6,12 +6,16 @@ most once a minute and only while it is showing. Requests run on worker threads.
 
 Your position leaves only on Find me, rounded to two decimals. Sending signals has its own switch on the page. It is
 off each time the app starts, and it reports only counts the app already has.
+
+A place and the world's moments are remembered in the encyclopedia on this device as they are shown. Look up on
+Wikipedia is the only thing here that asks another site, and it sends only the place's name.
 """
 import json
 import os
 import threading
+from datetime import datetime
 
-from ops_agent import together
+from ops_agent import encyclopedia, together
 
 from . import together_views
 
@@ -27,6 +31,10 @@ KIWI_CREDIT = "Receivers from the public KiwiSDR list, each run by its owner."  
 CLOSE_SECONDS = 3                       # how long closing the app waits for the last signal to be removed
 START = "Type a place and press Search, or press Find me. Nothing is sent until you press one."
 COMPARE = "Open a place first. Then search for another, highlight it and press Compare."
+LOOK_FIRST = "Open a place first, then save it or look it up."
+NOT_FOUND = "Wikipedia gave no page for this place. It may have none, or the network may be down."
+SILENCE = "Radio silence is on, so nothing is fetched."
+NOT_SAVED = "That could not be saved. Check that the disk is not full."
 LISTEN = "Open a place first, then choose stations or receivers to see the nearest ones."
 ABOUT_SIGNALS = ("A signal tells Together what this uConsole can hear: counts only, at the place you pick here. It never "
                  "holds a name, an id, a message or your position. It is off until you press Start, and off again when "
@@ -102,14 +110,34 @@ def signal_readings(win, share):
     return out
 
 
+def wikipedia_names(place):
+    """What to ask Wikipedia for, best first: a town's own name, then the name with its country."""
+    town = place["label"].split(",")[0].strip()
+    return list(dict.fromkeys([place["label"]] if place["key"].startswith("country:") else [town, place["label"]]))
+
+
+def look_up(place, get=None):
+    """The Wikipedia summary of a place from Together, saved, or None. A town of the same name elsewhere is refused.
+    Worker thread."""
+    town = not place["key"].startswith("country:") and place["lat"] is not None
+    near = (place["lat"], place["lon"]) if town else None
+    for name in wikipedia_names(place):
+        found = encyclopedia.fetch_wikipedia(name, get=get, near=near)
+        if found:
+            return found
+    return None
+
+
 def hidden(win):
     return bool(getattr(win, "presentation_suspended", False))
 
 
-def build(win, nearest=None, views=None, confirm=None, open_link=None, where=None, resolve=None):
+def build(win, nearest=None, views=None, confirm=None, open_link=None, where=None, resolve=None,
+          wikipedia=None):
     """The page. `nearest(lat, lon)` answers Find me with (place, note), where place has a key and a label: it is
     Together's own lookup unless another, such as one that works with no network, is given. It is only ever handed a
-    position already rounded to two decimals. `views` is VIEWS unless given. The other arguments are for tests."""
+    position already rounded to two decimals. `views` is VIEWS unless given. The other arguments are for tests:
+    `wikipedia(url)` stands in for the request to Wikipedia."""
     from PyQt6.QtCore import QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
     from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                  QPlainTextEdit, QStackedWidget, QVBoxLayout, QWidget)
@@ -151,7 +179,7 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
                     self.done.emit(name, turn, then, result)
                 except RuntimeError:                        # the app has closed since
                     pass
-            thread = threading.Thread(target=run, daemon=True)
+            thread = threading.Thread(target=run, name=name, daemon=True)
             thread.start()
             return thread
 
@@ -276,7 +304,15 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
             self.words = Words()
             self.words.setAccessibleName("The place")
             self.words.setPlainText(START)
-            body.addWidget(self.words, 1)
+            read = QVBoxLayout()
+            read.addWidget(self.words, 1)
+            row = QHBoxLayout()
+            self.save_b, self.wiki_b = keys(row, "Save to encyclopedia", "Look up on Wikipedia")
+            self.save_b.clicked.connect(self.save_shown)
+            self.wiki_b.clicked.connect(self.look_up_shown)
+            row.addStretch(1)
+            read.addLayout(row)
+            body.addLayout(read, 1)
             lay.addLayout(body, 1)
             if self.kept["place"]:
                 self.show_found([self.kept["place"]])
@@ -417,6 +453,7 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
                 if not visiting:
                     self.kept["place"] = {"key": card.key, "label": card.label}
                     keep.write(place=self.kept["place"])
+                    self.remember(card.label, together.card_text(card))
             self.jobs.start("place", lambda: client.card(place["key"]), show)
 
         def show_card(self, card):
@@ -429,6 +466,45 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
             for view in self.views:
                 if callable(getattr(view, "set_place", None)):
                     view.set_place(together.place_of(card.place["place"]))
+
+        # ---- the encyclopedia on this device
+        def remember(self, title, text):
+            """Off the screen's thread, since it writes a file."""
+            self.jobs.start("remember " + title, lambda: encyclopedia.remember(title, text), lambda _: None)
+
+        def save_shown(self):
+            card = self.card
+            if card is None:
+                self.say(LOOK_FIRST)
+                return
+            text = together.card_text(card)
+            self.jobs.start("save", lambda: encyclopedia.save(card.label, text, "together"), lambda entry: self.say(
+                f"{card.label} is saved in the encyclopedia, as it is now." if entry else NOT_SAVED))
+
+        def look_up_shown(self):
+            """The summary of the open place, shown above what Together says about it, and saved."""
+            card = self.card
+            if card is None:
+                self.say(LOOK_FIRST)
+                return
+            if encyclopedia.silenced():
+                self.say(SILENCE)
+                return
+            place = together.place_of(card.place["place"])
+            self.say(f"Asking Wikipedia about {card.label}...")
+
+            def show(entry):
+                if self.card is not card:                   # another place was opened since
+                    self.say(f"{entry['title']} is saved in the encyclopedia." if entry else "")
+                    return
+                if not entry:
+                    self.say(NOT_FOUND)
+                    return
+                self.words.setPlainText("\n".join([
+                    entry["title"], "", entry["text"], "", f"From Wikipedia, CC BY-SA 4.0: {entry['url']}", "", "",
+                    together.card_text(card)]))
+                self.say(f"{entry['title']} is saved in the encyclopedia.")
+            self.jobs.start("wikipedia", lambda: look_up(place, wikipedia), show)
 
         # ---- the kit test borrows the page
         def visit(self):
@@ -494,6 +570,10 @@ def build(win, nearest=None, views=None, confirm=None, open_link=None, where=Non
                 if answer is None:
                     return
                 rows = together.moment_rows(answer.data)
+                if rows and not answer.note and self.aside is None:
+                    self.remember(f"World moments, {datetime.now():%d %B %Y}", "\n".join(
+                        ["  ".join(x for x in (r["time"], r["text"]) if x) for r in rows] +
+                        ["", "Credits", *together.credit_lines(answer.data)]))
                 fill(self.world, [("  ".join(x for x in (r["time"], r["text"]) if x),
                                    {"key": r["key"], "label": r["label"]}) for r in rows], 44)
                 service.latest = together.latest_moment(answer.data) or service.latest

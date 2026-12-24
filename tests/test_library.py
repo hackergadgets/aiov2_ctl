@@ -531,7 +531,7 @@ def test_the_shelf_names_the_missing_package():
     notes = library_panel.missing_notes(books, False, False)
     assert "poppler-utils" in notes[0] and "python3-libzim" in notes[1]
     assert library_panel.missing_notes(books, True, True) == [] == library_panel.missing_notes([], False, False)
-    assert "Settings > Platform" in library_panel.shelf_note([], 0, False, [])
+    assert "Settings > Tabs" in library_panel.shelf_note([], 0, False, [])
 
 
 def test_the_tab_is_off_until_asked_for_and_the_wiki_keeps_its_place():

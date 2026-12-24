@@ -6,7 +6,7 @@ import pytest
 from ops_agent import together as tg
 from ops_gui import kit_test as kt, together_check as tc
 from tests.test_kit_test import window  # noqa: F401
-from tests.test_together import PLACES, Site
+from tests.test_together import PLACES, Site, written
 
 pytest.importorskip("PyQt6")
 
@@ -22,6 +22,7 @@ def tab_on(monkeypatch):
 def ready(tab_on, window, tmp_path, monkeypatch):  # noqa: F811
     """The real window with the Together tab on and a stand-in for the site."""
     from ops_gui import together_panel
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))         # an opened place is remembered there
     site = Site()
     cities = [dict(PLACES["city:1"], key=c["key"], label=c["label"]) for c in tc.CITIES]
     for city in cities:
@@ -38,6 +39,7 @@ def ready(tab_on, window, tmp_path, monkeypatch):  # noqa: F811
     page = window.win.pages.get("Together")
     if hasattr(page, "stop"):
         page.stop()
+    written()
 
 
 def run(window, group="TOGETHER"):  # noqa: F811

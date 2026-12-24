@@ -4,6 +4,7 @@ import json
 import queue
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -72,6 +73,29 @@ def test_the_mouth_follows_the_sound_and_a_hush_stops_both():
         time.sleep(.005)
     assert not speaker.busy() and speaker.mouth() == "rest"
     speaker.close()
+
+
+@pytest.mark.parametrize(("broken", "used", "fault"), [
+    ((), ["paplay"], ""), (("paplay",), ["paplay", "pw-play"], ""),
+    (("paplay", "pw-play"), ["paplay", "pw-play"], "The voice could not be played with paplay or pw-play. Check the sound output.")])
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_sound_player_that_fails_gives_way_to_the_next_once(broken, used, fault, starts):
+    asked = []
+
+    class Fails(Player):
+        def wait(self, *_):
+            self.returncode = 1
+            return 1
+
+    def popen(argv, **keys):
+        name = Path(argv[0]).name
+        asked.append(name)
+        if name in broken and not starts:
+            raise OSError("gone")
+        return (Fails if name in broken else Player)(argv, **keys)
+    speaker = voice.Voice(which=lambda name: "/usr/bin/" + name, popen=popen, make=lambda line, sound: (8000, [], b"\0\0" * 80))
+    speaker._speak(speaker.turn, "Hello.")
+    assert asked == used and speaker.fault == fault
 
 
 def test_a_broken_maker_is_no_voice_rather_than_an_error():
@@ -219,8 +243,8 @@ def test_dots_run_only_where_something_moves_and_the_way_it_moves(win):
 class Ears:
     made = []
 
-    def __init__(self, talking):
-        self.talking, self.heard, self.on = talking, queue.Queue(), False
+    def __init__(self, talking, playing=lambda: 0.0):
+        self.talking, self.playing, self.heard, self.on = talking, playing, queue.Queue(), False
         Ears.made.append(self)
 
     def start(self):
@@ -354,6 +378,7 @@ def test_the_keys_fade_when_nothing_moves_and_his_face_comes_down_to_the_middle(
         head.step()
     assert view.faded() and not view.veil.isVisible() and not view.ring.isVisible()
     assert not any(view.rect().intersects(key.geometry()) for key in view.big_keys())
+    assert view.data_key in view.big_keys() and not view.rect().intersects(view.data_key.geometry())       # Data goes with the rest
     low, u = head.eyes()[0].top(), head.unit()
     assert low > high and abs(head.case().top() + head.drop() + 27 * u - head.height() // 2) <= 1      # in the middle now
     assert head.brain() == brain and head.roots().left() == roots.left() and head.mouth_rect().top() - mouth.top() == low - high
@@ -404,7 +429,7 @@ def test_an_assistant_that_is_not_ready_offers_the_way_there(win, monkeypatch): 
     for reply in (sa.Reply(False, sa.NEEDS_SIGN_IN["claude"], "claude", setup="claude"), sa.Reply(False, sa.NO_LOCAL, setup=sa.LOCAL),
                   sa.Reply(False, sa.NOBODY, setup=sa.ANY)):
         view.replied(reply)
-    assert went == ["claude", "local", "local"] and [title for title, _ in asked] == ["Set up Claude Code?", "Set up the local model?"]
+    assert went == ["claude", "local", "local"] and [title for title, _ in asked] == ["Set up Claude Code?", "Set up Local AI?"]
     monkeypatch.setattr(sa, "state", lambda name: "missing")
     view.picker.setCurrentIndex(view.picker.findData("codex"))            # choosing it is enough to be asked
     assert settle(lambda: went[-1] == "codex")
@@ -549,7 +574,164 @@ def test_the_radio_gives_way_to_the_person(win, chat, monkeypatch):  # noqa: F81
     chat.ask_aloud("Shall I turn the GPS rail on?", lambda _yes: None)
     chat.duck()
     chat.converse()
-    assert [levels[0], levels[1], levels[2], levels[-1]] == [sv.IN_CHAT, sv.TALKED_OVER, 0.0, 1.0] and chat.pending is None
+    assert [levels[0], levels[1], levels[2], levels[-1]] == [sv.IN_CHAT, sv.TALKED_OVER, sv.YES_OR_NO, 1.0] and chat.pending is None
+    assert 0 < sv.YES_OR_NO < sv.TALKED_OVER < sv.HIS_TURN < sv.IN_CHAT < 1
+
+
+def test_the_radio_waits_a_moment_before_it_comes_back(win, chat, monkeypatch):  # noqa: F811
+    import ops_gui.squelch_control as control
+    chat.timer.stop()
+    levels, now, person, his = [], [1000.0], [False], [False]
+    monkeypatch.setattr(control, "duck", lambda _win, part: levels.append(part), raising=False)
+    monkeypatch.setattr(sv, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(Ears.made[0], "speaking", lambda: person[0])
+    monkeypatch.setattr(chat, "talking", lambda: his[0])
+
+    def after(seconds, someone=False, him_too=False):
+        now[0] += seconds
+        person[0], his[0] = someone, him_too
+        chat.duck()
+        return levels[-1]
+    assert after(1) == sv.IN_CHAT and after(.1, True) == sv.TALKED_OVER                    # down at once
+    assert after(.2) == sv.TALKED_OVER and after(.1, True) == sv.TALKED_OVER               # a gap between words
+    assert after(sv.HOLD_S - .1) == sv.TALKED_OVER and after(.2) == sv.IN_CHAT
+    assert after(.1, False, True) == sv.HIS_TURN and after(.1, True, True) == sv.TALKED_OVER
+    assert after(.1) == sv.TALKED_OVER
+    chat.duck(over=True)
+    assert levels[-1] == 1.0                                                              # finished, so no waiting
+
+
+def test_the_radio_drops_for_his_voice_outside_a_conversation_and_returns_on_closing(win, monkeypatch):  # noqa: F811
+    import ops_gui.squelch_control as control
+    levels = []
+    monkeypatch.setattr(control, "duck", lambda _win, part: levels.append(part), raising=False)
+    view = sv.open(win)
+    view.timer.stop()
+    monkeypatch.setattr(view, "talking", lambda: True)
+    view.duck()
+    assert levels[-1] == sv.HIS_TURN
+    view.stop()
+    assert levels[-1] == 1.0
+
+
+def test_the_radio_choice_scales_the_levels_and_is_saved(win, chat):  # noqa: F811
+    from PyQt6.QtWidgets import QComboBox
+
+    from ops_gui import data
+    assert "squelch_radio" in data.SETTINGS_SCHEMA and chat.radio_wanted() == sv.IN_CHAT
+    win.goto_settings("Accessibility")
+    QApplication.processEvents()
+    box = next(b for b in win.findChildren(QComboBox) if b.accessibleName() == "Radio under the conversation")
+    assert box.currentText() == "Balanced" and "squelch_radio" not in data.load_settings()
+    levels = {}
+    for name in ("Loud", "Quiet"):
+        box.setCurrentText(name)
+        assert data.load_settings()["squelch_radio"] == name.lower()
+        view = sv.open(win)
+        view.ears = Ears(lambda: False)
+        levels[name] = view.radio_wanted()
+    assert levels == {"Loud": sv.IN_CHAT * 1.6, "Quiet": sv.IN_CHAT * .5}
+    win.settings["squelch_radio"] = ["odd"]
+    assert sv.saved_radio(win.settings) == "balanced"
+
+
+def test_his_ears_are_told_how_loud_the_kit_is(win, chat, monkeypatch):  # noqa: F811
+    import ops_gui.squelch_control as control
+    monkeypatch.setattr(control, "sounding", lambda _win: .05, raising=False)
+    chat.duck()
+    assert Ears.made[0].playing() == pytest.approx(.05)
+    monkeypatch.setattr(chat, "talking", lambda: True)
+    win.settings["squelch_volume"] = 40
+    assert Ears.made[0].playing() == pytest.approx(.05 + sv.VOICE_LOUDNESS / 2)
+
+
+def gated(sound, played, talking=False, leak=ears.LEAK):
+    """The moments at which something starts, in a microphone hearing `sound` while the kit plays at `played`."""
+    turns, starts = ears.Turns(), []
+    turns.leak = leak
+    for i, at in enumerate(range(0, len(sound) - ears.FRAME, ears.FRAME)):
+        if isinstance(turns.feed(sound[at:at + ears.FRAME], talking, played(at / 16000) if callable(played) else played), str):
+            starts.append(i / 50)
+    return starts
+
+
+@pytest.mark.parametrize("leak", [ears.LEAK, ears.PLAIN_LEAK])
+def test_a_radio_alone_is_not_a_person_and_a_voice_over_it_is(leak):
+    played = .06
+    in_mic = played * leak * .8 / .41                                     # speech() has a level of .41 of its size
+    radio = np.concatenate([room(1), speech(3, in_mic)])
+    assert gated(radio, 0.0, leak=leak), "the radio would have counted"
+    assert gated(radio, lambda t: played if t >= 1 else 0.0, leak=leak) == []
+    both = radio.astype(int)
+    both[32000:48000] += speech(1, in_mic * 5)
+    starts = gated(both, lambda t: played if t >= 1 else 0.0, leak=leak)
+    assert len(starts) == 1 and 2 < starts[0] < 2.4
+
+
+def test_the_radio_coming_back_up_is_not_a_person_even_where_it_is_louder_than_expected():
+    loud = ears.LEAK * 2                                                  # this room lets in twice what was allowed for
+    low, high = .03, .12
+    sound = np.concatenate([speech(6, low * loud / .41), speech(2, high * loud / .41)])
+    turns = ears.Turns()
+    turns.room = low * loud                                               # learned while it was low
+    found = [turns.feed(sound[at:at + ears.FRAME], False, low if at < 96000 else high) for at in range(0, len(sound), ears.FRAME)]
+    assert not any(isinstance(f, str) for f in found)
+
+
+def test_his_own_voice_does_not_stop_him_and_a_louder_person_does():
+    played = sv.VOICE_LOUDNESS
+    own = speech(3, played * ears.LEAK / .41)
+    assert gated(np.concatenate([room(1), own]), lambda t: played if t >= 1 else 0.0, True) == []
+    both = own.astype(int)
+    both[16000:] += speech(2, 4000)
+    assert gated(both, played, True)
+
+
+class Process:
+    """A made-up program: `sound` is all it will ever put out."""
+
+    def __init__(self, argv, sound=b""):
+        self.argv, self.stdout, self.ended = argv, io.BytesIO(sound), 0
+
+    def poll(self):
+        return 0 if self.ended else None
+
+    def send_signal(self, _signal):
+        self.ended += 1
+
+    def wait(self, _seconds=None):
+        return 0
+
+
+@pytest.mark.parametrize("case", ["works", "no pipewire", "never ready", "no pactl", "will not start"])
+def test_the_echo_canceller_is_used_once_when_it_is_there_and_never_missed(case, monkeypatch):
+    monkeypatch.setattr(ears, "CANCEL_WAIT_S", .15)
+    made, asked = [], []
+
+    def popen(argv, **_options):
+        if case == "will not start" and argv[0] == "pipewire":
+            raise OSError("no")
+        made.append(Process(argv, bytes(ears.FRAME * 2 * 30)))
+        return made[-1]
+
+    def run(argv, **_options):
+        asked.append(argv)
+        if case == "no pactl":
+            raise FileNotFoundError(argv[0])
+        return SimpleNamespace(stdout=ears.SOURCE.encode() if case == "works" else b"alsa_input.usb")
+    listener = ears.Ears(which=lambda name: None if case == "no pipewire" and name == "pipewire" else name, popen=popen, run=run)
+    ready = []
+    monkeypatch.setattr(listener, "_take", lambda _frame: ready.append([p.ended for p in made if p.argv[0] == "pipewire"]))
+    listener._listen()
+    filters = [p for p in made if p.argv[0] == "pipewire"]
+    recorders = [p for p in made if p.argv[0] == "parecord"]
+    assert len(filters) == (0 if case in ("no pipewire", "will not start") else 1) and all(p.ended == 1 for p in made)
+    assert listener.clear is (case == "works") and listener.folder is None
+    assert ["--device=" + ears.SOURCE in p.argv for p in recorders] == ([False, True] if case == "works" else [False])
+    assert ready and ready[0] == ([0] if case == "works" else [1] * len(filters))          # a failed one is gone before listening
+    assert listener.turns.leak == (ears.LEAK if case == "works" else ears.PLAIN_LEAK)
+    assert all(argv[1:] == ["list", "short", "sources"] for argv in asked)                 # it never changes a sound setting
+    assert [kind for kind, _ in list(listener.heard.queue)] == ["lost"]                    # only as the made-up microphone ran out
 
 
 @pytest.mark.parametrize(("words", "want"), [("Yes.", True), ("Yeah, go ahead", True), ("OK", True), ("No", False), ("No thanks", False),

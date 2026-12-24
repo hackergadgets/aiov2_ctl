@@ -118,7 +118,7 @@ def test_broker_change_does_not_reuse_credentials_or_position():
 
 
 @pytest.mark.parametrize("stop_by", ["button", "host", "gps", "position"])
-def test_platform_is_idle_until_explicit_start(monkeypatch, stop_by):
+def test_network_page_is_idle_until_explicit_start(monkeypatch, stop_by):
     from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
     from ops_gui import settings_sections
     app = QApplication.instance() or QApplication([])
@@ -147,9 +147,9 @@ def test_platform_is_idle_until_explicit_start(monkeypatch, stop_by):
         controls[title] = control
         column.addWidget(control)
 
-    settings_sections.build_platform(win, lambda: (root, layout), lambda parent: (layout, layout),
-                                     lambda name, parent: layout, switch, setting,
-                                     lambda text, muted=False: QLabel(text), QPushButton)
+    settings_sections.build_network(win, lambda: (root, layout), lambda parent: (layout, layout),
+                                    lambda name, parent: layout, switch, setting,
+                                    lambda text, muted=False: QLabel(text), QPushButton)
     assert not controls["Publish"].isEnabled()
     controls["MQTT and Home Assistant"].click()
     controls["Publish"].click()

@@ -17,7 +17,7 @@ def every_tab():
                           everything=True, shortcuts=True, tools=True, wiki=True, apps=True, ghost=True,
                           iga=True, power=True, media=True, terminal=True, radio=True,
                           decoders=True, transmit=True, satellites=True, favourites=True,
-                          files=True, offline_maps=True, webaccess=True, tool_index=True, occupancy=True,
+                          files=True, webaccess=True, occupancy=True,
                           comms_plan=True, library=True, together=True, open_windows=True)
 
 
@@ -49,7 +49,7 @@ class IconParityTests(unittest.TestCase):
             seen[art] = name
 
     def test_no_icon_entry_is_left_over_for_a_tab_that_cannot_exist(self):
-        names = set(every_tab())
+        names = set(every_tab()) | set(data.MERGED_TABS)          # a shortcut to a part of a tab still shows its icon
         self.assertEqual(set(data.TAB_ICONS) - names, set())
         self.assertEqual(set(helpview.TAB_ICONS) - names, set())
 

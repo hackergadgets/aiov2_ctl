@@ -17,6 +17,9 @@ file. A mark is where the uConsole was, not where the camera is.
 Live now (off until ticked, and only offered while the Together tab is switched on) shows how many people are on
 to.gether.earth, by coarse place. It asks at most once a minute, and only while the map is showing.
 
+Offline maps (the key under the map) opens the controls that save an area, in place of the map. It was a tab of its
+own once, and its old name still opens it. Going back to the map, or leaving the tab, stops a download.
+
 Everything above build() is pure, so it can be tested without a window. Receive only.
 """
 import collections
@@ -273,7 +276,10 @@ def shared_cache(settings):
 
 
 def wanted(settings):
-    return bool((settings or {}).get("map_tab"))
+    """Whether the Map tab is shown. Anyone who only had Offline maps on, and never chose about the Map, gets the Map:
+    it is where Offline maps is now."""
+    chosen = (settings or {}).get("map_tab")
+    return bool((settings or {}).get("offline_tiles") if chosen is None else chosen)
 
 
 def save_setting(win, key, value):
@@ -288,7 +294,7 @@ def build(win):
     from PyQt6.QtCore import QObject, QPointF, QRect, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
     from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                                 QPushButton, QVBoxLayout, QWidget)
+                                 QPushButton, QStackedWidget, QVBoxLayout, QWidget)
     from ops_agent import ais, aprs
 
     from . import coverage, style, tiles_panel
@@ -581,8 +587,9 @@ def build(win):
             self.update()
             self.remember()
 
-    page = QWidget()
-    outer = QVBoxLayout(page)
+    page, view = QStackedWidget(), QWidget()        # the map, and in its place Offline maps once it is opened
+    page.addWidget(view)
+    outer = QVBoxLayout(view)
     bar = QHBoxLayout()
     canvas = Canvas()
 
@@ -676,7 +683,7 @@ def build(win):
     flock_btn = QPushButton("Flock sightings")
     flock_btn.setCheckable(True)
     flock_btn.setChecked((win.settings or {}).get("map_flock") is True)
-    flock_btn.setToolTip("Mark where the Flock camera watch heard a possible camera. It stays on this uConsole.")
+    flock_btn.setToolTip("Mark where the Flock camera watch heard a possible camera. The list is kept on this uConsole.")
 
     def toggle_ground(on):
         canvas.set_covering(on)
@@ -815,9 +822,39 @@ def build(win):
     controls.addWidget(satellite_btn)
     controls.addWidget(ground_btn)
     controls.addWidget(flock_btn)
-    controls.addWidget(tiles_panel.download_button(
-        win, page, lambda: (canvas.view["lat"], canvas.view["lon"])), 1)
+    offline_btn = QPushButton("Offline maps")
+    offline_btn.setToolTip("Save the map around its centre, for use with no signal")
+    offline_btn.clicked.connect(lambda: show_offline(True))
+    controls.addWidget(offline_btn, 1)
     outer.addLayout(controls)
+    offline = {}
+
+    def show_offline(on):
+        """Open Offline maps in place of the map, or go back to the map, which stops a running download."""
+        if on and not offline:
+            part = QWidget()
+            lay = QVBoxLayout(part)
+            top = QHBoxLayout()
+            back = QPushButton("Back to map")
+            back.clicked.connect(lambda: show_offline(False))
+            area, activate, deactivate = tiles_panel.build_panel(win, lambda: (canvas.view["lat"], canvas.view["lon"]))
+            top.addWidget(back)
+            top.addSpacing(12)
+            top.addWidget(area.panel.title, 1)      # beside the key, so the progress and its words fit a short screen
+            lay.addLayout(top)
+            lay.setSpacing(0)
+            lay.addWidget(area, 1)
+            style.crisp_fonts(part)
+            page.addWidget(part)
+            offline.update(on=activate, off=deactivate, panel=area.panel)
+            page.offline, page.back_btn = area.panel, back
+        if on != (page.currentWidget() is not view):
+            page.setCurrentIndex(1 if on else 0)
+            offline["on" if on else "off"]()
+        elif not on:
+            return
+        if page.isVisible():
+            (offline["panel"].estimate_btn if on else offline_btn).setFocus()
 
     feed = ais.AisFeed(store)
     work_dir = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "uconsole-ops-map")
@@ -927,7 +964,7 @@ def build(win):
                 canvas.update()
             return
         now = time.monotonic()
-        unseen = not page.isVisible() or getattr(win, "presentation_suspended", False)
+        unseen = not view.isVisible() or getattr(win, "presentation_suspended", False)
         if unseen or live["busy"] or (live["at"] is not None and now - live["at"] < LIVE_EVERY):
             return
         live["at"], live["busy"] = now, True
@@ -967,7 +1004,7 @@ def build(win):
         """Read the saved sightings again on a thread when the file has changed. Nothing is read while the layer or
         the map is off."""
         now = time.monotonic()
-        if (not flock_btn.isChecked() or not page.isVisible() or sightings["busy"]
+        if (not flock_btn.isChecked() or not view.isVisible() or sightings["busy"]
                 or (sightings["at"] is not None and now - sightings["at"] < FLOCK_EVERY)):
             return
         sightings["at"], sightings["busy"] = now, True
@@ -1029,7 +1066,7 @@ def build(win):
     def tick():
         live_tick()
         flock_tick()
-        if not page.isVisible() and radio["ais"] is None and radio["aprs"] is None and radio["hfdl"] is None:
+        if not view.isVisible() and radio["ais"] is None and radio["aprs"] is None and radio["hfdl"] is None:
             return
         planes = aircraft.read_file(store)
         decoder = getattr(win, "dec_widget", None)
@@ -1055,7 +1092,7 @@ def build(win):
         canvas.update()
 
     def look_for_tracks():
-        if canvas.covering and page.isVisible():
+        if canvas.covering and view.isVisible():
             canvas.read_ground()
 
     refresh_track_radio()
@@ -1077,7 +1114,7 @@ def build(win):
             canvas.update()
             canvas.remember()
 
-    page.go_to = go_to
+    page.go_to, page.show_offline, page.offline_btn = go_to, show_offline, offline_btn
     return page
 
 

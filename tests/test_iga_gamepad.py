@@ -275,6 +275,7 @@ def test_existing_browser_handoff_bounds_the_local_wait(monkeypatch, buffered):
     socket.waitForConnected.return_value = True
     socket.bytesToWrite.return_value = int(buffered)
     monkeypatch.setattr(network, "QLocalSocket", lambda: socket)
+    monkeypatch.setattr(iga_window.single_instance, "ours", lambda _conn: True)     # a stand-in has no user behind it
     name, message = iga_window.launcher_request("https://example.invalid/")
     assert iga_window.single_instance.signal_existing(name, timeout_ms=25, message=message)
     socket.waitForConnected.assert_called_once_with(25)
@@ -291,6 +292,7 @@ def test_direct_link_retries_if_browser_write_is_incomplete(monkeypatch, partial
     network = pytest.importorskip("PyQt6.QtNetwork")
     socket = Mock()
     monkeypatch.setattr(network, "QLocalSocket", lambda: socket)
+    monkeypatch.setattr(iga_window.single_instance, "ours", lambda _conn: True)     # a stand-in has no user behind it
     name, message = iga_window.launcher_request("https://example.invalid/")
     socket.write.return_value = len(message) - int(partial)
     socket.bytesToWrite.return_value = 1

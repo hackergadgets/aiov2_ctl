@@ -420,6 +420,7 @@ def build_panel(win):
             self.toggling, self.toggle_until = None, 0.0
             self.safe_shutdown = safe_shutdown_state()
             self.hover_target, self.hover_level, self.pressed = None, {}, None
+            self.press_target = None                     # what the button went down on, of any kind
             self.anim = QTimer(self)
             self.anim.setInterval(40)
             self.anim.timeout.connect(self.step_hover)
@@ -454,7 +455,7 @@ def build_panel(win):
                 self.timer.stop()
                 self.slow_timer.stop()
                 self.anim.stop()
-                self.hover_target = self.pressed = None
+                self.hover_target = self.pressed = self.press_target = None
                 self.hover_level.clear()
                 self.interface_sample = None
             elif not self.timer.isActive():
@@ -1537,7 +1538,7 @@ def build_panel(win):
         def mousePressEvent(self, event):
             if event.button() != Qt.MouseButton.LeftButton:
                 return
-            target = self.hit(event.position().x(), event.position().y())
+            target = self.press_target = self.hit(event.position().x(), event.position().y())
             if target and target[0] == "interface":
                 self.pressed = target
                 self.update(self.rect_of(target))
@@ -1581,8 +1582,9 @@ def build_panel(win):
                     self.anim.start()
             self.pressed = None
             x, y = event.position().x(), event.position().y()
-            target = self.hit(x, y)
-            if target is not None:
+            target, began = self.hit(x, y), self.press_target
+            self.press_target = None
+            if target is not None and target == began:      # a slip onto another control does nothing
                 self.activate(target)
 
     return Home()

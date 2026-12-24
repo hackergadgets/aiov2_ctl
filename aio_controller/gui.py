@@ -16,7 +16,7 @@ from .desktop import (
     shared_status
 )
 from .devices import companions_summary_line
-from .gpio import GpioController
+from .gpio import GpioController, usb_rail_on_guarded
 from .install import (
     FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, SD_FIRST_BOOT_ORDER,
     check_update_available, file_stamp, finish_prompt_due, get_boot_order, installer_window_open,
@@ -189,13 +189,36 @@ def themed_panel(panel: object, module: Callable[[str], object] | None = None, a
     return True
 
 
+def tray_set_rail(feature: str, checked: bool, notify: Callable[[str], object]) -> int:
+    """Switch one rail as the command line does: USB goes on through its brown-out guard, which can take seconds."""
+    if feature == "USB" and checked:
+        return usb_rail_on_guarded(notify)
+    return GpioController.set_feature(feature, checked)
+
+
+def tray_work(work: Callable[[], object], finish: Callable[[typing.Any], object],
+              post: Callable[[Callable[[], object]], object]) -> threading.Thread:
+    """Do slow work on its own thread, then hand `finish` its result through `post`, which runs it on the tray's own.
+    Work that raised gives None."""
+    def run() -> None:
+        try:
+            result = work()
+        except Exception as exc:
+            print(f"Tray: {exc}", file=sys.stderr)
+            result = None
+        post(lambda: finish(result))
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
 def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object],
                      later: Callable[[int, Callable[[], None]], object],
                      switch: Callable[[str, bool], int] | None = None,
                      missing: Callable[[str], str | None] | None = None) -> int:
     """Switch a rail from the tray. After switching one on, look once for its device a few seconds later and
     tell the user if it has not turned up: the pin being on is not the device being there."""
-    status = (switch or GpioController.set_feature)(feature, checked)
+    status = switch(feature, checked) if switch else tray_set_rail(feature, checked, notify)
     if checked and status == 0:
         def look() -> None:
             note = (missing or rail_missing_note)(feature)
@@ -331,14 +354,35 @@ def run_gui() -> None:
     update_action.setEnabled(False)
 
 
+    class TrayReply(QObject):
+        ready = pyqtSignal(object)
+
+    # Slow commands run on a thread of their own. What they have to show comes back here, to the tray's thread.
+    tray_reply = TrayReply()
+    tray_reply.ready.connect(lambda call: call(), Qt.ConnectionType.QueuedConnection)
+    post = tray_reply.ready.emit
+
     def rail_notice(note: str) -> None:
         tray.showMessage("AIOv2 rail", note, QSystemTrayIcon.MessageIcon.Warning, 15000)
+
+    def switch_rail(f: str, checked: bool) -> None:
+        controls = (actions[f], checkboxes[f])
+        for control in controls:
+            control.setEnabled(False)
+
+        def finish(_status: object) -> None:
+            for control in controls:
+                control.setEnabled(True)
+            refresh(force=True)
+
+        tray_work(lambda: tray_switch_rail(f, checked, lambda note: post(lambda: rail_notice(note)),
+                                           lambda ms, look: post(lambda: QTimer.singleShot(ms, look))), finish, post)
 
     for f in GPIO_MAP:
         a = QAction(f)
         a.setCheckable(True)
         a.triggered.connect(
-            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
+            lambda checked, f=f: switch_rail(f, checked)
         )
         menu.addAction(a)
         actions[f] = a
@@ -352,19 +396,24 @@ def run_gui() -> None:
         a.setCheckable(True)
         def on_boot_toggled(checked: bool, f: str = f) -> None:
             state = "on" if checked else "off"
-            rc = call_command(
+            boot_menu.menuAction().setEnabled(False)
+
+            def finish(rc: int | None) -> None:
+                boot_menu.menuAction().setEnabled(True)
+                if rc != 0:
+                    tray.showMessage(
+                        "AIOv2 Boot Rails",
+                        "Boot rail changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
+                        QSystemTrayIcon.MessageIcon.Warning,
+                        5000,
+                    )
+                refresh()
+
+            tray_work(lambda: call_command(
                 ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-rail", f, state],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-            )
-            if rc != 0:
-                tray.showMessage(
-                    "AIOv2 Boot Rails",
-                    "Boot rail changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    5000,
-                )
-            refresh()
+            ), finish, post)
 
         a.triggered.connect(on_boot_toggled)
         boot_menu.addAction(a)
@@ -392,27 +441,32 @@ def run_gui() -> None:
         a = QAction(text)
         a.setCheckable(True)
         def on_boot_device_selected(checked: bool, mode: str = mode) -> None:
-            rc = call_command(
+            boot_device_menu.menuAction().setEnabled(False)
+
+            def finish(rc: int | None) -> None:
+                boot_device_menu.menuAction().setEnabled(True)
+                if rc != 0:
+                    tray.showMessage(
+                        "AIOv2 Boot Device",
+                        "Boot device changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
+                        QSystemTrayIcon.MessageIcon.Warning,
+                        5000,
+                    )
+                else:
+                    tray.showMessage(
+                        "AIOv2 Boot Device",
+                        "Boot order updated. Reboot for it to take effect.",
+                        QSystemTrayIcon.MessageIcon.Information,
+                        5000,
+                    )
+                refresh_boot_device()
+
+            tray_work(lambda: call_command(
                 ["sudo", "-n", "/usr/local/bin/aiov2_ctl", "--boot-device", mode],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-            )
-            if rc != 0:
-                tray.showMessage(
-                    "AIOv2 Boot Device",
-                    "Boot device changes need permission. Run once: sudo aiov2_ctl --setup-sudoers",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    5000,
-                )
-            else:
-                tray.showMessage(
-                    "AIOv2 Boot Device",
-                    "Boot order updated. Reboot for it to take effect.",
-                    QSystemTrayIcon.MessageIcon.Information,
-                    5000,
-                )
-            refresh_boot_device()
+            ), finish, post)
 
         a.triggered.connect(on_boot_device_selected)
         boot_device_group.addAction(a)
@@ -543,7 +597,7 @@ def run_gui() -> None:
     for f in GPIO_MAP:
         cb = QCheckBox(f)
         cb.toggled.connect(
-            lambda checked, f=f: tray_switch_rail(f, checked, rail_notice, QTimer.singleShot)
+            lambda checked, f=f: switch_rail(f, checked)
         )
         layout.addWidget(cb)
         checkboxes[f] = cb
@@ -565,11 +619,17 @@ def run_gui() -> None:
         return seen[1], seen[2]
 
     def change_service(action: str, name: str) -> None:
-        if GpioController._run_service(action, name) != 0:
-            tray.showMessage("AIOv2 App Services",
-                             f"Could not {action} {name}. Check service status and sudoers permissions.",
-                             QSystemTrayIcon.MessageIcon.Warning, 5000)
-        service_changed(name)
+        app_services_menu.menuAction().setEnabled(False)
+
+        def finish(rc: int | None) -> None:
+            app_services_menu.menuAction().setEnabled(True)
+            if rc != 0:
+                tray.showMessage("AIOv2 App Services",
+                                 f"Could not {action} {name}. Check service status and sudoers permissions.",
+                                 QSystemTrayIcon.MessageIcon.Warning, 5000)
+            service_changed(name)
+
+        tray_work(lambda: GpioController._run_service(action, name), finish, post)
 
     def service_changed(name: str) -> None:
         # The user just started or stopped it: forget the old answer.

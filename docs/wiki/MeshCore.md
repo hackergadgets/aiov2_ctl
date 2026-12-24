@@ -6,7 +6,7 @@ MeshCore is a second mesh engine for the LoRa radio, offered inside the [LoRa ta
 
 MeshCore is not shown until you ask for it:
 
-1. **Offer it at all.** Settings > Platform has a `meshcore_engine` gate. Off (the default), the LoRa tab is Meshtastic only and nothing changes.
+1. **Offer it at all.** Settings > Mesh and GPS has a `meshcore_engine` gate. Off (the default), the LoRa tab is Meshtastic only and nothing changes.
 2. **Choose it in the tab.** With the gate on, the LoRa tab lets you pick the engine that owns the radio: MeshCore or Meshtastic. The tab shows which one is in charge ("Radio owned by: MeshCore").
 
 One mesh has the radio at a time. Switching to MeshCore stops `meshtasticd` and waits for it to let go of the radio first; switching back starts `meshtasticd` again. The LoRa rail still decides whether the radio runs at all.
@@ -19,7 +19,7 @@ As with Meshtastic, receiving is the default. MeshCore runs as a plain companion
 
 Sending has two gates, both off by default:
 
-- A separate `meshcore_send` gate in Settings > Platform must be on before the MeshCore engine may transmit at all. Off, it is listen only.
+- A separate `meshcore_send` gate in Settings > Mesh and GPS must be on before the MeshCore engine may transmit at all. Off, it is listen only.
 - The tab's own **Allow sending** switch, as on the Meshtastic path, has to be turned on each time, because a message goes out over the air.
 
 Until both are on, a send is refused and the tab reports it; nothing goes out. A MeshCore message is at most 133 bytes of text, and the tab says when a message is too long before you send.

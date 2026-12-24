@@ -519,22 +519,3 @@ def build_panel(win, Switch=None):
 
     panel = Favourites()
     return panel, panel.activate, panel.deactivate
-
-
-# =================================================================================================
-# WIRING (for the shared-file registration pass, not done here so no existing file is edited)
-# -------------------------------------------------------------------------------------------------
-# 1. Register beside the Radio tab in ops_gui/app.py, the eager way (this panel has a lifecycle, so it
-#    belongs in self.pages like SDR and Radio, not in page_factories):
-#        from . import favourites_panel
-#        fav_widget, self.favourites_on, self.favourites_off = favourites_panel.build_panel(self, Switch)
-#        self.pages[favourites_panel.TAB] = fav_widget
-#    Gate the tab behind win.flag("favourites_on") (default off) and drive favourites_on()/favourites_off()
-#    from the currentChanged handler exactly like radio_on()/radio_off(), so the slow refresh timer only
-#    runs while the tab is showing.
-# 2. Add the Platform Settings toggle "favourites_on" (default off) in the relevant settings_*.py, and the
-#    tab to ops_gui/resources.CONSUMERS as Favourites: Need() (it needs no hardware and no engine).
-# 3. Icon and help: data.TAB_ICONS["Favourites"] = "notes" (reusing the existing notes bitmap) and
-#    helpview.TAB_PURPOSE["Favourites"] = "Open your saved frequencies, channels and places."
-# 4. Both skins, for free: every colour is read live from style.TOKENS[theme()] in refresh(), which the
-#    Spectral switch rewrites in place, so the list repaints in the Spectral palette with no code here.

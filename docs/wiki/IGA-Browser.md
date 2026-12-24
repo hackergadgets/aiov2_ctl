@@ -21,7 +21,7 @@ feature called `browser`. Either way the installer:
 - adds a start-menu entry, **IGA browser**, that opens its own window. You can also launch it from
   Apps or use `python3 -m ops_gui --iga "https://example.org/"` from the checkout.
 
-Restart the app to see the tab. Settings → IGA → **Open AIO web links in IGA** sends clicked web links
+Restart the app to see the tab. Settings > IGA > **Open AIO web links in IGA** sends clicked web links
 from the wiki and report actions to the standalone browser. This is off by default. Standalone browsing
 uses its own profile, so saved logins, bookmarks and history are separate from the embedded tab.
 

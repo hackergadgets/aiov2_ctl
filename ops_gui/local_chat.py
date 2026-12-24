@@ -12,7 +12,7 @@ from typing import Callable
 MEMINFO = Path("/proc/meminfo")
 REMOTE = "HTTPS"
 CHECK = "Local check"
-TAB = "Local chat"
+TAB = "Local AI"
 PREFERENCE = "local_chat_default"
 DEFAULT_BACKEND = "llama.cpp"
 MODEL_DIR = Path.home() / ".local/share/aiov2_ctl/models"
@@ -344,7 +344,7 @@ def build(win):
     top = QHBoxLayout()
     layout.addLayout(top)
     picker = QComboBox()
-    picker.setAccessibleName("Local model")
+    picker.setAccessibleName("Local AI model")
     picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     top.addWidget(picker, 1)
     refresh = ace_controls.DepthButton("Refresh")
@@ -361,7 +361,7 @@ def build(win):
     options = QHBoxLayout()
     layout.addLayout(options)
     for checkbox, _ in tools:
-        checkbox.setToolTip("Preview this reading before sending it to the local model once.")
+        checkbox.setToolTip("Preview this reading before sending it to Local AI once.")
         options.addWidget(checkbox)
     clear = ace_controls.DepthButton("Clear")
     top.addWidget(clear)
@@ -392,7 +392,7 @@ def build(win):
     row = QHBoxLayout()
     layout.addLayout(row)
     field = QLineEdit()
-    field.setPlaceholderText("Ask the local model")
+    field.setPlaceholderText("Ask Local AI")
     field.setMaxLength(1200)
     field.setProperty("typing_zone", True)
     probe = QComboBox()
@@ -500,7 +500,7 @@ def build(win):
         ready = stamp is not None
         busy(False)
         send.setText("Review…" if remote() else "Send")
-        field.setPlaceholderText("Ask a remote service" if remote() else "Ask the local model")
+        field.setPlaceholderText("Ask a remote service" if remote() else "Ask Local AI")
         if ready and remote():
             status.setText("Remote HTTPS. Review each question before sending. No history or readings.")
         elif ready:
@@ -704,7 +704,7 @@ def build(win):
             return
         if not dialogs.confirm(page, "Change the Ops display setting?\n\n" + context["choice"]
                                + "\n\nOps will also try to save it for the next launch.",
-                               title="Local chat suggestion", yes="Apply once", default="no"):
+                               title="Local AI suggestion", yes="Apply once", default="no"):
             status.setText("Cancelled. No display change.")
             return
         if reviewing != revision or not still_current(context) or win.flag(key) != before:

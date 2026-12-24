@@ -2,9 +2,9 @@
 
 A tab with a card for each open window: its icon, name and title, how long its program has been running and what it costs in processor and memory. Switch to a window or close it from the D-pad.
 
-Off by default. Turn it on in **Settings > Platform > Open windows**, and a **Windows** tab appears.
+Off by default. Turn it on in **Settings > Tabs > Windows**, and a **Windows** tab appears.
 
-**Status.** The Wayland side is written from the published source and documentation of labwc and wlrctl, and tested against sample output. It has not yet been confirmed on a uConsole. The checks at the end of this page are how to confirm it.
+**Status.** On the uConsole's own desktop the page needs `wlrctl`, which the installer's **Open windows** feature adds. On an X11 desktop it needs `wmctrl`. Other desktops may not let a program list the windows. The checks at the end of this page show what yours allows.
 
 ## Using it
 
@@ -101,7 +101,7 @@ Run these in a terminal on the uConsole's own desktop, not over SSH, with a text
    wlrctl toplevel focus app_id:no-such-program; echo "exit $?"
    ```
 
-7. In the app: turn on **Open windows**, open the **Windows** tab, and check the cards against step 3. Then switch and close with the D-pad.
+7. In the app: turn on **Settings > Tabs > Windows**, open the **Windows** tab, and check the cards against step 3. Then switch and close with the D-pad.
 
 On an X11 desktop, steps 3 to 5 become:
 

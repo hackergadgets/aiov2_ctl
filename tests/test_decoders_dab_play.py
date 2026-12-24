@@ -231,3 +231,26 @@ def test_incomplete_broadcast_picture_can_recover_once_per_stamp(monkeypatch):
         widget.close()
         widget.deleteLater()
         app.processEvents()
+
+
+def test_escape_stops_the_station_before_the_window_takes_it_and_only_then(monkeypatch):
+    from PyQt6.QtCore import QEvent, Qt
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    widget, _, deactivate = dp.build_panel(type("W", (), {"theme": "dark", "settings": {}})())
+    try:
+        card = next(c for c in widget.cards if c.spec.key == "dab")
+        card.adapter = dp.DabAdapter(runner=FakeRunner())
+
+        def claimed():
+            event = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+            event.ignore()
+            QApplication.sendEvent(card.stations, event)
+            return event.isAccepted()
+        assert not claimed()                    # nothing playing: Escape is the window's
+        card.adapter.runner.playing = "12B|0xC221"
+        assert claimed()
+    finally:
+        deactivate()
+        widget.close()

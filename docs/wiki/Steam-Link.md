@@ -5,7 +5,7 @@ Set the stream to **1280 × 720 at 60 fps** for the [uConsole's 60 Hz panel](htt
 ## uConsole controls
 
 1. Put the back switch in **gamepad mode**. In keyboard mode the buttons type j, k, u and i.
-2. Turn on **Settings > Platform > uConsole gamepad for Steam**. This is separate from the Wi-Fi hint. Both start off.
+2. Turn on **Settings > Steam > uConsole gamepad for Steam**. This is separate from the Wi-Fi hint. Both start off.
 3. Quit any running Steam client, then open Steam Link or Steam from [Apps](Applications). Check the controller in the client's controller settings before playing.
 
 The D-pad maps to the four digital directions. The face buttons keep their labels, so A confirms and B goes back in games using the usual Xbox layout. X and Y are the game's X and Y actions. Use Steam Input's per-game layout for extra actions or games that need a stick.
@@ -29,7 +29,7 @@ From the checkout in a terminal in your desktop session, run `python3 -B -m ops_
 
 The native Steam Link package can install a downloader first. The check distinguishes that launcher from a local client with executable start and shell files. It also flags a matching Steam Link controller file and any differing face buttons. For a single matching Linux layout it lists missing controls and pairs of reversed D-pad directions on the standard axes or first hat. Check those directions in the client’s controller settings. A saved layout can differ from the Apps mapping. The check cannot tell who created it or which layout a running client will use.
 
-If B and X are swapped, a saved controller layout specific to your firmware can take priority over the standard Apps layout. With **uConsole gamepad for Steam** enabled, you can separately turn on **Settings > Platform > Prefer uConsole buttons in Steam Link**. Quit Steam Link and reopen it from Apps. This switch starts off. It only targets the native `/usr/bin/steamlink` launcher and a single conflicting Linux layout for the detected controller model, firmware and name checksum. Apps supplies the D-pad and face buttons to that launch. Steam, Proton, Flatpaks and the saved controller file stay unchanged. Apps reads the saved layout again on each launch. Changes to the switch or file do not replace a running process’s launch environment. Quit Steam Link completely before reopening it. To use a new custom layout that still differs from Apps, turn the preference off first.
+If B and X are swapped, a saved controller layout specific to your firmware can take priority over the standard Apps layout. With **uConsole gamepad for Steam** enabled, you can separately turn on **Settings > Steam > Prefer uConsole buttons in Steam Link**. Quit Steam Link and reopen it from Apps. This switch starts off. It only targets the native `/usr/bin/steamlink` launcher and a single conflicting Linux layout for the detected controller model, firmware and name checksum. Apps supplies the D-pad and face buttons to that launch. Steam, Proton, Flatpaks and the saved controller file stay unchanged. Apps reads the saved layout again on each launch. Changes to the switch or file do not replace a running process’s launch environment. Quit Steam Link completely before reopening it. To use a new custom layout that still differs from Apps, turn the preference off first.
 
 The mapping travels only in the launch environment of Steam Link and its children. Steam Link itself can still update, check dependencies and write its own logs and settings. Use the read-only check above if you want to inspect readiness without starting it.
 
@@ -39,7 +39,7 @@ For a demo, check A, B, X, Y and all four directions inside Steam Link before st
 
 ## Wi-Fi hint
 
-Enable **Steam Link Wi-Fi hint** in **Settings > Platform**. The suggestion uses its own notification source and needs pop-ups enabled. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.
+Enable **Steam Link Wi-Fi hint** in **Settings > Steam**. The suggestion uses its own notification source and needs pop-ups enabled. Let Ops see the internal Wi-Fi card once with USB powered. Ops remembers the card because it disappears from the radio list when the rail is off. A USB rail alone does not identify a fitted card.
 
 With USB off, running Steam Link or a Remote Play client, or a connected Steam streaming UDP socket, can trigger the hint. The native Pi client can appear as `shell`. Ops checks that its executable matches the local Steam Link client before counting it. It does not read process arguments. An idle discovery socket alone is ignored. Choose **Open rails** to go to Home or **Dismiss** to leave the rail alone. The offer clears when streaming stops, USB comes on or you turn the hint off. Ops never changes power or network settings for you.
 

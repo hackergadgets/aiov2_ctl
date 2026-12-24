@@ -4,14 +4,16 @@ import os
 import pwd
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from . import CONTROLLER_PATH
 from .common import call_command, rerun_with_sudo
 from .config import GPIO_MAP
 from .devices import (
@@ -21,10 +23,9 @@ from .devices import (
 )
 from .gpio import GpioController
 from .install import (
-    _wifi_active_sudoers_present, app_source, feature_installed, install_state, invoking_user,
-    source_repo, wifi_active_home
+    _wifi_active_sudoers_present, feature_installed, install_state, invoking_user, wifi_active_home
 )
-from .status import _ops_gui_module
+from .status import _ops_gui_module, _ops_missing
 from .telemetry import Telemetry
 
 
@@ -47,25 +48,8 @@ _WIFI_ACTIVE_MODES = ("recon", "handshake", "pmkid", "deauth", "wps", "evil-ap",
 
 
 def _wifi_active_import() -> ModuleType | None:
-    """Locate the pure ops_gui.wifi_active module. The installed controller is a lone file, so look beside it
-    (the checkout, for the app and the dev box) and then at the recorded install source."""
-    import importlib
-    bases = [os.path.dirname(CONTROLLER_PATH)]
-    try:
-        s = app_source(source_repo())
-        if s:
-            bases.append(s)
-    except Exception:
-        pass
-    for base in bases:
-        if base and os.path.isdir(os.path.join(base, "ops_gui")):
-            if base not in sys.path:
-                sys.path.insert(0, base)
-            try:
-                return importlib.import_module("ops_gui.wifi_active")
-            except Exception:
-                continue
-    return None
+    """The pure ops_gui.wifi_active module. Root gets it only from the root-owned copy (see rootcode.py)."""
+    return _ops_gui_module("wifi_active")
 
 
 def _wifi_active_installed(state: Mapping[str, Any] | None = None) -> bool:
@@ -115,19 +99,51 @@ def _wifi_active_status(as_json: bool = False) -> int:
     return 0
 
 
-def _wifi_active_left(wa: ModuleType, wait: float = 3.0) -> list[str]:
-    """The child tools still running after the kill, looked for until they are gone or `wait` is up. A tool that
-    cannot be looked for counts as running: a stop is only a stop when it was seen."""
+# Every tool a run starts carries this in its environment, and so does whatever that tool starts, even one that puts
+# itself in the background. It is how a stop finds what this feature started and nothing else.
+WIFI_ACTIVE_MARK = "AIOV2_WIFI_ACTIVE_RUN"
+
+
+def _wifi_active_ours(run: str | None = None, proc: str = "/proc") -> dict[int, str]:
+    """{pid: name} of the processes started by a run (every run, or the one named) that have not ended."""
+    found = {}
+    for entry in Path(proc).iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            marks = [e for e in (entry / "environ").read_bytes().split(b"\0") if e.startswith(WIFI_ACTIVE_MARK.encode() + b"=")]
+            if not marks or (run is not None and marks[0].partition(b"=")[2] != run.encode()):
+                continue
+            name, _, rest = (entry / "stat").read_text(errors="replace").partition("(")[2].rpartition(")")
+            if rest.split()[0] not in ("Z", "X"):
+                found[int(entry.name)] = name
+        except (FileNotFoundError, ProcessLookupError):
+            continue                                    # it ended while being looked at
+    return found
+
+
+def _wifi_active_end(run: str | None = None, wait: float = 1.5) -> None:
+    """Ask what a run started to end, then make it."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in _wifi_active_ours(run):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        end = time.monotonic() + wait
+        while _wifi_active_ours(run) and time.monotonic() < end:
+            time.sleep(0.1)
+
+
+def _wifi_active_left(wait: float = 3.0) -> list[str]:
+    """The names of what is still running after the kill, looked for until it is gone or `wait` is up. When the
+    look itself fails something counts as running: a stop is only a stop when it was seen."""
     end = time.monotonic() + wait
     while True:
-        left = []
-        for tool in wa.CHILD_TOOLS:
-            try:
-                code = call_command(["pgrep", "-x", tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                code = 0
-            if code != 1:
-                left.append(tool)
+        try:
+            left = sorted(set(_wifi_active_ours().values()))
+        except OSError:
+            left = ["a tool that could not be looked for"]
         if not left or time.monotonic() >= end:
             return left
         time.sleep(0.2)
@@ -151,26 +167,50 @@ def _wifi_active_stop(wa: ModuleType | None) -> int:
         rerun_with_sudo(["--wifi-active", "stop"])
         return 1
     iface = MONITOR_IFACE
-    if wa is not None:
-        for step in wa.kill_steps(iface):
-            try:
-                call_command(step, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
+    try:
+        _wifi_active_end()
+    except OSError:
+        pass                                            # said below, by the look afterwards
     monitor_restore(iface)
-    if wa is None:
-        print("STOP NOT CONFIRMED: the list of tools to stop could not be read. Restart the uConsole to be sure.")
-        return 1
-    left, managed = _wifi_active_left(wa), _wifi_active_managed(iface)
-    print(wa.stop_note(iface, left, managed))
+    left, managed = _wifi_active_left(), _wifi_active_managed(iface)
+    if wa is not None:
+        print(wa.stop_note(iface, left, managed))
+    elif left or managed is False:
+        print("STOP NOT CONFIRMED. Switch the USB rail off to cut the radio's power.")
+    else:
+        print("Stopped and checked: nothing started here is running.")
     return 1 if left or managed is False else 0
+
+
+def _wifi_active_owner(who: pwd.struct_passwd) -> tuple[int, int] | None:
+    """Who the run log and the captures belong to when root writes them, or None when this is not root."""
+    return (who.pw_uid, who.pw_gid) if os.geteuid() == 0 else None
+
+
+def _wifi_active_keep(wa: ModuleType, spool: str, folder: str, owner: tuple[int, int] | None) -> list[str]:
+    """Hand the captures a tool wrote over to the person. The tool runs as root and opens its files by name, so it
+    writes in a folder of root's, and the copy goes through the opened captures folder, following no link."""
+    kept = []
+    into = wa.open_folder(folder, owner)
+    try:
+        for name in sorted(os.listdir(spool)):
+            source = os.open(os.path.join(spool, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(source, "rb") as f:
+                if not stat.S_ISREG(os.fstat(source).st_mode):
+                    continue
+                with wa.open_private(into, name, owner) as out:
+                    shutil.copyfileobj(f, out.buffer)
+            kept.append(name)
+    finally:
+        os.close(into)
+    return kept
 
 
 def _wifi_active_refusal(wa: ModuleType, who: pwd.struct_passwd, sub: str, target: str | None, reason: str) -> None:
     """Keep a private line for a run that was refused, beside the runs that were not."""
     started = time.time()
     try:
-        _path, log = wa.open_log(str(Path(wifi_active_home(who.pw_dir)) / "captures"), started)
+        _path, log = wa.open_log(str(Path(wifi_active_home(who.pw_dir)) / "captures"), started, _wifi_active_owner(who))
         with log:
             log.write(wa.log_header_line(started, target or "", sub, "") + "\n")
             log.write(wa.log_event_line("refused", reason=reason) + "\n")
@@ -178,12 +218,12 @@ def _wifi_active_refusal(wa: ModuleType, who: pwd.struct_passwd, sub: str, targe
         print(f"The refusal could not be written to the run log ({exc.strerror or exc}).")
 
 
-def _wifi_active_build(wa: ModuleType, mode: str, opts: Mapping[str, str | bool | None], home: str) -> list[str]:
+def _wifi_active_build(wa: ModuleType, mode: str, opts: Mapping[str, str | bool | None], folder: str) -> list[str]:
     iface = MONITOR_IFACE
     target = opts["target"]
     channel = opts.get("channel")
     client = opts.get("client")
-    prefix = str(Path(wifi_active_home(home)) / "captures" / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
+    prefix = str(Path(folder) / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
     if mode == "recon":
         return wa.airodump_recon_argv(iface, channel or 6, prefix,
                                       bssid=target if wa.norm_mac(target) else None)
@@ -220,7 +260,7 @@ def wifi_active_command(args: Iterable[str] | None) -> int:
         print(WIFI_ACTIVE_USAGE)
         return 2
     if wa is None:
-        print("The wifi-active tools are not available here (ops_gui.wifi_active could not be found).")
+        print(_ops_missing("The wifi-active tools are not available here (ops_gui.wifi_active could not be found)."))
         return 1
     opts = {"authorised": False, "target": None, "target-kind": None, "client": None, "channel": None,
             "count": None, "seconds": None, "ssid": None}
@@ -269,20 +309,23 @@ def wifi_active_command(args: Iterable[str] | None) -> int:
         print("Refused: " + reason)
         _wifi_active_refusal(wa, who, sub, opts["target"], reason)
         return 1
+    spool = tempfile.mkdtemp(prefix="aiov2-wifi-active-", dir="/var/tmp")      # root's alone (mode 0700)
     try:
-        argv = _wifi_active_build(wa, sub, opts, who.pw_dir)
+        argv = _wifi_active_build(wa, sub, opts, spool)
     except wa.Refused as exc:
+        os.rmdir(spool)
         print("Refused: " + str(exc))
         _wifi_active_refusal(wa, who, sub, opts["target"], str(exc))
         return 1
     started = time.time()
     caps = str(Path(wifi_active_home(who.pw_dir)) / "captures")
     try:
-        _path, log = wa.open_log(caps, started)
+        _path, log = wa.open_log(caps, started, _wifi_active_owner(who))
         log.write(wa.log_header_line(started, wa.require_target(auth_state), sub, wa.ACK_PROMPT) + "\n")
         log.write(wa.log_event_line("argv", argv=argv) + "\n")
         log.flush()
     except OSError as exc:
+        os.rmdir(spool)
         print(f"Could not open the run log ({exc}); refusing so nothing runs unlogged.")
         return 1
 
@@ -296,21 +339,34 @@ def wifi_active_command(args: Iterable[str] | None) -> int:
 
     print("Authorised run. " + wa.AUTHORISED_USE_NOTICE)
     print("$ " + " ".join(argv))
-    rc = 1
+    rc, run = 1, os.path.basename(spool)
     try:
-        rc = call_command(argv)
+        rc = call_command(argv, env=dict(os.environ, **{WIFI_ACTIVE_MARK: run}))
     except OSError as exc:
         print(f"Could not run the tool: {exc}")
         note("error", message=str(exc))
     finally:
         try:
             note("stop", exit=rc)
+            try:
+                _wifi_active_end(run)                   # what the tool left in the background goes with it
+            except OSError as exc:
+                print(f"What the tool left running could not be looked for ({exc.strerror or exc}).")
         finally:
             monitor_restore(MONITOR_IFACE)      # a transmit mode always leaves the radio managed and silent
             restored = _wifi_active_managed(MONITOR_IFACE)
             note("cleanup", restored=restored)
             if restored is False:
                 print(f"{MONITOR_IFACE} did not go back to managed mode. Run: sudo aiov2_ctl --wifi-active stop")
+                rc = rc or 1
+            try:
+                kept = _wifi_active_keep(wa, spool, caps, _wifi_active_owner(who))
+                note("captures", files=kept)
+                if kept:
+                    print(f"Saved in {caps}: {', '.join(kept)}")
+                shutil.rmtree(spool)
+            except OSError as exc:
+                print(f"The captures could not be moved ({exc.strerror or exc}). They are still in {spool}.")
                 rc = rc or 1
             try:
                 log.close()
@@ -341,8 +397,7 @@ def _assess_module() -> ModuleType:
 def _assess_registry() -> dict[str, dict[str, Any]]:
     """The saved BSSID registry as a baseline (newest facts per address), or {} when it cannot be read."""
     try:
-        from ops_gui import registry
-        reg = registry.Registry()
+        reg = _ops_gui_module("registry").Registry()
         reg.load()
         return reg.entries
     except Exception:

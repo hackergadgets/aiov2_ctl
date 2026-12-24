@@ -27,7 +27,7 @@ def test_debug_preview_protects_exports_and_explains_deletion(tmp_path, monkeypa
         assert any("on for beta" in lab.text() for lab in debug.findChildren(QLabel))
         win.ask = Mock(return_value=False)
         buttons["Delete"].click()
-        for term in ("Bluetooth", "Everything", "recovery", "CSV", "GPX", "GeoJSON"):
+        for term in ("Bluetooth", "Everything", "recovery", "CSV", "GPX", "GeoJSON", "encyclopedia"):
             assert term in win.ask.call_args.args[0]
         reports.clear_all.assert_not_called()
 

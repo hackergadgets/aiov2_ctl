@@ -631,7 +631,7 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
               everything=False, wiki=False, apps=False, ghost=False, iga=False, power=False,
               media=False, terminal=False, wifi_active=False, map_tab=False, radio=False,
               decoders=False, transmit=False, satellites=False, favourites=False, files=False,
-              offline_maps=False, webaccess=False, tool_index=False, occupancy=False, shortcuts=False,
+              webaccess=False, occupancy=False, shortcuts=False,
               tools=False, comms_plan=False, library=False, open_windows=False, together=False):
     """Tabs in order: Home, Shortcuts, Wi-Fi, Bluetooth, hardware and app tabs, Tools, Everything, Credits,
     Help, the optional add-ons, and Settings last. Bluetooth, like every hardware tab, only while its radio is there (the internal card, on the USB rail).
@@ -675,16 +675,10 @@ def tab_names(snapshot, flipper_shown, marauder_shown=False, home=False, network
     if files:                                  # saved files and quick notes, beside Decoders
         anchor = "Decoders" if "Decoders" in names else None
         names.insert(names.index(anchor) + 1 if anchor else len(names), "Files")
-    if tool_index:                             # the searchable tool index, beside Decoders
-        anchor = ("Files" if "Files" in names else "Decoders" if "Decoders" in names else None)
-        names.insert(names.index(anchor) + 1 if anchor else len(names), "Tool index")
     if flipper_shown:
         names.append("Flipper")
     if map_tab:                                 # the Map tab, when switched on in Settings > Map
         names.append("Map")
-    if offline_maps:                            # the offline tile saver sits beside the Map tab when it is on
-        anchor = "Map" if "Map" in names else None
-        names.insert(names.index(anchor) + 1 if anchor else len(names), "Offline maps")
     if apps:                                    # the installed programs, when switched on in Settings
         names.append("Apps")
     if open_windows:                            # a card for each open window, beside the programs
@@ -841,12 +835,15 @@ SETTINGS_SCHEMA = {
     "squelch_on": {"kind": "bool"},
     "squelch_voice": {"kind": "bool"},
     "squelch_agent": {"kind": "str"},
+    "squelch_radio": {"kind": "str"},
     "squelch_told": {"kind": "list"},
     "squelch_full": {"kind": "bool"},
     "squelch_head": {"kind": "bool"},
+    "squelch_dance": {"kind": "bool"},
     "device_tests_offered": {"kind": "list"},
     "squelch_guidance": {"kind": "str"},
     "squelch_volume": {"kind": "int", "min": 0, "max": 100},
+    "mini_player_place": {"kind": "dict"},
     "squelch_pitch": {"kind": "int", "min": 0, "max": 100},
     "squelch_speed": {"kind": "int", "min": 0, "max": 100},
     "squelch_tone": {"kind": "int", "min": 0, "max": 100},
@@ -861,6 +858,10 @@ SETTINGS_SCHEMA = {
     "mesh_quick_replies_on": {"kind": "bool"},
     "notifications": {"kind": "dict"},
     "dashboard": {"kind": "dict"},
+    "data_sources": {"kind": "dict"},
+    "data_exact_positions": {"kind": "bool"},
+    "kit_works_seen": {"kind": "bool"},
+    "whats_new_seen": {"kind": "str"},
 }
 
 _TRUE_WORDS = {"1", "true", "yes", "on"}
@@ -915,10 +916,28 @@ def _coerce_value(value, spec):
     return value
 
 
+RENAMED_TABS = {"Local chat": "Local AI"}                    # old tab name: the name it has now
+TAB_LISTS = ("tab_order", "shortcut_slots")
+# Tabs that are now part of another one: old tab name: the tab it is in. The old name still opens that part.
+MERGED_TABS = {"Offline maps": "Map", "Tool index": "Tools"}
+
+
+def merged_order(names):
+    """A saved list of tabs with each merged tab under the name of the tab it is in, kept once, where it first was."""
+    result = []
+    for name in names:
+        name = MERGED_TABS.get(name, name) if isinstance(name, str) else name
+        if not (name in MERGED_TABS.values() and name in result):
+            result.append(name)
+    return result
+
+
 def coerce_settings(data, schema=SETTINGS_SCHEMA):
     """Return a clean copy of a settings dict: each known field validated and
     bounded, a bad individual value dropped so the caller's default applies, and
-    every unknown key kept as it was. Not a dict in, empty dict out."""
+    every unknown key kept as it was. A renamed tab keeps its place and its shortcut. A merged
+    tab gives its place to the tab it is in, but keeps its shortcut, which still opens that part.
+    Not a dict in, empty dict out."""
     if not isinstance(data, dict):
         return {}
     clean = {}
@@ -930,6 +949,10 @@ def coerce_settings(data, schema=SETTINGS_SCHEMA):
         coerced = _coerce_value(value, spec)
         if coerced is not _MISSING:
             clean[key] = coerced
+        if key in TAB_LISTS and key in clean:
+            clean[key] = [RENAMED_TABS.get(name, name) if isinstance(name, str) else name for name in clean[key]]
+        if key == "tab_order" and key in clean:
+            clean[key] = merged_order(clean[key])
     return clean
 
 

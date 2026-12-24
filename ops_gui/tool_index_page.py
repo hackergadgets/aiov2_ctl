@@ -1,5 +1,5 @@
 # Portions copyright (c) 2026 Stephen Paul, from Spectral (github.com/stephenbuildsstuff/spectral), used under the MIT licence.
-"""The tool index tab (#482): a searchable, scrollable index of every tool and tab in the app with its
+"""The tool index page of the Tools tab (#482): a searchable, scrollable index of every tool and tab in the app with its
 details, so a person can find any feature by name or by the names other gadgets use for it.
 
 The data and the matching live in ops_gui.tool_index (pure, no Qt): this file is only the front end over
@@ -8,10 +8,12 @@ Tabs, Inside a tab, Not here and PortaPack only. Every colour and font is read l
 ops_gui.style.TOKENS for the current theme, which already carries the Spectral palette when the Spectral
 skin is on, so the list looks right in both skins and repaints when the look is switched.
 
-Gated behind the win.flag("tool_index_on") Settings toggle and default off, so it changes nothing until a
+Gated behind the win.flag("tool_index_on") Settings toggle and default off, so the page is not there until a
 person turns it on. British English throughout; receive only, nothing here transmits.
 """
-from . import tool_index
+from ops_agent import proven
+
+from . import data, tool_index
 
 
 def grouped_rows(query="", report=None, tabs=()):
@@ -109,6 +111,7 @@ def build_panel(win, Switch=None):
     aliases = detail_label()
     location = detail_label()
     status = detail_label()
+    tested = detail_label()
     go = QPushButton("Go")
     detail_layout.addWidget(go)
     add = QPushButton("Add in Settings > Features")
@@ -168,8 +171,10 @@ def build_panel(win, Switch=None):
             rail = rail_off(row)
             status.setText("Status: " + row["status_text"]
                            + (f"\nThe {row['tab']} tab is hidden while the {rail} rail is off." if rail else ""))
+            tested.setText(f"{row['mark']}. {proven.entry(row['key']).note}\n{proven.MEANING}" if row["mark"] else "")
             good = row["status"] in ("installed", "builtin")
             status.setStyleSheet("color: %s;" % tokens()["toast_good" if good else "accent2"])
+        tested.setVisible(bool(row and row["mark"]))
         reachable = destination(row) is not None or decoder_target(win, row) is not None
         rail = "" if reachable else rail_off(row)
         go.setVisible(bool(row and row["tab"]))
@@ -182,6 +187,13 @@ def build_panel(win, Switch=None):
 
     def open_tab():
         row = current_row()
+        if row and row["key"] == "kit-works":
+            from . import kit_works_page
+            kit_works_page.open(win)
+            return
+        if row and row["name"] in data.MERGED_TABS and callable(getattr(win, "open_tab", None)):
+            win.open_tab(row["name"])               # a part of a tab that opens by its own name
+            return
         key = decoder_target(win, row)
         if key is not None:
             from .sdr_panel import open_decoder
@@ -213,7 +225,7 @@ def build_panel(win, Switch=None):
         )
         detail.setStyleSheet(f"#toolIndexDetail {{ background: {t['card']}; }}")
         name.setStyleSheet(f"color: {t['text']}; font-weight: bold;")
-        for label in (description, aliases, location):
+        for label in (description, aliases, location, tested):
             label.setStyleSheet(f"color: {t['text']};")
         for item in headings:
             font = tools.font()
@@ -237,7 +249,7 @@ def build_panel(win, Switch=None):
                 tools.addItem(heading)
                 headings.append(heading)
                 for row in rows:
-                    item = QListWidgetItem(row["name"])
+                    item = QListWidgetItem(row["name"] + (f"  [{row['mark']}]" if row["mark"] else ""))
                     item.setData(Qt.ItemDataRole.UserRole, row)
                     tools.addItem(item)
                     if row == selected:
@@ -264,7 +276,7 @@ def build_panel(win, Switch=None):
         search.setFocus()
 
     root_widget.find_tool = find_tool
-    root_widget.tools, root_widget.go, root_widget.add_feature = tools, go, add
+    root_widget.search, root_widget.tools, root_widget.go, root_widget.add_feature = search, tools, go, add
     root_widget.refresh_index = rebuild
     root_widget.recolour = recolour
     rebuild()

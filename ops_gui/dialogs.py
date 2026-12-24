@@ -222,6 +222,12 @@ def confirm(parent, text, title=None, yes="Yes", no="Cancel", default="no", *, s
                      text_width=text_width))
 
 
+def which(parent, text, title, options, no="No", *, text_width=420):
+    """A question with more than one yes, as label and value pairs. No, Escape and closing return None."""
+    spec = DialogSpec([Button(no, None), *(Button(*option) for option in options)], 0, reject_value=None)
+    return _run(parent, text, title, spec, text_width=text_width)
+
+
 def info(parent, text, title=None, ok="OK", *, text_width=260):
     """Show a one-button notice and return once it is closed."""
     _run(parent, text, title, alert_spec(ok), text_width=text_width)

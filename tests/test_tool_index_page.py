@@ -110,8 +110,8 @@ def test_help_search_and_installer_refresh_reach_real_index(tmp_path, monkeypatc
         assert button.isVisible()
         button.click()
         qt.processEvents()
-        assert requests and win.current_name() == "Tool index"
         panel = win.pages["Tool index"]
+        assert requests and win.current_name() == "Tools" and win.tools_page.currentWidget() is panel
         assert panel.findChild(QLineEdit).text() == "Barometer"
         row = dict(key="weather", title="Barometer", summary="Pressure", required=False, installed=True,
                    missing=[], adds=[], removes=[], hardware="", hardware_found=None)
@@ -161,7 +161,7 @@ def test_decoder_targets_follow_available_cards_even_with_tab_hidden():
     from types import SimpleNamespace as NS
     cards = [NS(spec=NS(key="wxsat")), NS(spec=NS(key="ais"))]
     panel = NS(cards=cards, focus_decoder=lambda key: True)
-    win = NS(names=["Tool index"], pages={"Decoders": panel})
+    win = NS(names=["Tools"], pages={"Decoders": panel})
     rows = {r["key"]: r for r in _flat(tool_index_page.grouped_rows())}
     assert tool_index_page.decoder_target(win, rows["sat"]) == "wxsat"
     assert "pictures and pass times in Satellites" in rows["sat"]["text"]

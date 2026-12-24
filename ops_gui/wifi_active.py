@@ -56,10 +56,9 @@ What is explicitly NOT built (out of scope, by design)
 The hard kill
 -------------
 The always-visible HARD KILL, and `aiov2_ctl --wifi-active stop`, send TERM then
-KILL to every child tool, tear down any hostapd/dnsmasq, and run the
-controller's monitor_restore so wlan1 goes back to managed with nothing
-transmitting.  kill_steps() lists the argvs; the controller runs them and then
-monitor_restore.
+KILL to every process a run started (each carries the run's mark in its
+environment), and run the controller's monitor_restore so wlan1 goes back to
+managed.  A hostapd, dnsmasq or kismet started by anything else is left alone.
 
 Logging
 -------
@@ -84,9 +83,11 @@ so there is nothing for tools/wiki-check.py, _Sidebar.md or wiki-publish.sh to
 pick up and nothing can leak into the published wiki.
 """
 import atexit
+import errno
 import json
 import os
 import re
+import stat
 import time
 
 TAB = "Wi-Fi+"
@@ -631,34 +632,61 @@ def log_event_line(kind, when=None, **fields):
     return json.dumps(rec, sort_keys=True)
 
 
-def open_log(folder, started):
+def open_folder(folder, owner=None):
+    """Open the folder of the run logs, making what is missing, and return it as an open folder to create files in.
+
+    Root does this inside the person's home, so no link of theirs is followed on the way: only one that root itself
+    put in a folder of root's. `owner` is (uid, gid) when root works for someone else. The last folder must be theirs."""
+    want = owner[0] if owner else os.geteuid()
+    parts = [p for p in os.path.abspath(folder).split(os.sep) if p]
+    here = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for i, name in enumerate(parts):
+            made = False
+            try:
+                there = os.stat(name, dir_fd=here, follow_symlinks=False)
+            except FileNotFoundError:
+                os.mkdir(name, 0o700, dir_fd=here)
+                there, made = os.stat(name, dir_fd=here, follow_symlinks=False), True
+            above = os.fstat(here)
+            roots = there.st_uid == 0 and above.st_uid == 0 and not above.st_mode & 0o022
+            follow = 0 if stat.S_ISLNK(there.st_mode) and roots else os.O_NOFOLLOW
+            new = os.open(name, os.O_RDONLY | os.O_DIRECTORY | follow, dir_fd=here)
+            os.close(here)
+            here = new
+            if made and owner and os.fstat(here).st_uid == os.geteuid():
+                os.fchown(here, *owner)
+            if i == len(parts) - 1 or (i == len(parts) - 2 and name == "wifi-active"):
+                if os.fstat(here).st_uid != want:
+                    raise PermissionError(errno.EPERM, "this folder is not the user's own", folder)
+                os.fchmod(here, 0o700)
+        return here
+    except BaseException:
+        os.close(here)
+        raise
+
+
+def open_private(folder, name, owner=None):
+    """A new file in an open folder, 0600 and the person's. Never one that is there already, nor a link."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+    os.fchmod(fd, 0o600)
+    if owner:
+        os.fchown(fd, *owner)
+    return os.fdopen(fd, "a", encoding="utf-8")
+
+
+def open_log(folder, started, owner=None):
     """A new run-log file, private to this user: folders 0700, file 0600. Returns (path, file)."""
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    os.chmod(folder, 0o700)
-    parent = os.path.dirname(folder)
-    if os.path.basename(parent) == "wifi-active":
-        os.chmod(parent, 0o700)
-    path = os.path.join(folder, log_name(started))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
-    os.chmod(path, 0o600)
-    return path, os.fdopen(fd, "a", encoding="utf-8")
+    here = open_folder(folder, owner)
+    try:
+        return os.path.join(folder, log_name(started)), open_private(here, log_name(started), owner)
+    finally:
+        os.close(here)
 
 
 # ---- kill switch -------------------------------------------------------------------------------------------
-CHILD_TOOLS = ("aireplay-ng", "mdk4", "hcxdumptool", "airodump-ng", "reaver", "bully", "bettercap",
-               "eaphammer", "hostapd-wpe", "hostapd", "dnsmasq", "kismet")
-
-
-def kill_steps(iface=AIR_IFACE):
-    """The argvs the HARD KILL / `--wifi-active stop` runs to make everything silent: TERM then KILL every
-    child tool by exact name, then tear down the captive portal. The controller runs these and then calls
-    monitor_restore(iface) itself so wlan1 goes back to managed with nothing transmitting."""
-    steps = []
-    for sig in ("-TERM", "-KILL"):
-        for tool in CHILD_TOOLS:
-            steps.append(["pkill", sig, "-x", tool])
-    return steps
-
+# The controller finds what a run started by the mark it put in that tool's environment (network.py), so a stop never
+# touches a hostapd, dnsmasq or kismet that something else on this system runs.
 
 def stop_note(iface=AIR_IFACE, left=(), managed=True):
     """What the stop really did. `left` is every tool still running, `managed` is None when there is no such radio."""
@@ -668,7 +696,7 @@ def stop_note(iface=AIR_IFACE, left=(), managed=True):
         return ("STOP NOT CONFIRMED: " + "; ".join(wrong) + ". Press HARD KILL again. If it stays like this, switch the USB "
                 "rail off to cut the radio's power.")
     radio = f"{iface} is back in managed mode" if managed else f"there is no {iface} to restore"
-    return f"Stopped and checked: no tool is running and {radio}. Nothing is transmitting."
+    return f"Stopped and checked: no tool started here is running and {radio}. Nothing is transmitting from here."
 
 
 # ---- the controller command the GUI runs (pure, so it is tested too) ---------------------------------------

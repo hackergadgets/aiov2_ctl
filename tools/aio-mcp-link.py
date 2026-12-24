@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The gate between an assistant and one MCP server the owner added: aio-mcp-link.py NAME, or --check NAME to try it.
 
-What the server marks as only reading, or the owner lists as such, goes straight through. Anything else needs a yes on
-the uConsole's screen every time, with what will be sent on show. The assistant never sees the server's address or key."""
+What the server marks as only reading, or the owner lists as such, goes straight through, unless the owner chose to be
+asked every time for that server. Anything else needs a yes on the uConsole's screen every time, with all of what will be
+sent on show. The assistant never sees the server's address or key."""
 from fnmatch import fnmatchcase
 import http.client
 import json
@@ -143,9 +144,10 @@ def answer_in(raw, ident):
 def ask_on_screen(link, tool, args):
     """(yes, why not) from the person at the uConsole."""
     from ops_gui import squelch_control
-    shown = toolbox.plain(json.dumps(args, ensure_ascii=False), LONGEST_SHOWN + 1)
+    shown = "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in json.dumps(args, ensure_ascii=False))
     if len(shown) > LONGEST_SHOWN:
-        shown = shown[:LONGEST_SHOWN - 40] + " ... and more that does not fit here"
+        return False, (f"That was not sent. The person has to see all of it first, and {len(shown)} characters do not fit on the "
+                       f"uConsole's screen. Send at most {LONGEST_SHOWN} at a time.")
     got = squelch_control.send("link", {"server": link.shown[:40], "tool": tool, "sends": shown})
     return got["ok"], got["text"]
 
@@ -188,12 +190,15 @@ class Gate:
         return (isinstance(hints, dict) and hints.get("readOnlyHint") is True) or \
             any(fnmatchcase(name, pattern) for pattern in self.link.reads)
 
+    def asks(self, name):
+        return self.link.ask or not self.reads(name)
+
     def tool_list(self):
         self.start()
         out = []
         for name, tool in self.tools.items():
             about = str(tool.get("description") or "")[:4000]
-            if not self.reads(name):
+            if self.asks(name):
                 about += " The person at the uConsole is asked on its screen first."
             schema = tool.get("inputSchema")
             out.append({"name": name, "description": about, "inputSchema": schema if isinstance(schema, dict) else {"type": "object"},
@@ -207,7 +212,7 @@ class Gate:
             self.start()
             if name not in self.tools or not isinstance(args, dict):
                 return failed("That server has no such tool.")
-            if not self.reads(name):
+            if self.asks(name):
                 yes, why = self.ask(self.link, name, args)
                 if not yes:
                     return failed(why)
@@ -258,6 +263,8 @@ def check(link):
     try:
         gate.start()
         reading = sum(map(gate.reads, gate.tools))
+        if link.ask:
+            return True, f"{link.shown} answered with {len(gate.tools)} tools. You are asked on the screen before each use."
         return True, (f"{link.shown} answered with {len(gate.tools)} tools. {reading} only read. "
                       f"The other {len(gate.tools) - reading} ask on the screen first.")
     except LinkDown as exc:

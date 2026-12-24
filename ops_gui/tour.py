@@ -118,14 +118,12 @@ SECTION_STEPS = {
     "Windows": (
         Step("Open windows", "Choose Switch or Close on a window's card.", "page"),
     ),
-    "Offline maps": (
-        Step("Save an area", "Estimate the tile count before saving an area.", "controls", ("estimate_btn", "download_btn")),
-    ),
     "Web access": (
         Step("Phone access", "Choose how long to open the status page.", "controls", ("duration", "toggle")),
     ),
     "Tools": (
         Step("Tool groups", "Choose Utilities, Checks or Room check to find a tool.", "subtabs"),
+        Step("Tool index", "Switch on Tool index in Settings > Tabs to search every tool by name from here.", "subtabs"),
     ),
     "Settings": (
         Step("Settings categories", "Choose a category to find its settings.", "subtabs"),
@@ -133,10 +131,10 @@ SECTION_STEPS = {
     "Help": (
         Step("Filter Help", "Search the shortcuts, tab descriptions and companion status.", "search"),
     ),
-    "Tool index": (
-        Step("Search tools", "Enter a tool name or search term to filter the index.", "search"),
+    "Map": (
+        Step("Map controls", "Zoom or switch to the satellite view.", "buttons", ("+", "-", "Satellite")),
+        Step("Offline maps", "Save an area to use with no signal. Estimate the tile count first.", "buttons", ("Offline maps",)),
     ),
-    "Map": (Step("Map controls", "Zoom or switch to the satellite view.", "buttons", ("+", "-", "Satellite")),),
     "Decoders": (Step("Decoder tools", "Start a ready decoder to inspect its output.", "buttons", ("Start",)),),
     "Transmit": (Step("Frame builders", "Preview the frame before sending.", "buttons", ("Preview (dry run)",)),),
     "Apps": (Step("Installed apps", "Choose an app and use Open to launch it.", "buttons", ("Open", "Look again")),),

@@ -21,7 +21,8 @@ uConsole was when it heard it strongest. That is not where the device is, and th
 
 A session is written as it goes to a private file beside the field log (session-YYYYMMDD-HHMMSS.jsonl, one JSON
 object a line, pushed to the disk at every reading so a flat battery loses nothing). It holds positions, so it
-never goes into a problem report, and Settings > Clear removes it with the other logs.
+never goes into a problem report, and Settings > Debug > Clear removes it with the other logs. An assistant can read it only
+through ops_agent.data_sources, once the person turns that on or says yes on the screen.
 
 Bookmark keeps the last few minutes of the readings the tab already holds (the session being recorded, or the
 saved one that is open, up to the moment picked on the chart) as a small session file of its own, with an optional
@@ -1615,6 +1616,8 @@ def build_page(win):
             self.owned, self.was_usable, self.started_at, self.prev_active = set(), {}, {}, None
             self.ticked = set()                                     # scans whose position logging we switched on
             self.prev_rails, self.last_sample, self.procs, self.confirm_until = None, 0.0, (None, False), 0.0
+            self.confirm_path = None                        # the session the Delete key is asking about
+            self.load_turn = 0                              # the newest session load: an older one is ignored
             self.air, self.track, self.heard, self.mapping = None, [], None, False
             self.coverage = None
             self.mesh_marks = []
@@ -1979,6 +1982,8 @@ def build_page(win):
                 self.sync_buttons()
                 return
             self.session = Session(self.writer.path)
+            self.load_turn += 1                             # a load still under way is not wanted now
+            self.disarm_delete()
             self.uniques, self.watch = Uniques(), fieldlog.FixWatch()
             self.owned, self.was_usable, self.started_at, self.prev_active = set(), {}, {}, None
             self.ticked = set()                                     # scans whose position logging we switched on
@@ -2331,16 +2336,21 @@ def build_page(win):
             if not path or self.recording or self.bundle_busy:
                 return
             self.state.setText("Opening...")
+            self.disarm_delete()
+            self.load_turn += 1
+            turn = self.load_turn
 
             def read():
                 session, report = load_status(path)
-                session.load_report = report
+                session.load_report, session.load_turn = report, turn
                 self.sig.loaded.emit(session)
             threading.Thread(target=read, daemon=True).start()
 
         def show_loaded(self, session):
-            if self.recording:
-                return
+            if self.recording or getattr(session, "load_turn", self.load_turn) != self.load_turn:
+                return                                      # recording, or another session was opened since
+            self.load_turn += 1
+            self.disarm_delete()
             report = getattr(session, "load_report", None) or {}
             if report.get("unreadable"):
                 self.state.setText("Could not open the saved session.")
@@ -2487,15 +2497,22 @@ def build_page(win):
             self.say(f"Exported to {path} (private).")
             win.activity.add(f"Everything session exported: {os.path.basename(path)}")
 
+        def disarm_delete(self):
+            """Take back the question on the Delete key."""
+            self.confirm_until, self.confirm_path = 0.0, None
+            self.remove.setText("Delete")
+
         def delete(self):
             if self.session is None or self.recording or not self.session.path:
                 return
-            if time.time() > self.confirm_until:                     # asked twice: this cannot be undone
-                self.confirm_until = time.time() + 4
+            path = self.session.path
+            if time.time() > self.confirm_until or path != self.confirm_path:      # asked twice: this cannot be undone
+                until = self.confirm_until = time.time() + 4
+                self.confirm_path = path
                 self.remove.setText("Really delete?")
-                QTimer.singleShot(4000, lambda: self.remove.setText("Delete"))
+                QTimer.singleShot(4000, lambda: self.disarm_delete() if self.confirm_until == until else None)
                 return
-            self.confirm_until = 0.0
+            self.disarm_delete()
             name = os.path.basename(self.session.path)
             delete(self.session.path)
             self.session, self.track, self.heard, self.coverage = None, [], None, None

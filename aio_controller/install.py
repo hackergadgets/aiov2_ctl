@@ -47,6 +47,7 @@ from .release_check import (
     check_release, forget_old_refusal, load_release_check, new_version_problem, release_check_line,
     save_release_check
 )
+from .rootcode import ROOT_CODE_DIR, install_root_code
 from .service import print_mesh_on_boot_status_hint, report_and_disable_mesh_autostart_if_default
 from .status import KERNEL_PACKAGES, remembered_apt_answer
 from .telemetry import Telemetry
@@ -920,7 +921,7 @@ def hackergadgets_repo_available(run: Callable[..., subprocess.CompletedProcess[
     as on Kali or plain Debian, so --add-apps can say so instead of failing every install."""
     try:
         r = run(["apt-cache", "policy", HACKERGADGETS_PACKAGES[0]],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15)
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15, env=english_env())
     except (OSError, subprocess.SubprocessError):
         return False
     out = r.stdout or ""
@@ -1888,14 +1889,14 @@ FEATURES = (
      "required": False, "default": False, "apt": (), "hardware": "aio_board", "needs": ("gps",)},
     {"key": "windows", "title": "Open windows",
      "summary": "wlrctl, a very small program that lets the Ops app list, switch and close windows on a Wayland desktop. "
-                "Turn the tab on in Settings > Platform.",
+                "Turn the tab on in Settings > Tabs.",
      "required": False, "default": False, "apt": ("wlrctl",), "hardware": "desktop", "needs": ("app",)},
     {"key": "voice", "title": "Spoken voice",
      "summary": "espeak-ng, a small robotic voice that works offline. The Ops app uses it to read kit tests aloud, once "
                 "you turn that on in Settings > Accessibility.",
      "required": False, "default": False, "apt": ("espeak-ng",), "hardware": "desktop", "needs": ("app",)},
     {"key": "localai", "title": "Local AI model",
-     "summary": "A small language model that runs on the uConsole, for Squelch and Local chat. It works offline and "
+     "summary": "A small model that runs on the uConsole, for Squelch and the Local AI tab. It works offline and "
                 "needs no account. It is a big download, about 1.2 GB, and its engine is built here, which takes about six "
                 "minutes on a CM5 and longer on a CM4. It needs 4 GB of memory or more.",
      "required": False, "default": False,
@@ -1971,8 +1972,8 @@ FEATURES = (
      "apt": ("wsjtx", "js8call", "fldigi", "pat", "chirp", "klog", "qsstv"),
      "hardware": None, "needs": ("core",)},
     {"key": "library", "title": "Offline library",
-     "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in Settings, "
-                "Platform.",
+     "summary": "What the ops app's Library tab uses for PDF pages and Kiwix books. Switch the tab on in "
+                "Settings > Tabs.",
      "required": False, "default": False, "apt": ("poppler-utils", "python3-libzim", "kiwix-tools"), "hardware": None,
      "needs": ("app",)},
     {"key": "together", "title": "Together",
@@ -2012,8 +2013,7 @@ SKIPPABLE_PACKAGES = {f["key"]: tuple(p for p in f["apt"] if p not in NETWORK_TA
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
-    "kismet": "Kismet ships from its own source at kismetwireless.net, not Debian's; the feature installs and "
-              "works without it, the other capture tools cover the same ground.",
+    "kismet": "The other capture tools work without it. You can add it at the end, under Extras from other people.",
     "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",
     "kiwix-tools": "The Library tab works without it.",
 }
@@ -2394,10 +2394,23 @@ def is_ops_remote(url: str) -> bool:
         "git://github.com/"))
 
 
+# Programs whose words are read here, not only shown. Each of them translates its output to the system's language.
+READ_IN_ENGLISH = frozenset(("apt", "apt-cache", "apt-get", "apt-mark", "dpkg", "dpkg-query", "systemctl"))
+
+
+def english_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment for a command whose words are read: untranslated, whatever language the system is in."""
+    env = dict(os.environ if environ is None else environ, LC_ALL="C")
+    env.pop("LANGUAGE", None)
+    return env
+
+
 def _run_text(cmd: list[str], cwd: str | Path | None = None, timeout: float = 60) -> tuple[int, str, str]:
-    """(return code, stdout, stderr). A command that cannot be started counts as failed."""
+    """(return code, stdout, stderr). A command that cannot be started counts as failed. The package tools and
+    systemctl always answer in English, so their words can be read."""
+    env = english_env() if Path(cmd[0]).name in READ_IN_ENGLISH else None
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout, env=env)
         return done.returncode, done.stdout or "", done.stderr or ""
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)
@@ -3108,11 +3121,11 @@ def local_ai_present(home: PlannerPath) -> bool:
 def _local_ai_steps(key: str, state: PlannerState) -> list[PlanStep]:
     user, home, source = state.get("user"), state.get("home"), state.get("app_source")
     if not user or not home:
-        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the local model"), False, "",
+        return [_step(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "Local AI"), False, "",
                       blocks=True)]
     if not source:
         return [_step(key, "no-files", "note",
-                      "The local model is set up by this tool's git checkout, and this install is not running from one. "
+                      "Local AI is set up by this tool's git checkout, and this install is not running from one. "
                       "Install git and run install.sh, and choose it again.", False, "", skips=True)]
     here, folder = "local-ai" in state.get("present", ()), local_ai_home(home)
     return [_step(key, "model", "local-ai",
@@ -3536,7 +3549,8 @@ def install_plan(
             plan.append(_step(key, "sudoers", "sudoers",
                               f"Write {SUDOERS_PATH} for {who}: exact commands only, for rails, the boot "
                               f"device and the mesh and aircraft services"
-                              + (", and passive listening." if listening else "; no listening rules."), True,
+                              + (", and passive listening." if listening else "; no listening rules.")
+                              + f" The code they load is copied to {ROOT_CODE_DIR}, where only root can change it.", True,
                               "sudo aiov2_ctl --setup-sudoers --remove", listening=listening))
             plan.append(_step(key, "meta", "copy",
                               f"Note where this was installed from in {INSTALL_META_PATH}, for --update.", True,
@@ -4042,6 +4056,27 @@ def age_text(seconds: float | None) -> str:
     return "just fetched"
 
 
+LISTS_KEEP_SECONDS = 86400          # older than this, the versions in a plan may no longer be there to fetch
+LISTS_UPDATE = ("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+
+
+def fetch_lists_for(plan: _planner.Sequence[PlanStep], state: PlannerState, say: PlannerSay = print,
+                    lists: AptLists | None = None, call: PlannerCall | None = None) -> bool:
+    """Fetch the package lists before a plan is worked out, when it has packages to install and the lists are
+    missing or old. True when they were fetched, so that what is installable has to be read again. Needs root."""
+    installed = state.get("installed", ())
+    if not any(step["kind"] == "apt" and any(p not in installed for p in step["packages"]) for step in plan):
+        return False
+    lists = lists_info() if lists is None else lists
+    if lists["present"] and lists["age"] < LISTS_KEEP_SECONDS:
+        return False
+    say("\nFetching the package lists first, to see what can be installed. Nothing is installed yet.")
+    if _apt_call(list(LISTS_UPDATE), call) == 0:
+        return True
+    say("The package lists could not be fetched. Check the network connection.")
+    return False
+
+
 def lists_text(lists: AptLists) -> str:
     if not lists["present"]:
         return "The package lists have never been fetched. Refresh them with: sudo aiov2_ctl --features refresh"
@@ -4318,7 +4353,9 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
     preview = package_preview(commands, unavailable, dirs, owners=owners)
     preview["notes"].extend(prerequisite_notes)
     if (commands or unavailable) and state.get("no_package_lists"):
-        preview["errors"].append("Package lists are missing. Run sudo aiov2_ctl --features refresh and preview again.")
+        # This can be the very first run, before aiov2_ctl is installed: name only what the system already has.
+        preview["errors"].append("This system has not fetched its package lists yet. Check the network connection, run "
+                                 "sudo apt-get update, and try again.")
     return preview
 
 
@@ -4385,6 +4422,20 @@ def packages_to_remove(
             if pkg in installed and pkg not in keep and pkg not in gone:
                 gone.append(pkg)
     return gone
+
+
+def listed_features(meta: object) -> list[str]:
+    """The features this installer wrote down as installed. Empty with no record: what is merely in place may be
+    the person's own."""
+    listed = meta.get("features") if isinstance(meta, dict) else None
+    return [k for k in feature_keys() if k in listed] if isinstance(listed, list) else []
+
+
+def removed_besides(packages: _planner.Collection[str], look: Callable[[list[str]], AptChanges] | None = None) -> list[str]:
+    """What apt would take away along with these packages, from a rehearsal that changes nothing. Raises
+    InstallError when apt cannot rehearse it."""
+    changes = (look or feature_simulation)(apt_remove_argv(packages))
+    return sorted({name.split(":")[0] for name in changes["remove"]} - set(packages))
 
 
 def _confirm(ask: PlannerAsk, question: str) -> bool:
@@ -5025,6 +5076,30 @@ def source_checkout(this_file: str | Path, installed_path: str | Path, git_root:
 InstallSource = tuple[str, str | None, dict[str, object]]
 
 
+def without_credentials(url: object) -> object:
+    """A git address with any user name, password or token taken out. The plain user of an ssh address stays, since
+    the address does not work without it."""
+    if not isinstance(url, str) or "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    host, slash, path = rest.partition("/")
+    login, at, name = host.rpartition("@")
+    if at and scheme.lower() in ("ssh", "git+ssh"):
+        host = login.partition(":")[0] + "@" + name
+    else:
+        host = name
+        path = re.split(r"[?#]", path, maxsplit=1)[0]
+    return f"{scheme}://{host}{slash}{path}"
+
+
+def install_record_text(meta: Mapping[str, Any]) -> str:
+    """The install record as it is written. Anybody on the system can read it, so no address in it keeps a token."""
+    record = dict(meta)
+    if "remote" in record:
+        record["remote"] = without_credentials(record["remote"])
+    return json.dumps(record, indent=2)
+
+
 class CoreCopyContext(TypedDict):
     source: InstallSource
 
@@ -5540,10 +5615,17 @@ def _act_core_sudoers(step: InstallStep, ctx: InstallContext) -> tuple[InstallSt
             before = f.read()
     except OSError:
         pass
+    # The commands these rules allow run as root, so the code they load is put where only root can change it.
+    copied = False
+    if os.geteuid() == 0:
+        try:
+            copied = install_root_code(Path(ctx["source"][0]).parent)
+        except OSError as exc:
+            return "failed", f"the code root may load could not be put in place: {exc}"
     # Exact, validated rules for the invoking user only (see build_sudoers).
     if setup_sudoers(listening=step.get("listening", True)) != 0:
         return "failed", "the rules were not written. Run 'sudo aiov2_ctl --setup-sudoers' from your own account"
-    return ("already" if _file_is(SUDOERS_PATH, before) else "done"), ""
+    return ("already" if _file_is(SUDOERS_PATH, before) and not copied else "done"), ""
 
 
 def _act_core_meta(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str]:
@@ -5560,7 +5642,7 @@ def _act_core_meta(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatu
                         "completed": False})
         meta["journal"] = journal
     ctx["meta"] = meta
-    text = json.dumps(meta, indent=2)
+    text = install_record_text(meta)
     return ("done" if _write_system_file(INSTALL_META_PATH, text) else "already"), ""
 
 
@@ -6085,7 +6167,7 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
     meta["journal"] = build_install_journal(ctx.get("stamp"), ctx.get("requested") or [], outcomes, completed)
     if completed and ctx.get("stamp"):
         meta["installed_by"] = ctx["stamp"]
-    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+    _write_system_file(INSTALL_META_PATH, install_record_text(meta))
     return meta
 
 
@@ -6131,6 +6213,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         return 1
     meta = (load_install_meta() or {}) if known is None else {"features": known}
     facts = hardware_facts() if facts is None else facts
+    read_here = state is None
     state = install_state(euid=euid) if state is None else state
     # Re-running either wrapper honours recorded choices and legacy feature markers.
     fresh_bootstrap = opts.get("bootstrap") and not recorded_features(meta, state) and not features_in_place(state)
@@ -6155,6 +6238,19 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             say("Nothing was chosen and nothing was changed.")
             return 0
     plan = install_plan(selected, facts, state)
+    if read_here and execute is run_install and not opts["dry_run"]:
+        try:
+            lock = acquire_privileged_lock()
+        except AlreadyRunning as exc:
+            say(str(exc))
+            return 1
+        try:
+            fetched = fetch_lists_for(plan, state, say)
+        finally:
+            release_lock(lock)
+        if fetched:
+            state = install_state(euid=euid)
+            plan = install_plan(selected, facts, state)
     say(format_plan(plan, selected))
     preview = None
     if execute is run_install:
@@ -6314,7 +6410,7 @@ MARKER_WORDS = {
     "media-on": "the Media tab's switch",
     "terminal-on": "the Terminal tab's switch",
     "together-on": "the Together tab's switch",
-    "local-ai": "the local model or its engine",
+    "local-ai": "the Local AI model or its engine",
     "wifi-active-on": "the Wi-Fi+ tab's switch",
     "wiki-pictures": "the wiki's pictures",
     "sdr-recovery": "the readsb recovery",
@@ -7577,7 +7673,8 @@ UNINSTALL_USAGE = (
     "Usage: sudo aiov2_ctl --uninstall [--only LIST] [--packages] [--purge-browser-profile] [--dry-run] [--yes]\n"
     "       With no LIST everything this tool installed is removed. LIST is feature keys separated by commas;\n"
     "       whatever cannot work without them is removed too. See them with: aiov2_ctl --features\n"
-    "       --packages also removes their apt packages that nothing staying installed uses (never a protected one)"
+    "       --packages also removes the apt packages of features this installer recorded, when nothing staying\n"
+    "       installed uses them (never a protected one). It stops if other packages would go too."
 )
 SUDO_LINK_DIRS = ("/usr/bin", "/usr/sbin")
 
@@ -7650,7 +7747,7 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                     False, blocks=True))
         elif key == "localai":
             if not home:
-                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "the local model"),
+                plan.append(_unstep(key, "no-user", "note", NO_USER_MESSAGE.replace("the ops app", "Local AI"),
                                     False, blocks=True))
             else:
                 folder = local_ai_home(home)
@@ -7811,8 +7908,9 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
             plan.append(_unstep(key, "firmware-gpio", "firmware-gpio",
                                 "Remove the managed GPIO settings from config.txt, keeping the original backup.", True))
             plan.append(_unstep(key, "sudoers", "files",
-                                f"Remove {SUDOERS_PATH}: rails and services will ask for a password again.", True,
-                                paths=(SUDOERS_PATH,)))
+                                f"Remove {SUDOERS_PATH}, and root's own copy of the code in {ROOT_CODE_DIR}: rails and "
+                                "services will ask for a password again.", True,
+                                paths=(SUDOERS_PATH,), trees=(ROOT_CODE_DIR,)))
             plan.append(_unstep(key, "rails-boot", "units",
                                 f"Switch off and remove {RAILS_BOOT_SERVICE}. Rails are no longer set at boot; "
                                 f"none is switched now.", True,
@@ -7864,7 +7962,8 @@ def format_uninstall_plan(plan: Iterable[Mapping[str, Any]], selected: Sequence[
         lines.append(("These packages are removed too, with apt-get remove (their settings files are kept): "
                       + ", ".join(removing) + ".") if removing else "No package needs removing.")
         if kept:
-            lines.append("These stay installed, being protected, used by a feature that stays, or not installed: "
+            lines.append("These are left alone, being protected, used by a feature that stays, not installed, or not put "
+                         "there by this installer as far as its record says: "
                          + ", ".join(kept) + ".")
     elif packages:
         lines.append("No package is removed. These stay installed, since other things may use them: "
@@ -8083,7 +8182,7 @@ def _un_local_ai(step: Mapping[str, Any], ctx: Mapping[str, Any],
         return "failed", NO_USER_MESSAGE
     root = Path(local_ai_home(home))
     if step["path"] != str(root):
-        return "failed", f"{step['path']} is not where the local model goes; nothing was removed"
+        return "failed", f"{step['path']} is not where Local AI goes; nothing was removed"
     gone = [str(p) for p in (root / "chat-runtime", root / "models" / LOCAL_AI_MODEL[0]) if _uninstall_entry_exists(p)]
     if not gone:
         return "already", ""
@@ -8338,7 +8437,25 @@ def forget_features(removed: Iterable[str], state: Mapping[str, Any]) -> None:
     meta = load_install_meta() or {}
     kept = [k for k in recorded_features(meta, state) if k not in removed]
     meta["features"] = kept
-    _write_system_file(INSTALL_META_PATH, json.dumps(meta, indent=2))
+    _write_system_file(INSTALL_META_PATH, install_record_text(meta))
+
+
+def _removal_agreed(packages: list[str], may_ask: bool, ask: Callable[[str], str], say: Callable[[str], None],
+                    look: Callable[[list[str]], AptChanges] | None = None) -> bool:
+    """False when removing these packages would take others with them and nobody agreed to that."""
+    try:
+        others = removed_besides(packages, look)
+    except InstallError as exc:
+        say(f"\nNo package was removed: apt could not say what else would go. {exc}")
+        return False
+    if not others:
+        return True
+    say("\nRemoving " + ", ".join(packages) + " would also remove these, which are not part of this tool: "
+        + ", ".join(others))
+    if may_ask and _confirm(ask, "Remove those too? [y/N]: "):
+        return True
+    say("No package was removed. To do it yourself: sudo apt-get remove " + " ".join(packages))
+    return False
 
 
 def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = None,
@@ -8346,7 +8463,8 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
                       ask: Callable[[str], str] = input, isatty: bool | None = None, euid: int | None = None,
                       say: Callable[[str], None] = print,
                       forget: Callable[[list[str], Mapping[str, Any]], None] = forget_features,
-                      meta: Mapping[str, Any] | None = None, remove_call: Callable[..., int] | None = None) -> int:
+                      meta: Mapping[str, Any] | None = None, remove_call: Callable[..., int] | None = None,
+                      look: Callable[[list[str]], AptChanges] | None = None) -> int:
     """aiov2_ctl --uninstall. Returns the exit code: 0 done, 1 something failed or was refused, 2 bad arguments."""
     try:
         opts = parse_uninstall_args(args)
@@ -8371,7 +8489,10 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
     state = install_state(euid=euid) if state is None else state
     plan = uninstall_plan(selected, state, opts.get("purge_browser_profile", False))
     kept = recorded_features(reviewed_meta, state)
-    removing = (packages_to_remove(selected, kept, state.get("installed", ())) if opts["packages"] else None)
+    # Only what this installer put in: a feature it never recorded may use programs the person installed.
+    ours = listed_features(reviewed_meta)
+    removing = (packages_to_remove([k for k in selected if k in ours], kept, state.get("installed", ()))
+                if opts["packages"] else None)
     say(format_uninstall_plan(plan, selected, removing))
     if opts["dry_run"]:
         say("\nDry run: nothing was changed.")
@@ -8404,9 +8525,11 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
         failed = [key for key, status, _ in rows if status == "failed"]
         if removing:
             # Only the packages of features that really went, and still none that a staying feature uses.
-            gone = packages_to_remove([k for k in selected if k not in failed], kept + failed,
+            gone = packages_to_remove([k for k in selected if k in ours and k not in failed], kept + failed,
                                       state.get("installed", ()))
-            if gone:
+            if gone and not _removal_agreed(gone, interactive and not opts["yes"], ask, say, look):
+                failed.append("packages")
+            elif gone:
                 say("\nRemoving packages: " + ", ".join(gone))
                 if _apt_call(apt_remove_argv(gone), remove_call) != 0:
                     say("apt-get remove did not finish. Try: sudo apt-get remove " + " ".join(gone))
@@ -8599,7 +8722,7 @@ def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded:
     return text
 
 
-INSTALLER_STEPS = ("Choose", "Review", "Install", "Done")
+INSTALLER_STEPS = ("Choose", "Review", "Install", "Done", "Extras")
 INSTALLER_KEY_PADDING = 56          # clear space either side of a key's words, in total, on a full key
 INSTALLER_SMALL_KEY_PADDING = 40    # and on a small one, such as "Show details"
 INSTALLER_TALL_KEY_SCALE = 2
@@ -8832,6 +8955,9 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.stack.addWidget(self.choose_page())
             self.stack.addWidget(self.plan_page())
             self.stack.addWidget(self.run_page())
+            from .extras import build_extras_page
+            self.extras_page = build_extras_page(self.how, self.program, self.leave_extras, self.close, style=self.tone)
+            self.stack.addWidget(self.extras_page)
             self.show_ticks()
             self.show_step(0)
 
@@ -9067,11 +9193,21 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
             self.preview_generation += 1
             generation, state = self.preview_generation, self.state
+            chosen, facts, how = self.chosen, self.facts, self.how
             self.plan_text.appendPlainText("Checking readiness and resolving packages…")
 
             def resolve() -> None:
+                nonlocal plan, state
                 try:
+                    if state.get("no_package_lists"):
+                        # A fresh system. Where root needs no password the lists are fetched here, else the message says how.
+                        if how == "sudo" and not package_lists_present():
+                            _apt_call(["sudo", "-n", *LISTS_UPDATE])
+                        if package_lists_present():
+                            state = install_state()
+                            plan = install_plan(chosen, facts, state)
                     report = plan_package_preview(plan, state)
+                    report["plan"] = plan
                 except Exception as exc:
                     report = {"errors": [str(exc)], "notes": []}
                 self.preview_finished.emit(generation, report)
@@ -9087,6 +9223,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.set_details(self.plan_text, self.plan_fill, self.plan_toggle, True, "the full plan")
             if not report["errors"]:
                 self.approval = report["token"]
+                self.plan = report.get("plan", self.plan)
                 self.downloads = big_downloads(self.plan, report)
                 self.go_button.setEnabled(self.how is not None)
 
@@ -9132,6 +9269,12 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.again_button.clicked.connect(self.back_to_list)
             keys.addWidget(self.again_button)
             keys.addStretch(1)
+            self.extras_button = QPushButton("Extras from other people")
+            self.tone(self.extras_button, "plain")
+            self.extras_button.setProperty("installerTall", True)
+            self.extras_button.setToolTip("Programs this project cannot carry, such as Kismet. Nothing is ticked for you")
+            self.extras_button.clicked.connect(self.open_extras)
+            keys.addWidget(self.extras_button)
             self.close_button = QPushButton("Done")
             self.close_button.setObjectName("next")
             self.tone(self.close_button, "go")
@@ -9182,6 +9325,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")
             self.again_button.setEnabled(False)
             self.close_button.setEnabled(False)
+            self.extras_button.setEnabled(False)
             self.bar.setValue(0)
             self.set_details(self.log, self.log_fill, self.log_toggle, False, "details")
             self.show_progress("")
@@ -9230,9 +9374,26 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.done_label.setText(installer_finished_text(self.mode, code))
             self.again_button.setEnabled(True)
             self.close_button.setEnabled(True)
+            self.extras_button.setEnabled(True)
             self.close_button.setDefault(True)
             self.close_button.setFocus()
             self.show_step(3)
+
+        def open_extras(self) -> None:
+            """The last step, from Done or straight from the app."""
+            self.before_extras = (self.stack.currentIndex(), self.step)
+            self.stack.setCurrentIndex(3)
+            self.show_step(4)
+            self.extras_page.show_list()
+
+        def leave_extras(self) -> None:
+            page, step = self.before_extras
+            self.stack.setCurrentIndex(page)
+            self.show_step(step)
+            if page < 2:
+                self.place_focus()
+            else:
+                self.close_button.setFocus()
 
         def back_to_list(self) -> None:
             self.state = install_state()
@@ -9244,7 +9405,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 
         def closeEvent(self, event: "QCloseEvent") -> None:
             # An install that is under way is never cut off half done by closing the window.
-            if self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning:
+            if self.extras_page.busy() or (self.process is not None
+                                           and self.process.state() != QProcess.ProcessState.NotRunning):
                 event.ignore()
                 return
             super().closeEvent(event)
@@ -9252,8 +9414,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
     return InstallerWindow()
 
 
-def run_installer() -> int:
-    """aiov2_ctl --installer. Returns an exit code."""
+def run_installer(extras: bool = False) -> int:
+    """aiov2_ctl --installer, or with `extras` its last step on its own. Returns an exit code."""
     if os.geteuid() == 0:
         print("Run the installer window as yourself, not as root: it asks for root when it installs.")
         return 1
@@ -9286,6 +9448,8 @@ def run_installer() -> int:
     room = app.primaryScreen().availableGeometry()
     window.resize(min(900, room.width()), min(620, room.height() - 40))        # 40 for the title bar
     window.show()
+    if extras:
+        window.open_extras()
     return app.exec()
 
 

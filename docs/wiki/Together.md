@@ -16,6 +16,15 @@ Type a city, town or country and press **Search**. Highlight a result and press 
 
 **Find me** opens the nearest place to you. It needs a GPS fix. It is the only thing here that sends a position, it does so only when you press it, and it rounds the position to two decimals first. That is about a kilometre.
 
+## Your own encyclopedia
+
+What you open here is remembered on the uConsole, so it can be read and searched later with no network. The newest 60 places and world lists are kept, and older ones make room.
+
+- **Save to encyclopedia** keeps the open place for good, as it is at that moment. Save it again to bring it up to date.
+- **Look up on Wikipedia** fetches the summary of the open place, shows it above the other facts, and saves it. It sends Wikipedia the name of the place and nothing else. If it finds only a place of the same name somewhere else, it says there is no page. It is refused while radio silence is on.
+
+Searching it also looks in the Kiwix books in your [Library](Library) tab, if you have any. The entries are private files in `~/.local/share/aiov2_ctl/encyclopedia`. **Settings > Accessibility > Squelch** says how much there is, and **Clear recent** there removes everything you did not save.
+
 ## Compare
 
 Open a place, search for another, highlight it and press **Compare**. The tab works out the distance, both local times, the hours when it is between 08:00 and 22:00 in both, daylight, weather and what the two have in common.
@@ -60,7 +69,7 @@ These work with no network, and nothing they use is sent anywhere.
 ## On the Map and Home
 
 - **Live now** on the Map tab shows how many people are on Together, by place. It appears once Together is installed, and is off until you tick it.
-- The **World** tile for Home shows the latest moment the tab has fetched. Switch it on in **Settings > Home tiles**. Home itself never uses the network.
+- The **World** tile for Home shows the latest moment the tab has fetched. Switch it on in the **Home tiles** card in **Settings > General**. Home itself never uses the network.
 
 ## Credits
 

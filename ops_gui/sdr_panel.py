@@ -3830,7 +3830,7 @@ def build_panel(win, Switch):
 
         def __init__(self, panel, rows):
             super().__init__(panel, "Presets")
-            self.rows = rows
+            self.rows, self.done_with = rows, False
             box = self.card_layout
             card = self.card
             self.search = QLineEdit(card)
@@ -3842,8 +3842,10 @@ def build_panel(win, Switch):
             self.list.setStyleSheet(ROW_SHEET)
             self.list.setMinimumSize(340, 360)
             self.list.itemClicked.connect(self.chosen)
+            self.list.itemActivated.connect(self.chosen)        # Enter
             box.addWidget(self.list)
             close = QPushButton("Close", card)
+            close.setAutoDefault(False)                         # or Enter in the list would press it as well
             close.setStyleSheet(PIXEL_16)
             close.clicked.connect(self.reject)
             box.addWidget(close)
@@ -3859,7 +3861,8 @@ def build_panel(win, Switch):
 
         def chosen(self, item):
             idx = item.data(Qt.ItemDataRole.UserRole)
-            if idx is not None:
+            if idx is not None and not self.done_with:          # some desktops call a click an activation too
+                self.done_with = True
                 self.panel.tune_preset(idx)
                 self.accept()
 

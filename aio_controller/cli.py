@@ -20,6 +20,7 @@ from .devices import (
     bt_command, monitor_command, net_command, show_companions,
     survey_command, wifi_command
 )
+from .extras import extras_command
 from .fixes import fixes_command
 from .flipper_tools import flipper_tools_command, marauder_tools_command
 from .gpio import (
@@ -43,7 +44,8 @@ from .sdr_owner import sdr_owner_command, sdrpp_sound_command
 from .service import apply_mesh_on_boot, gps_help_gpsd, gps_systems_after_power_on, gps_systems_command, lora_owner_command, print_mesh_on_boot_status
 from .status import (
     _ops_agent_cli, _ops_gui_module, app_command, battery_cli_command, crash_command, doctor_command, rail_check_command, rail_on_followup, rtc_from_gps_command, rtc_status_command, home_command,
-    dictate_command, kit_test_command, radio_silence_command, report_command, show_power_live, show_status, show_watch
+    dictate_command, kit_test_command, radio_silence_command, report_command, show_power_live, show_status, show_watch,
+    what_works_command
 )
 from .telemetry import (
     apply_configured_resistance, battery_guard_command, brownout_command, measure_feature
@@ -151,6 +153,7 @@ USAGE:
   aiov2_ctl --report [--save FILE] [--issue-url]   (the same redacted report the app's Debug page prepares)
   aiov2_ctl --app [status|restart|log [-n 200]]
   aiov2_ctl --kit-test [quick|gps|sdr|lora|usb|together|flipper|iphone|android|devices|all] [--yes] [--speak|--quiet]   (the Debug page's kit test, in the open Ops app)
+  aiov2_ctl --what-works                           (each feature, and whether its part and programs are here)
   aiov2_ctl --power-report [--json]
   aiov2_ctl --power-profile [status|performance|balanced|battery]   (changing needs sudo; lasts until reboot)
   aiov2_ctl --power-auto status|on|off|apply|set battery=<profile> charging=<profile>
@@ -248,6 +251,7 @@ COMMANDS:
   --dictate    Press to talk: run it once to listen and again to stop, and the words are typed where the cursor is.
                Bind it to a key on your desktop. `--dictate setup` sets up offline speech
   --kit-test   Run the kit test in the open Ops app and print the results. --yes agrees to switching rails
+  --what-works Each feature: ready, only bench tested, to set up, or missing a part. Switches nothing
   --app        Is the app running and where; restart it; tail its log: status | restart | log [-n 200]
   --power-report   Read only report of CPU, temperature, throttling, battery, radios and services, with suggestions
   --power-profile  Performance, balanced or battery mode for the CPU and Wi-Fi (not kept across a reboot)
@@ -266,6 +270,8 @@ COMMANDS:
   --install    Install everything: the controller, tray, ops app and console, and the radio packages
                [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]
   --installer  The same installer as a window: tick features, see the plan, install or repair
+  --extras     Extras from other people, such as Kismet: list them, or NAME... to see the exact commands
+               [NAME... [--yes]] [--window]   --yes installs them (sudo)
   --apply      Make the installed features exactly a list: the rest are removed, these installed
                --keep LIST [--dry-run] [--yes]
   --features   What can be installed, what is on by default and what is installed now
@@ -372,7 +378,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--restore-previous": restore_command, "--channel": channel_command,
         "--battery-guard": battery_guard_command, "--brownout-check": brownout_command,
         "--crash": crash_command, "--report": report_command, "--home": home_command,
-        "--kit-test": kit_test_command, "--dictate": dictate_command, "--fan": fan_command,
+        "--kit-test": kit_test_command, "--what-works": what_works_command, "--dictate": dictate_command, "--fan": fan_command,
         "--battery-size": battery_size_command, "--battery-calibrate": battery_calibrate_command,
         "--ethernet-port": ethernet_port_command, "--sdrpp-sound": sdrpp_sound_command,
         "--battery": battery_cli_command, "--app": app_command,
@@ -384,7 +390,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--wifi-active": wifi_active_command, "--bt-scan": bt_command,
         "--marauder": marauder_tools_command, "--flipper": flipper_tools_command,
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
-        "--fixes": fixes_command,
+        "--fixes": fixes_command, "--extras": extras_command,
         "--update-status": update_status_command, "--finish-update": finish_update_command,
         "--sync-firmware-gpio": sync_firmware_gpio_command, "--firmware-gpio": firmware_gpio_command,
     }

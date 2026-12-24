@@ -26,7 +26,8 @@ tool whose radio is not already running shows a calm prompt ("Turn on the SDR to
 switches the radio on to satisfy itself.
 
 A session can be recorded: one line of JSON every two seconds, kept only on this device in the user's own folder
-(the folder 0700, each file 0600) and never sent anywhere. A line holds the time, how many things each source
+(the folder 0700, each file 0600). The app sends it nowhere by itself, and an assistant can read it only through
+ops_agent.data_sources, once the person turns that on or says yes on the screen. A line holds the time, how many things each source
 hears and their strengths (rounded), the four original meters, and (version 2) the reading of every tool that
 is on. No device address, name or position is ever written, nor where a satellite was in the sky. Version 1
 sessions still replay, as the four original meters.

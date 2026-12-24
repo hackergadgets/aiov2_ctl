@@ -1,4 +1,5 @@
 """Ordinary tabs retain their place through optional rail changes and failed saves."""
+import json
 from unittest.mock import Mock
 
 from ops_gui import data
@@ -18,6 +19,23 @@ def test_damaged_order_does_not_duplicate_slots():
     assert data.remember_order(visible, None) == visible
     bad = [None, "Home", "Files", "Home", {}, "GPS", "GPS", "Power"]
     assert data.remember_order(visible, bad) == ["Files", "Power", "GPS", "Home"]
+
+
+def test_a_renamed_tab_keeps_its_place_and_its_shortcut(tmp_path):
+    from ops_gui import local_chat, shortcuts_panel
+
+    path = tmp_path / "settings.json"
+    slots = ["GPS", "Local chat", "", "Map", "Radio", "Files", "Media", "Apps", "Settings"]
+    old = {"tab_order": ["Home", "Local chat", "GPS", None], "shortcut_slots": slots, "note": ["Local chat"]}
+    path.write_text(json.dumps(old))
+    got = data.load_settings(path)
+    assert got["tab_order"] == ["Home", local_chat.TAB, "GPS", None]
+    assert got["note"] == ["Local chat"] and old["tab_order"][1] == "Local chat"
+    names = ["Home", "GPS", "Local AI"]
+    assert data.apply_order(names, got["tab_order"]) == ["Home", "Local AI", "GPS"]
+    assert shortcuts_panel.slots(got, names) == ["GPS", "Local AI", *slots[2:]]
+    path.write_text("damaged")                              # the recovery copy still has the old name
+    assert data.load_settings(path) == got
 
 
 def test_failed_move_warns_and_keeps_selection_and_saved_layout(offline_layout, tmp_path, monkeypatch):

@@ -2,7 +2,7 @@
 
 These cover five faults found in the main window shell:
 
-1. the Offline maps optional-tab predicate must be zero-argument, or read_optional_tabs (which calls
+1. every optional-tab predicate must be zero-argument, or read_optional_tabs (which calls
    want() with no arguments) raises TypeError on every window construction;
 2. the Satellites tab reads win.gps, so sdr_sync must mirror the live GPS engine onto win.gps;
 3. turning the Phone web access gate off must shut the running listener, not just its refresh timer;
@@ -33,7 +33,7 @@ APP_SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 
 
 class OptionalTabArityStatic(unittest.TestCase):
-    """The offline_tiles predicate arity bug, caught straight from the source so no window is needed."""
+    """The predicate arity bug, caught straight from the source so no window is needed."""
 
     def test_every_optional_tabs_predicate_is_zero_argument(self):
         # read_optional_tabs calls each predicate as want() with no arguments, so a predicate that
@@ -51,7 +51,7 @@ class OptionalTabArityStatic(unittest.TestCase):
                 predicate = entry.elts[1]          # (flag, want, tab, build)
                 if isinstance(predicate, ast.Lambda):
                     lambdas.append(predicate)
-        self.assertTrue(lambdas, "expected at least one lambda predicate (offline_tiles)")
+        self.assertTrue(lambdas, "expected at least one lambda predicate (library_tab)")
         for lam in lambdas:
             a = lam.args
             required = len(a.args) - len(a.defaults)
@@ -123,13 +123,13 @@ class WindowWiring(unittest.TestCase):
         for flag, _, _, _ in self.win.optional_tabs:
             self.assertIsInstance(getattr(self.win, flag), bool)
 
-    def test_offline_tiles_predicate_tracks_settings(self):
-        want = next(w for f, w, _, _ in self.win.optional_tabs if f == "offline_tiles")
+    def test_library_predicate_tracks_settings(self):
+        want = next(w for f, w, _, _ in self.win.optional_tabs if f == "library_tab")
         saved = dict(self.win.settings)
         try:
-            self.win.settings["offline_tiles"] = True
+            self.win.settings["library_on"] = True
             self.assertTrue(want())
-            self.win.settings["offline_tiles"] = False
+            self.win.settings["library_on"] = False
             self.assertFalse(want())
         finally:
             self.win.settings.clear()
@@ -242,7 +242,7 @@ class WindowWiring(unittest.TestCase):
 
     # Finding 4: toggling the tab-gate flags through set_flag reconciles the tab strip.
     def test_set_flag_reconciles_strip_for_each_tab_gate(self):
-        for key in ("radio_tab", "decoders_tab", "transmit_tab", "map_tab"):
+        for key in ("radio_tab", "decoders_tab", "transmit_tab", "map_tab", "offline_tiles"):
             with self.subTest(key=key):
                 with mock.patch("ops_gui.data.save_settings", return_value=True), \
                      mock.patch("ops_gui.data.load_settings", return_value=dict(self.win.settings)), \

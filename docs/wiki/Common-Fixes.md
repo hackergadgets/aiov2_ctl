@@ -52,7 +52,7 @@ The apply path shows its plan and asks before changing anything. A step that use
 
 ## Keyboard firmware
 
-Settings, Keyboard in the Ops app shows which firmware the built-in keyboard has and lists its keys. It knows the stock ClockworkPi firmware and the QMK firmware, and `aiov2_ctl --doctor` prints the same answer. If it does not recognise the keyboard it says so.
+Settings > Keyboard in the Ops app shows which firmware the built-in keyboard has and lists its keys. It knows the stock ClockworkPi firmware and the QMK firmware, and `aiov2_ctl --doctor` prints the same answer. If it does not recognise the keyboard it says so.
 
 [j1n6's QMK firmware](https://github.com/j1n6/qmk-uconsole) adds a precision mode, a gamepad mode on `Fn + G` and scrolling in any direction. It is a separate project. I only link to it, and the app never writes firmware to your keyboard.
 

@@ -25,6 +25,7 @@ from .devices import (
     SYS_NET, _tool, companions_summary_line, detect_companions, detect_wifi_radios, freq_to_channel
 )
 from .gpio import GpioController, _usb_guard_module
+from .rootcode import ROOT_CODE_ADVICE, code_bases
 from .telemetry import (
     Telemetry, battery_guard_report, blackbox_unclean, brownout_doctor, brownout_report,
     brownout_sources, capacity_text, gauge_disagrees, gauge_warning_text, read_load_shed,
@@ -1580,7 +1581,8 @@ def _ops_package_present(base: Path, package: str) -> bool:
 
 
 def _ops_bases() -> list[Path]:
-    """Where the app can be: beside the controller, then the recorded checkout for a lone-file install."""
+    """Where the app can be: beside the controller, then the recorded checkout for a lone-file install. Root gets
+    only places that root alone can change (see rootcode.py)."""
     from .install import app_source, source_repo
     bases = [Path(CONTROLLER_PATH).parent]
     try:
@@ -1589,7 +1591,12 @@ def _ops_bases() -> list[Path]:
             bases.append(Path(source))
     except Exception:
         pass
-    return bases
+    return code_bases(bases)
+
+
+def _ops_missing(text: str) -> str:
+    """What to say when a module is not there. Root is told why, as the person's own checkout may well hold it."""
+    return ROOT_CODE_ADVICE if os.geteuid() == 0 else text
 
 
 def _ops_module(package: str, name: str) -> ModuleType | None:
@@ -1620,7 +1627,8 @@ def _ops_agent_cli(name: str, argv: list[str]) -> int | None:
     full checkout is not beside the lone-file install."""
     mod = _ops_agent_module(name)
     if mod is None:
-        print("This feature needs the full ops_agent checkout beside the controller; it is not available on this install.")
+        print(_ops_missing("This feature needs the full ops_agent checkout beside the controller; "
+                           "it is not available on this install."))
         sys.exit(1)
     return mod.main(argv)
 
@@ -1628,7 +1636,7 @@ def _ops_agent_cli(name: str, argv: list[str]) -> int | None:
 def _reports_module() -> ModuleType:
     m = _ops_gui_module("reports")
     if m is None:
-        print("The debug reports module (ops_gui.reports) could not be found beside the controller here.")
+        print(_ops_missing("The debug reports module (ops_gui.reports) could not be found beside the controller here."))
         sys.exit(1)
     return m
 
@@ -1709,6 +1717,15 @@ def kit_test_command(args: Sequence[str]) -> int:
     module = _ops_gui_module("kit_test")
     if module is None:
         print("The kit test needs the Ops app, which is not installed here.")
+        return 2
+    return int(module.command(list(args)))
+
+
+def what_works_command(args: Sequence[str]) -> int:
+    """--what-works: which features are ready on this kit, as the Ops app's page says it. Switches nothing."""
+    module = _ops_gui_module("kit_works")
+    if module is None:
+        print("This list needs the Ops app, which is not installed here.")
         return 2
     return int(module.command(list(args)))
 

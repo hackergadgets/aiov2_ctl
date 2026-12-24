@@ -7,13 +7,17 @@ and leaves at once without ever building a second window.
 
 The lock is Qt's standard QLocalServer/QLocalSocket pattern. The socket name is unique to the user (the real
 uid), so two people on the one machine do not block each other, and the socket itself lives under
-XDG_RUNTIME_DIR, which the session owns and clears on logout. Only the GUI launch takes the lock; the CLI
+XDG_RUNTIME_DIR, which the session owns and clears on logout. It used to be in the shared temporary folder: a link is
+left there so that a program from before an update still finds it. Whoever connects must be the same user. Only the GUI launch takes the lock; the CLI
 subcommands and crash-report paths never reach here.
 
 Everything that does not need a screen (the name) is plain Python and is tested on the dev box, which has no
 PyQt6. The Qt parts are wrapped so that if QtNetwork is somehow missing or misbehaves, the app still starts
 (with a warning) rather than deadlocking; only the normal path has to stop the second window."""
 import os
+import socket
+import stat
+import struct
 import sys
 
 NAME_PREFIX = "aiov2_ctl_ops_gui"
@@ -30,6 +34,45 @@ def server_name(uid=None):
     return f"{NAME_PREFIX}_{uid}"
 
 
+def old_path(name):
+    """Where Qt puts a socket that is given a name and not a path."""
+    return os.path.join(os.environ.get("TMPDIR") or "/tmp", name)
+
+
+def server_path(name):
+    """Where the app listens: the session's own folder when there is one that only this user can use, else the old place."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or ""
+    path = os.path.join(base, name)
+    try:
+        st = os.stat(base)
+        private = os.path.isabs(base) and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
+    except OSError:
+        private = False
+    return path if private and len(os.fsencode(path)) < 90 else old_path(name)     # an address has 108 bytes, and Qt adds some
+
+
+def places(name):
+    """Where a running app may be listening, the newest way first."""
+    return list(dict.fromkeys((server_path(name), old_path(name))))
+
+
+def peer_uid(sock):
+    """The user at the other end of a connected socket, or None."""
+    try:
+        return struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+    except (OSError, AttributeError, struct.error):
+        return None
+
+
+def ours(conn):
+    """Whether the other end of a QLocalSocket is a program of this same user."""
+    try:
+        with socket.socket(fileno=os.dup(int(conn.socketDescriptor()))) as sock:
+            return peer_uid(sock) == os.getuid()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE, *, require_write=False):
     """Try to reach a primary already listening on `name`. If one answers, send the raise message, flush and
     close, and return True (this launch is a second copy and must exit). Return False when nobody is there
@@ -41,9 +84,13 @@ def signal_existing(name, timeout_ms=CONNECT_TIMEOUT_MS, message=RAISE_MESSAGE, 
         return False
     sock = QLocalSocket()
     try:
-        sock.connectToServer(name)
-        if not sock.waitForConnected(timeout_ms):
-            return False                                # nobody listening (or a stale name): we are the primary
+        for path in places(name):
+            sock.connectToServer(path)
+            if sock.waitForConnected(timeout_ms) and ours(sock):
+                break
+            sock.abort()
+        else:
+            return False                                # nobody of ours listening (or a stale name): we are the primary
         # When forwarding from Ops we can retry via the launcher. A second
         # desktop launch must still respect an existing server's ownership.
         written = sock.write(message)
@@ -84,18 +131,34 @@ def start_server(name):
         server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     except Exception:
         pass
-    if server.listen(name):
-        return server
-    # listen failed: most likely a stale socket from a crashed copy. Remove it and try once more.
-    try:
-        QLocalServer.removeServer(name)
-    except Exception:
-        pass
-    if server.listen(name):
-        return server
+    path = server_path(name)
+    for again in (False, True):
+        if again:                                       # most likely a stale socket from a crashed copy: remove it
+            try:
+                QLocalServer.removeServer(path)
+            except Exception:
+                pass
+        if server.listen(path):
+            settle_in(path, old_path(name))
+            return server
     print(f"single-instance: could not listen on {name!r} ({server.errorString()}); running without the lock",
           file=sys.stderr)
     return None
+
+
+def settle_in(path, old):
+    """Make the new socket this user's alone, and leave a link to it where programs from before an update look."""
+    try:
+        os.chmod(path, 0o600)
+        if path == old:
+            return
+        if os.path.lexists(old):
+            if os.lstat(old).st_uid != os.getuid():
+                return                                  # someone else put something there: leave it, nothing of ours trusts it
+            os.unlink(old)
+        os.symlink(path, old)
+    except OSError as exc:
+        print(f"single-instance: {exc}", file=sys.stderr)
 
 
 def raise_window(win):
@@ -150,6 +213,10 @@ def serve_raise_requests(server, win_getter, on_message=None):
             conn = server.nextPendingConnection()
             if conn is None:
                 break
+            if not ours(conn):
+                conn.abort()
+                conn.deleteLater()
+                continue
 
             waiting = []                                # the Later this connection is held open for
 

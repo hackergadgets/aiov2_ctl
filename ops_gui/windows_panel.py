@@ -1,6 +1,6 @@
 """The Windows tab: a card for each open window, to switch to or close from the D-pad.
 
-Optional, off until "Open windows" is switched on in Settings > Platform. Everything about finding windows and
+Optional, off until "Windows" is switched on in Settings > Tabs. Everything about finding windows and
 what they cost is in ops_agent.open_windows; this only draws it. The looking is done on a thread, since it runs
 another program, and only while this tab is on the screen and the app is the one being used.
 
