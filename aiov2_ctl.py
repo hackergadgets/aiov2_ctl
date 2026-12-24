@@ -27894,7 +27894,7 @@ COMMANDS:
   --usb-rail-clear           Forget the USB-rail brown-out marker (after swapping to fixed hardware)
   --usb-rail-mark            Mark this unit affected, if you know its earlier hardware browns out
   --measure    Measure power delta of a feature
-  --install    Install everything: the controller, tray, ops app and console, and the radio packages
+  --install    Install or bring up to date. A new computer gets the usual set, and one already set up keeps its features
                [--pick] [--all | --only LIST | --without LIST] [--dry-run] [--yes]
   --installer  The same installer as a window: tick features, see the plan, install or repair
   --extras     Extras from other people, such as Kismet: list them, or NAME... to see the exact commands
@@ -27942,6 +27942,7 @@ COMMANDS:
   --remove-apps   Remove HackerGadgets AIO apps
   --companions    Detect optional USB companion devices (detection only)
   --doctor        Read only health check for the uConsole (RTC, kernel, EEPROM, battery, storage)
+  --flipper       Flipper Zero over USB: its state, files and apps (see: aiov2_ctl --flipper)
   --marauder      Passive ESP32 Marauder scanning and logging (see: aiov2_ctl --marauder)
   --wifi          Wi-Fi radios and a passive scan: radios, scan [--iface wlan0|wlan1] [--json] [--save]
   --modem         4G through a USB modem: status, setup APN [--auto] [--yes], up, down, forget. Off until set up,
