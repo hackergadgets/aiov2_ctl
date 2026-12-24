@@ -89,6 +89,8 @@ TABLE = {
     "media": Entry("Music and video", PROVEN, "Local files played."),
     "together": Entry("Together", PROVEN, "Used by hand."),
     "squelch": Entry("Squelch: voice and conversation", PROVEN, "Talked to by voice, and he answered."),
+    "microphone": Entry("Microphone", BENCH, "Needs a check of the level meter and the gain with the uConsole's own microphone."),
+    "speaker": Entry("Speaker", BENCH, "Needs a check of switching between two outputs."),
     "local_ai": Entry("Local AI", BENCH, "Needs a longer check of its answers and speed."),
     "library": Entry("Offline library and Kiwix books", BENCH, "Needs a check with large books."),
 

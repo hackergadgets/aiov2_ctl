@@ -3,6 +3,7 @@ one button inside the page at 1280x720 and 1280x480, and nothing is asked just b
 import pytest
 
 from ops_gui import app, data
+from tests._settle import settle
 
 
 @pytest.fixture(scope="module")
@@ -12,6 +13,11 @@ def win(offline_layout):
     w = app.build_window()
     w.show()
     qt.processEvents()
+    # A board status that arrives in the middle would take the place of the one the test gives.
+    w.timer.stop()
+    w.refresh = lambda *_: None
+    settle(win=w)
+    assert not w.busy
     try:
         yield w
     finally:

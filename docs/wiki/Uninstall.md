@@ -70,6 +70,8 @@ Run the installer again: see [Installation](Installation). The tray's login entr
 - `/usr/local/share/aiov2_ctl/config.json`: your saved rail settings.
 - `~/.config/aiov2_ctl`, `~/.config/ops_gui`, `~/.config/ops-agent`, `~/.local/state/ops_gui`: your settings and logs.
 - The checkout in `~/aiov2_ctl-ace`, which holds the program and the ops app's files. Delete it yourself if you want it gone.
+- `~/.local/share/aiov2_ctl`: only what you saved or downloaded there, such as models, voices and ghost hunt sessions. Its empty folders are removed.
+- `/run/aiov2_ctl/privileged.lock`: an empty file that keeps two installs apart. It is in memory and goes at the next restart.
 - Every package, unless you add `--packages` (see above).
 
 The app's own fonts and the pictures it can make or fetch again (`~/.cache/aiov2_ctl` and `~/.cache/ops_gui`) are removed with the app.

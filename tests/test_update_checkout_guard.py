@@ -22,6 +22,8 @@ def test_reviewed_update_checks_checkout_before_and_after_merge(monkeypatch, sce
             if scenario == "dirty" or (scenario == "changed" and merge.called):
                 return 0, " M ops_gui/home_panel.py", ""
             return 0, "", ""
+        if argv[1] == "merge-base":
+            return 0, "", ""
         assert argv[1:] == ["rev-parse", "--verify", "HEAD^{commit}"]
         return int(scenario == "unknown"), "b" * 40 if scenario == "moved" else target, ""
 

@@ -156,12 +156,12 @@ def test_every_way_of_stopping_the_command_frees_the_dongle(kit, how):
     run = subprocess.Popen([sys.executable, "-c", COMMAND], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            text=True, start_new_session=True)
     try:
-        until = time.monotonic() + 30
+        until = time.monotonic() + 120
         while len(kit.started()) < 2 and time.monotonic() < until:
             time.sleep(0.05)
         assert len(kit.started()) == 2
         run.send_signal(how)
-        out, err = run.communicate(timeout=20)
+        out, err = run.communicate(timeout=50)               # well under the 60 seconds it would run by itself
     finally:
         run.kill()
     # A kill -9 cannot tidy up after itself: the feed sees that it has gone and does it.

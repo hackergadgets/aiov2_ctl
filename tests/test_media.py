@@ -14,6 +14,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
 from ops_gui import media  # noqa: E402  (must import with no QtMultimedia present)
+from tests._settle import restyle
 
 
 class ClassifyTests(unittest.TestCase):
@@ -348,7 +349,7 @@ class CassetteTests(unittest.TestCase):
                             with self.subTest(skin=skin, depth=depth):
                                 style.set_spectral(skin)
                                 style.set_depth_controls(depth)
-                                app.setStyleSheet(style.stylesheet("dark"))
+                                restyle(app, sheet=style.stylesheet("dark"))
                                 win = QWidget()
                                 win.theme = "dark"
                                 panel = media.build(win)
@@ -414,7 +415,7 @@ class CassetteTests(unittest.TestCase):
         finally:
             style.set_spectral(previous_skin)
             style.set_depth_controls(previous_depth)
-            app.setStyleSheet(previous_sheet)
+            restyle(app, sheet=previous_sheet)
 
 
 if __name__ == "__main__":

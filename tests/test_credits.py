@@ -3,6 +3,7 @@ import os
 import pytest
 
 from ops_agent import credits
+from tests._settle import restyle
 
 
 def names(entries):
@@ -155,7 +156,7 @@ def test_panel_builds_and_plays(monkeypatch, skin, depth):
     original_skin = style.SPECTRAL
     assert style.set_spectral(skin) == skin
     style.set_depth_controls(depth)
-    app.setStyleSheet(style.stylesheet("dark"))
+    restyle(app, sheet=style.stylesheet("dark"))
     monkeypatch.setattr(credits_panel, "load_installed", lambda run=None: None)
 
     def scroll_to_end(elapsed, view_h, content_h):
@@ -200,7 +201,7 @@ def test_panel_builds_and_plays(monkeypatch, skin, depth):
         win.close()
         style.set_depth_controls(False)
         style.set_spectral(original_skin)
-        app.setStyleSheet(style.stylesheet("dark"))
+        restyle(app, sheet=style.stylesheet("dark"))
 
 
 @pytest.mark.parametrize("finish", ["stop", "complete", "leave", "silent"])

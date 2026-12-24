@@ -135,6 +135,7 @@ def build_window(plugin_registry=None):
                                  QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSizePolicy, QToolButton, QMessageBox, QDialog)
     from .foldertabs import FolderTabWidget
     from PyQt6.QtGui import QPalette, QColor
+    from . import audio_devices, push_to_talk
 
     class Bridge(QObject):
         got = pyqtSignal(object)
@@ -353,13 +354,15 @@ def build_window(plugin_registry=None):
         app = QApplication.instance()
         if not skin_switch and not app.property("opsFusionStyle"):
             # Setting the style restyles every widget, so it is done once: nothing else changes the style.
-            app.setStyle("Fusion")
+            with style.restyling():
+                app.setStyle("Fusion")
             app.setProperty("opsFusionStyle", True)
         font = QFont()
         font.setFamilies(style.families())
         font.setPointSize(style.BASE_POINT_SIZE)
         if app.font() != font:
-            app.setFont(font)
+            with style.restyling():
+                app.setFont(font)
         style.apply_app_sheet(app, style.stylesheet(mode, pixel_skin(mode)))
         pal = QPalette(app.style().standardPalette())
         spectral_pal = style.spectral_palette()           # Spectral's own roles when its skin is on, else None
@@ -377,7 +380,8 @@ def build_window(plugin_registry=None):
         # The hint inside an empty box ("Filter by name or address"). Qt takes its colour from the palette, not
         # the style sheet, and the stock one could not be seen on the dark themes.
         pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(style.TOKENS[mode]["muted"]))
-        app.setPalette(pal)
+        with style.restyling():
+            app.setPalette(pal)
         return pal
 
     class Window(QWidget):
@@ -2553,6 +2557,9 @@ def build_window(plugin_registry=None):
                 # none is input (user input is held off meanwhile), so none needs looking at here.
                 return False
             kind = event.type()
+            held = getattr(self, "ptt", None)               # not there until the window is nearly built
+            if held is not None and kind in held.kinds and held.seen(kind, event):
+                return True
             overlay = getattr(self, "tour_overlay", None)
             if overlay is not None and getattr(overlay, "hands_on", False):
                 if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and obj.isWidgetType() and \
@@ -2789,6 +2796,8 @@ def build_window(plugin_registry=None):
             self.tabs.currentChanged.connect(lambda *_: QTimer.singleShot(0, self.nav_tab_changed))
             self.ring = navring.make(self, self.nav_ring_rect,
                                      lambda: style.TOKENS["dark" if self.theme == "dark" else "light"]["accent2"])
+            self.ptt = push_to_talk.PushToTalk(self)
+            audio_devices.keeper(self).start()
             QApplication.instance().installEventFilter(self)
 
         def pad_read(self, *_):
@@ -2798,10 +2807,13 @@ def build_window(plugin_registry=None):
                 self.pad_timer.stop()
                 self.pad_dir = None
                 self.pad_label.setText("Gamepad: disconnected.")
+                self.ptt.lost()
                 return
             for ev in events:
                 self.pad_label.setText("Gamepad: " + controls.describe(ev))
                 action, pressed = controls.action_for(ev)
+                if ev["kind"] == "button" and self.ptt.pad(controls.button_name(ev["number"]), bool(ev["value"])):
+                    continue
                 if ev["kind"] == "axis":
                     self.pad_dir = action
                     self.pad_timer.stop()
@@ -3606,6 +3618,7 @@ def build_window(plugin_registry=None):
             if self.tour_overlay is not None:
                 self.tour_overlay.window_closing()
             self._closing = True
+            self.ptt.let_go(False)
             if getattr(self, "squelch", None) is not None:
                 self.squelch.shutdown()              # the microphone, the voice and any question
             # Qt can retain a closed window while another one is already handling input.

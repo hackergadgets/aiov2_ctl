@@ -2,38 +2,27 @@
 
 Everything the app plays goes through the same output, so this one level is what every volume control in the app moves.
 The commands run on a thread of their own. The screen shows the last reading, and a change shows at once."""
-import os
 import re
 import shutil
-import subprocess
 import threading
 import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from ops_agent.sound_devices import run_command
+
 STEP = 5
-LIMIT_S = 2                                                 # the longest one command may take
 EVERY_S = 1.5                                               # readings are no closer together than this
 SINK, SINK_WP = "@DEFAULT_SINK@", "@DEFAULT_AUDIO_SINK@"
 
 
-def run_command(argv):
-    """The command's output, or None when it could not be run or did not work."""
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=LIMIT_S, stdin=subprocess.DEVNULL,
-                              env=dict(os.environ, LC_ALL="C"))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return done.stdout if done.returncode == 0 else None
+def clamp(level, most=100):
+    return max(0, min(most, round(level)))
 
 
-def clamp(level):
-    return max(0, min(100, round(level)))
-
-
-def stepped(level, way):
+def stepped(level, way, most=100):
     """The next step of five up or down. From between two steps it goes to the nearer end first."""
-    return clamp((level // STEP + 1) * STEP if way > 0 else -(-level // STEP) * STEP - STEP)
+    return clamp((level // STEP + 1) * STEP if way > 0 else -(-level // STEP) * STEP - STEP, most)
 
 
 def read(run=run_command, which=shutil.which):
@@ -77,6 +66,7 @@ def on_a_thread(work):
 class SystemVolume(QObject):
     """The last reading, and the way to change it. `changed` is sent whenever the reading does."""
     changed = pyqtSignal()
+    most = 100
 
     def __init__(self, run=run_command, which=shutil.which, start=on_a_thread, clock=time.monotonic):
         super().__init__()

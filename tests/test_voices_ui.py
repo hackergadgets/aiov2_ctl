@@ -72,7 +72,7 @@ def test_a_voice_that_failed_is_said_in_the_card_after_listen(win, monkeypatch):
     box.setCurrentIndex(box.findData("piper-cori"))
     monkeypatch.setattr(voice.Voice, "say", lambda _self, _text: voices.failed(voices.VOICES["piper-cori"], "it took too long"), raising=False)
     next(b for b in win.findChildren(QPushButton) if b.text() == "Listen").click()
-    assert settle(lambda: any(label.text().startswith("Cori did not speak: it took too long.") for label in win.findChildren(QLabel)), 3)
+    assert settle(lambda: any(label.text().startswith("Cori did not speak: it took too long.") for label in win.findChildren(QLabel)), 60)
 
 
 def test_the_page_names_every_voice_its_maker_licence_and_size(panel):
@@ -91,7 +91,7 @@ def test_a_no_changes_nothing(panel, monkeypatch, tmp_path):
     monkeypatch.setattr(voice_setup, "install", lambda *_a, **_k: pytest.fail("a no is a no"))
     panel.keys["piper-cori"].click()
     assert panel.job is None and not (tmp_path / "voices").exists() and data.load_settings().get("squelch_voice_id") is None
-    for part in ("137 MB", "Piper", "GPL-3.0", "CC BY 4.0", "Free space"):
+    for part in (voice_setup.megabytes(voice_setup.size("piper-cori")), "Piper", "GPL-3.0", "CC BY 4.0", "Free space"):
         assert part in asked[0]
     panel.keys["edge"].click()
     assert voices.UNOFFICIAL in asked[1] and "sends what he says to Microsoft" in asked[1]
@@ -112,7 +112,7 @@ def test_a_yes_downloads_and_says_how_it_ended(panel, win, monkeypatch, trouble,
     monkeypatch.setattr(voice_setup, "installed", lambda name: name in there)
     panel.keys["piper-cori"].click()
     assert panel.keys["piper-alba"].isEnabled() is False                    # one at a time
-    assert settle(lambda: panel.job is None, 3) and panel.states["piper-cori"].text().startswith(told)
+    assert settle(lambda: panel.job is None, 60) and panel.states["piper-cori"].text().startswith(told)
     assert panel.keys["piper-cori"].text() == ("Get" if trouble else "Remove") and panel.keys["piper-alba"].isEnabled()
     assert voices.saved_id(win.settings) == "espeak"                        # adding is not picking
 

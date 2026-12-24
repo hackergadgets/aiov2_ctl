@@ -372,19 +372,23 @@ def apply(app, on, look_id=None, scale=1.0, *, mode="dark", sheet=None):
         font = QFont()
         font.setFamilies(SANS)
         font.setPixelSize(px(TYPE["body"], scale))
-        app.setFont(font)
+        with style.restyling():
+            app.setFont(font)
         pal = QPalette(app.palette())
         for role, colour in palette_colours(_state["look"]).items():
             pal.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
-        app.setPalette(pal)
+        with style.restyling():
+            app.setPalette(pal)
         style.apply_app_sheet(app, style.depth_overlay(_cached_sheet(_state["look"], scale, mode), mode))
         return _state["look"]
     if _state["on"]:
         style.apply_app_sheet(app, _state["saved_sheet"] if sheet is None else sheet)
         if _state["saved_font"] is not None:
-            app.setFont(_state["saved_font"])
+            with style.restyling():
+                app.setFont(_state["saved_font"])
         if _state["saved_palette"] is not None:
-            app.setPalette(_state["saved_palette"])
+            with style.restyling():
+                app.setPalette(_state["saved_palette"])
     elif sheet is not None and app is not None:
         style.apply_app_sheet(app, sheet)
     _state["on"] = False

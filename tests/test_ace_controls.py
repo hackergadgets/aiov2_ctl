@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox
                              QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from ops_gui import ace_controls, spectral_style, style
+from tests._settle import restyle
 
 
 @pytest.fixture
@@ -160,7 +161,7 @@ def test_saved_skin_startup(app, tmp_path):
     style.save_spectral(settings[style.SPECTRAL_KEY], str(path))
     assert style.SPECTRAL_KEY not in json.loads(path.read_text())
     style.set_depth_controls(settings[style.DEPTH_KEY])
-    app.setStyleSheet(style.stylesheet(settings["theme"]))
+    restyle(app, sheet=style.stylesheet(settings["theme"]))
     button = QPushButton("Play")
     button.show()
     app.processEvents()

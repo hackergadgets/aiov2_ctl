@@ -413,3 +413,17 @@ class SystemUpdatesTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+def test_a_full_uninstall_takes_its_empty_folders_and_nothing_that_holds_a_file(tmp_path, monkeypatch):
+    import aiov2_ctl as ctl
+    share = tmp_path / ".local/share/aiov2_ctl"
+    for name in ("ghost", "media", "together/deep", "models"):
+        (share / name).mkdir(parents=True)
+    (share / "models/mine.gguf").write_text("x")
+    monkeypatch.setattr(ctl, "as_user", lambda _user, argv, **_: argv)
+    ctl._remove_empty_home_folders({"user": "me", "home": str(tmp_path)})
+    assert sorted(p.name for p in share.iterdir()) == ["models"] and (share / "models/mine.gguf").exists()
+    (share / "models/mine.gguf").unlink()
+    ctl._remove_empty_home_folders({"user": "me", "home": str(tmp_path)})
+    assert not share.exists() and (tmp_path / ".local/share").is_dir()
+    ctl._remove_empty_home_folders({"user": None, "home": None})

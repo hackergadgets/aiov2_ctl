@@ -2290,15 +2290,15 @@ def build(win):
             def restore_focus():
                 # Reparenting a native video surface can post a later focus change. Restore once now and once
                 # after the window transition settles, unless a new fullscreen session or window shutdown has superseded this.
-                if self.active or getattr(win, "_closing", False):
-                    return
                 try:
+                    if self.active or getattr(win, "_closing", False):
+                        return
                     if focus is not None and focus.isVisible():
                         focus.setFocus(Qt.FocusReason.OtherFocusReason)
                     else:
                         side.setFocus(Qt.FocusReason.OtherFocusReason)
                 except RuntimeError:
-                    pass                                   # the page may have gone away during shutdown
+                    pass                                   # the page, or the whole window, may have gone away
             restore_focus()
             QTimer.singleShot(50, restore_focus)
             music_view.vis._maybe_run()

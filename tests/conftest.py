@@ -29,6 +29,15 @@ except ImportError:
     _QAPP = None
 
 
+@pytest.fixture(autouse=True)
+def _deleted_means_gone():
+    """What a test gave to deleteLater() is really deleted after it, so its timers cannot fire in a later test."""
+    yield
+    if _QAPP is not None:
+        from PyQt6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _flock_sightings_elsewhere(tmp_path_factory):
     """Tests of Delete local data must never reach the saved sightings of whoever runs them."""
@@ -88,3 +97,12 @@ def offline_layout(tmp_path_factory):
         # Also cover page-specific probes, such as Network's refresh on show.
         patch.setattr(subprocess, "Popen", unavailable)
         yield close_window
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_sound_devices():
+    """No test reads, changes or listens to the sound devices of whoever runs it. A test that wants some makes its own."""
+    from ops_agent import sound_devices
+    from ops_gui import audio_devices
+    audio_devices._shared = audio_devices.Devices(run=lambda argv: None, which=lambda name: None, start=lambda work: work())
+    sound_devices.look.__defaults__ = (lambda argv: None, lambda name: None)

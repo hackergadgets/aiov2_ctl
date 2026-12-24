@@ -535,12 +535,16 @@ def build(win):
     page.stop = lambda: stop(check=False)
     page.recolour = view.update
     app = QApplication.instance()
-    app.aboutToQuit.connect(stop_process)
 
     def dispose():
         stop_process()
-        app.aboutToQuit.disconnect(stop_process)
+        try:
+            app.aboutToQuit.disconnect(dispose)
+        except TypeError:                                       # the app is closing and has let go already
+            pass
 
+    # The app holds dispose itself, so its names are still there when the page is collected with everything it knew.
+    app.aboutToQuit.connect(dispose)
     page.destroyed.connect(dispose)
     style.crisp_fonts(page)
     return page

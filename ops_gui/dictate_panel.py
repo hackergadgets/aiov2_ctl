@@ -7,7 +7,7 @@ import time
 
 from ops_agent import dictate
 
-from . import kit_face
+from . import kit_face, push_to_talk
 
 
 def target_of(widget):
@@ -24,12 +24,20 @@ def target_of(widget):
     return None
 
 
+def panel(win):
+    """The window's one panel, made when it is first needed."""
+    if getattr(win, "dictation", None) is None:
+        win.dictation = build(win)
+    return win.dictation
+
+
 def toggle(win):
     """One press of the key: start listening, or stop and use the words."""
-    panel = getattr(win, "dictation", None)
-    if panel is None:
-        panel = win.dictation = build(win)
-    panel.press()
+    panel(win).press()
+
+
+def listening(win):
+    return getattr(getattr(win, "dictation", None), "phase", "") == "listening"
 
 
 def build(win):
@@ -69,7 +77,22 @@ def build(win):
             elif self.phase != "thinking":
                 self.begin()
 
-        def begin(self):
+        def hold(self):
+            """The push to talk key went down. True when it is listening."""
+            if self.phase not in ("listening", "thinking"):
+                self.begin("Listening. Let go of the key when you have finished.")
+                return self.phase == "listening"
+            return False
+
+        def let_go(self, said=True):
+            if self.phase == "listening":
+                if said:
+                    self.finish()
+                else:
+                    self.give_up()
+                    self.rest(push_to_talk.TIP)
+
+        def begin(self, words="Listening. Press F7 again when you have finished."):
             widget = QApplication.focusWidget()
             self.target = (widget, target_of(widget)) if widget is not None else (None, None)
             if dictate.engine() is None:
@@ -82,7 +105,7 @@ def build(win):
                 self.rest(str(exc))
                 return
             self.phase, self.since = "listening", time.monotonic()
-            self.say("Listening. Press F7 again when you have finished.")
+            self.say(words)
             self.timer.start()
 
         def finish(self):

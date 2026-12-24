@@ -68,3 +68,15 @@ def close_widget(widget):
     widget.close()
     widget.deleteLater()
     QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete.value)
+
+
+def restyle(app, sheet=None, font=None, palette=None):
+    """Give the whole app these, the way the app itself does: Python collects no closed page while Qt goes through them all."""
+    from ops_gui import style
+    with style.restyling():
+        if sheet is not None:
+            app.setStyleSheet(sheet)
+        if font is not None:
+            app.setFont(font)
+        if palette is not None:
+            app.setPalette(palette)

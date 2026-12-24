@@ -674,7 +674,8 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     squelch_box = onoff(lambda on: win.set_flag(squelch_view.ON, on))
     squelch_box.setAccessibleName("Show Squelch")
     setting(v, "Show Squelch", "A small face beside the corner keys. Press it to talk or type to the uConsole. The "
-                               "microphone is on only after you press Talk, the microphone or Conversation.", squelch_box)
+                               "microphone is on only after you press Talk, the microphone or Conversation. "
+                               "Settings > Audio has the microphone, and push to talk.", squelch_box)
     reply_box = onoff(lambda on: win.set_flag(squelch_view.VOICE, on))
     reply_box.setAccessibleName("Squelch speaks its replies")
     setting(v, "Speak replies", "Says short answers out loud as well as showing them.", reply_box)
@@ -1345,7 +1346,7 @@ def build_watchlist(win, page, card, onoff, setting, label, button):
     return scroll, refill
 
 
-# ---- Tabs, Mesh and GPS, Network, Phones, Sounds and Steam: off-by-default features, a page for each subject.
+# ---- Tabs, Mesh and GPS, Network, Phones, Audio and Steam: off-by-default features, a page for each subject.
 #
 # Every control here is a persisted flag read through win.flag()/win.set_flag(). All default OFF, so
 # with nothing switched on the app behaves exactly as before. The backends (ops_agent.meshcore_engine,
@@ -1416,7 +1417,7 @@ SWITCH_PAGES = (
     ("Mesh and GPS", ("meshcore_engine", "meshcore_send", "gpstime_apply")),
     ("Network", ("mqtt_bridge", "traffic_monitor")),
     ("Phones", ("webaccess_enabled", "iphone_charge_control", "tether_keeper")),
-    ("Sounds", ("alert_tones", "quiet_mode", "ui_sounds")),
+    ("Audio", ("alert_tones", "quiet_mode", "ui_sounds")),
     ("Steam", ("steamlink_gamepad", "steamlink_prefer_uconsole", "steamlink_hint")),
 )
 PAGE_OF_SWITCH = {key: name for name, keys in SWITCH_PAGES for key in keys}
@@ -1707,14 +1708,11 @@ def build_phones(win, page, columns, card, onoff, setting, label, button):
     return scroll, refresh
 
 
-def build_sounds(win, page, columns, card, onoff, setting, label, button):
-    """The Sounds Settings page. Returns (scroll, refresh)."""
+def add_sounds(win, v, onoff, setting):
+    """The app's own sounds, in the card layout `v` of the Audio page (audio_page.py). Returns refresh."""
     from PyQt6.QtWidgets import QSpinBox
     from ops_agent import alert_tones
 
-    scroll, lay = page()
-    left, right = columns(lay)
-    v = card("Alerts", left)
     boxes = feature_switches(win, v, ("alert_tones",), onoff, setting)
     volume = QSpinBox()
     volume.setRange(0, 100)
@@ -1727,11 +1725,7 @@ def build_sounds(win, page, columns, card, onoff, setting, label, button):
 
     volume.valueChanged.connect(volume_changed)
     setting(v, "Alert volume", "Volume of notification alert tones. 0% is silent.", volume)
-    boxes.update(feature_switches(win, v, ("quiet_mode",), onoff, setting))
-    boxes.update(feature_switches(win, card("Buttons", right), ("ui_sounds",), onoff, setting))
-    left.addStretch(1)
-    right.addStretch(1)
-    lay.addStretch(1)
+    boxes.update(feature_switches(win, v, ("quiet_mode", "ui_sounds"), onoff, setting))
 
     def refresh():
         show_flags(win, boxes)
@@ -1740,7 +1734,7 @@ def build_sounds(win, page, columns, card, onoff, setting, label, button):
         volume.blockSignals(False)
 
     refresh()
-    return scroll, refresh
+    return refresh
 
 
 def build_steam(win, page, columns, card, onoff, setting, label, button):

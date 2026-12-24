@@ -17,11 +17,11 @@ from .desktop import (
 )
 from .devices import companions_summary_line
 from .gpio import GpioController, usb_rail_on_guarded
-from .handover import handover_waiting, other_trays
+from .handover import CARRY_ON_NOTICE, handover_waiting, other_trays
 from .install import (
-    FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, SD_FIRST_BOOT_ORDER,
+    FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, PENDING_NOTICE, SD_FIRST_BOOT_ORDER, UNFINISHED_NOTICE,
     check_update_available, close_processes, file_stamp, finish_prompt_due, get_boot_order, installer_window_open,
-    update_is_unfinished
+    pending_update, update_is_unfinished
 )
 from .power import SourceWatch, power_auto_apply, read_power_auto, read_power_source
 from .service import service_check_due
@@ -229,6 +229,15 @@ def tray_switch_rail(feature: str, checked: bool, notify: Callable[[str], object
     return status
 
 
+def say_unfinished() -> None:
+    """With no screen to ask on, say that an update still has to be finished and how."""
+    if handover_waiting():
+        if not sys.stderr.isatty():                             # on a terminal it has been said already
+            print("\n" + CARRY_ON_NOTICE)
+    elif state := pending_update():
+        print("\n" + (PENDING_NOTICE if state == "program" else UNFINISHED_NOTICE))
+
+
 def run_gui() -> None:
     if os.geteuid() == 0:
         print("Do not run GUI as root.")
@@ -237,11 +246,13 @@ def run_gui() -> None:
     if is_ssh_session() and not has_desktop_session():
         print("GUI cannot be launched over SSH.")
         print("Run this on the device desktop or enable autostart.")
+        say_unfinished()
         sys.exit(1)
 
     if not has_desktop_session():
         print("No graphical session detected.")
         print("Run the GUI from the device desktop or enable autostart.")
+        say_unfinished()
         sys.exit(1)
 
     if not ensure_utf8_locale():

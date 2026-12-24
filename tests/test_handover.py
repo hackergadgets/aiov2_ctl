@@ -108,7 +108,7 @@ def test_with_no_screen_it_says_the_one_command_and_leaves_the_window_for_later(
     monkeypatch.setattr(a.sys.stderr, "isatty", lambda: True, raising=False)
     assert a.carry_on_from("--status", [], mock.Mock()) == "told"
     said = capsys.readouterr()
-    assert said.out == "" and "Your update has been downloaded" in said.err and "aiov2_ctl --update" in said.err
+    assert said.out == "" and "Your update has been downloaded" in said.err and a.UPDATE_NEXT["installer"] in said.err
     assert not a.carry_on_tried()
 
 
@@ -337,7 +337,7 @@ def test_the_window_installs_the_usual_set_by_itself_and_keeps_what_was_here(win
 def test_a_failed_install_says_the_one_command(window, monkeypatch):
     monkeypatch.setenv("CODE", "1")
     window.run()
-    assert window.ended == [False] and "aiov2_ctl --update" in window.win.done_label.text()
+    assert window.ended == [False] and a.UPDATE_NEXT["installer"] in window.win.done_label.text()
 
 
 def test_a_failed_check_runs_nothing_as_root(window):
@@ -376,3 +376,21 @@ def test_a_whole_install_is_recorded_as_finished(monkeypatch, flags, whole):
                       euid=0, isatty=False, say=lambda _: None,
                       execute=lambda plan, ctx, say: seen.append(ctx["full_install"]) or [])
     assert seen == [whole]
+
+
+def test_the_tray_with_no_screen_says_an_update_is_unfinished(device, monkeypatch, capsys):
+    monkeypatch.setattr(a, "is_ssh_session", lambda: False)
+    monkeypatch.setattr(a, "has_desktop_session", lambda: False)
+    for waiting, state, told in ((True, "", a.UPDATE_NEXT["installer"]), (False, "program", a.PENDING_NOTICE),
+                                 (False, "installer", a.UNFINISHED_NOTICE), (False, "", None)):
+        monkeypatch.setattr(a, "handover_waiting", lambda waiting=waiting: waiting)
+        monkeypatch.setattr(a, "pending_update", lambda state=state: state)
+        with pytest.raises(SystemExit):
+            a.run_gui()
+        said = capsys.readouterr().out
+        assert "No graphical session" in said and (told in said if told else "update" not in said)
+
+
+def test_the_notice_and_the_status_name_the_same_command(device):
+    state = a.pending_update()
+    assert a.handover_waiting() and a.UPDATE_NEXT[state] in a.CARRY_ON_NOTICE

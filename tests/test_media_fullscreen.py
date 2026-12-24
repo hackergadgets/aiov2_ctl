@@ -133,6 +133,22 @@ class FullscreenPolicyTests(unittest.TestCase):
         callback()
         focus.setFocus.assert_not_called()
 
+    def test_the_late_focus_is_let_go_when_the_window_is_deleted_first(self):
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QWidget
+        focus = SimpleNamespace(isVisible=lambda: True, setFocus=mock.Mock())
+        full = SimpleNamespace(active=True, timer=mock.Mock(), dock=mock.Mock(), hide=mock.Mock(),
+                               unsetCursor=mock.Mock(), previous_focus=focus, restore_window_mode=mock.Mock())
+        win, timer = QWidget(), mock.Mock()
+        win.last_input = 0
+        production("leave", owner="Fullscreen", state={"seeking": True}, win=win, time=time,
+                   Qt=SimpleNamespace(FocusReason=SimpleNamespace(OtherFocusReason="return")),
+                   QTimer=timer, side=mock.Mock(), music_view=SimpleNamespace(vis=mock.Mock()))(full)
+        focus.setFocus.reset_mock()
+        sip.delete(win)
+        timer.singleShot.call_args.args[1]()
+        focus.setFocus.assert_not_called()
+
     def test_open_keeps_meaningful_control_focus_and_falls_back_from_native_video(self):
         library = object()
         native_child = SimpleNamespace(focusPolicy=lambda: 11)

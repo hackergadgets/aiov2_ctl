@@ -1,6 +1,8 @@
 import gzip
 import os
 
+from unittest.mock import Mock
+
 from ops_agent import macmakers
 
 
@@ -92,3 +94,10 @@ def test_local_builder_is_reproducible_and_keeps_good_output(tmp_path):
     with pytest.raises(ValueError, match="mam.csv"):
         build.main(tmp_path, out, "2026-01-02")
     assert out.read_bytes() == good
+
+
+def test_a_list_that_could_not_be_opened_once_is_read_the_next_time(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.open", Mock(side_effect=OSError("too many open files")))
+        assert macmakers.load()[6] == {}
+    assert macmakers.lookup("00:00:00:11:22:33") == "XEROX CORPORATION"

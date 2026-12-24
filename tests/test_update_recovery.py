@@ -71,14 +71,20 @@ def test_a_personal_edit_is_never_touched(cut, name, text):
     assert not a.mend_checkout(cut.repo, cut.new, said.append)
     assert {p: (cut.repo / p).read_text() for p in before} == before
     assert name in said[0] and "left alone" in said[0]
-    git(cut.repo, "stash")                                      # the advice can be followed: the lock is gone
+    git(cut.repo, "stash", "-u")                                      # the advice can be followed: the lock is gone
 
 
 def test_nothing_is_done_while_git_is_working_there(cut, monkeypatch):
     monkeypatch.setattr(a, "git_at_work", lambda *_: True)
     said = []
-    assert not a.mend_checkout(cut.repo, cut.new, said.append)
+    assert not a.mend_checkout(cut.repo, cut.new, said.append, wait=0)
     assert (cut.repo / ".git/index.lock").exists() and "Another git program" in said[0]
+
+
+def test_a_git_program_that_is_about_to_end_is_waited_for(cut, monkeypatch):
+    looks = [False, True, True]                                 # a fetch leaves one tidying up behind it
+    monkeypatch.setattr(a, "git_at_work", lambda *_: looks.pop())
+    assert a.mend_checkout(cut.repo, cut.new, lambda _: None) and not looks
 
 
 def test_a_git_program_is_recognised_by_where_it_runs(tmp_path):
@@ -91,6 +97,18 @@ def test_a_git_program_is_recognised_by_where_it_runs(tmp_path):
     assert not a.git_at_work(repo, repo / ".git", proc)
     (proc / "11/comm").write_text("git-remote-http\n")
     assert a.git_at_work(repo, repo / ".git", proc)
+
+
+def test_someone_elses_git_program_counts_until_it_has_ended(tmp_path):
+    repo, proc = tmp_path / "repo", tmp_path / "proc"
+    (proc / "12").mkdir(parents=True)
+    (proc / "12/comm").write_text("git\n")
+    (proc / "12/cwd").touch()                                   # where it runs cannot be read
+    assert a.git_at_work(repo, repo / ".git", proc)
+    (proc / "12/stat").write_text("12 (git) S 1 12 12 0")
+    assert a.git_at_work(repo, repo / ".git", proc)
+    (proc / "12/stat").write_text("12 (git) Z 1 12 12 0")       # ended, and nobody has collected it
+    assert not a.git_at_work(repo, repo / ".git", proc)
 
 
 @pytest.fixture
@@ -115,6 +133,59 @@ def test_the_updater_gets_past_it_by_itself_and_names_the_release(updater, capsy
     assert "An update is ready: v1.2.0." in said and "changes of its own" not in said
 
 
+def cut_before_git_wrote_anything_down(cut):
+    """Only new files were made when it stopped, and no lock is left. git status does not count those."""
+    git_index = cut.repo / ".git/index.lock"
+    git_index.unlink()
+    git(cut.repo, "restore", ".")
+    (cut.repo / "app/added.py").write_text(NEW["app/added.py"][:20])
+    assert git(cut.repo, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_new_files_a_cut_off_move_left_do_not_stop_the_next_one(updater, capsys):
+    cut_before_git_wrote_anything_down(updater)
+    assert a.checkout_half_moved(updater.repo)
+    assert a._update_self_locked(str(updater.repo), "main", True) == 0
+    assert "put back as it was" in capsys.readouterr().out and updater.asked == [updater.new]
+    assert (updater.repo / "app/added.py").read_text() == NEW["app/added.py"] and not a.checkout_half_moved(updater.repo)
+
+
+def test_a_new_file_of_yours_in_the_way_is_named_and_left(updater, capsys):
+    cut_before_git_wrote_anything_down(updater)
+    (updater.repo / "app/added.py").write_text("mine\n")
+    (updater.repo / "notes.txt").write_text("mine too\n")
+    assert not a.checkout_half_moved(updater.repo)
+    assert a._update_self_locked(str(updater.repo), "main", True) == 1
+    said = capsys.readouterr().out
+    assert "names as yours" in said and "app/added.py" in said and "notes.txt" not in said and not updater.asked
+    assert (updater.repo / "app/added.py").read_text() == "mine\n" and git(updater.repo, "rev-parse", "HEAD") == updater.old
+
+
+def test_a_move_git_refuses_is_still_an_unfinished_update(updater, monkeypatch, capsys):
+    real = a.run_cmd
+    monkeypatch.setattr(a, "run_cmd", lambda cmd, **kw: "merge" not in cmd and real(cmd, **kw))
+    assert a._update_self_locked(str(updater.repo), "main", True) == 1 and "nothing was installed" in capsys.readouterr().out
+    updater.meta["installed_by"] = a.file_stamp(updater.repo / "aiov2_ctl.py")
+    assert a.read_update_mark(updater.repo)["commit"] == updater.new and a.pending_update() == "program"
+
+
+def test_local_commits_are_refused_before_an_update_begins(updater, capsys):
+    a.mend_checkout(updater.repo, updater.new, lambda _: None)
+    git(updater.repo, "commit", "-q", "--allow-empty", "-m", "mine")
+    assert a._update_self_locked(str(updater.repo), "main", True) == 1
+    assert "local commits of its own" in capsys.readouterr().out and not a.read_update_mark(updater.repo)
+
+
+def test_a_mix_of_two_versions_is_told_from_a_personal_edit(cut):
+    assert a.checkout_half_moved(cut.repo)
+    (cut.repo / "same.py").write_text("mine\n")
+    assert a.checkout_half_moved(cut.repo)
+    (cut.repo / ".git/index.lock").unlink()
+    git(cut.repo, "stash", "-u")
+    (cut.repo / "same.py").write_text("mine\n")
+    assert not a.checkout_half_moved(cut.repo)
+
+
 def test_an_update_that_never_recorded_its_end_is_unfinished_even_with_the_same_program(updater):
     updater.code = 1                                            # killed, or stopped, in the root half
     a._update_self_locked(str(updater.repo), "main", True)
@@ -127,11 +198,16 @@ def test_an_update_that_never_recorded_its_end_is_unfinished_even_with_the_same_
 
 
 def test_finishing_it_by_hand_counts_too(updater, monkeypatch):
-    git(updater.repo, "restore", ".") if a.mend_checkout(updater.repo, updater.new, lambda _: None) else None
+    a.mend_checkout(updater.repo, updater.new, lambda _: None)
     a.write_update_mark(updater.repo, updater.new, "v1.2.0")
     updater.meta["installed_by"] = stamp = a.file_stamp(updater.repo / "aiov2_ctl.py")
     assert a.pending_update() == "program"
     monkeypatch.setattr(a, "_write_system_file", lambda *_: True)
+    # An install from a checkout that never reached the update does not finish it.
+    early = a._finalize_install_meta({"meta": updater.meta, "stamp": stamp, "requested": []}, [], completed=True)
+    assert "finished_update" not in early
+    git(updater.repo, "merge", "-q", "--ff-only", updater.new)
+    updater.meta["installed_by"] = stamp = a.file_stamp(updater.repo / "aiov2_ctl.py")
     done = a._finalize_install_meta({"meta": updater.meta, "stamp": stamp, "requested": []}, [], completed=True)
     monkeypatch.setattr(a, "load_install_meta", lambda *_a, **_k: done)
     assert a.pending_update() == "" and done["release"] == "v1.2.0"
@@ -394,6 +470,25 @@ def test_running_the_installer_again_gets_past_a_cut_off_update(cut, tmp_path, o
     words = done.stdout + done.stderr
     assert "Traceback" not in words and "put back as it was" in words, words
     assert "RAN 2 --install --yes" in words and git(home / "mine", "rev-parse", "HEAD") == new, words
+
+
+@needs
+def test_the_installer_does_not_install_a_mix_of_two_versions(cut, tmp_path):
+    """The program in the checkout is whole and a file of the person's own is changed as well: nothing goes in as root."""
+    program = (REPO / "aiov2_ctl.py").read_text()
+    (cut.repo / "aiov2_ctl.py").write_text(program)
+    git(cut.repo, "remote", "set-url", "origin", "https://github.com/AceMedia/aiov2_ctl.git")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text("#!/bin/sh\necho RAN AS ROOT\n")
+    (bin_dir / "sudo").chmod(0o755)
+    env = dict(ENV, HOME=str(tmp_path), AIOV2_DIR=str(cut.repo), AIOV2_RECORD=str(tmp_path / "none.json"),
+               PATH=f"{bin_dir}:{os.environ['PATH']}")
+    done = subprocess.run(["sh", str(REPO / "install.sh"), "--yes"], env=env, capture_output=True, text=True, timeout=120,
+                          stdin=subprocess.DEVNULL)
+    words = done.stdout + done.stderr
+    assert done.returncode != 0 and "RAN AS ROOT" not in words and "stash -u" in words, words
+    assert (cut.repo / "aiov2_ctl.py").read_text() == program
 
 
 @needs

@@ -5,6 +5,7 @@ import re
 import pytest
 
 from ops_gui import colour, pixel, skin, spectral_style, style
+from tests._settle import restyle
 
 
 @pytest.fixture(autouse=True)
@@ -167,7 +168,7 @@ def test_switch_live(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     pixel_sheet = style.stylesheet("dark")
-    app.setStyleSheet(pixel_sheet)
+    restyle(app, sheet=pixel_sheet)
     assert style.switch(app, "cyber", "dark") == "cyber"
     assert app.styleSheet() == spectral_style.stylesheet("cyber")
     assert style.switch(app, None, "dark") is None

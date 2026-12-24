@@ -5,6 +5,7 @@ import re
 import pytest
 
 from ops_gui import spectral_style as ss
+from tests._settle import restyle
 
 THEME = os.environ.get("SPECTRAL_THEME_QML",
                        "/tmp/claude-1000/-var-www-html/446bfb72-0c41-467b-8b85-b288575707fc/scratchpad/spectral/native/qml/Theme.qml")
@@ -135,7 +136,7 @@ def test_brackets():
 def test_apply_and_back():
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
-    app.setStyleSheet("QLabel { color: red; }")
+    restyle(app, sheet="QLabel { color: red; }")
     assert ss.apply(app, True, "cyber") == "cyber"
     assert ss.is_on() and "#ff3da6" in app.styleSheet()
     assert ss.apply(app, True, "terminal") == "terminal"

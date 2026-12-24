@@ -6,6 +6,7 @@ import pytest
 from PyQt6.QtWidgets import QApplication, QLabel, QScrollArea
 
 from ops_gui import ace_controls, power_tools, style
+from tests._settle import restyle
 
 
 @pytest.mark.parametrize("width, height", [(1280, 480), (800, 480)])
@@ -15,7 +16,7 @@ def test_power_rows(monkeypatch, width, height, depth):
     monkeypatch.setattr(power_tools, "read_tether", lambda: ("", "", False))
     old_depth, old_sheet = style.DEPTH_CONTROLS, app.styleSheet()
     style.set_depth_controls(depth)
-    app.setStyleSheet(style.stylesheet("dark"))
+    restyle(app, sheet=style.stylesheet("dark"))
     page = power_tools.build_panel(SimpleNamespace(settings={}, activity=Mock()))
     page.run = Mock()
     page.refresh = Mock()
@@ -59,7 +60,7 @@ def test_power_rows(monkeypatch, width, height, depth):
         page.close()
         page.deleteLater()
         style.set_depth_controls(old_depth)
-        app.setStyleSheet(old_sheet)
+        restyle(app, sheet=old_sheet)
 
 
 @pytest.mark.parametrize("depth", [False, True], ids=["pixel", "depth"])

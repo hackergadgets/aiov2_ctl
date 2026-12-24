@@ -18,7 +18,7 @@ from . import CONTROLLER_PATH
 from .common import get_git_branch, is_ssh_session
 from .config import INSTALL_RESULT_PATH, INSTALLED_PATH, load_install_meta
 from .install import (
-    _checkout_directory, _run_text, close_processes, desktop_running, fetch_update_target, file_stamp, invoking_user,
+    UPDATE_NEXT, _checkout_directory, _run_text, close_processes, desktop_running, fetch_update_target, file_stamp, invoking_user,
     is_tray_process, privileged_lock_busy, process_table, release_matches, resolve_verified_commit, run_installer,
     signed_updates_required, source_stamp, update_branch
 )
@@ -29,7 +29,7 @@ from .release_check import load_release_check
 ORIGINAL_META_KEYS = frozenset(("repo_path", "remote", "branch"))
 CARRY_ON_NAME = str(Path(".config") / "aiov2_ctl" / "carry_on.json")
 CARRY_ON_NOTICE = ("Your update has been downloaded, but not all of it is installed yet.\n"
-                   "Finish installing it with: aiov2_ctl --update")
+                   "Finish installing it with: " + UPDATE_NEXT["installer"])
 CARRY_ON_OPENING = "Your update has been downloaded. The window that is opening finishes installing it."
 # The original's own commands: what its menu entry, login entry and tray run, and what its owner types. Commands
 # that install, update or remove something themselves are not here.

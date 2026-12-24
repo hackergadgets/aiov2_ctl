@@ -63,7 +63,7 @@ def test_every_tool_is_typed_strict_and_short():
 
 def test_rails_ask_and_only_what_asks_can_reach_a_rail():
     asks = {name for name, tool in toolbox.TOOLS.items() if tool.kind == toolbox.ASK}
-    assert asks == set(sq.ASKS) == {"rail", "link", "source_switch"}
+    assert asks == set(sq.ASKS) == {"rail", "link", "source_switch", "audio_switch"}
     source = (ROOT / "ops_gui/squelch_control.py").read_text()
     assert source.count("win.ask(") == 1 and source.count("toggle_rail(") == 1
 

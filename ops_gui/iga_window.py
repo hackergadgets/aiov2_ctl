@@ -161,7 +161,7 @@ def main(args):
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     system_dark = application.palette().base().color().lightness() < 128
     window.theme = data.resolve_theme(window.settings.get("theme"), system_dark)
-    application.setStyleSheet(style.stylesheet(window.theme))
+    style.apply_app_sheet(application, style.stylesheet(window.theme))
     layout = QVBoxLayout(window)
     layout.setContentsMargins(0, 0, 0, 0)
     page = iga.build(window, standalone=True, initial_url=address)

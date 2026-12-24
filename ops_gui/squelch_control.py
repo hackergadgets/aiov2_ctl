@@ -739,6 +739,85 @@ def do_voice(win, voice):
     return result(True, f"Squelch now speaks with {found.name[0].lower() + found.name[1:] if found.id == voices.USUAL else found.name}.")
 
 
+# ---- the sound devices, and how the microphone listens
+
+NO_SERVER = "No sound server is answering on this uConsole."
+
+
+def ways():
+    from . import push_to_talk as ptt
+    return dict(zip(toolbox.LISTENING, (ptt.HOLD, ptt.PRESS, ptt.FREE)))
+
+
+def do_audio(win, who):
+    """What is here now. An outside assistant is not told the name of a Bluetooth device, which is often a person's."""
+    from ops_agent import sound_devices as sound
+    from . import audio_devices, push_to_talk
+    devices = audio_devices.shared()
+    if not devices.ready:
+        return refused(NO_SERVER)
+    lines = []
+    for kind, title in ((sound.OUTPUT, "Outputs"), (sound.INPUT, "Microphones")):
+        names = [(sound.public_label(devices.found, kind, d) if who == OUTSIDE else d.label) + (", in use" if d.default else "")
+                 for d in devices.of(kind)]
+        lines.append(f"{title}: {'; '.join(names) or 'none'}.")
+    gain, loud = devices.current(sound.INPUT), audio_devices.how_loud()
+    if loud:
+        lines.append(f"Volume: {loud}.")
+    if gain is not None:
+        lines.append(f"Microphone gain: {'muted' if gain.muted else f'{gain.level}%'}.")
+    now = push_to_talk.saved_mode(settings_of(win))
+    lines.append(f"The microphone listens: {next(word for word, way in ways().items() if way == now)}.")
+    return result(True, "\n".join(lines))
+
+
+def ask_audio(win, output=None, microphone=None, listening=None):
+    """Another output, or a way of listening that hears less, is done at once. Another microphone or hands free is a question."""
+    from ops_agent import sound_devices as sound
+    from . import audio_devices, push_to_talk
+    devices, chosen, words, open_up = audio_devices.shared(), [], [], []
+    if output is None and microphone is None and listening is None:
+        return refused("Say which output, which microphone or which way of listening.")
+    for kind, wanted, what in ((sound.OUTPUT, output, "output"), (sound.INPUT, microphone, "microphone")):
+        if wanted is None:
+            continue
+        if not devices.ready:
+            return refused(NO_SERVER)
+        device = sound.matching(devices.found, kind, wanted)
+        if device is None:
+            return refused(f"There is no such {what} here now. The audio_devices tool lists them.")
+        name = sound.public_label(devices.found, kind, device)
+        if not device.default:
+            chosen.append((kind, device.name))
+            open_up += [f"use {name} as the microphone"] if kind == sound.INPUT else []
+        words.append(f"The {what} is {name}.")
+    way = ways().get(listening)
+    if way is not None:
+        if way == push_to_talk.FREE != push_to_talk.saved_mode(settings_of(win)):
+            open_up.append("let the microphone listen hands free in a Conversation")
+        words.append(f"The microphone listens: {listening}.")
+
+    def switch():
+        for kind, name in chosen:
+            if not audio_devices.keeper(win).choose(kind, name):
+                return refused("That device was unplugged.")
+        if way is not None and way != push_to_talk.saved_mode(settings_of(win)):
+            push_to_talk.choose(win, push_to_talk.MODE, way)
+        return result(True, " ".join(words))
+    if not open_up:
+        return switch()
+    return f"An assistant asks to {' and to '.join(open_up)}. Allow it?", "The person at the uConsole said no, so nothing changed.", switch
+
+
+def with_devices(win, then):
+    """Read the sound devices off the Qt thread, then carry on."""
+    from . import audio_devices
+    devices = audio_devices.shared()
+    before = devices.reads
+    devices.refresh()
+    wait(win, lambda: devices.reads > before, then, 6, 50)
+
+
 def do_sources(win, who):
     return result(True, ds.listing(settings_of(win)))
 
@@ -871,7 +950,7 @@ def ask_source(win, source, who, on):
             f"The person at the uConsole said no, so {READER[who]} still cannot have {title}.", switch)
 
 
-ASKS = {"rail": ask_rail, "link": ask_link, "source_switch": ask_source}      # every tool of kind "ask", and the only way to do one
+ASKS = {"rail": ask_rail, "link": ask_link, "source_switch": ask_source, "audio_switch": ask_audio}      # every tool of kind "ask", and the only way to do one
 
 
 def do_ask(win, tool, args):
@@ -983,8 +1062,8 @@ def run_now(win, name, args, who=LOCAL):
             return refused("Looking up a station takes a moment, so it cannot be answered at once.")
         if name in ("tune", "cb"):
             return do_receive(win, tuned_with(name, args))
-        if name in ("status", "sources", "read_source"):
-            return {"status": do_status, "sources": do_sources, "read_source": do_read_source}[name](win, who, **args)
+        if name in ("status", "sources", "read_source", "audio_devices"):
+            return {"status": do_status, "sources": do_sources, "read_source": do_read_source, "audio_devices": do_audio}[name](win, who, **args)
         if name in READS:
             return {"list_tabs": do_list_tabs, "radios": do_radios, "nearby": do_nearby, "voices": do_voices}[name](win, **args)
         win._squelch_busy = True                            # a question on the screen lets other requests in
@@ -1006,6 +1085,8 @@ def run_async(win, name, args, done, who=LOCAL):
             return later_read_source(win, lambda got: done(told(name, got)), who, **args)
         except Exception as exc:
             return done(told(name, failed(exc)))
+    if name in ("audio_devices", "audio_switch") and not problem(name, args) and not held_up(win, name):
+        return with_devices(win, lambda: done(run(win, name, args, who)))
     if problem(name, args) or name not in ("tune", "cb", *slow):
         return done(run(win, name, args, who))
     try:

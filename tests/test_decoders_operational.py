@@ -110,7 +110,7 @@ def test_same_alerts_reach_app_toast_on_another_screen(tmp_path):
     subprocess.run([sys.executable, "-c",
                     "import runpy; runpy.run_path('tests/test_decoders_operational.py')['_same_window_probe']()"],
                    env=dict(os.environ, XDG_CONFIG_HOME=str(tmp_path), QT_QPA_PLATFORM="offscreen"),
-                   check=True, timeout=30)
+                   check=True, timeout=300)                 # a whole window: slow on a busy machine
 
 
 def _same_window_probe():

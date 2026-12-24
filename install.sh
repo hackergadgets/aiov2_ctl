@@ -186,13 +186,15 @@ import runpy
 import sys
 
 try:
-    mend = runpy.run_path(sys.argv[1], run_name='aiov2_ctl')['mend_checkout']
+    tool = runpy.run_path(sys.argv[1], run_name='aiov2_ctl')
+    mend, half = tool['mend_checkout'], tool['checkout_half_moved']
 except Exception:
     sys.exit(3)
 try:
     mend(sys.argv[2])
 except Exception as exc:
     print(f'install.sh: the checkout could not be put right: {exc}')
+sys.exit(4 if half(sys.argv[2]) else 0)
 PY
 }
 
@@ -201,11 +203,20 @@ changed_checkout() {
 }
 
 mend_checkout() {
-    [ -e "$checkout/.git/index.lock" ] || changed_checkout || return 0
-    mend_with "$checkout/aiov2_ctl.py" && return 0
-    [ -e "$checkout/.git/index.lock" ] || return 0
-    (file="$tmp/mend.py"; fetch_controller) || return 0
-    mend_with "$tmp/mend.py" || note "$checkout holds an update that was cut off. Look at it with: git -C $checkout status"
+    cut=""
+    if [ -e "$checkout/.git/index.lock" ] || [ -e "$checkout/.git/aiov2_ctl-update.json" ]; then cut=1; fi
+    [ -n "$cut" ] || changed_checkout || return 0
+    code=0
+    mend_with "$checkout/aiov2_ctl.py" || code=$?
+    if [ "$code" -eq 3 ] && [ -n "$cut" ]; then
+        (file="$tmp/mend.py"; fetch_controller) || return 0
+        code=0
+        mend_with "$tmp/mend.py" || code=$?
+        [ "$code" -ne 3 ] || note "$checkout holds an update that was cut off. Look at it with: git -C $checkout status"
+    fi
+    # Half of one version and half of another is not something to install, or to call finished.
+    [ "$code" -ne 4 ] || die "$checkout holds an update that was cut off, with changes of your own among it, so nothing was \
+installed. Put them aside with: git -C $checkout stash -u, then run this again."
 }
 
 # 3. Find or make a checkout: the one an earlier install recorded, else the usual folder, else ~/aiov2_ctl (where

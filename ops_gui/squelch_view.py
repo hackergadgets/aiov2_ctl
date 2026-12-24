@@ -2,8 +2,8 @@
 
 A request goes to ops_agent.squelch_words first, which works offline, then to the chosen assistant. Anything the kit
 should do goes through ops_gui.squelch_control, which asks before it changes a power rail. The microphone is open only
-between two presses of Talk, F7 or the microphone key, or during a conversation the person started, and the screen says
-so all the while. Closing the view stops the microphone, the voice and any question being asked."""
+between two presses of Talk, F7 or the microphone key, while one of them is held if push to talk is chosen, or during a
+conversation the person started, and the screen says so all the while (push_to_talk.py has the ways to listen). Closing the view stops the microphone, the voice and any question being asked."""
 import queue
 import re
 import threading
@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, Q
 
 from ops_agent import dictate, ears, mcp_links, squelch_agent, squelch_words, toolbox, voice
 
-from . import (ace_controls, data, dialogs, dither, focusnav, kit_face, pixelicon, skin, squelch_body as him, squelch_cards,
+from . import (ace_controls, data, dialogs, dither, focusnav, kit_face, pixelicon, push_to_talk, skin, squelch_body as him, squelch_cards,
                squelch_dance, squelch_head, squelch_stage, style, usb_kind, volume_ui)
 
 NAME = "Squelch"
@@ -29,6 +29,10 @@ CHOICES = tuple(squelch_agent.NAMES.items())
 HELLO = "Press Conversation and just talk, or type to me. Try: tune to 98.8, CB channel 19, or open the map."
 HINT = "Press Conversation and just talk. Try: tune to 98.8"
 HINT_ON, HINT_TALK = "Microphone on. Just talk to me.", "Microphone on. Press Done when you have finished."
+HINT_HELD, HINT_TURN = "Microphone on. Let go when you have finished.", "Hold the key down while you talk to me."
+HINT_PRESS = "Press Talk, speak, then press it again."
+QUIET = ("I have switched the microphone off, as it has been quiet. Press Conversation to carry on.",
+         "I have ended the conversation, as it has been quiet. Press Conversation to carry on.")
 NO_CONTROLS = "The controls for that are not in this copy of the app."
 MARGIN, MOST_LINES = 44, 60
 SECOND_TRY = ("play_station", "find_stations")
@@ -294,8 +298,7 @@ class View(QWidget):
         keys = QHBoxLayout()
         keys.setSpacing(10)
         side.addLayout(keys)
-        self.talk_key = self.key("Talk", self.talk, 135)
-        self.talk_key.setToolTip("Press to talk, press again when you have finished (F7)")
+        self.talk_key = self.key("Talk", self.talk, 135, held=True)
         self.stop_key = self.key("Stop", self.stop, 135)
         self.stop_key.setToolTip("Stop talking, listening or asking")
         keys.addStretch(1)
@@ -363,10 +366,9 @@ class View(QWidget):
         self.field.setFixedHeight(40)
         self.field.returnPressed.connect(self.send)
         inside.addWidget(self.field, 1)
-        self.mic_key = self.key("", self.dictate, 48)
+        self.mic_key = self.key("", self.dictate, 48, held=True, field=True)
         self.mic_key.setFixedHeight(40)
         self.mic_key.setAccessibleName("Dictate into the message")
-        self.mic_key.setToolTip("Dictate. The words go in the box for you to check before you send them")
         inside.addWidget(self.mic_key)
         row.addWidget(box, 1)
         self.send_key = self.key("Send", self.send, 100)
@@ -380,7 +382,7 @@ class View(QWidget):
         self.whole.hide()
         self.head.hide()
         self.stage = self.head if win.settings.get(HEAD) else self.whole
-        self.big_talk = self.key("Talk", self.talk, 110, self.stage)
+        self.big_talk = self.key("Talk", self.talk, 110, self.stage, held=True)
         self.big_chat = self.key("Conversation", self.converse, 160, self.stage)
         self.big_voice = self.key("Voice on", self.switch_voice, 110, self.stage)
         self.swap_key = self.key("Just face", self.swap, 130, self.stage)
@@ -389,6 +391,7 @@ class View(QWidget):
         self.data_key = self.key("Data", self.show_data, 110, self.stage)
         self.data_key.setToolTip("Choose what Local AI, Claude and Codex can read")
         self.big_close = self.key("Close", lambda: close(win), 110, self.stage)
+        self.tip_until = 0.0                                # while a word about holding the key shows
         self.moved = time.monotonic()                       # when the pointer or a key last moved
         self.veil = Veil(self.head)                         # his keys go under it, square by square
         self.loud = volume_ui.VolumeBar(stacked=True, key=(26, 24))      # the uConsole's volume, in the corner of his face view
@@ -417,13 +420,17 @@ class View(QWidget):
         self.add(NAME, HELLO)
         self.hide()
 
-    def key(self, text, press, width, parent=None):
+    def key(self, text, press, width, parent=None, held=False, field=False):
+        """A key on the screen. `held` is for one that push to talk listens under, and `field` for the message box's."""
         made = ace_controls.DepthButton(text, parent)
         made.setProperty("aceCompact", True)
         made.setProperty("aceSmallLabel", True)             # every key's words the same size, whatever its height
         made.setFixedSize(width, 44)
         made.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        made.clicked.connect(lambda _=False: press())
+        ptt = getattr(self.win, "ptt", None) if held else None
+        if ptt is not None:
+            ptt.attach(made, field)
+        made.clicked.connect(lambda _=False: ptt is not None and ptt.clicked() or press())
         return made
 
     # ---- how it looks
@@ -620,6 +627,14 @@ class View(QWidget):
         volume = voice.settings(self.win.settings).get("volume", voice.SLIDERS["volume"]) / voice.SLIDERS["volume"]
         return self.kit_level + (VOICE_LOUDNESS * volume if self.sounding() else 0.0)
 
+    def by_turns(self):
+        """Whether this conversation listens only while a key is held, or between two presses."""
+        return self.ears is not None and getattr(self.ears, "by_turns", False)
+
+    def mic_open(self):
+        """Whether the conversation's microphone is on now."""
+        return self.ears is not None and getattr(self.ears, "open", True)
+
     def state(self):
         name, until = self.passing
         if time.monotonic() < until:
@@ -628,11 +643,11 @@ class View(QWidget):
             return him.LISTENING
         if self.talking():
             return him.TALKING
-        if self.pending is not None:
+        if self.pending is not None and not self.by_turns():
             return him.LISTENING
         if self.phase in ("hearing", "asking") or self.reading:
             return him.THINKING
-        if self.ears is not None:
+        if self.mic_open():
             return him.LISTENING
         return him.ASLEEP if time.monotonic() - self.stirred > SLEEP_S and not squelch_dance.awake(self, time.monotonic()) else him.READY
 
@@ -658,16 +673,21 @@ class View(QWidget):
     def show_state(self):
         state = self.state()
         listening, thinking = self.phase == "listening", self.phase in ("hearing", "asking")
-        on = self.ears is not None
-        self.word.setText("MICROPHONE ON" if on or listening else squelch_agent.NAMES[saved_agent(self.win.settings)].upper())
+        on, turns, hold = self.ears is not None, self.by_turns(), push_to_talk.saved_mode(self.win.settings) == push_to_talk.HOLD
+        tip = time.monotonic() < self.tip_until
+        self.word.setText("MICROPHONE ON" if self.mic_open() or listening else ("HOLD TO TALK" if hold else "PRESS TALK") if turns or tip
+                          else squelch_agent.NAMES[saved_agent(self.win.settings)].upper())
         for key in (self.talk_key, self.big_talk):
-            key.setText("Done" if listening and not self.into_field else "Talk")
-            key.setEnabled(not thinking and not on and not (listening and self.into_field))
+            key.setText("Done" if (listening and not self.into_field or turns and self.mic_open()) and not hold else "Talk")
+            key.setEnabled(turns or not thinking and not on and not (listening and self.into_field))
+            key.setToolTip("Hold it down while you talk, and let go when you have finished (F7)" if hold
+                           else "Press to talk, press again when you have finished (F7)")
         for key in (self.chat_key, self.big_chat):
             key.setText("End conversation" if on and key is self.chat_key else "End" if on else "Conversation")
             key.setEnabled(on or self.phase == "idle")
         self.mic_key.setEnabled(not thinking and not on and (not listening or self.into_field))
         self.mic_key.setDown(listening and self.into_field)
+        self.mic_key.setToolTip(("Hold it down and dictate" if hold else "Dictate") + ". The words go in the box for you to check before you send them")
         self.stop_key.setEnabled(on or thinking or listening or self.talking())
         aloud = speaks(self.win.settings)
         for key in (self.voice_key, self.big_voice):
@@ -677,10 +697,14 @@ class View(QWidget):
                            else "He only writes his answers. Press to hear them")
         self.send_key.setEnabled(not thinking and not listening)
         self.field.setReadOnly(listening)
-        self.field.setPlaceholderText("Listening. Press the microphone again when you have finished" if listening and self.into_field
-                                      else "Type here, or press the microphone")
-        if state == him.LISTENING and time.monotonic() - self.shown_since > 6 or not self.lines[1:]:
-            self.stage.set_caption(HINT_ON if on else HINT_TALK if listening else HINT)
+        self.field.setPlaceholderText(("Listening. Let go when you have finished" if hold else
+                                       "Listening. Press the microphone again when you have finished") if listening and self.into_field
+                                      else "Type here, or hold the microphone" if hold else "Type here, or press the microphone")
+        if tip:
+            self.stage.set_caption(push_to_talk.TIP)
+        elif state == him.LISTENING and time.monotonic() - self.shown_since > 6 or not self.lines[1:]:
+            self.stage.set_caption((HINT_HELD if hold else HINT_TALK) if listening or turns and self.mic_open() else
+                                   (HINT_TURN if hold else HINT_PRESS) if turns else HINT_ON if on else HINT)
 
     def speak(self, text):
         if not speaks(self.win.settings) or not self.isVisible():
@@ -731,7 +755,9 @@ class View(QWidget):
     # ---- talking
 
     def talk(self):
-        if self.ears is not None:                           # in a conversation this only quietens him
+        if self.by_turns():                                 # one press opens a turn, the next one ends it
+            self.end_turn() if self.mic_open() else self.take_turn()
+        elif self.ears is not None:                         # in a conversation this only quietens him
             self.hush()
         elif self.phase == "listening":
             self.finish()
@@ -743,6 +769,49 @@ class View(QWidget):
             self.finish()
         elif self.phase == "idle" and self.ears is None:
             self.begin(into_field=True)
+
+    def hold(self, into_field=False):
+        """The push to talk key went down. True when he is listening."""
+        self.wake()
+        if self.by_turns():
+            self.take_turn()
+            return True
+        if self.ears is None and self.phase == "idle":
+            self.begin(into_field)
+            return self.phase == "listening"
+        return False
+
+    def let_go(self, said=True):
+        """The key came up. `said` is False when it was only tapped, or was part of a shortcut."""
+        if not said:
+            self.tip_until = time.monotonic() + 4
+        if self.by_turns():
+            self.end_turn(said)
+        elif self.phase == "listening" and said:
+            self.finish()
+        elif self.phase == "listening":
+            recorder, self.recorder = self.recorder, None
+            recorder.discard()
+            self.phase, self.into_field = "idle", False
+            self.duck()
+            self.show_state()
+
+    def take_turn(self):
+        """The person has the floor: he stops talking, and the radio gives way at once."""
+        self.stirred = time.monotonic()
+        if self.talking():
+            self.hush()
+            self.cut = True
+            self.pass_through(him.STOPPED, .3)
+        self.ears.begin()
+        self.duck()
+        self.show_state()
+
+    def end_turn(self, said=True):
+        self.stirred = time.monotonic()
+        self.ears.end(said)
+        self.duck()
+        self.show_state()
 
     def hush(self):
         if self.voice is not None:
@@ -798,7 +867,7 @@ class View(QWidget):
         self.answer(text)
         self.pass_through(him.ERROR, 3)
 
-    # ---- a conversation: the microphone stays open and he waits for a gap
+    # ---- a conversation: the microphone stays open and he waits for a gap, or opens for each turn (push_to_talk.py)
 
     def converse(self):
         if self.ears is not None:
@@ -807,7 +876,8 @@ class View(QWidget):
         if self.phase != "idle" or not self.ready_to_hear():
             return
         self.hush()
-        listener = ears.Ears(self.sounding, playing=self.playing)
+        free = push_to_talk.saved_mode(self.win.settings) == push_to_talk.FREE
+        listener = ears.Ears(self.sounding, playing=self.playing) if free else ears.ByTurns()
         try:
             listener.start()
         except dictate.DictateError as exc:
@@ -927,7 +997,7 @@ class View(QWidget):
                 self.end_conversation()
                 self.trouble(value)
         if self.ears is not None and now - self.stirred > SILENCE_S:
-            self.end_conversation("I have switched the microphone off, as it has been quiet. Press Conversation to carry on.")
+            self.end_conversation(QUIET[self.by_turns()])
         if self.later and self.phase == "idle":
             text, self.later = self.later, ""
             self.submit(text, spoken=True)

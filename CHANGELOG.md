@@ -37,14 +37,23 @@ The short version of the list below.
 
 ## Unreleased on fork beta
 
+- Settings > Audio takes the place of Settings > Sounds: choose the output and the microphone, set the volume and the microphone's gain, watch how loud you are, and hear three seconds of yourself. Those three seconds are only ever in memory.
+- An output or microphone picked outside the app wins, even if the app was closed at the time: Settings > Audio takes it as your choice. A chosen device that was unplugged is used again when it comes back.
+- Push to talk, as one setting for Squelch and for dictation: hold a key while you talk, press to start and stop, or hands free as before. Hold F7, F8, F9, the right Ctrl key, X or Y in gamepad mode, or a key on the screen. Nothing changes until you choose.
+- In a push to talk conversation the microphone is on only while you hold the key, and the radio drops while you do.
+- An assistant can list the sound devices and switch the output. Another microphone, or hands free, asks on the screen first.
+- What works on my kit has lines for the microphone and the speaker.
 - Coming from the original `aiov2_ctl`: one press of Update in its tray is enough. The original only copies one file, so the first time the new program is run after that, at the next login or when the tray is opened from the menu, a window opens by itself and finishes the install. It keeps your rails on boot, your Meshtastic setting and your login entry, happens once, and says the one command to run if it cannot finish.
 - Stopping an active Wi-Fi run also ends a program the tool started at the very moment it was being stopped.
 - Debian 12: the Ops app starts again. It used parts of Qt newer than the 6.4 that Debian 12 has, to follow a light or dark desktop. There it now looks at the desktop's own colours as it starts, and follows a later change at the next start.
-- An install or update that was cut off now puts itself right. The updater and `install.sh` recognise files left half changed, put them back and carry on, and never touch an edit of yours. `aiov2_ctl --repair` finishes packages that were left half installed, after asking. An update that never reached its end always says so.
+- An install or update that was cut off now puts itself right. The updater and `install.sh` recognise files left half changed, put them back and carry on, and never touch an edit of yours. `aiov2_ctl --repair` finishes packages that were left half installed, after asking. An update that never reached its end always says so. New files it had begun to add count too, and `install.sh` will not install a mix of two versions.
 - A package your system does not carry, such as SatDump on Debian 12, no longer makes the whole install count as failed. The feature is listed as not available on this system, with what you can do about it.
 - Updating now brings everything a new install gets: `age` for the Files vault, `qrencode` for mesh QR codes, and the app's fonts.
 - `sh install.sh --yes` works on a fresh system without a second approval for git and PyQt6. Removing or changing a protected package that is already there still needs its own yes.
 - `aiov2_ctl --version` names the release on a second line, a big update says an update is ready instead of counting its changes, `aiov2_ctl --fixes` no longer stops with an error, and uninstall also removes the app's caches, fonts and empty folders.
+- After a full uninstall the app's empty folders in your home folder go too. `aiov2_ctl --doctor` checks your groups when there is no login name, and `aiov2_ctl --gui` with no screen says when an update is unfinished.
+- Closing the app just after leaving fullscreen video no longer raises an error.
+- Changing the theme or look can no longer crash the app when a page had been closed shortly before.
 - Squelch has a choice of voices. **Get more voices** in Settings > Accessibility > Squelch adds British voices by Piper, a small one by KittenTTS and an experimental one by Supertonic, each fetched only after you say yes, checked against its own checksum and run as a program of its own. The usual voice stays the default, and speaks whenever another fails.
 - Squelch can also speak through a speech server of your own, Azure Speech with your own key, or two unofficial online voices. The card says who gets his words. Keys are kept apart from the settings in a file only you can read.
 - `tools/voice-bench.py` times each installed voice on your own device.

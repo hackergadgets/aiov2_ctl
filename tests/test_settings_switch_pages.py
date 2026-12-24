@@ -17,7 +17,7 @@ OLD_PAGE = {
     "library_on", "open_windows_on", "alert_tones", "quiet_mode", "ui_sounds", "tool_index_on", "security_tools",
     "traffic_monitor", "steamlink_hint", "steamlink_gamepad", "steamlink_prefer_uconsole"}
 OTHER_CONTROLS = {
-    "Alert volume": "Sounds", "Folders of books": "Tabs", "Added folders": "Tabs", "Host": "Network", "Port": "Network",
+    "Alert volume": "Audio", "Folders of books": "Tabs", "Added folders": "Tabs", "Host": "Network", "Port": "Network",
     "Base topic": "Network", "Username": "Network", "Password": "Network", "Publish battery": "Network",
     "Publish rails": "Network", "Publish GPS fix": "Network", "Share my GPS position": "Network",
     "Publish 433 MHz sensors": "Network", "Publish mesh readings": "Network", "Save": "Network", "Publish": "Network"}

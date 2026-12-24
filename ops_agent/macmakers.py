@@ -40,7 +40,7 @@ def load(path=MAKERS):
     with _LOCK:
         if path in _cache:
             return _cache[path]
-        mk, info = {6: {}, 7: {}, 9: {}}, []
+        mk, info, again = {6: {}, 7: {}, 9: {}}, [], False
         try:
             with gzip.open(path, "rt", encoding="utf-8", errors="replace") as f:
                 for line in f:
@@ -51,10 +51,13 @@ def load(path=MAKERS):
                     p = p.strip().upper()
                     if len(p) in mk and n and re.fullmatch(r"[0-9A-F]+", p):
                         mk[len(p)].setdefault(p, n.strip())
-        except (OSError, EOFError, ValueError, zlib.error):
+        except (OSError, EOFError, ValueError, zlib.error) as exc:
             mk, info = {6: {}, 7: {}, 9: {}}, []
+            # A file that could not be opened just now is tried again next time. One that is missing or damaged is not.
+            again = isinstance(exc, OSError) and not isinstance(exc, (FileNotFoundError, gzip.BadGzipFile))
         mk["info"] = info
-        _cache[path] = mk
+        if not again:
+            _cache[path] = mk
         return mk
 
 

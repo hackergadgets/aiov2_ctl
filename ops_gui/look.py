@@ -146,12 +146,13 @@ def apply_installer(app, settings=None, system_font=None):
         style.set_font(family)
     # Once per process: replacing the style, or clearing the sheet, under a window that is already showing can
     # crash Qt on Debian 12 and 13 (see style.apply_app_sheet), and flipping the font switch comes back here.
-    if not app.property("aioInstallerStyle"):
-        app.setStyle("Fusion")
-        app.setProperty("aioInstallerStyle", True)
-    app.setFont(font_for())
-    style.apply_app_sheet(app, sheet_for(mode))
-    app.setPalette(palette_for(mode, app.style().standardPalette()))
+    with style.restyling():
+        if not app.property("aioInstallerStyle"):
+            app.setStyle("Fusion")
+            app.setProperty("aioInstallerStyle", True)
+        app.setFont(font_for())
+        style.apply_app_sheet(app, sheet_for(mode))
+        app.setPalette(palette_for(mode, app.style().standardPalette()))
     return mode, offered, bool(family)
 
 
@@ -173,12 +174,13 @@ def _system_dark(app):
 def apply_saved(app, settings=None):
     """Give a whole process the saved look: for a program whose only job is its window (the installer).
     Returns the theme, 'dark' or 'light'."""
-    from . import data
+    from . import data, style
     mode = prepare(data.load_settings() if settings is None else settings, _system_dark(app))
-    app.setStyle("Fusion")
-    app.setFont(font_for())
-    app.setStyleSheet(sheet_for(mode))
-    app.setPalette(palette_for(mode, app.style().standardPalette()))
+    with style.restyling():
+        app.setStyle("Fusion")
+        app.setFont(font_for())
+        app.setStyleSheet(sheet_for(mode))
+        app.setPalette(palette_for(mode, app.style().standardPalette()))
     return mode
 
 

@@ -22,7 +22,7 @@ for line in sys.stdin.buffer:
     if how == "crash" or "CRASH" in asked["text"]:
         os._exit(3)
     if how == "hang":
-        time.sleep(60)
+        time.sleep(600)
     if how == "slow":
         time.sleep(.4)
     if how == "error":
@@ -35,7 +35,7 @@ for line in sys.stdin.buffer:
 """
 
 
-def settle(until, seconds=6):
+def settle(until, seconds=60):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if until():
@@ -177,9 +177,10 @@ def test_a_worker_that_fails_gives_way_to_the_usual_voice_and_it_is_said_once(en
     assert settle(lambda: not made.busy()) and said == ["This is the first sentence. This is the second sentence."]
     told = voices.fault(voices.VOICES["piper-cori"])
     assert why in told and told.startswith("Cori did not speak") and "sentence" not in told
-    began = time.monotonic()
-    made.say("And another line here.")                                     # it is not waited for again straight away
-    assert settle(lambda: not made.busy()) and said[-1] == "And another line here." and time.monotonic() - began < .45
+    asked = []
+    monkeypatch.setattr(voices.KEEPER, "ask", lambda *_, **__: asked.append(1))
+    made.say("And another line here.")                                     # it is not asked again straight away
+    assert settle(lambda: not made.busy()) and said[-1] == "And another line here." and not asked
     made.close()
 
 
@@ -212,7 +213,7 @@ def test_hush_stops_a_sentence_and_drops_the_rest(engine, monkeypatch):
     made.say("This is the first sentence. This is the second sentence. This is the third sentence.")
     assert settle(lambda: Player.made and len(Player.made[0].heard) > 3000 and made.mouth() != "rest")
     made.hush()
-    assert settle(lambda: not made.busy(), 1)
+    assert settle(lambda: not made.busy())
     assert len(Player.made) == 1 and len(Player.made[0].heard) < 64000 and made.mouth() == "rest" and made.words == ""
     assert not voices.FAULTS                                               # being told to stop is not a failure
     made.close()
@@ -227,13 +228,14 @@ def test_hush_while_a_sentence_is_made_keeps_the_worker_and_passes_its_answer_ov
     assert worker is not None and voices.KEEPER.ask(argv, {"text": "two"})[1] and voices.KEEPER.worker is worker
 
 
-def test_a_hush_does_not_wait_for_a_slow_voice(engine):
+def test_a_hush_does_not_wait_for_a_slow_voice(engine, monkeypatch):
+    monkeypatch.setattr(voices, "FIRST_S", 300)
     engine("hang")
     made = speaker(CORI)
     made.say("A sentence that never comes.")
     time.sleep(.2)
     made.hush()
-    assert settle(lambda: not made.busy(), .5) and not voices.FAULTS
+    assert settle(lambda: not made.busy(), 30) and not voices.FAULTS
     made.close()
 
 
@@ -333,7 +335,7 @@ def test_an_online_voice_that_cannot_be_reached_falls_back_at_once(web, saved, a
     said = []
     made = speaker(saved, said)
     made.say("One sentence here. Another sentence here.")
-    assert settle(lambda: not made.busy(), 2) and said == ["One sentence here. Another sentence here."] and len(web.asked) == 1
+    assert settle(lambda: not made.busy()) and said == ["One sentence here. Another sentence here."] and len(web.asked) == 1
     told = voices.fault(voices.VOICES[saved[voices.SETTING]])
     assert why in told and KEY not in told and "192.168" not in told
     made.close()

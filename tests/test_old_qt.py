@@ -12,10 +12,12 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
+from PyQt6.QtCore import QT_VERSION
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication
 
 from ops_gui import old_qt
+from tests._settle import restyle
 
 REPO = Path(__file__).resolve().parents[1]
 POPEN = subprocess.Popen                                   # the window test stops commands for this whole file
@@ -113,7 +115,7 @@ def qt64(monkeypatch):
 
 
 def test_the_names_are_really_gone(qt64):
-    from PyQt6.QtCore import QT_VERSION, Qt
+    from PyQt6.QtCore import Qt
     if QT_VERSION >= 0x060500:
         assert "colorScheme" in qt64
     assert not hasattr(QApplication.styleHints(), "colorScheme") and not hasattr(Qt, "ColorScheme")
@@ -126,12 +128,12 @@ def test_without_a_colour_scheme_the_palette_says_dark_or_light(qt64, colour, da
     try:
         palette = QPalette(before)
         palette.setColor(QPalette.ColorRole.Window, QColor(colour))
-        app.setPalette(palette)
+        restyle(app, palette=palette)
         assert old_qt.system_is_dark(app) is dark
-        app.setPalette(before)                              # the app's own colours do not change the answer
+        restyle(app, palette=before)                       # the app's own colours do not change the answer
         assert old_qt.system_is_dark(app) is dark
     finally:
-        app.setPalette(before)
+        restyle(app, palette=before)
 
 
 def test_a_qt_that_never_says_the_theme_changed_is_left_alone():
@@ -140,7 +142,7 @@ def test_a_qt_that_never_says_the_theme_changed_is_left_alone():
         def styleHints(self):
             return object()
     assert old_qt.when_system_theme_changes(Quiet(), lambda: None) is False
-    assert old_qt.when_system_theme_changes(QApplication.instance(), lambda: None) is True
+    assert old_qt.when_system_theme_changes(QApplication.instance(), lambda: None) is (QT_VERSION >= 0x060500)
 
 
 def test_the_loading_screen_shows(qt64):

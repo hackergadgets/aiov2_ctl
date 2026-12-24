@@ -137,7 +137,7 @@ def ask(qt, win, action, /, **args):
 def test_no_name_schema_or_code_path_reaches_anything_that_sends():
     assert set(sq.ACTIONS) == {"status", "open_tab", "list_tabs", "find_stations", "play_station", "play_media", "stop_audio", "tune",
                                "cb", "stop_sdr", "rail", "radios", "nearby", "sources", "read_source", "source_switch",
-                               "voices", "voice"}
+                               "voices", "voice", "audio_devices", "audio_switch"}
     for name, action in sq.ACTIONS.items():
         assert action.schema["additionalProperties"] is False
         assert not re.search(r"transmit|send|\btx\b|shell|command|delete|path|file", json.dumps([name, action.about, action.schema]), re.I)
@@ -186,7 +186,7 @@ EVERY = [("status", {}), ("list_tabs", {}), ("open_tab", {"tab": "SDR"}), ("find
          ("cb", {"channel": 19, "band": "uk"}), ("stop_sdr", {}), ("rail", {"name": "GPS", "on": True}),
          ("radios", {}), ("nearby", {"what": "bluetooth"}), ("play_media", {"what": "next"}),
          ("sources", {}), ("read_source", {"source": "saved_places"}), ("source_switch", {"source": "saved_places", "who": "local", "on": True}),
-         ("voices", {}), ("voice", {"voice": "espeak"})]
+         ("voices", {}), ("voice", {"voice": "espeak"}), ("audio_devices", {}), ("audio_switch", {"output": "hdmi"})]
 
 
 def test_the_names_it_copies_are_the_apps_own():

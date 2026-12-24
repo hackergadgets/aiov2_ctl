@@ -1,5 +1,8 @@
 """Listens hands-free: hears where each thing said begins and ends, and can hear a person over its own voice.
 
+It listens to the sound server's default microphone, the one chosen in Settings > Audio. The canceller names none, so it
+follows the same choice.
+
 The microphone goes through PipeWire's echo canceller when there is one, in a private program of its own, so the desktop's
 sound settings are never changed. What comes out of it says when a person is talking. It also garbles the words while a
 radio plays, so the words are read from the plain microphone, with the radio turned down (squelch_control.duck).
@@ -35,6 +38,8 @@ PLAYED_FADE = 0.95                                          # each frame, as the
 SOFTEST, RISE_MOST = 0.004, 4.0                             # played less than this tells nothing, and the most a rise may lift the room
 CANCEL_WAIT_S = 2                                           # for the echo canceller to be ready, before going on without it
 SOURCE = "aio-squelch-mic"
+MISSING = "Conversation needs parecord. Install it with: sudo apt install pulseaudio-utils"
+TAIL, LONGEST_TURN, LEAST_TURN = 10, dictate.LONGEST * 50, 15      # frames: kept after the key comes up, the most, and too short to be words
 CONFIG = """context.properties = { log.level = 0 }
 context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
 context.modules = [
@@ -149,11 +154,18 @@ def words(samples, pair=None):
         raise
 
 
+def recording(tool):
+    """The command that gives the microphone in use as raw sound."""
+    return [tool, "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1", "--latency-msec=20", "--client-name=AIO v2 Squelch"]
+
+
 class Ears:
     """The open microphone. Puts ("start", None), ("said", samples) and ("lost", why) on `heard`.
 
     `talking()` says whether the kit is speaking. Without the echo canceller it does not listen while that is so.
     `playing()` says how loud everything the kit plays is, 0 to 1. Both are called from the listening thread."""
+
+    by_turns, open = False, True                            # it is on all the time
 
     def __init__(self, talking=lambda: False, which=shutil.which, popen=subprocess.Popen, playing=lambda: 0.0, run=subprocess.run):
         self.talking, self.which, self.popen, self.playing, self.run = talking, which, popen, playing, run
@@ -166,7 +178,7 @@ class Ears:
 
     def start(self):
         if not self.which("parecord"):
-            raise dictate.DictateError("Conversation needs parecord. Install it with: sudo apt install pulseaudio-utils")
+            raise dictate.DictateError(MISSING)
         threading.Thread(target=self._listen, name="squelch-ears", daemon=True).start()
 
     def _cancel_echo(self):
@@ -204,8 +216,7 @@ class Ears:
             if not self.clear:
                 self._finish(self.filter)
             self.turns.leak = LEAK if self.clear else PLAIN_LEAK
-            argv = [self.which("parecord"), "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1", "--latency-msec=20",
-                    "--client-name=AIO v2 Squelch"]
+            argv = recording(self.which("parecord"))
             if self.closed:
                 return
             if self.clear:
@@ -297,3 +308,75 @@ class Ears:
         folder, self.folder = self.folder, None
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class ByTurns:
+    """A conversation in which the microphone is on only between begin() and end(). The same `heard` as Ears.
+
+    He stops talking and the radio drops when a turn begins, so nothing has to be cancelled out of it."""
+    by_turns = True
+
+    def __init__(self, which=shutil.which, popen=subprocess.Popen):
+        self.which, self.popen, self.heard = which, popen, queue.Queue()
+        self.closed, self.level, self.turn = False, 0.0, None
+
+    @property
+    def open(self):
+        return self.turn is not None
+
+    def speaking(self):
+        return self.open                                    # whoever holds the key is talking
+
+    def start(self):
+        if not self.which("parecord"):
+            raise dictate.DictateError(MISSING)
+
+    def begin(self):
+        if self.closed or self.turn is not None:
+            return
+        turn = self.turn = {"over": False, "keep": True, "proc": None}
+        self.heard.put(("start", None))
+        threading.Thread(target=self._record, args=(turn,), name="squelch-turn", daemon=True).start()
+
+    def end(self, keep=True):
+        turn, self.turn = self.turn, None
+        self.level = 0.0
+        if turn is not None:
+            turn["keep"], turn["over"] = keep, True
+            late = threading.Timer(1.0, lambda: Ears._finish(turn["proc"]))      # one that has gone quiet never ends by itself
+            late.daemon = True
+            late.start()
+
+    def _record(self, turn):
+        frames, after = [], 0
+        try:
+            proc = turn["proc"] = self.popen(recording(self.which("parecord")), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL)
+            while turn["keep"] and not self.closed and len(frames) < LONGEST_TURN and (not turn["over"] or after < TAIL):
+                raw = proc.stdout.read(FRAME * 2)
+                if len(raw) < FRAME * 2:
+                    if not turn["over"]:
+                        self.heard.put(("lost", "The microphone stopped. Check that one is connected."))
+                        turn["keep"] = False
+                    break
+                after += turn["over"]
+                frames.append(np.frombuffer(raw, "<i2"))
+                if self.turn is turn:
+                    self.level = loudness(frames[-1])[0]
+        except OSError as exc:
+            turn["keep"] = False
+            self.heard.put(("lost", f"The microphone could not be opened: {type(exc).__name__}"))
+        finally:
+            Ears._finish(turn["proc"])
+            if self.turn is turn:
+                self.turn, self.level = None, 0.0
+        if turn["keep"] and not self.closed and len(frames) >= LEAST_TURN:
+            self.heard.put(("said", np.concatenate(frames)))
+
+    def loud(self):
+        """0 to 1, for a meter."""
+        return min(1.0, (self.level / 1500) ** 0.5)
+
+    def close(self):
+        self.closed = True
+        self.end(False)

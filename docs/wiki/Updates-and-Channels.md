@@ -48,7 +48,7 @@ To do the same by hand:
 - **apt says dpkg was interrupted, or has unmet dependencies.** Run `sudo dpkg --configure -a`, then `sudo apt-get -f install`, then `aiov2_ctl --finish-update`. The first command alone is not always enough.
 - **git says `index.lock` exists, or the checkout has changes you did not make.** Run `aiov2_ctl --update` again. It sees that a move was cut off, puts the files back and carries on. If the installed version is too old to know this, run `install.sh` again as in [Installation](Installation).
 
-An edit of your own in the checkout is never thrown away. When there is one, the update stops and names the files. Keep them with `git stash` in the checkout, then update again.
+An edit of your own in the checkout is never thrown away. When there is one, the update stops and names the files. Keep them with `git stash -u` in the checkout (`-u` takes new files too), then update again. `install.sh` installs nothing while the checkout holds a cut off update with an edit of yours among it.
 
 ## Channels
 

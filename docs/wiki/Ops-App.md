@@ -770,7 +770,7 @@ See [Reporting Problems](Reporting-Problems).
 
 ### Watch list
 
-The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Sounds.
+The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Audio.
 
 ### SDR
 
@@ -788,7 +788,16 @@ Whether the Map tab is shown, and its tile source. **Save offline area** opens t
 
 The optional tabs and pages, each off until you switch it on: Satellite passes, Spectrum occupancy, offline map tiles, Comms plan, Favourites, Files and notes, the Offline library and its folders, Windows, the Tool index and the Security tools page. The page also says where the switches for the other tabs are. See [Saved Items](Saved-Items) and [Open Windows](Open-Windows).
 
-### Sounds
+### Audio
+
+- **Output** chooses where everything plays, and moves what is playing now with it. The volume is the uConsole's own, the same one as in the player and in Squelch's view. **Test sound** plays two short notes.
+- **Input** chooses the microphone for Squelch, dictation and every other program. **Input gain** goes from 0 to 150 percent. Above 100 the hiss grows with your voice. The blocks show how loud you are, with the highest held for a moment. **Record 3 seconds** plays you back to yourself.
+- **Talking** sets how the microphone listens everywhere in the app: push to talk, press to start and stop, or hands free. See [Push to talk](Squelch#push-to-talk).
+- **Sounds** has the app's own sounds, below.
+
+The microphone is on while this page is in front, to move the blocks, and off as soon as you leave it or Squelch needs it. Nothing it hears is saved: the three seconds stay in memory until they have been played.
+
+The system's choice wins. If you pick another output or microphone outside the app, even while the app is closed, the app takes that as your choice and shows it here. A device you chose that was unplugged is used again when it comes back, as long as nobody has picked another one since. When no sound server is running the page says so and its controls are off.
 
 **Alert tones** play when a watch list or Flock hit comes in, at the **Alert volume** you set. **Quiet mode** silences those tones and nothing else: notices still show, and button sounds, speech and media still play. **Button and toggle sounds** is separate.
 

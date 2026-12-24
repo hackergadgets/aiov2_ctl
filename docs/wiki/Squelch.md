@@ -11,7 +11,7 @@ Turn on **Show Squelch** in **Settings > Accessibility**, then press the face at
 | Press | What it does |
 | --- | --- |
 | **Conversation** | Leaves the microphone on. Just talk: he waits for a gap, then answers |
-| **Talk**, or **F7** | Listens until you press it again, then answers |
+| **Talk**, or **F7** | Listens until you press it again, then answers. With [push to talk](#push-to-talk) you hold it instead |
 | The microphone in the message box | Puts your words in the box for you to check. It sends nothing |
 | The message box | Type, then press Enter |
 
@@ -69,6 +69,7 @@ His usual voice is espeak-ng: small, offline and plainly a robot. **Voice** in t
 - An online voice gets **everything he says aloud**, answers with private details included. The card says who it goes to. Offline, the usual voice speaks.
 - Keys are kept in `~/.config/ops_gui/voice-keys.json`, which only you can read. They are never shown again or sent to anyone but that service.
 - Sliders a voice cannot use are greyed out.
+- An assistant can list the sound devices, switch the output and choose a narrower way to listen. Another microphone, or listening hands free, asks you on the screen first. Claude and Codex are not told the names of your Bluetooth devices.
 - An assistant can switch between voices already on the uConsole. It cannot download one, pick an online one or see a key.
 - Piper and espeak-ng are GPL programs. They run separately from this app, and so does every voice you add. The voices for Cori and Alba were trained on recordings shared under CC BY 4.0: the Hi-Fi TTS dataset, read by Cori Samuel, and the University of Edinburgh's Alba speech corpus. sherpa-onnx, which runs Kitten and Supertonic, is Apache-2.0 and holds espeak-ng. Supertonic's model is under the OpenRAIL-M licence, which forbids some uses.
 
@@ -150,6 +151,23 @@ You can also edit that file. `words` are other words that mean this server, and 
 
 To try one from a terminal, go to the AIO folder and run `python3 tools/aio-mcp-link.py --check myhost`.
 
+## Push to talk
+
+**Settings > Audio > How the microphone listens** is one setting for everything in the app that uses the microphone: Squelch, and dictation into any box, Local AI, the AI Console or a mesh message.
+
+| Choice | Talk, the microphone key and F7 | Conversation |
+| --- | --- | --- |
+| **Push to talk** | Listens while you hold the key. Let go to finish | The microphone is on only while you hold the key. Letting go ends your turn |
+| **Press to start, press to stop** | One press starts it, the next one stops it | Press **Talk** for each thing you say, and again when you have said it |
+| **Hands free** (the usual way) | The same as above, as these cannot start by themselves | Listens by itself and waits for a gap |
+
+**Key to hold** is F7, F8 or F9 (with Fn), the right Ctrl key, or X or Y in gamepad mode. None of them types a letter, so they work while you are in a text box. F7 always works too. In Squelch's view you can also hold **Talk** or the microphone key with the trackball, a finger or Enter, or hold X.
+
+- A tap is not read. Hold the key for as long as you talk.
+- The radio drops while you hold the key, and he stops talking.
+- If the window loses the keyboard while you hold a key, it stops listening just after.
+- The Terminal tab keeps its keys to itself, and other windows do not tell the app when a key comes up. In both, F7 or `aiov2_ctl --dictate` is still press to start and press to stop.
+
 ## Kit tests read aloud
 
 Turn on **Read kit tests aloud** in **Settings > Accessibility**. A robotic voice says what each check is doing and how it went. It works offline and needs **Spoken voice** from the installer:
@@ -163,7 +181,7 @@ Use `--quiet` to keep one test silent. See [Reporting Problems](Reporting-Proble
 
 ## Dictation
 
-Press **F7** in the app, speak, and press it again. The words go where the cursor is, including Terminal and the AI Console. It never presses Enter for you.
+Press **F7** in the app, speak, and press it again, or hold it with [push to talk](#push-to-talk). The words go where the cursor is, including Terminal and the AI Console. It never presses Enter for you.
 
 In any other window, use `aiov2_ctl --dictate`.
 

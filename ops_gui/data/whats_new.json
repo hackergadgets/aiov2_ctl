@@ -1,5 +1,5 @@
 {
- "version": "v0.1.0-beta.252",
+ "version": "v0.1.0-beta.253",
  "headlines": [
   {
    "title": "Squelch has a new face",
@@ -10,8 +10,8 @@
    "text": "Every source has its own switch for Local AI, as the assistant on this device is now called, and for Claude and Codex."
   },
   {
-   "title": "A choice of voices",
-   "text": "British voices to download, your own speech server, or online ones. Settings > Accessibility > Squelch."
+   "title": "Voices and push to talk",
+   "text": "British voices to download in Settings > Accessibility > Squelch. Choose your microphone and hold a key to talk in Settings > Audio."
   },
   {
    "title": "An encyclopedia with no network",

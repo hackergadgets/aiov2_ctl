@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QApplication, QDialog
 
 from ops_agent import dictate, squelch_agent, voice
 from ops_gui import app, data, dialogs, kit_face, squelch_cards, squelch_view as sv, watchlist
+from tests._settle import close_window
 
 
 class Voice:
@@ -94,9 +95,7 @@ def win(tmp_path, monkeypatch):
     try:
         yield w
     finally:
-        w.close()
-        w.deleteLater()
-        QApplication.processEvents()
+        close_window(w)                                     # really gone: a hundred of these is too much to keep
 
 
 def press(win, key, text=""):

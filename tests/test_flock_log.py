@@ -90,10 +90,13 @@ def test_deleting_removes_everything_and_nothing_comes_back(writer):
 
 
 def test_delete_local_data_covers_them(writer):
+    from ops_agent import encyclopedia, toolbox
     from ops_gui import bt_memory, everything, fieldlog, reports
     note(writer)
     writer.wait()
-    with pytest.MonkeyPatch.context() as m:
+    with pytest.MonkeyPatch.context() as m:                 # only the sightings, not what another test left behind
+        m.setattr(toolbox, "log_path", lambda: writer.directory + "/no-calls")
+        m.setattr(encyclopedia, "clear_recent", lambda: 0)
         m.setattr(bt_memory, "clear_files", lambda: 0)
         m.setattr(everything, "all_files", lambda: [])
         m.setattr(fieldlog, "files", lambda: [])

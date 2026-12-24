@@ -222,7 +222,7 @@ def test_tool_index_offers_the_rail_and_the_installer(app):
 
 
 def test_favourites_open_navigates_then_tunes_when_the_receiver_is_ready(app, tmp_path, monkeypatch):
-    from PyQt6.QtTest import QTest
+    from tests._settle import settle
     from PyQt6.QtWidgets import QPushButton
     from ops_agent import favourites
     from ops_gui import favourites_panel as fp
@@ -258,8 +258,7 @@ def test_favourites_open_navigates_then_tunes_when_the_receiver_is_ready(app, tm
         buttons["Open"].click()
         assert opened == ["SDR"] and not calls              # the tab is up but the engine is still starting
         page.sdr = object()
-        QTest.qWait(450)
-        assert calls == [145.5]
+        assert settle(until=lambda: calls) and calls == [145.5]
     finally:
         deactivate()
         panel.close()

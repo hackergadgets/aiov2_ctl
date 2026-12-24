@@ -108,13 +108,15 @@ def test_a_busy_receiver_fails_with_the_decoders_own_words(tmp_path, folder, sta
 
 @pytest.mark.parametrize("reason", ["remove", "power", "quit", "overrun"])
 def test_every_early_stop_interrupts_and_cleans_up(tmp_path, folder, stand_in, reason):
-    mark = tmp_path / "closed"
-    stand_in[0][0] = ("import time, pathlib\ntry:\n print('x', end='') if 0 else time.sleep(60)\n"
-                      "except KeyboardInterrupt:\n pathlib.Path(%r).touch()" % str(mark))
+    mark, ready = tmp_path / "closed", tmp_path / "ready"
+    stand_in[0][0] = ("import time, pathlib\ntry:\n pathlib.Path(%r).touch(); time.sleep(600)\n"
+                      "except KeyboardInterrupt:\n pathlib.Path(%r).touch()" % (str(ready), str(mark)))
     run, job = runner(tmp_path)
     run.step(None, NOW)
     proc = run.meteor[1].proc
-    time.sleep(0.4)                                    # let Python install its interrupt handler
+    until = time.monotonic() + 60
+    while not ready.exists() and time.monotonic() < until:
+        time.sleep(0.02)                               # its interrupt handler is in place
     if reason == "remove":
         run.finish(None, job, "Removed while recording.")
     elif reason == "power":

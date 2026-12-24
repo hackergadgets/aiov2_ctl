@@ -4,6 +4,7 @@ import os
 import pytest
 
 from ops_agent import fmradio
+from tests._settle import restyle
 
 
 # ---- band arithmetic -----------------------------------------------------------------------------
@@ -232,14 +233,14 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
     try:
         style.set_spectral(skin)
         style.set_depth_controls(False)
-        app.setStyleSheet(style.stylesheet("dark"))
+        restyle(app, sheet=style.stylesheet("dark"))
         panel, activate, deactivate = radio_tuner.build_panel(SimpleNamespace(sdr=eng))
         panel.resize(1280, 480)
         panel.show()
         activate()
         for depth in (False, True, False):
             style.set_depth_controls(depth)
-            app.setStyleSheet(style.stylesheet("dark"))
+            restyle(app, sheet=style.stylesheet("dark"))
             panel.tick()
             app.processEvents()
             calls.clear()
@@ -314,7 +315,7 @@ def test_radio_cassette_face_and_native_keys(store, monkeypatch, skin):
         style.set_spectral(old_skin)
         style.set_depth_controls(old_depth)
         style.depth_overlay("", old_theme)
-        app.setStyleSheet(old_sheet)
+        restyle(app, sheet=old_sheet)
 
 
 def test_fine_steps_use_pending_tune_and_wrap(radio):
@@ -396,7 +397,7 @@ def test_preset_name_keeps_arrows_away_from_tuner(store, monkeypatch, depth):
     previous = clipboard.text() if clipboard is not None else None
     try:
         style.set_depth_controls(depth)
-        app.setStyleSheet(style.stylesheet("dark"))
+        restyle(app, sheet=style.stylesheet("dark"))
         panel.resize(1280, 480)
         panel.show()
         panel.activateWindow()
@@ -430,4 +431,4 @@ def test_preset_name_keeps_arrows_away_from_tuner(store, monkeypatch, depth):
         panel.deleteLater()
         style.set_depth_controls(old_depth)
         style.depth_overlay("", old_theme)
-        app.setStyleSheet(old_sheet)
+        restyle(app, sheet=old_sheet)

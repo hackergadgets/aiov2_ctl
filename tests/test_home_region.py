@@ -15,6 +15,7 @@ except Exception:
 
 from ops_gui.home_panel import (build_panel, feature_tiles, interface_action, interface_counters,
                                 interface_rates, region_rects_of)
+from tests._settle import restyle
 from types import SimpleNamespace
 
 
@@ -110,9 +111,7 @@ class HomeRegion(unittest.TestCase):
         def restore_look():
             style.set_depth_controls(previous_depth)
             style.switch(_app, previous_look, mode=previous_theme, save=False)
-            _app.setStyleSheet(previous_sheet)
-            _app.setFont(previous_font)
-            _app.setPalette(previous_palette)
+            restyle(_app, sheet=previous_sheet, font=previous_font, palette=previous_palette)
 
         self.addCleanup(restore_look)
         window = QWidget()
@@ -183,9 +182,7 @@ class HomeRegion(unittest.TestCase):
 
         def restore_look():
             style.switch(_app, previous_look, mode=previous_mode, save=False)
-            _app.setStyleSheet(previous_sheet)
-            _app.setFont(previous_font)
-            _app.setPalette(previous_palette)
+            restyle(_app, sheet=previous_sheet, font=previous_font, palette=previous_palette)
 
         self.addCleanup(restore_look)
         win = SimpleNamespace(presentation_suspended=True, names=("Home", "Wi-Fi", "Network"), goto=Mock())

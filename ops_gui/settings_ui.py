@@ -759,7 +759,8 @@ def build_settings(win, Bridge_signals):
     notifications, refresh_notifications = settings_sections.build_notifications(
         win, page, columns, card, onoff, setting, label, button)
     sub.addTab(notifications, "Notifications")
-    add_switch_page("Sounds", settings_sections.build_sounds)
+    from . import audio_page
+    add_switch_page("Audio", audio_page.build)
 
     dash_page = dashboard.build_page(win)
     switch_checkboxes(dash_page)

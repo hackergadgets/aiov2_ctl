@@ -38,7 +38,8 @@ class Strip(QAbstractSlider):
     def __init__(self, sound, knob=False, height=30):
         super().__init__()
         self.sound, self.knob = sound, knob
-        self.setRange(0, 100)
+        self.most = getattr(sound, "most", 100)
+        self.setRange(0, self.most)
         self.setSingleStep(volume.STEP)
         self.setPageStep(2 * volume.STEP)
         self.setOrientation(Qt.Orientation.Horizontal)
@@ -65,7 +66,7 @@ class Strip(QAbstractSlider):
 
     def take(self, x):
         room = max(1, self.width() - 2 * self.side() - 1)
-        self.setValue(volume.STEP * round(max(0, min(1, (x - self.side()) / room)) * 100 / volume.STEP))
+        self.setValue(volume.STEP * round(max(0, min(1, (x - self.side()) / room)) * self.most / volume.STEP))
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -108,10 +109,10 @@ class Strip(QAbstractSlider):
         many = 20 if inside.width() >= 60 else 10           # a narrow strip gets fewer, wider blocks
         for i in range(many):
             left, right = (inside.left() + round(inside.width() * n / many) for n in (i, i + 1))
-            if level > i * 100 / many:
+            if level > i * self.most / many:
                 p.fillRect(left, inside.top(), right - left - 1, inside.height(), QColor(t["accent" if live else "muted"]))
         if self.knob:
-            x = side + round((box.width() - 1) * level / 100)
+            x = side + round((box.width() - 1) * level / self.most)
             grip = QRect(x - 9, (self.height() - 26) // 2, 18, 26)
             held = self.hasFocus() or self.underMouse()
             p.fillRect(grip, QColor(t["accent" if held else "muted"]))
@@ -126,14 +127,19 @@ class Strip(QAbstractSlider):
 class VolumeBar(QWidget):
     """Mute, the strip and the percentage, with - and + when `keys`. `knob` is for the larger one in the Media tab, and
     `stacked` puts the strip under the keys for a corner."""
+    PICTURES = SPEAKER, SILENT
+    WHAT = "Volume"
+    TIPS = ("Mute everything the uConsole plays", "Turn the sound back on", "The uConsole's volume", "No sound output was found")
+    NAMES = ("Mute", "Unmute", "Quieter", "Louder")
 
     def __init__(self, sound=None, keys=True, knob=False, stacked=False, key=(30, 28)):
         super().__init__()
         self.sound = sound or volume.system()
-        self.mute_key = picture_key(*key, "Mute", self.sound.mute)
-        self.less = picture_key(*key, "Quieter", lambda: self.sound.step(-1))
-        self.more = picture_key(*key, "Louder", lambda: self.sound.step(1))
+        self.mute_key = picture_key(*key, self.NAMES[0], self.sound.mute)
+        self.less = picture_key(*key, self.NAMES[2], lambda: self.sound.step(-1))
+        self.more = picture_key(*key, self.NAMES[3], lambda: self.sound.step(1))
         self.strip = Strip(self.sound, knob, 34 if knob else 11 if stacked else 18)
+        self.strip.setAccessibleName(self.WHAT)
         self.share = QLabel("")
         self.share.setFont(style.pixel_font(16))
         self.share.setStyleSheet('font-family: "Spleen 8x16"; font-size: 16px; background: transparent;')
@@ -184,18 +190,18 @@ class VolumeBar(QWidget):
         look = (sound.muted or not sound.ready, t["text"], t["muted"])
         if look != self.dressed:
             self.dressed = look
-            for key, rows in ((self.mute_key, SILENT if look[0] else SPEAKER), (self.less, MINUS), (self.more, PLUS)):
+            for key, rows in ((self.mute_key, self.PICTURES[bool(look[0])]), (self.less, MINUS), (self.more, PLUS)):
                 scale = 2 if key.height() >= 34 and key is self.mute_key else 1
                 key.setIcon(icon(rows, scale))
                 key.setIconSize(QSize(len(rows[0]) * scale, len(rows) * scale))
         for key in (self.mute_key, self.less, self.more):
             key.setEnabled(sound.ready)
-        self.mute_key.setAccessibleName("Unmute" if sound.muted else "Mute")
-        self.mute_key.setToolTip("Turn the sound back on" if sound.muted else "Mute everything the uConsole plays")
+        self.mute_key.setAccessibleName(self.NAMES[bool(sound.muted)])
+        self.mute_key.setToolTip(self.TIPS[bool(sound.muted)])
         words = sound.words()
         self.share.setText({"No sound": "None", "Muted": "Mute"}.get(words, words) if self.stacked else words)
-        self.setAccessibleName("Volume, " + words.lower())
-        self.strip.setToolTip("The uConsole's volume" if sound.ready else "No sound output was found")
+        self.setAccessibleName(f"{self.WHAT}, {words.lower()}")
+        self.strip.setToolTip(self.TIPS[2 if sound.ready else 3])
         self.strip.follow()
 
     def changeEvent(self, event):

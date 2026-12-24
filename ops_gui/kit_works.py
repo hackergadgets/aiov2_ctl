@@ -37,6 +37,8 @@ PARTS = {
     "marauder": "an ESP32 board with Marauder on USB",
     "iphone": "an iPhone on USB",
     "modem": "a 4G modem",
+    "microphone": "a microphone",
+    "speaker": "a speaker or headphones",
 }
 
 # key: its entry in ops_agent.proven. part: a key of PARTS. feature: the installer feature it needs. flag: the setting that has
@@ -81,6 +83,8 @@ ITEMS = (
     Item("satellites", RADIO, "sdr", "sdr", "satpass_on", rail="SDR"),
     Item("media", SOUND, feature="media"),
     Item("together", SOUND, feature="together", note="Looking a place up needs the internet."),
+    Item("microphone", SOUND, "microphone", note="Settings > Audio has its gain and a test."),
+    Item("speaker", SOUND, "speaker", note="Settings > Audio has a test sound."),
     Item("squelch", SOUND),
     Item("local_ai", SOUND, feature="localai"),
     Item("library", SOUND, feature="library", flag="library_on"),
@@ -153,6 +157,13 @@ def read_report(run=subprocess.run):
     return features.parse_report(done.stdout)
 
 
+def sound_here(run=None):
+    """{"microphone": ..., "speaker": ...} from the sound server's list, None for each when no sound server answers."""
+    from ops_agent import sound_devices
+    found = sound_devices.look(run or sound_devices.run_command)
+    return {"microphone": bool(found.inputs), "speaker": bool(found.outputs)} if found.tool else {"microphone": None, "speaker": None}
+
+
 def last_test():
     """{check key: what went wrong} from the last kit test."""
     from . import kit_test
@@ -200,7 +211,7 @@ def chat_here():
 
 def gather(rails=None, flags=None, marauder=None, which=shutil.which):
     """Everything judge() needs. Slow: call it away from the window's own thread."""
-    return {"report": read_report(), "parts": parts_here(marauder=marauder), "rails": dict(rails or {}), "flags": dict(flags or {}),
+    return {"report": read_report(), "parts": {**parts_here(marauder=marauder), **sound_here()}, "rails": dict(rails or {}), "flags": dict(flags or {}),
             "programs": {name for item in ITEMS for name in item.programs if which(name)}, "decoders": decoders_here(),
             "speech": speech_here(), "chat": chat_here(), "failed": last_test(), "codename": codename()}
 
@@ -217,6 +228,8 @@ def _part(item, facts):
     here = facts["parts"].get(item.part) if item.part else True
     if here:
         return None
+    if here is None and item.part in ("microphone", "speaker"):
+        return UNKNOWN, "No sound server is answering, so it was not checked."
     if here is None:
         return UNKNOWN, f"Needs {PARTS[item.part]}, which was not checked."
     if item.part == "card" and facts["parts"].get("board") and facts["rails"].get("USB") != "on":

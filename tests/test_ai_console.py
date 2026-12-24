@@ -305,3 +305,33 @@ def test_launch_switch_and_stop(skinned_app, monkeypatch, tmp_path):
         page.close()
         page.deleteLater()
         QTest.qWait(10)
+
+
+def test_a_page_that_is_thrown_away_ends_without_a_fault(skinned_app, monkeypatch):
+    import gc
+    import traceback
+    import weakref
+
+    from PyQt6.QtTest import QTest
+    faults, pages = [], []
+    backend = fake_backend()
+    monkeypatch.setattr(terminal, "_load_backends", lambda: backend)
+
+    def fault(*what):
+        """Only this page's own: a late answer to some window of an earlier test may fail here too."""
+        said = "".join(traceback.format_exception(*what))
+        if "ai_console" in said:
+            faults.append(said)
+
+    monkeypatch.setattr("sys.excepthook", fault)
+    for _ in range(20):
+        page = ai_console.build(SimpleNamespace(theme="dark", settings={}))
+        # Watched with a weak reference, not a function connected to destroyed. One that only the page holds is collected
+        # with it: by the order that happens in, Qt then calls it, calls nothing, or calls what is left of it and crashes.
+        pages.append(weakref.ref(page))
+        del page
+        gc.collect()
+    QTest.qWait(10)
+    gc.collect()
+    assert not faults
+    assert not any(page() for page in pages)

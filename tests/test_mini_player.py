@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QTabWidget, QWidget
 
 from ops_gui import data, edge_glow, mini_place, nowplaying, style, volume
 from ops_gui.nowplaying import NowPlayingDrawer
-from tests._settle import settle
+from tests._settle import restyle, settle
 from tests.test_volume import Server
 
 
@@ -107,9 +107,9 @@ def test_no_drop_point_puts_it_on_a_mark_or_a_bar(window, height):
 def sheet(request):
     """The app's own style sheet, or none. Set here, as an earlier test in the same process may have left either."""
     app, before = QApplication.instance(), QApplication.instance().styleSheet()
-    app.setStyleSheet(style.stylesheet("dark") if request.param == "app sheet" else "")
+    restyle(app, sheet=style.stylesheet("dark") if request.param == "app sheet" else "")
     yield request.param
-    app.setStyleSheet(before)
+    restyle(app, sheet=before)
 
 
 def test_it_moves_off_a_mark_that_appears_and_follows_the_window(sheet, window):

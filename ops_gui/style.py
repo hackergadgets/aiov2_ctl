@@ -3,7 +3,9 @@ One stylesheet for the whole native app, light and dark.
 
 Pure text, so it can be tested without a screen. Colours live in TOKENS and nowhere else.
 """
+import gc
 import re
+from contextlib import contextmanager
 
 FONT_FAMILIES = ["Inter", "Cantarell", "Noto Sans", "DejaVu Sans"]
 BASE_POINT_SIZE = 12
@@ -144,7 +146,8 @@ def switch(app, look_id, mode="dark", skin=None, save=True):
             font = QFont()
             font.setFamilies(families())
             font.setPointSize(BASE_POINT_SIZE)
-            app.setFont(font)
+            with restyling():
+                app.setFont(font)
     if save:
         save_spectral(look_id)
     return look_id
@@ -399,6 +402,22 @@ def _base_sheet(mode, skin):
     return sheet
 
 
+@contextmanager
+def restyling():
+    """Python collects no garbage while Qt goes through every widget of the app: for a new sheet, font or palette.
+
+    Qt makes a list of the widgets first and then tells each one, and what a widget does then can make Python collect.
+    A closed page that was only waiting to be collected would be destroyed while still on that list, and Qt would go on
+    to use it: a segmentation fault, on every version of Qt. The page is collected afterwards instead."""
+    running = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if running:
+            gc.enable()
+
+
 def apply_app_sheet(app, sheet):
     """Put `sheet` on the whole app, doing nothing when it is already there. Returns whether it changed.
 
@@ -415,8 +434,10 @@ def apply_app_sheet(app, sheet):
         from PyQt6.QtCore import qVersion
         version = tuple(map(int, qVersion().split(".")[:2]))
         if version >= (6, 5) and version != (6, 8):
-            app.setStyleSheet("")
-    app.setStyleSheet(sheet)
+            with restyling():
+                app.setStyleSheet("")
+    with restyling():
+        app.setStyleSheet(sheet)
     return True
 
 

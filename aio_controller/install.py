@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, MutableMapping
-from typing import Any, Callable, Collection, Iterable, Literal, NotRequired, Sequence, TYPE_CHECKING, TypedDict
+from typing import Any, Callable, Collection, Iterable, Literal, NamedTuple, NotRequired, Sequence, TYPE_CHECKING, TypedDict
 from . import CONTROLLER_PATH, asset
 from .adsb_feed import (
     ADSB_FEED_SERVICE, FEED_BAD_OPTION, FEED_FAILED, FEED_NO_DONGLE, READSB_DEFAULTS_PATH,
@@ -369,9 +369,15 @@ def target_user() -> str | None:
     if user and user != "root":
         return user
     try:
-        return checked_output(["logname"], timeout=10).strip()
+        user = checked_output(["logname"], timeout=10).strip()
     except (subprocess.SubprocessError, OSError):
-        return None
+        user = ""
+    if os.geteuid() and user in ("", "root"):                   # no login to name, or root's before a su
+        try:
+            return pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            return None
+    return user or None
 
 
 def target_home(user: str | None = None) -> str | None:
@@ -6283,6 +6289,12 @@ def load_install_result(path: str | Path | None = None) -> dict[str, Any] | None
     return data
 
 
+def _move_made(repo: str | Path, commit: str) -> bool:
+    """False when the checkout has not reached `commit`, so an install from it does not finish the update to it."""
+    return _run_text(["git", "-c", "safe.directory=*", "merge-base", "--is-ancestor", commit, "HEAD"],
+                     cwd=repo, timeout=60)[0] != 1
+
+
 def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
                            completed: bool) -> dict[str, Any]:
     """Checkpoint the full install journal, recording installed_by only on completion."""
@@ -6294,8 +6306,9 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
         if meta.get("installed_by") != ctx["stamp"]:
             meta.pop("release", None)
         meta["installed_by"] = ctx["stamp"]
-        mark = read_update_mark(_checkout_directory(meta.get("repo_path")))
-        if mark and mark["id"] != meta.get("finished_update"):
+        repo = _checkout_directory(meta.get("repo_path"))
+        mark = read_update_mark(repo)
+        if mark and mark["id"] != meta.get("finished_update") and _move_made(repo, mark["commit"]):
             meta["finished_update"] = mark["id"]
             meta["release"] = mark["release"]
     _write_system_file(INSTALL_META_PATH, install_record_text(meta))
@@ -7652,7 +7665,9 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
         return 1
 
     def back(why: str) -> int:
-        run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
+        if not run_cmd(["git", "checkout", "--quiet", current], cwd=repo):
+            print(f"\n{why} The checkout could not be put back on {current} either. Run: aiov2_ctl --update")
+            return 1
         clear_update_mark(repo)
         print(f"\n{why} Nothing was changed: still on {channel_of(current) or current}.")
         return 1
@@ -8476,6 +8491,14 @@ def _remove_empty(folders: Iterable[str]) -> None:
             pass
 
 
+def _remove_empty_home_folders(ctx: Mapping[str, Any], run: InstallerTextRunner = _run_text) -> None:
+    """The app's folders in the home folder that have nothing left in them, as the user. Whatever holds a file stays."""
+    user, home = ctx.get("user"), ctx.get("home")
+    folder = Path(home or "/nonexistent") / ".local/share/aiov2_ctl"
+    if user and folder.is_dir() and not folder.is_symlink():
+        run(as_user(user, ["find", str(folder), "-depth", "-type", "d", "-empty", "-delete"]), cwd="/", timeout=60)
+
+
 def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
@@ -8809,6 +8832,8 @@ def uninstall_command(args: Iterable[str], state: Mapping[str, Any] | None = Non
         ctx = {"user": state.get("user"), "home": state.get("home")}
         started = time.time()
         outcomes = execute(plan, ctx, say, uninstall_action) if execute is run_install else execute(plan, ctx, say)
+        if execute is run_install and "core" in selected:
+            _remove_empty_home_folders(ctx)
         rows = uninstall_results(selected, outcomes)
         say(format_results(rows))
         failed = [key for key, status, _ in rows if status == "failed"]
@@ -9078,7 +9103,7 @@ def installer_finished_text(mode: str, exit_code: int) -> str:
     if mode == "finish":
         return ("Your update is installed. Your settings were kept." if exit_code == 0 else
                 "The update is not finished. Your settings are as they were. To finish it, run this in a terminal:  "
-                "aiov2_ctl --update")
+                + UPDATE_NEXT["installer"])
     what = "Repair" if mode == "repair" else "Install"
     if exit_code == 0:
         return f"{what} complete."
@@ -10046,7 +10071,8 @@ GIT_LOCKS = ("index.lock", "HEAD.lock", "ORIG_HEAD.lock")
 
 
 def git_at_work(repo: str | Path, git_dir: str | Path, proc: str | Path = "/proc") -> bool:
-    """True when a git program is running in this checkout, or one is running that cannot be looked at."""
+    """True when a git program is running in this checkout, or one is running that cannot be looked at. One that has
+    ended does not count, even while its parent has yet to notice."""
     inside = [os.path.realpath(repo), os.path.realpath(git_dir)]
     try:
         pids = [name for name in os.listdir(proc) if name.isdecimal()]
@@ -10061,6 +10087,11 @@ def git_at_work(repo: str | Path, git_dir: str | Path, proc: str | Path = "/proc
         except (FileNotFoundError, ProcessLookupError):
             continue                                            # it ended while we looked
         except OSError:
+            try:
+                if (Path(proc) / pid / "stat").read_text().rpartition(")")[2].split()[0] in ("Z", "X"):
+                    continue
+            except (OSError, IndexError):
+                pass
             return True
         if any(where == folder or where.startswith(folder + "/") for folder in inside):
             return True
@@ -10102,50 +10133,86 @@ def _half_moved(repo: str | Path, dirty: Iterable[str], old: Mapping[str, str], 
     return own
 
 
-def mend_checkout(repo: str | Path, target: str = "", say: Callable[[str], object] = print) -> bool:
+class _CutMove(NamedTuple):
+    own: list[str]              # changed files the move does not explain: the person's own
+    explained: list[str]        # changed files that it does
+    added: list[str]            # of those, the new ones it had begun to put there
+
+
+def _cut_move(repo: str | Path, dirty: Sequence[str], target: str = "") -> _CutMove | None:
+    """The move that explains the most of what is changed in the checkout, or None when nothing is. git does not list
+    the new files a cut off move left, as it never got to record them, so they are looked for by name."""
+    old = _tree_files(repo, "HEAD")
+    names = [read_update_mark(repo).get("commit", ""), target]
+    names += [f"refs/{where}/{branch}" for where in ("heads", "remotes/origin") for _, branch in CHANNELS]
+    names += [f"{RELEASE_REFS}/{name}" for name in _releases(repo)[:10]]
+    best, seen = None, set()
+    for name in filter(None, names):
+        try:
+            commit = _git_bytes(repo, "rev-parse", "--verify", name + "^{commit}").strip().decode("ascii")
+            if commit in seen:
+                continue
+            seen.add(commit)
+            new = _tree_files(repo, commit)
+            added = [n for n in sorted(new.keys() - old.keys()) if os.path.lexists(Path(repo) / n)]
+            own = _half_moved(repo, dirty, old, new) if dirty or added else []
+        except OSError:
+            continue
+        explained = sorted({*dirty, *added} - set(own))
+        if (own or explained) and (best is None or (len(own), -len(explained)) < (len(best.own), -len(best.explained))):
+            best = _CutMove(own, explained, [n for n in added if n in explained])
+        if best and not best.own:
+            break
+    return best or (_CutMove(list(dirty), [], []) if dirty else None)
+
+
+def _changed_files(repo: str | Path) -> list[str]:
+    return [os.fsdecode(row[3:]) for row in _git_bytes(
+        repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no").split(b"\0") if row]
+
+
+def checkout_half_moved(repo: str | Path) -> bool:
+    """True when the checkout is a mix of two versions: some of its files were left by a move that was cut off."""
+    try:
+        move = _cut_move(repo, _changed_files(repo))
+    except (OSError, ValueError):
+        return False
+    return bool(move and move.explained)
+
+
+def _some(names: Sequence[str]) -> str:
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+def mend_checkout(repo: str | Path, target: str = "", say: Callable[[str], object] = print, wait: float = 10) -> bool:
     """Undo a move of the checkout that was cut off part way, so it can be made again. True when it did.
 
-    git leaves its lock behind and a mix of old and new files. The lock is only removed when no git is running here.
+    git leaves its lock behind and a mix of old and new files. The lock is only removed when no git is running here:
+    a fetch may still be tidying up behind itself (git 2.47 does), so git gets `wait` seconds to end.
     Files are only put back when every difference is explained by the move: a personal edit is never touched."""
     try:
         git_dir = Path(os.fsdecode(_git_bytes(repo, "rev-parse", "--absolute-git-dir")).rstrip("\n"))
         locks = [git_dir / name for name in GIT_LOCKS if (git_dir / name).exists()]
         locks += [p for p in (git_dir / "refs" / "heads").glob("*.lock")]
-        dirty = [os.fsdecode(row[3:]) for row in _git_bytes(
-            repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no").split(b"\0") if row]
-        if not locks and not dirty:
+        dirty = _changed_files(repo)
+        move = _cut_move(repo, dirty, target)
+        if not locks and not move:
             return False
-        if git_at_work(repo, git_dir):
+        end = time.monotonic() + wait
+        while (busy := git_at_work(repo, git_dir)) and time.monotonic() < end:
+            time.sleep(0.1)
+        if busy:
             if locks:
                 say("Another git program is working in the checkout. Wait for it to finish, then try again.")
             return False
-        old = _tree_files(repo, "HEAD")
-        names = [read_update_mark(repo).get("commit", ""), target]
-        names += [f"refs/{where}/{branch}" for where in ("heads", "remotes/origin") for _, branch in CHANNELS]
-        names += [f"{RELEASE_REFS}/{name}" for name in _releases(repo)[:10]]
-        own, seen = None, set()
-        for name in filter(None, names):
-            try:
-                commit = _git_bytes(repo, "rev-parse", "--verify", name + "^{commit}").strip().decode("ascii")
-                if commit in seen:
-                    continue
-                seen.add(commit)
-                new = _tree_files(repo, commit)
-                left = _half_moved(repo, dirty, old, new)
-            except OSError:
-                continue
-            if own is None or len(left) < len(own):             # the move that explains the most is the one that was cut
-                own = left
-            if not own:
-                break
-        own = dirty if own is None else own
+        dirty = _changed_files(repo)                            # as it is now that no git is at work
+        move = _cut_move(repo, dirty, target)
         for lock in locks:
             lock.unlink(missing_ok=True)
-        if own:
-            if locks:
-                say("An earlier update was cut off. Its lock was removed, but these files are changed in a way the update "
-                    "does not explain, so they were left alone: " + ", ".join(own[:5])
-                    + (f" and {len(own) - 5} more" if len(own) > 5 else ""))
+        if move and move.own:
+            if locks or move.explained:
+                say("An earlier update was cut off. These files are changed in a way the update does not explain, so "
+                    "everything was left alone: " + _some(move.own))
             return False
         if dirty:
             with tempfile.TemporaryFile() as wanted:
@@ -10153,12 +10220,21 @@ def mend_checkout(repo: str | Path, target: str = "", say: Callable[[str], objec
                 wanted.seek(0)
                 _git_bytes(repo, "restore", "--source=HEAD", "--staged", "--worktree", "--pathspec-from-file=-",
                            "--pathspec-file-nul", stdin=wanted, timeout=300)
-            for name in new.keys() - old.keys():
-                (Path(repo) / name).unlink(missing_ok=True)
+        for name in move.added if move else ():
+            (Path(repo) / name).unlink(missing_ok=True)
     except (OSError, ValueError):
         return False
     say("An earlier update was cut off while the files were being changed. The checkout was put back as it was.")
     return True
+
+
+def _in_the_way(repo: str | Path, target: str) -> list[str]:
+    """Files git does not know that have the name of one the move to `target` brings. git would refuse to move."""
+    try:
+        return sorted(name for name in _tree_files(repo, target).keys() - _tree_files(repo, "HEAD").keys()
+                      if os.path.lexists(Path(repo) / name))
+    except OSError:
+        return []
 
 
 def _clean_update_checkout(repo: str | Path, target: str = "") -> bool:
@@ -10173,7 +10249,11 @@ def _clean_update_checkout(repo: str | Path, target: str = "") -> bool:
         return False
     if changed.strip():
         print("The checkout has local changes, so nothing was installed. "
-              "Put them aside (git stash) or commit them, then run: aiov2_ctl --update")
+              "Put them aside (git stash -u, which takes new files too) or commit them, then run: aiov2_ctl --update")
+        return False
+    if target and (names := _in_the_way(repo, target)):
+        print(f"The update brings files with the same names as yours, so nothing was installed: {_some(names)}. "
+              "Move or rename yours, then run: aiov2_ctl --update")
         return False
     return True
 
@@ -10286,12 +10366,16 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
     # and leave it exactly as it is. Never reset, clean or overwrite the user's checkout.
     if not _clean_update_checkout(repo, commit):
         return 1
+    if _run_text(["git", "merge-base", "--is-ancestor", "HEAD", commit], cwd=repo, timeout=60)[0]:
+        print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
+              "It has local commits of its own. Sort those out, then run: aiov2_ctl --update")
+        return 1
     print("\nMoving the checkout to the reviewed commit…\n")
     write_update_mark(repo, commit, release)
     if not run_cmd(["git", "merge", "--ff-only", commit], cwd=repo):
-        clear_update_mark(repo)
-        print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
-              "It has local commits or changes of its own. Sort those out, then run: aiov2_ctl --update")
+        # The note stays: the move may have stopped half way, and until it is made the update is not finished.
+        print("The checkout could not be moved to the reviewed commit, so nothing was installed. "
+              "git's own message is above. Sort that out, then run: aiov2_ctl --update")
         return 1
 
     rc, head, _ = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)
