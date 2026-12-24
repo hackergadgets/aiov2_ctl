@@ -9,7 +9,7 @@ import time
 import stat
 import subprocess
 import re
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 import json
 import os
 import sys
