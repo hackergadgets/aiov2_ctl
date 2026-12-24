@@ -445,7 +445,7 @@ def test_running_the_installer_again_gets_past_a_cut_off_update(cut, tmp_path, o
     program = real.split('\nif __name__ == "__main__":')[0]
     files = {**OLD, "aiov2_ctl.py": program + stub.format(1)}, {**NEW, "aiov2_ctl.py": program + stub.format(2)}
     home, bin_dir = tmp_path / "home", tmp_path / "bin"
-    origin = home / "AceMedia/aiov2_ctl"
+    origin = home / "hackergadgets/aiov2_ctl"
     origin.mkdir(parents=True)
     bin_dir.mkdir()
     git(origin, "init", "-q", "-b", "main")
@@ -477,7 +477,7 @@ def test_the_installer_does_not_install_a_mix_of_two_versions(cut, tmp_path):
     """The program in the checkout is whole and a file of the person's own is changed as well: nothing goes in as root."""
     program = (REPO / "aiov2_ctl.py").read_text()
     (cut.repo / "aiov2_ctl.py").write_text(program)
-    git(cut.repo, "remote", "set-url", "origin", "https://github.com/AceMedia/aiov2_ctl.git")
+    git(cut.repo, "remote", "set-url", "origin", "https://github.com/hackergadgets/aiov2_ctl.git")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "sudo").write_text("#!/bin/sh\necho RAN AS ROOT\n")
@@ -495,7 +495,7 @@ def test_the_installer_does_not_install_a_mix_of_two_versions(cut, tmp_path):
 def test_the_installer_says_a_sentence_about_half_a_program(cut, tmp_path):
     whole = (REPO / "aiov2_ctl.py").read_text()
     (cut.repo / "aiov2_ctl.py").write_text(whole.split('\nif __name__ == "__main__":')[0] + "\n")
-    git(cut.repo, "remote", "set-url", "origin", "https://github.com/AceMedia/aiov2_ctl.git")
+    git(cut.repo, "remote", "set-url", "origin", "https://github.com/hackergadgets/aiov2_ctl.git")
     env = dict(ENV, HOME=str(tmp_path), AIOV2_DIR=str(cut.repo), AIOV2_RECORD=str(tmp_path / "none.json"))
     done = subprocess.run(["sh", str(REPO / "install.sh"), "--dry-run"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "is not complete" in done.stderr and "Traceback" not in done.stderr

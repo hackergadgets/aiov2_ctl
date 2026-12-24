@@ -1,13 +1,13 @@
-# Runs the tests on every pull request to, and every push to, the two update channels.
+# Runs the tests on every pull request to, and every push to, dev and the two update channels.
 # They run in the two Debian releases people have (12 with Python 3.11, 13 with Python 3.13), with Debian's own
 # packages, as an ordinary user: some tests are skipped for root.
 name: Tests
 
 on:
   pull_request:
-    branches: [beta, main]
+    branches: [dev, beta, main]
   push:
-    branches: [beta, main]
+    branches: [dev, beta, main]
 
 permissions:
   contents: read

@@ -35,7 +35,7 @@ The short version of the list below.
 - An installer window with a preview of every change, a second question for big downloads, and a last step for extras from other people.
 - Updates that check a release against its own checksums before anything runs as root.
 
-## Unreleased on fork beta
+## 0.1.0
 
 - Settings > Audio takes the place of Settings > Sounds: choose the output and the microphone, set the volume and the microphone's gain, watch how loud you are, and hear three seconds of yourself. Those three seconds are only ever in memory.
 - An output or microphone picked outside the app wins, even if the app was closed at the time: Settings > Audio takes it as your choice. A chosen device that was unplugged is used again when it comes back.

@@ -55,7 +55,7 @@ Use a uConsole, ideally with the HackerGadgets **AIO v2** board, running Debian 
 Install prerequisites through apt if needed, then run the installer as your normal desktop user:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/AceMedia/aiov2_ctl/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/main/install.sh
 sh install.sh
 ```
 

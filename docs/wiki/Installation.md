@@ -14,7 +14,7 @@ The installer:
 On a uConsole running Debian, Raspberry Pi OS or a Debian-derived distribution such as Kali, open a terminal as your normal desktop user. Python 3 and curl (or wget for the bootstrap download) are needed. Install missing prerequisites through apt first. On Kali the Meshtastic package source maps to Debian 13. If the HackerGadgets apt source is unavailable, its board and bundled application packages are skipped. GPIO uses pinctrl when available, with gpiod as a fallback. See [OS Compatibility](OS-Compatibility-&-Requirements).
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/AceMedia/aiov2_ctl/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/main/install.sh
 sh install.sh
 ```
 

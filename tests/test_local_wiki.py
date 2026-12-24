@@ -138,7 +138,11 @@ class PictureListTests(unittest.TestCase):
             self.assertEqual(a.repo_slug(url), "Some-One/aiov2_ctl", url)
         for url in ("", None, "/home/u/origin.git", "https://example.org/a/b.git"):
             self.assertIsNone(a.repo_slug(url), url)
-        self.assertEqual(a.wiki_pictures_url(None), f"https://raw.githubusercontent.com/wiki/{a.PROJECT_REPO}/")
+        ours = f"https://raw.githubusercontent.com/wiki/{a.PROJECT_REPO}/"
+        self.assertEqual(a.wiki_pictures_url("https://github.com/Some-One/aiov2_ctl.git"),
+                         "https://raw.githubusercontent.com/wiki/Some-One/aiov2_ctl/")
+        for url in (None, "https://github.com/hackergadgets/aiov2_ctl.git", "git@github.com:HackerGadgets/aiov2_ctl.git"):
+            self.assertEqual(a.wiki_pictures_url(url), ours, url)
 
     def test_a_download_is_checked_before_it_is_kept(self):
         one, two, three = b"first picture", b"second picture", b"third"

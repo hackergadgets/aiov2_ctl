@@ -18,7 +18,7 @@ set -eu
 
 # The one place this script names the repository it belongs to: owner/name on GitHub. The README's download
 # line must name the same one (a test checks it).
-REPO="AceMedia/aiov2_ctl"
+REPO="hackergadgets/aiov2_ctl"
 URL="https://raw.githubusercontent.com/$REPO/main/aiov2_ctl.py"
 REPO_URL="https://github.com/$REPO.git"
 DIR="${AIOV2_DIR:-$HOME/aiov2_ctl-ace}"
@@ -33,7 +33,7 @@ note() {
     printf 'install.sh: %s\n' "$*"
 }
 
-# True when $1 is a git checkout of this repository (and not, say, the project this one was forked from).
+# True when $1 is a git checkout of this repository (and not, say, somebody's fork of it).
 ours() {
     [ -n "$1" ] && [ -f "$1/aiov2_ctl.py" ] && [ -e "$1/.git" ] || return 1
     git -C "$1" remote get-url origin 2>/dev/null | grep -Eqi "github\.com[:/]$REPO(\.git)?/?\$"

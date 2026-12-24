@@ -182,7 +182,7 @@ def rerun(tmp_path, program):
 
     def git(*args, cwd):
         subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
-    origin, bin_dir = tmp_path / "AceMedia/aiov2_ctl", tmp_path / "bin"
+    origin, bin_dir = tmp_path / "hackergadgets/aiov2_ctl", tmp_path / "bin"
     origin.mkdir(parents=True)
     bin_dir.mkdir()
     (bin_dir / "sudo").write_text('#!/bin/sh\nexec "$@"\n')

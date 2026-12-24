@@ -26,7 +26,7 @@ This tool is designed to feel like a **first-class system utility**, not a scrip
 As yourself, not as root:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/AceMedia/aiov2_ctl/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/main/install.sh
 sh install.sh
 ```
 
