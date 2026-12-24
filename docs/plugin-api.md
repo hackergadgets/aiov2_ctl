@@ -2,7 +2,7 @@
 
 The v1 API is for developers extending AIO with a tool or panel. It accepts a manifest and explicitly registered Python functions. An application integrator chooses which trusted modules to import and register. The API does not discover files, load directories, install downloads or run anything at registration time.
 
-The supported interface supplies read-only readings and pixel drawing helpers. It has no operation to switch a rail, tune a receiver or send. Python plugins still run in AIO's process with its permissions. This API is not a security boundary. Only run code you trust.
+The supported interface supplies read-only readings and pixel drawing functions. It has no operation to switch a rail, tune a receiver or send. Python plugins still run in AIO's process with its permissions. This API is not a security boundary. Only run code you trust.
 
 ## Define and register a tool
 
@@ -46,4 +46,4 @@ Start the app with `ops_gui.app.main(plugin_registry=registry)` to show explicit
 
 For a built-in tool needing a Qt panel or hardware control, use the native house pattern `build_panel(win, Switch)`. Return the widget and its activation and deactivation callbacks. Register it in the app's page mapping and tab visibility rules, and wire its lifecycle to selection and shutdown. Keep backend work in `ops_agent/` and read the live `style.TOKENS` palette so Pixel and Spectral both work.
 
-The built-in tool APIs share the SDR receiver lock, the Wi-Fi Sense system, the saved-items store and the capture catalogue. The v1 plugin Registry exposes its declared readings and drawing helpers. New radio transmission builders must call `txguard.send()`. Built-in CLI flags dispatch from `aiov2_ctl.py` to the relevant `ops_agent/cli_*.py` handler, which supplies command help and uses the shared engine. See the [design guide](DESIGN.md) for the integration steps.
+The built-in tool APIs share the SDR receiver lock, the Wi-Fi Sense system, the saved-items store and the capture catalogue. The v1 plugin Registry exposes its declared readings and drawing functions. New radio transmission builders must call `txguard.send()`. Built-in CLI flags dispatch from `aiov2_ctl.py` to the relevant `ops_agent/cli_*.py` handler, which supplies command help and uses the shared engine. See the [design guide](DESIGN.md) for the integration steps.

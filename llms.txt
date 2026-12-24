@@ -5,7 +5,7 @@
 ## Start here
 
 - [Agent guide](docs/agent-guide.md): connect over an existing SSH session, discover installed features and report the active channel.
-- [CLI guide](docs/wiki/CLI‐Usage.md): installed command-line interface.
+- [CLI guide](docs/wiki/CLI-Usage.md): installed command-line interface.
 - [Ops App](docs/wiki/Ops-App.md): desktop navigation and hardware-dependent tabs.
 - [Ops Console](docs/wiki/Ops-Console.md): interactive terminal UI and desktop handoff.
 - [Local wiki index](docs/wiki/_Sidebar.md): feature guides, installation, troubleshooting and release channels.

@@ -44,7 +44,7 @@ The table and the read-only description here cover the three discovery tools. Th
 | `feature_inventory` | `aiov2_ctl --features --json` | version, unfinished and feature rows, projected to key/title/tier/installed/usable/hardware_found/hardware |
 | `update_channel` | `aiov2_ctl --channel --json` | version, channel, branch, incoming, error; contacts configured Git remote |
 | `aio://docs/agent-guide` | reads bundled Markdown | SSH instructions, prerequisites, guide references |
-| `aio://capabilities/v1` | three tool reads plus catalogue helpers | versioned JSON, availability, identity, session and tool definitions |
+| `aio://capabilities/v1` | three tool reads plus catalogue functions | versioned JSON, availability, identity, session and tool definitions |
 
 All tools take an empty object, carry `readOnlyHint: true` and return JSON serialised inside a text content block. A controller failure produces MCP `isError: true`; protocol/parameter failures produce JSON-RPC errors. The actual `tools/list` payload supplies input schemas but omits output schemas. The separate capability resource provides approximate output shapes. There is no `structuredContent`, native prompts catalogue, event subscription, async task protocol or direct GUI/ops_agent operation exposed. The three tools reach the controller's existing reporting paths, including indirect inventory/hardware checks and power telemetry; they do not tune, start decoding, switch rails, update, transmit or call a running Ops UI.
 
@@ -106,7 +106,7 @@ The following inventory follows `aiov2_ctl.py:16839-17145` (main dispatch), the 
 |---|---|
 | no arguments; `--help` / `-h` | Human-readable GPIO states/help |
 | `--status [--json]` | Board/power object; fresh hardware read by default; `--max-age SECONDS` opts into reuse of the shared hardware snapshot (other consumers commonly use two seconds) |
-| `--home [--json]` | Structured Home facts (rails, power, CPU, temperature, connectivity, GPS and observed services). Reuses GUI reporting helpers without opening Qt |
+| `--home [--json]` | Structured Home facts (rails, power, CPU, temperature, connectivity, GPS and observed services). Reuses GUI reporting code without opening Qt |
 | `--battery [--json]` | Battery object, estimated runtime and rail draw |
 | `--power-report [--json]` | CPU, thermal/throttling, battery, radio and service diagnostics |
 | `--power`, `--watch` | Continuous human-readable power/rail monitoring, terminate to finish |
@@ -184,7 +184,7 @@ The controller imports the appropriate `ops_agent.cli_*` module and calls its ma
 
 The newer modules use `cli_common.py` for help layout, flag/duration parsing and usage errors. Most accept --json after the specific command and print a single structured result on success. Decode, link and sensing have useful differentiated exit codes (0 success, 2 usage, 3 missing tool, 4 busy, 5 operation error in decode/link; inspect each sensing handler for semantics). SDR, geo and transmit use 0 success, 2 usage and 1 operational failure, often printing failure text to stdout by default. Legacy commands vary between text reports, streamed readings, explicit return codes and implicit success. JSON is a successful-output mode rather than a consistent request and response envelope. A failed hardware availability check, an empty set of observations, a refused action and a failed SSH subprocess should be distinguished.
 
-Bounded commands are convenient for stateless agents, although device/helper cleanup and duration limits need to be verified for failure and disconnect. Long-running commands can wait for Ctrl-C, and sudo or confirmation prompts can stall noninteractive execution. Some controller reads contact networks; --channel can return a JSON error field while the process itself succeeds. Always interpret command-specific result and exit status together.
+Bounded commands are convenient for stateless agents, although device and process cleanup and duration limits need to be verified for failure and disconnect. Long-running commands can wait for Ctrl-C, and sudo or confirmation prompts can stall noninteractive execution. Some controller reads contact networks; --channel can return a JSON error field while the process itself succeeds. Always interpret command-specific result and exit status together.
 
 The SDR lock shared by SDR/decoder engines prevents silent competition for the receiver; locks and busy errors are valuable existing primitives. GUI and console have shared GPS/LoRa leases and a private handoff protocol. Install/update uses checkout and privileged install locks with consistent acquisition ordering, plus staged update/install and trust checks. These mechanisms cover different scopes, and a GUI lease is not a universal remote-operation lock. Cross-surface contention, stale state, task interruption, process-local stop commands and privileged identity changes remain operational concerns. Reuse these existing locks and expose their status instead of introducing incompatible remote locks.
 
@@ -244,10 +244,10 @@ The bridge engine has publish methods and tests, and GUI settings/readout exist.
 
 - GPS engine `ops_agent/gps.py` uses gpsd TCP, and Home uses localhost:2947. Existing gpsd JSON can be a useful position read when the service is active and access is authorised. Observe leases and service configuration; do not start a second serial owner.
 - Meshtastic service/engine and MeshCore libraries manage their own radio links. These are valuable native integrations; no unified remotely callable mesh snapshot/send API is exposed by MCP.
-- DAB's welle-cli web endpoint is local-only on port 7979 and used internally for multiplex JSON/slideshow. Other decoder helpers have their own process-specific interfaces. These are implementation dependencies rather than a documented general AIO API.
+- DAB's welle-cli web endpoint is local-only on port 7979 and used internally for multiplex JSON/slideshow. Other decoder programs have their own process-specific interfaces. These are implementation dependencies rather than a documented general AIO API.
 - `ops_agent/handoff.py` is a private AF_UNIX readiness/ownership exchange with protected endpoint, peer credential validation, ticket and bounded handshake. It coordinates actual cleanup before releasing GPS/LoRa leases and recovers ownership on failure. This is a useful design precedent for shared local service control.
 - `ops_gui/single_instance.py` is a per-user Qt local socket for raising the primary window. Other Qt local sockets handle desktop saver or browser-window lifecycle. No generic operation dispatch exists on them.
-- CSI uses sockets and privileged helpers internally. They do not constitute a general external tool server.
+- CSI uses sockets and privileged programs internally. They do not constitute a general external tool server.
 - Captures, recordings, survey CSV, crash reports and preference/history stores support SSH/SFTP-based retrieval. Use existing capture catalogue and documented artifact paths, with relative IDs and privacy-aware export in any future API.
 
 ## 6. Ranked recommendations

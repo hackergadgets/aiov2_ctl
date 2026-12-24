@@ -6,6 +6,8 @@ The app is receive-first. The onboard RTL-SDR is a receiver. The separate radio 
 
 Original code and AIO v2 hardware by **Vileer (Vileer / Hacker Gadgets)**, with subsequent MIT-licensed contributions.
 
+Already have an older version? See [Coming from an older version](#coming-from-an-older-version).
+
 ## Features
 
 - **Hardware and power:** control the GPS, LoRa, SDR and USB rails through `pinctrl` or gpiod, set boot states, view battery and power telemetry, run health checks and use the Power tab's optional iPhone USB charge control and Bluetooth tether keeper.
@@ -24,6 +26,8 @@ Original code and AIO v2 hardware by **Vileer (Vileer / Hacker Gadgets)**, with 
 
 Squelch is a small pixel face you can talk or type to. He opens tabs, tunes the SDR, plays radio stations and your own music, and can hold a conversation. He is off until you turn on **Show Squelch** in Settings > Accessibility. The microphone listens only after you ask it to, and speech is turned into text on the uConsole.
 
+- Talk to him hands free, press a key to start and stop, or hold one with push to talk. **Settings > Audio** has the microphone, the output and their levels.
+- He has a choice of voices. The usual one is offline, and others are downloaded only when you ask.
 - Fixed rules answer common requests offline.
 - **Local AI** is an optional model that runs on the uConsole, with no account and no internet. It is a download of about 1.2 GB and needs 4 GB of memory.
 - **Claude** and **Codex** can answer the rest once you have signed in to one. Your words then go over the internet to that company, and Squelch asks before the first time.
@@ -41,6 +45,10 @@ See [Together](docs/wiki/Together.md) and [Library](docs/wiki/Library.md).
 ### Extras from other people
 
 Some programs the app can use have other licences or come from other package sources, so I cannot ship them. The last step of the installer window, **Extras**, lists them: Kismet, the Kiwix reader, newer decoder programs and more, with who makes each, its licence and where it comes from. Nothing is ticked for you, and you see the exact commands before anything runs. From a terminal, use `aiov2_ctl --extras`. See [Installation](docs/wiki/Installation.md#extras-from-other-people).
+
+### What works on my kit
+
+**Help > What works on my kit**, or `aiov2_ctl --what-works`, lists each feature as ready, only bench tested, still to set up, or missing a part. Bench tested means it has been tried with recordings or pretend devices, and not yet with a real signal or device on a uConsole. Nothing is switched on to look.
 
 ### Without the AIO board
 
@@ -71,7 +79,7 @@ aiov2_ctl --update
 
 Updates show incoming changes and ask before installing, and preserve your installed feature selection.
 
-There are two channels. **Stable** follows the main branch, which is what the command above installs. **Beta** follows the beta branch, where new work lands first and is less tested. `aiov2_ctl --channel beta` switches to beta, `aiov2_ctl --channel stable` goes back, and `aiov2_ctl --channel` says which one you are on.
+There are two channels. **Stable** follows the `main` branch, which is what the command above installs. **Beta** follows the `beta` branch, where changes arrive first and are less tested. `aiov2_ctl --channel beta` switches to beta, `aiov2_ctl --channel stable` goes back, and `aiov2_ctl --channel` says which one you are on. The third branch, `dev`, is for development and is never offered in the app.
 
 ```sh
 aiov2_ctl --features
@@ -79,7 +87,19 @@ aiov2_ctl --install --dry-run
 aiov2_ctl --installer
 ```
 
-The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console tab is always there. With neither Claude Code nor Codex installed, it is where you install one. See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
+The installer window is also available from the application menu or tray. Open **uConsole Ops** from the application menu for the full app. Use Settings > General > Display for Depth controls and Edge glow, or the section header **?** for a guided tour. Enable Apps in Settings > General to browse installed programs and the Store. The AI Console tab is always there. With neither Claude Code nor Codex installed, it is where you install one. Every setting is listed in [Settings](docs/wiki/Settings.md). See [Installation](docs/wiki/Installation.md), [Updates and Channels](docs/wiki/Updates-and-Channels.md) and [Uninstall](docs/wiki/Uninstall.md) for feature selection and maintenance.
+
+### Coming from an older version
+
+**From the original HackerGadgets version:** press Update once in its tray. A terminal opens, downloads this version and closes, and then nothing seems to happen. Open **AIO v2 Controller** from the menu, or log in again, and a window finishes the install. It may ask for your password, and it downloads the packages the new parts need. Your rails on boot, Meshtastic at boot and login entry are kept. If it did not finish, run `aiov2_ctl --update`. See [the full steps](docs/wiki/Installation.md#coming-from-the-original-aiov2_ctl).
+
+**From my fork, `AceMedia/aiov2_ctl`:** the histories differ, so an update cannot move you across. Download `install.sh` again as shown at the top of this section, then make a new checkout with it:
+
+```sh
+AIOV2_DIR=~/aiov2_ctl-main sh install.sh
+```
+
+See [Moving over from the fork](docs/wiki/Updates-and-Channels.md#moving-over-from-the-fork).
 
 ### Desktop troubleshooting
 
@@ -142,7 +162,7 @@ Use `aiov2_ctl --help` for the full command list. Each of the following commands
 
 The controller discovers battery and mains supplies by their sysfs type, preferring the original battery when present. To choose them yourself, see [Board and power supply selection](#board-and-power-supply-selection). The confirmed GPIO mapping remains AIO v2; revised board pins require confirmation.
 
-Run `aiov2_ctl --version` for the development version and SHA-256 fingerprint of the running controller. Stable and beta update checks prefer the newest reachable channel release tag (`vX.Y.Z` or `vX.Y.Z-beta.N` respectively), falling back to the branch head when that channel has no releases unless signed updates are required. Signed mode requires a signed annotated release tag and a signed commit.
+Run `aiov2_ctl --version` for the version, the release it came from and the SHA-256 fingerprint of the running controller. Stable and beta update checks prefer the newest reachable channel release tag (`vX.Y.Z` or `vX.Y.Z-beta.N` respectively), falling back to the branch head when that channel has no releases unless signed updates are required. Signed mode requires a signed annotated release tag and a signed commit.
 
 See [CLI Usage](docs/wiki/CLI-Usage.md) for rail, boot, power, companion and network commands. Stop other receiver applications before taking the SDR. Use active network checks only on networks you own or have permission to assess. Keep captures and logs private.
 
@@ -157,6 +177,8 @@ See [CLI Usage](docs/wiki/CLI-Usage.md) for rail, boot, power, companion and net
 | `ops.py` | Ops console entry point. |
 | `tests/` | Tests for the controller, app and engines. |
 | `docs/wiki/` | Guides also available from the in-app Wiki. |
+
+Bug reports go to [the issues on my fork](https://github.com/AceMedia/aiov2_ctl/issues) for now. The app prepares one for you in Settings > Debug.
 
 See [Contributing](CONTRIBUTING.md), the [agent guide](docs/agent-guide.md), [plugin API](docs/plugin-api.md) and [design guide](docs/DESIGN.md).
 

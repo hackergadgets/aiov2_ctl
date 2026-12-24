@@ -13,7 +13,7 @@ ssh MY-UCONSOLE 'aiov2_ctl --channel --json'
 |---|---|
 | Which rails are on? | The status response contains `rails`, power telemetry and battery guard state. An off rail is a valid reading. |
 | Which optional features exist here? | Inspect the feature report's `features`, `unfinished` and `pending` fields. Installed software and powered hardware are separate conditions. |
-| Which code supplies updates? | Read `channel`, `branch`, `incoming` and `error`. Stable follows main. Beta follows beta. This check queries the configured remote, so a remote error makes update availability unknown. |
+| Which code supplies updates? | Read `channel`, `branch`, `incoming` and `error`. Stable follows `main` and beta follows `beta`. The `dev` branch is for development and is not a channel. This check queries the configured remote, so a remote error makes update availability unknown. |
 | Where is the checkout? | The normal installer records `repo_path` and `installed_by` in `/usr/local/share/aiov2_ctl/install.json`. Run `git rev-parse HEAD` in that recorded checkout. The installed controller and the checkout can differ after an incomplete update. |
 
 Check command exit codes and parse stdout as JSON only when the command succeeds. Retain unknown values and error reasons. Use `aiov2_ctl --help` from the installed version for its supported commands. When sharing a report, include only the requested fields.
@@ -103,7 +103,7 @@ Each call adds a line to `~/.local/state/ops_gui/tool-calls.log` with the time, 
 
 Update with `aiov2_ctl --update` when the operator requests it. New work lands first on beta, which `aiov2_ctl --channel beta` selects. Change channel only when asked. Inspect the installed version and enabled features first.
 
-The PyQt6 app's built-in panels follow `build_panel(win, Switch)`, returning the widget and lifecycle callbacks. Settings > Display switches between Pixel and Spectral using live style tokens. The SDR engine and decoder runners coordinate through a shared per-device lock. Radio transmission builders use the audited `txguard` path, with GUI previews and CLI dry runs by default.
+The PyQt6 app's built-in panels follow `build_panel(win, Switch)`, returning the widget and lifecycle callbacks. Settings > General > Display switches between Pixel and Spectral using live style tokens. The SDR engine and decoder runners coordinate through a shared per-device lock. Radio transmission builders use the audited `txguard` path, with GUI previews and CLI dry runs by default.
 
 The common sensing surface is Wi-Fi > Sense, including motion, CSI where supported and presence. SDR stations, Radio presets and Favourites use one preferences store. Survey and the headless wardrive command share a logger format and writer. Files and Media share a capture catalogue; the Map tab's Offline maps part and Settings > Map use shared download controls.
 

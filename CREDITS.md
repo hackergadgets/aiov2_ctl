@@ -1,8 +1,8 @@
 # Credits
 
-This project is a fork of **aiov2_ctl** by **Vileer / Hacker Gadgets**, released under the MIT
+The original **aiov2_ctl** is by **Vileer / Hacker Gadgets**, released under the MIT
 licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
-added in this fork is likewise MIT.
+added to it since is likewise MIT.
 
 ## Spectral
 
@@ -75,7 +75,7 @@ work in Spectral through the credited `ops_agent/sensors433.py` backend.
 - `ops_gui/tool_index_page.py`
 - `ops_gui/web/phone.css` (phone status pages)
 
-The Spectral-style skin look in Settings > Display (Orbiter, Cyber, Terminal) is
+The Spectral-style skin look in Settings > General > Display (Orbiter, Cyber, Terminal) is
 Stephen's design, credited in the app and in the wiki (docs/wiki/Spectral-Skin.md).
 
 ## Written fresh, not from Spectral

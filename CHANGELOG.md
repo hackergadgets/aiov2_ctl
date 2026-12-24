@@ -37,6 +37,9 @@ The short version of the list below.
 
 ## 0.1.0
 
+- The first release of this version on the main repository, `hackergadgets/aiov2_ctl`. Installs and updates come from there: `main` is Stable, `beta` is Beta, and `dev` is for development and is never offered in the app. Bug reports still go to the issues on `AceMedia/aiov2_ctl` for now.
+- If you installed from the fork, an update cannot move you across, because the histories differ. Make a new checkout with `AIOV2_DIR=~/aiov2_ctl-main sh install.sh`. See Updates and Channels in the wiki.
+- The wiki has a Settings page that lists every setting, a list of every command, and a list of the extras from other people. The rest was checked against the app again.
 - Settings > Audio takes the place of Settings > Sounds: choose the output and the microphone, set the volume and the microphone's gain, watch how loud you are, and hear three seconds of yourself. Those three seconds are only ever in memory.
 - An output or microphone picked outside the app wins, even if the app was closed at the time: Settings > Audio takes it as your choice. A chosen device that was unplugged is used again when it comes back.
 - Push to talk, as one setting for Squelch and for dictation: hold a key while you talk, press to start and stop, or hands free as before. Hold F7, F8, F9, the right Ctrl key, X or Y in gamepad mode, or a key on the screen. Nothing changes until you choose.
@@ -340,7 +343,7 @@ The short version of the list below.
 
 - I recheck all selected Local chat readings after confirmation. Changed or unavailable readings cancel the send and keep the draft (#218).
 
-- I added explicit saves for radiosonde weather readings and a Meteor-M picture index in Files > Notes. I reuse the Spectral-based decoder and file helpers credited to Stephen Paul (#466).
+- I added explicit saves for radiosonde weather readings and a Meteor-M picture index in Files > Notes. I reuse the Spectral-based decoder and file code credited to Stephen Paul (#466).
 
 - I've made Flipper USB permissions optional on fresh installs. The picker offers them when the device is present and ordinary updates keep existing choices (#39).
 
@@ -364,7 +367,7 @@ The short version of the list below.
 
 - I've moved power supply discovery to pathlib and added types for absent batteries, unavailable readings and unknown charger states (#18).
 
-- I typed the GPIO and USB rail helpers and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
+- I typed the GPIO and USB rail code and made service exit handling explicit, keeping unknown readings separate from measured levels (#18).
 
 - I've added type hints to the controller's command line and service checks, including separate states for an invalid boot preference and an unavailable service reading (#18).
 
@@ -390,7 +393,7 @@ The short version of the list below.
 
 - I've added the relearning notice to the presence scope when the kit moves. The scope reuses unchanged marks and dial geometry, and clears the sweep when presentation pauses (#508).
 
-- I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite helpers (#466).
+- I've added **Fetch Meteor orbits** to Satellites. It checks the orbits before replacing the saved copy and predicts passes with SGP4. Thanks to Stephen Paul for Spectral's weather satellite code (#466).
 
 - I added `--decode --check-tools` to list the executables available for headless decoders without starting a receiver (#513).
 
@@ -482,7 +485,7 @@ The short version of the list below.
 
 - I've added a one-off LoRa notice for when I plan to switch on radio silence. I confirm my private kit channel and the exact message first. Switching on silence never sends a notice (#487).
 
-- I've switched the shared controller and configuration helpers to typed paths.
+- I've switched the shared controller and configuration code to typed paths.
   I tested firmware links and config recovery in temporary folders (#18).
 
 - I've moved the remaining controller commands to subprocess.run. I kept the
