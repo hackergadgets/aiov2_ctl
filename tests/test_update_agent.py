@@ -70,7 +70,7 @@ def test_installer_window_check_asks_for_the_installed_program_only():
         seen.append(cmd)
         return 1, "", ""
     assert a.installer_window_open(run) is False
-    assert seen[0][:2] == ["pgrep", "-f"] and seen[0][2].endswith(" --installer")
+    assert seen[0][:2] == ["pgrep", "-f"] and seen[0][2].endswith(" --(carry-on|installer)")
     assert a.installer_window_open(lambda cmd, timeout=0: (0, "12\n", "")) is True
 
 

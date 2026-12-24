@@ -147,6 +147,13 @@ CREDITS = [
     {"role": "Local AI model", "names": ["Qwen team", "ggml-org", "Andrei Betlen"],
      "detail": "the Qwen2.5 1.5B Instruct model (Apache 2.0), llama.cpp (MIT) that runs it and llama-cpp-python (MIT)",
      "features": ("localai",)},
+    {"role": "Voices for Squelch", "names": ["espeak-ng", "Open Home Foundation", "Cori Samuel", "University of Edinburgh", "KittenML",
+                                             "k2-fsa", "Supertone", "rany2", "Pierre Nicolas Durette", "Irmen de Jong"],
+     "detail": "espeak-ng (GPL-3.0-or-later), the usual voice. The rest come only if you add them, and run as programs of their "
+               "own: Piper (GPL-3.0-or-later) with Cori (trained on Hi-Fi TTS, CC BY 4.0) and Alba (the Alba speech corpus, CC BY "
+               "4.0), KittenTTS nano (Apache-2.0), sherpa-onnx (Apache-2.0, holding espeak-ng), Supertonic 3 (OpenRAIL-M), edge-tts "
+               "(LGPL-3.0-only and MIT), gTTS (MIT) and miniaudio (MIT)",
+     "features": ("app",)},
     {"role": "Screensaver art", "names": ["a0s"],
      "detail": "ASCII Reef (github.com/a0s/ascii-reef, MIT licence), which the ASCII reef screensaver follows",
      "features": ("app",)},

@@ -53,6 +53,29 @@ Choose Automatic, Local AI, Claude or Codex at the top of the view or in the sam
 
 **Speak replies** turns his voice on or off. **Voice volume**, **pitch**, **speed**, **tone** and **expression** change how he sounds, **Listen** plays a line, and **Reset** goes back to the usual calm voice.
 
+#### His voice
+
+His usual voice is espeak-ng: small, offline and plainly a robot. **Voice** in the same card picks another, and **Get more voices** lists them all with the maker, licence and size of each. A download asks first, goes in your own folder, and is checked before it is used. Whichever you pick, the usual voice speaks if it fails, and the card says so.
+
+| Voice | Where it speaks |
+| --- | --- |
+| Cori and Alba, by Piper | On the uConsole. British voices, about 137 MB for the first and 63 MB for the second |
+| Kitten, by KittenTTS | On the uConsole. A small American voice, about 97 MB |
+| Supertonic 3 | On the uConsole. Experimental, about 162 MB |
+| My own speech server | On your network: any server with an OpenAI-style `/v1/audio/speech` address, such as Kokoro-FastAPI |
+| Azure Speech | Online, with your own key. The free tier is 500,000 characters a month, and Microsoft may change that |
+| Microsoft Edge read-aloud, Google Translate | Online and unofficial. They can stop working without warning, and using them may be against the service's terms |
+
+- An online voice gets **everything he says aloud**, answers with private details included. The card says who it goes to. Offline, the usual voice speaks.
+- Keys are kept in `~/.config/ops_gui/voice-keys.json`, which only you can read. They are never shown again or sent to anyone but that service.
+- Sliders a voice cannot use are greyed out.
+- An assistant can switch between voices already on the uConsole. It cannot download one, pick an online one or see a key.
+- Piper and espeak-ng are GPL programs. They run separately from this app, and so does every voice you add. The voices for Cori and Alba were trained on recordings shared under CC BY 4.0: the Hi-Fi TTS dataset, read by Cori Samuel, and the University of Edinburgh's Alba speech corpus. sherpa-onnx, which runs Kitten and Supertonic, is Apache-2.0 and holds espeak-ng. Supertonic's model is under the OpenRAIL-M licence, which forbids some uses.
+
+`python3 tools/voice-bench.py`, run from the AIO folder, times the voices you have installed.
+
+#### Your guidance
+
 **Guidance for Squelch** is a line or two about how he should treat you, such as "keep it short, and call me Sam". It goes with each question, including to Claude or Codex if you ask them.
 
 An assistant gets the uConsole's own controls, any [server of your own](#your-own-mcp-servers) that you added, and no others: it cannot use a shell or browse the web. It can read what those controls report, such as the battery, radios and stations, and any [data source](#what-the-assistants-can-read) you allow.

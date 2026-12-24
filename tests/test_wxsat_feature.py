@@ -37,12 +37,12 @@ def test_weather_report_checks_tools_and_sdr():
 def test_no_satdump_candidate_reports_unavailable_without_trying_install():
     step, note = ctl._apt_step("wxsat", {"unavailable": {"satdump"}})
     assert step["packages"] == ("satdump", "python3-ephem")
-    assert "cannot be installed" in note["detail"]
+    assert "not available on this system" in note["detail"] and "--extras satdump" in note["detail"]
     with patch.object(ctl, "_decoder_library_ready", return_value=False), patch.object(ctl, "package_installed", return_value=False), \
             patch.object(ctl, "package_available", return_value=False), patch.object(ctl, "install_call") as run:
         status, detail = ctl._act_apt(step, {"apt_updated": True})
     run.assert_not_called()
-    assert status == "failed" and "satdump" in detail
+    assert status == "skipped" and "--extras satdump" in detail
 
 
 @pytest.mark.parametrize("missing", ["nice", "satdump", "timeout", "ephem", None])

@@ -1,9 +1,10 @@
 """The one list of tools that Squelch, its local model, Claude and Codex may use, and the rules they share.
 
 A "read" tool runs freely: it only reads, or changes what this device shows, plays or receives. An "ask" tool needs a yes
-on the screen every time. Anything that sends, installs, deletes or takes a free command is not here at all. The one setting
-a tool can change is which data sources an assistant may read: off at once, on only after a yes. A result is text for
-people and models to read. Nothing acts on it. Needs no Qt, NumPy or app."""
+on the screen every time. Anything that sends, installs, deletes or takes a free command is not here at all. The only
+settings a tool can change are which data sources an assistant may read, off at once and on only after a yes, and which of
+the voices already on the device Squelch speaks with. A result is text for people and models to read. Nothing acts on it.
+Needs no Qt, NumPy or app."""
 from dataclasses import dataclass
 import fcntl
 import os
@@ -93,6 +94,10 @@ TOOLS = {
                                   who={"type": "string", "enum": ["local", "outside"],
                                        "description": "local is Local AI. outside is Claude and Codex."},
                                   on={"type": "boolean"}), kind=ASK, changes=True),
+    "voices": Tool("List the voices Squelch can speak with on this uConsole, and which is in use.", _schema(), rows=True),
+    "voice": Tool("Change Squelch's voice to another that is already on this uConsole.",
+                  _schema(["voice"], voice={"type": "string", "minLength": 1, "maxLength": 40, "description": "A name from voices."}),
+                  changes=True),
     "board_status": Tool("Read power telemetry and rail states.", _schema(), where=CONTROLLER),
     "feature_inventory": Tool("List installed features and their availability.", _schema(), where=CONTROLLER),
     "update_channel": Tool("Read the active branch and update status. Queries the configured Git remote.", _schema(),

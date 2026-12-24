@@ -95,10 +95,10 @@ def show(app, full, settings=None, wait=0.4):
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QColor, QPainter
     from PyQt6.QtWidgets import QWidget
-    from . import data, style
+    from . import data, old_qt, style
 
     saved = settings if settings is not None else data.load_settings()
-    dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    dark = old_qt.system_is_dark(app)
     bg, name, accent = colours(saved, dark, style.TOKENS)
 
     class Loading(QWidget):

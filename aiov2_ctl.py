@@ -45,6 +45,7 @@ import collections
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import math
@@ -164,7 +165,8 @@ def load_system_config() -> dict[str, object]:
 
 def _atomic_write_json(path: str | Path, config: dict[str, object]) -> None:
     """Publish a complete configuration, with strict file and directory sync."""
-    mode = 0o600
+    # The tray reads the system file as the person using it, so a new one is made for everyone to read.
+    mode = 0o644 if os.fspath(path) == CONFIG_PATH else 0o600
     try:
         mode = stat.S_IMODE(Path(path).stat().st_mode)
     except FileNotFoundError:
@@ -15464,7 +15466,8 @@ FEATURES = (
      "required": False, "default": True, "apt": ("python3-pyqt6", "qt6-wayland"), "hardware": "desktop", "needs": ("core",)},
     {"key": "app", "title": "Ops app",
      "summary": "The uConsole Ops window: rails, radios, GPS, LoRa and SDR in one place.",
-     "required": False, "default": True, "apt": ("git", "python3-pyqt6", "fonts-spleen", "python3-numpy", "qt6-wayland"), "hardware": "desktop",
+     "required": False, "default": True, "apt": ("git", "python3-pyqt6", "fonts-spleen", "fonts-terminus", "fontconfig", "age", "python3-numpy", "qt6-wayland"),
+     "hardware": "desktop",
      "needs": ("core",)},
     {"key": "console", "title": "Ops console",
      "summary": "The same tools in a terminal (ops.py).",
@@ -15524,7 +15527,7 @@ FEATURES = (
      "hardware": "desktop", "needs": ("app",)},
     {"key": "mesh", "title": "LoRa mesh",
      "summary": "meshtasticd, the service that runs the LoRa mesh radio.",
-     "required": False, "default": True, "apt": ("meshtasticd",), "hardware": "aio_board", "needs": ("core",)},
+     "required": False, "default": True, "apt": ("meshtasticd", "qrencode"), "hardware": "aio_board", "needs": ("core",)},
     {"key": "sdr", "title": "Software radio",
      "summary": "The RTL-SDR tools, and the recovery that brings back a tuner that has stopped answering.",
      "required": False, "default": True, "apt": ("rtl-sdr",), "hardware": "aio_board", "needs": ("core",)},
@@ -15617,7 +15620,8 @@ FEATURES = (
 
 # Packages a feature can do without: where one is not in the package sources the feature still installs.
 OPTIONAL_PACKAGES = {"console": ("python3-textual", "python3-numpy", "python3-scipy"), "wifi-active": ("kismet",),
-                     "terminal": ("python3-pyte",), "library": ("python3-libzim", "kiwix-tools")}
+                     "terminal": ("python3-pyte",), "library": ("python3-libzim", "kiwix-tools"),
+                     "app": ("fonts-spleen", "fonts-terminus", "fontconfig", "age"), "mesh": ("qrencode",)}
 # The security tool groups. Debian and Kali do not carry quite the same packages, so one that is not in this
 # system's sources is reported and skipped. Unlike an optional package, one that is there to be had still counts:
 # without it the feature is incomplete and a repair puts it back. The three programs the Network tab itself runs
@@ -15635,7 +15639,22 @@ PACKAGE_HINTS = {
     "kismet": "The other capture tools work without it. You can add it at the end, under Extras from other people.",
     "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",
     "kiwix-tools": "The Library tab works without it.",
+    "satdump": "It is under Extras: see how to add it with aiov2_ctl --extras satdump.",
+    "wlrctl": "It is under Extras: see how to add it with aiov2_ctl --extras wlrctl.",
+    "fonts-spleen": "The Ops app uses the other installed fonts.",
+    "fonts-terminus": "The Ops app uses the other installed fonts.",
+    "fontconfig": "The Ops app uses the fonts already installed.",
+    "age": "The Files tab vault cannot encrypt or unlock without it.",
+    "qrencode": "Mesh channel QR codes are not shown without it.",
 }
+
+
+def not_in_sources(pkg: str) -> str:
+    """What to say when this system's package sources do not carry a package: that, and what the person can do."""
+    hint = PACKAGE_HINTS.get(pkg, "Everything else goes in without it. Look under Extras with: aiov2_ctl --extras")
+    return f"{pkg} is not in this system's package sources. {hint}"
+
+
 # Units a package enables as it installs. This install switches them back off, and only when it is what added
 # the package: nothing starts at boot unless the owner says so.
 PACKAGE_UNITS = {
@@ -15771,7 +15790,7 @@ def _key_list(text: str) -> list[str]:
 def parse_install_args(args: list[str]) -> dict[str, Any]:
     """The words after --install as a dict. Raises InstallError for anything it does not know."""
     opts = {"all": False, "only": None, "without": [], "dry_run": False, "yes": False, "show_mesh_status": False,
-            "pick": False, "repair": False, "source": None}
+            "pick": False, "repair": False, "source": None, "whole": False}
     args = list(args or [])
     i = 0
     while i < len(args):
@@ -15805,6 +15824,8 @@ def parse_install_args(args: list[str]) -> dict[str, Any]:
             opts["dry_run"] = True
         elif arg == "--pick":
             opts["pick"] = True
+        elif arg == "--whole":
+            opts["whole"] = True      # with --only: the list is everything wanted here, not an addition
         elif arg == "--repair":
             opts["repair"] = True
         elif arg in ("--yes", "-y"):
@@ -16573,9 +16594,7 @@ def _apt_step(key: str, state: PlannerState) -> list[PlanStep]:
                     text = (f"{pkg} is not in this system's package sources. The console installs what it lacks "
                             f"itself the first time you run it, as you, not as root.")
             else:
-                text = f"{pkg} is not in this system's package sources, so it cannot be installed from here."
-                if pkg in PACKAGE_HINTS:
-                    text += " " + PACKAGE_HINTS[pkg]
+                text = f"{feature_row(key)['title']} is not available on this system: {not_in_sources(pkg)}"
             steps.append(_step(key, f"apt-missing-{pkg}", "note", text, False, ""))
     return steps
 
@@ -17062,6 +17081,9 @@ def _ops_steps(key: str, selected: _planner.Collection[str], state: PlannerState
                    f"It runs from that folder, as {user}.", False,
                    f"Remove {home}/.local/share/applications/{name}", path=path, launcher=key)]
     if key == "app":
+        steps.append(_step(key, "fonts", "fonts",
+                           f"Put the app's own fonts in {home}/{FONTS_HOME}, as {user}, where they are not there yet.", False,
+                           f"Remove {home}/{FONTS_HOME}", path=path))
         steps.append(_step(key, "phone-services", "phone-services",
                            "Install optional phone units without starting or enabling them.", True,
                            "Remove the installed phone units and their private scripts.", path=path))
@@ -17590,6 +17612,9 @@ REBOOT_REQUIRED_PATH = "/var/run/reboot-required"
 # run on these. The packages of every feature that stays installed are kept as well.
 PROTECTED_PACKAGES = ("python3", "python3-pyqt6", "python3-pyqt6.sip", "python3-minimal", "git", "apt", "dpkg",
                       "sudo", "systemd", "policykit-1", "pkexec", "network-manager", "bash", "coreutils")
+# What this installer itself is written in and fetched with. Putting one on a system that has none is an ordinary
+# install; changing or removing one that is there still needs its own yes, like everything in the list above.
+OWN_PREREQUISITES = ("git", "python3-pyqt6", "python3-pyqt6.sip")
 PACKAGES_USAGE = (
     "Usage: aiov2_ctl --features packages [FEATURE] [--json]\n"
     "       sudo aiov2_ctl --features update FEATURE [--yes]\n"
@@ -17812,20 +17837,73 @@ def transaction_rows(changes: AptChanges) -> set[tuple[str, str, str, str]]:
             else (kind, row, "", "") for kind, rows in changes.items() for row in rows}
 
 
-def install_readiness(destinations: Iterable[str], run: PlannerRun = _run_text) -> tuple[list[str], list[str]]:
-    errors, notes = [], []
-    for cmd, hint in ((["dpkg", "--audit"], "Review dpkg --audit. To finish an interrupted configuration, run sudo dpkg --configure -a."),
-                      (["apt-get", "-s", "check"], "Check dependencies with apt-get -s --fix-broken install.")):
+PACKAGES_CUT_OFF = ("A package install was cut off. Put it right with: sudo aiov2_ctl --repair\n"
+                    "Or by hand, in this order: sudo dpkg --configure -a, then sudo apt-get -f install")
+MEND_CONFIGURE = ("dpkg", "--force-confdef", "--force-confold", "--configure", "-a")
+MEND_INSTALL = ("apt-get", "-f", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
+                "-o", "Dpkg::Options::=--force-confold")
+
+
+def package_trouble(run: PlannerRun = _run_text) -> list[str]:
+    """What is wrong with the package system itself, in its own words. Empty when it is in order."""
+    trouble = []
+    for cmd in (["dpkg", "--audit"], ["apt-get", "-s", "check"]):
         rc, out, err = run(cmd, timeout=60)
         if rc or (cmd[0] == "dpkg" and out.strip()):
-            errors.append((err.strip() or out.strip() or "Package manager check failed.") + "\n" + hint)
-    battery = charger_on_battery()
+            trouble.append(err.strip() or out.strip() or "Package manager check failed.")
     try:
         if any(name.isdecimal() for name in os.listdir("/var/lib/dpkg/updates")):
-            errors.append("dpkg has unfinished updates. Review dpkg --audit and run sudo dpkg --configure -a.")
+            trouble.append("dpkg has unfinished updates.")
     except OSError as exc:
         if not isinstance(exc, PermissionError):
-            errors.append(str(exc))
+            trouble.append(str(exc))
+    return trouble
+
+
+def mend_packages(yes: bool, interactive: bool, dry_run: bool, ask: PlannerAsk, say: PlannerSay,
+                  run: PlannerRun = _run_text, call: PlannerCall | None = None) -> bool:
+    """Finish a package install that was cut off. True when the package system is in order afterwards (or it is only
+    a dry run). Asks first, unless `yes`, and never lets apt remove anything without a yes of its own."""
+    trouble = package_trouble(run)
+    if not trouble:
+        return True
+    say("A package install was cut off, so apt cannot install anything until it is put right:")
+    for line in "\n".join(trouble).splitlines()[:12]:
+        say("  " + line)
+    say("Repair runs these two, in this order:\n  dpkg --configure -a\n  apt-get -f install")
+    if dry_run:
+        return True
+    if charger_on_battery():
+        say("Running on battery. Connect external power first.")
+        return False
+    if not yes and not (interactive and _confirm(ask, "Run them now? [y/N]: ")):
+        say("Left as it is.")
+        return False
+    _apt_call(list(MEND_CONFIGURE), call)               # a package that never unpacked fails here; the next one fetches it
+    try:
+        going = feature_simulation(MEND_INSTALL, run)["remove"]
+    except InstallError as exc:
+        say(f"apt cannot work out how to put it right: {exc}")
+        return False
+    if going:
+        say("apt would remove these to put it right: " + ", ".join(going))
+        if not interactive or not _confirm(ask, "Remove them? [y/N]: "):
+            say("Nothing was removed. Look at it yourself with: sudo apt-get -f install")
+            return False
+    _apt_call(list(MEND_INSTALL), call)
+    left = package_trouble(run)
+    if left:
+        say("The package system is still not in order:\n  " + "\n  ".join("\n".join(left).splitlines()[:12]))
+        return False
+    say("The package system is in order again.\n")
+    return True
+
+
+def install_readiness(destinations: Iterable[str], run: PlannerRun = _run_text) -> tuple[list[str], list[str]]:
+    errors, notes = package_trouble(run), []
+    if errors:
+        errors.append(PACKAGES_CUT_OFF)
+    battery = charger_on_battery()
     if battery:
         errors.append("Running on battery. Connect external power before installing.")
     elif battery is None:
@@ -17890,6 +17968,15 @@ def package_space(transactions: Iterable[AptTransaction], run: PlannerRun,
     return errors, [f"Package space budget: {archive // 1024} KiB of archives and {unpacked // 1024} KiB unpacked."]
 
 
+def protected_change(kind: str, name: str) -> bool:
+    """True for a change that needs its own approval: any removal, a kernel, firmware or bootloader, and a protected
+    package, unless it is one of the installer's own prerequisites going onto a system that does not have it."""
+    base = name.split(":")[0]
+    if kind == "remove" or needs_restart(base):
+        return True
+    return base in PROTECTED_PACKAGES and not (kind == "install" and base in OWN_PREREQUISITES)
+
+
 def package_preview(
         commands: Iterable[list[str]], unavailable: Iterable[str] = (), destinations: Iterable[str] = (),
         run: PlannerRun = _run_text, owners: _planner.Sequence[str] = ()) -> PackagePreview:
@@ -17908,7 +17995,7 @@ def package_preview(
         whose.append(owners[index] if index < len(owners) else "")
         notes.append("Requested: " + " ".join(argv))
         for kind, name, old, new in sorted(transaction_rows(changes)):
-            risky |= kind == "remove" or name.split(":")[0] in PROTECTED_PACKAGES or needs_restart(name.split(":")[0])
+            risky |= protected_change(kind, name)
             if "--reinstall" in argv and old and old == new:
                 notes.append(f"Reinstall {name} {new}")
             else:
@@ -18031,7 +18118,7 @@ def packages_to_remove(
         selected: _planner.Collection[str], kept: Iterable[str], installed: _planner.Collection[str]) -> list[str]:
     """Which packages --uninstall --packages removes: those the removed features list, that are installed, that no
     feature staying installed lists and that are not protected."""
-    keep = set(PROTECTED_PACKAGES)
+    keep = {*PROTECTED_PACKAGES, "fontconfig"}         # every desktop program looks its fonts up with fontconfig
     for key in kept:
         if key not in selected:
             keep.update(feature_row(key)["apt"])
@@ -19020,6 +19107,8 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     key = step.get("feature", "")
     lost = _missing_decoder_tools(key) if key in RADIO_TOOLS else []
     repairs = _radio_repairs(key, lost, installing=missing) if lost else []
+    if repairs and any(not package_available(p) for p in required_unavailable(key, missing)):
+        repairs = []                    # the feature cannot go in here, so there is nothing of it to repair
     if repairs:
         if "coreutils" in repairs and "approved_transactions" not in ctx:
             return "failed", "Review a coreutils repair for missing tools: " + ", ".join(lost)
@@ -19069,7 +19158,7 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
     if failed:
         words.append(f"could not install {', '.join(failed)}. Try: sudo apt install {' '.join(failed)}")
     for pkg in hard:
-        words.append(f"{pkg} is not in this system's package sources. {PACKAGE_HINTS.get(pkg, '')}".strip())
+        words.append(f"not available on this system: {not_in_sources(pkg)}")
     for pkg in soft:
         if pkg in PACKAGE_HINTS:
             words.append(f"{pkg} not in the package sources. {PACKAGE_HINTS[pkg]}")
@@ -19077,11 +19166,11 @@ def _act_apt(step: InstallStep, ctx: InstallContext) -> tuple[InstallStatus, str
             words.append(f"{pkg} not in the package sources, skipped")
         else:
             words.append(f"{pkg} not in the package sources: the console installs it on first run, as you")
-    if failed or any(p not in PACKAGE_HINTS for p in hard):
+    if failed:
         return "failed", "; ".join(words)
     if hard:
-        # A package known to come from outside this system's sources: nothing went wrong, it just is not here
-        # yet. The feature is reported as not installed and the rest of the install is a success.
+        # The lists were just fetched and do not hold it: nothing went wrong, this system does not have it. The
+        # feature is reported as not installed and the rest of the install is a success.
         return "skipped", "; ".join(words)
     return _apt_ready(step, "done" if wanted else "note", "; ".join(words))
 
@@ -19510,6 +19599,43 @@ def _act_launchers(step: InstallStep, ctx: InstallContext,
     return ("already" if None not in before and _shortcut_texts(home, launcher) == before else "done"), ""
 
 
+FONTS_HOME = ".local/share/fonts/aiov2_ctl"
+FONT_SCRIPT = r"""
+changed=0
+directory="$HOME/$2"
+for font in "$1"/tools/fonts/*.ttf "$1"/tools/fonts/*.otf; do
+    [ -f "$font" ] || continue
+    name=${font##*/}
+    [ ! -e "$directory/$name" ] || continue
+    family=$(fc-scan --format '%{family}' "$font") || exit 1
+    [ -n "$family" ] || exit 1
+    installed=$(fc-list "$family") || exit 1
+    [ -z "$installed" ] || continue
+    mkdir -p "$directory" && install -m 644 "$font" "$directory/$name" || exit 1
+    changed=1
+done
+[ "$changed" -eq 1 ] || exit 0
+if [ -f "$1/tools/fonts/OFL.txt" ] && [ ! -e "$directory/OFL.txt" ]; then
+    install -m 644 "$1/tools/fonts/OFL.txt" "$directory/OFL.txt" || exit 1
+fi
+fc-cache -f "$directory" || exit 1
+echo installed
+"""
+
+
+def _act_fonts(step: InstallStep, ctx: InstallContext,
+               run: InstallerRun = _run_text) -> tuple[InstallStatus, str]:
+    """Copy the fonts that come with the app, as the user. The app works without them, so a miss is only a note."""
+    if not ctx.get("user"):
+        return "failed", NO_USER_MESSAGE
+    rc, out, err = run(as_user(ctx["user"], ["sh", "-c", FONT_SCRIPT, "install-fonts", step["path"], FONTS_HOME]),
+                       cwd="/", timeout=120)
+    if rc:
+        last = [line for line in err.strip().splitlines() if line.strip()]
+        return "note", "the app's own fonts were not installed" + (f": {last[-1].strip()}" if last else "")
+    return ("done" if "installed" in out else "already"), ""
+
+
 PHONE_MODULES = {
     "link": "2da73abfa8deae9d0e25f0b256466048d10a5942d8a3d631baf389399e998a8b",
     "charge": "5c655e011f482a159140d58fb0129e118d1a0adacb1f87ae663641b3c7bc31f7",
@@ -19588,6 +19714,7 @@ INSTALL_ACTIONS_BY_KIND = {
     "service-off": _act_service_off,
     "old-folder": _act_old_folder,
     "launchers": _act_launchers,
+    "fonts": _act_fonts,
     "phone-services": _act_phone_services,
     "wiki-on": _act_wiki_on,
     "ghost-on": _act_ghost_on,
@@ -19783,7 +19910,13 @@ def _finalize_install_meta(ctx: dict[str, Any], outcomes: InstallOutcomes,
         meta["features"] = list(ctx["features"])
     meta["journal"] = build_install_journal(ctx.get("stamp"), ctx.get("requested") or [], outcomes, completed)
     if completed and ctx.get("stamp"):
+        if meta.get("installed_by") != ctx["stamp"]:
+            meta.pop("release", None)
         meta["installed_by"] = ctx["stamp"]
+        mark = read_update_mark(_checkout_directory(meta.get("repo_path")))
+        if mark and mark["id"] != meta.get("finished_update"):
+            meta["finished_update"] = mark["id"]
+            meta["release"] = mark["release"]
     _write_system_file(INSTALL_META_PATH, install_record_text(meta))
     return meta
 
@@ -19793,6 +19926,21 @@ def _stage_ready(staged: str | None, say: InstallerSay) -> bool:
         say("The staged copy is missing, untrusted or lacks a regular controller file. Nothing was installed.")
         return False
     return True
+
+
+def _mend_packages_locked(opts: Mapping[str, Any], interactive: bool, ask: Callable[[str], str], say: InstallerSay) -> bool:
+    """The package half of a repair, with nobody else installing at the same time."""
+    if opts["dry_run"]:
+        return mend_packages(False, False, True, ask, say)
+    try:
+        lock = acquire_privileged_lock()
+    except AlreadyRunning as exc:
+        say(str(exc))
+        return False
+    try:
+        return mend_packages(opts["yes"], interactive, False, ask, say)
+    finally:
+        release_lock(lock)
 
 
 def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, state: dict[str, Any] | None = None,
@@ -19828,9 +19976,11 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     staged = opts.get("source") if execute is run_install else None
     if not _stage_ready(staged, say):
         return 1
+    read_here = state is None
+    if opts.get("repair") and read_here and execute is run_install and not _mend_packages_locked(opts, interactive, ask, say):
+        return 1
     meta = (load_install_meta() or {}) if known is None else {"features": known}
     facts = hardware_facts() if facts is None else facts
-    read_here = state is None
     state = install_state(euid=euid) if state is None else state
     # Re-running either wrapper honours recorded choices and legacy feature markers.
     fresh_bootstrap = opts.get("bootstrap") and not recorded_features(meta, state) and not features_in_place(state)
@@ -19911,7 +20061,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     keep = set(recorded_features(meta, state)) | (set(selected) - set(refused))
     # Even --all can omit a recorded hidden feature. A partial selection must never
     # replace the full recovery journal or advance its completion fingerprint.
-    full_install = opts["only"] is None and not opts.get("pick") and keep.issubset(selected)
+    full_install = (opts["only"] is None or opts["whole"]) and not opts.get("pick") and keep.issubset(selected)
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep],
            "requested": list(selected), "full_install": full_install}
@@ -20045,7 +20195,9 @@ def feature_missing(key: str, state: Mapping[str, Any]) -> list[str]:
     """What a feature should have and does not, in words. Empty when it looks complete."""
     f = feature_row(key)
     optional = packages_not_needed(key, state)
-    gone = [f"the package {p}" for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
+    absent = state.get("unavailable", ())
+    gone = [f"the package {p}" + (" (not in this system's package sources)" if p in absent else "")
+            for p in f["apt"] if p not in optional and p not in state.get("installed", ())]
     if key in DECODER_TOOLS and gone:
         return gone  # executable checks are only made once the package is installed
     gone += [f"the {tool} executable" for tool in state.get("missing_radio_tools", {}).get(key, ())]
@@ -20072,7 +20224,8 @@ def features_in_place(state: Mapping[str, Any]) -> list[str]:
             # Having them is not a wish for this tool to manage them.
             if key in CHOSEN_TOOLS:
                 continue
-            if key not in FEATURE_MARKERS and f["apt"] and all(p in state.get("installed", ()) for p in f["apt"]):
+            wanted = [p for p in f["apt"] if p not in OPTIONAL_PACKAGES.get(key, ())]
+            if key not in FEATURE_MARKERS and wanted and all(p in state.get("installed", ()) for p in wanted):
                 found.append(key)
     return [k for k in feature_keys() if k in found]
 
@@ -20144,10 +20297,55 @@ def source_stamp(meta: dict[str, Any] | None) -> str | None:
         return None
 
 
+# The updater leaves this note in the checkout's .git folder before it moves anything, and takes it away at the end. An
+# install that finishes writes the note's id in its record, so finishing by hand counts too. No clock is compared:
+# a uConsole that has been off can wake up in the past.
+UPDATE_MARK = "aiov2_ctl-update.json"
+
+
+def read_update_mark(repo: str | Path | None) -> dict[str, str]:
+    """The note of an update that began in this checkout, or {}."""
+    if not repo:
+        return {}
+    try:
+        fd = os.open(Path(repo) / ".git" / UPDATE_MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            raw = stream.read(4097) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        mark = json.loads(raw.decode("utf-8")) if len(raw) <= 4096 else {}
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(mark, dict) or not all(isinstance(mark.get(k), str) for k in ("id", "commit", "release")):
+        return {}
+    good = (re.fullmatch(r"[0-9a-f]{32}", mark["id"]) and _COMMIT_RE.fullmatch(mark["commit"])
+            and re.fullmatch(r"(v[0-9A-Za-z.+-]{1,60})?", mark["release"]))
+    return {k: mark[k] for k in ("id", "commit", "release")} if good else {}
+
+
+def write_update_mark(repo: str | Path, commit: str, release: str = "") -> None:
+    """Note that this checkout is about to move to `commit`. An update still goes ahead where it cannot be written."""
+    try:
+        _atomic_write(Path(repo) / ".git" / UPDATE_MARK,
+                      json.dumps({"id": os.urandom(16).hex(), "commit": commit, "release": release}))
+    except OSError:
+        pass
+
+
+def clear_update_mark(repo: str | Path) -> None:
+    try:
+        os.unlink(Path(repo) / ".git" / UPDATE_MARK)
+    except OSError:
+        pass
+
+
 def pending_update() -> UpdateState:
-    """'' , 'program' or 'installer' for this computer, now."""
+    """'' , 'program' or 'installer' for this computer, now. An update that began and never recorded its end counts as
+    'program', even where the two releases have the same aiov2_ctl."""
     meta = load_install_meta()
-    return update_state(meta, file_stamp(INSTALLED_PATH), source_stamp(meta))
+    state = update_state(meta, file_stamp(INSTALLED_PATH), source_stamp(meta))
+    if state or not isinstance(meta, dict):
+        return state
+    mark = read_update_mark(_checkout_directory(meta.get("repo_path")))
+    return "program" if mark and mark["id"] != meta.get("finished_update") else ""
 
 
 def update_is_unfinished() -> bool:
@@ -20156,7 +20354,7 @@ def update_is_unfinished() -> bool:
 
 UNFINISHED_NOTICE = ("aiov2_ctl was updated, but the new version's installer has not finished, so some of it is "
                      "not set up.\nFinish the update with: sudo aiov2_ctl --install")
-PENDING_NOTICE = ("A newer aiov2_ctl is in the checkout than the one installed: it was pulled but not put in place."
+PENDING_NOTICE = ("An update was started or pulled, but not all of it was put in place."
                   "\nPut it in place with: aiov2_ctl --update")
 # Commands a person runs to look at things, where the notice is worth a line.
 NOTICE_ARGS = (None, "--status", "--help", "-h", "--doctor", "--features", "--check-update", "--channel")
@@ -20511,7 +20709,7 @@ def update_install_command(run: Callable[[list[str]], int] = install_call, say: 
                 + ("putting the new program in place" if i == 1 else "running the new version's installer") + "\n")
             sys.stdout.flush()
             if run(cmd) != 0:
-                say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
+                say("\nThe update stopped here. Finish it with: aiov2_ctl --finish-update")
                 return 1
         return 0
     finally:
@@ -20540,7 +20738,7 @@ def finish_update(two_steps: bool, run: Callable[[list[str]], int] = install_cal
     sys.stdout.flush()
     for cmd in update_commands(python3, INSTALLED_PATH, two_steps, lead, commit):
         if run(cmd) != 0:
-            say("\nThe update stopped here. Finish it with: sudo aiov2_ctl --install")
+            say("\nThe update stopped here. Finish it with: aiov2_ctl --finish-update")
             return 1
     return 0
 
@@ -20654,6 +20852,51 @@ def _release_tag(repo: str | Path, branch: str, commit: str) -> str:
     names = (ref.removeprefix(RELEASE_REFS + "/") for ref in out.splitlines())
     found = [(tuple(map(int, match.groups())), name) for name in names if (match := pattern.fullmatch(name))]
     return max(found)[1] if found else ""
+
+
+_ANY_RELEASE = re.compile(r"v[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.]+)?")
+
+
+def _releases(repo: str | Path, *where: str) -> list[str]:
+    """The names of the releases this checkout knows, newest first, from the tags already fetched. `where` narrows it
+    the way git for-each-ref does. [] when git cannot say."""
+    try:
+        out = _git_bytes(repo, "for-each-ref", "--sort=-creatordate", "--format=%(refname)", *where,
+                         RELEASE_REFS + "/", "refs/tags/v*", timeout=2)
+    except OSError:
+        return []
+    names = [ref.rsplit("/", 1)[-1] for ref in out.decode("utf-8", "replace").splitlines()]
+    return list(dict.fromkeys(name for name in names if _ANY_RELEASE.fullmatch(name)))
+
+
+def release_name(repo: str | Path, branch: str | None, commit: str) -> str:
+    """The release `commit` was published as, this channel's name for it first, or ''."""
+    names = _releases(repo, f"--points-at={commit}")
+    pattern = _RELEASE_PATTERNS.get(branch or "")
+    return next((n for n in names if pattern and pattern.fullmatch(n)), names[0] if names else "")
+
+
+def running_release() -> str:
+    """The release this program came from: its name, or how far past one it is, or '' when that is not known. Reads
+    the recorded checkout, and only believes it when it holds this very program. Never uses the network."""
+    meta = load_install_meta()
+    if not isinstance(meta, dict):
+        return ""
+    stamp, repo = file_stamp(CONTROLLER_PATH), _checkout_directory(meta.get("repo_path"))
+    if repo and stamp and file_stamp(Path(repo) / "aiov2_ctl.py") == stamp:
+        name = release_name(repo, get_git_branch(repo), "HEAD")
+        if name:
+            return name
+        for name in _releases(repo, "--merged=HEAD")[:1]:
+            for ref in (f"{RELEASE_REFS}/{name}", f"refs/tags/{name}"):
+                try:
+                    count = int(_git_bytes(repo, "rev-list", "--count", f"{ref}..HEAD", timeout=2))
+                except (OSError, ValueError):
+                    continue
+                return f"{count} change{'s' if count != 1 else ''} after {name}"
+    release = meta.get("release")
+    known = stamp and meta.get("installed_by") == stamp and isinstance(release, str) and _ANY_RELEASE.fullmatch(release)
+    return release if known else ""
 
 
 def _refuse_release(tag: str, commit: str, reason: str) -> bool:
@@ -20771,11 +21014,18 @@ def pretty_date(iso: str | None) -> str:
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
-def update_summary_line(count: int, latest: str = "") -> str:
-    """One calm line: how many changes are waiting and, when known, the date of the newest."""
+MANY_CHANGES = 50           # past this a count says nothing, so the line only says that an update is ready
+
+
+def update_summary_line(count: int, latest: str = "", release: str = "") -> str:
+    """One calm line: the release that is ready when its name is known, else how many changes are waiting, and the
+    date of the newest."""
     if count <= 0:
         return "Up to date."
-    line = f"{count} update{'s' if count != 1 else ''} waiting."
+    if release or count > MANY_CHANGES:
+        line = "An update is ready" + (f": {release}." if release else ".")
+    else:
+        line = f"{count} update{'s' if count != 1 else ''} waiting."
     if latest:
         line += f" Newest {latest}."
     return line
@@ -20829,8 +21079,8 @@ def format_channel(report: ChannelReport) -> str:
         lines.append(report["error"])
     elif report["incoming"] is not None:
         n = len(report["incoming"])
-        lines.append("Up to date." if n == 0 else f"{n} change{'s' if n != 1 else ''} waiting. "
-                     "Install with: aiov2_ctl --update")
+        ready = "An update is ready. " if n > MANY_CHANGES else f"{n} change{'s' if n != 1 else ''} waiting. "
+        lines.append("Up to date." if n == 0 else ready + "Install with: aiov2_ctl --update")
     for ch in report["channels"]:
         if ch["current"]:
             continue
@@ -20981,6 +21231,7 @@ def switch_channel(name: str, confirmed: bool = False) -> int:
 def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) -> int:
     rc, out, _ = _run_text(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=30)
     heads = remote_heads(out) if rc == 0 else None
+    mend_checkout(repo)
     rc, out, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo, timeout=60)
     problem = switch_problem(name, current, heads, rc != 0 or bool(out.strip()))
     if problem:
@@ -21021,6 +21272,7 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
 
     def back(why: str) -> int:
         run_cmd(["git", "checkout", "--quiet", current], cwd=repo)
+        clear_update_mark(repo)
         print(f"\n{why} Nothing was changed: still on {channel_of(current) or current}.")
         return 1
 
@@ -21042,6 +21294,7 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
     else:
         checkout = (["git", "checkout", "--quiet", target] if local
                     else ["git", "checkout", "--quiet", "-b", target, commit])
+    write_update_mark(repo, commit, release_name(repo, target, commit))
     if not run_cmd(checkout, cwd=repo):
         return back("The checkout could not change branch.")
     if (move or not local) and not run_cmd(["git", "branch", "--set-upstream-to", f"origin/{target}", target], cwd=repo):
@@ -21060,6 +21313,7 @@ def _switch_channel_locked(repo: str, current: str, name: str, confirmed: bool) 
     for line in said:
         print(line)
     if code == 0:
+        clear_update_mark(repo)
         print(f"\nNow on the {name} channel.")
     return code
 
@@ -21086,7 +21340,7 @@ UPDATE_STATUS_VERSION = 1
 UPDATE_NEXT = {"program": "aiov2_ctl --update --yes", "installer": "aiov2_ctl --finish-update --yes"}
 UPDATE_STATE_TEXT = {
     "current": "nothing is waiting; the installed version is fully set up.",
-    "program": "a newer aiov2_ctl is in the checkout and has not been put in place.",
+    "program": "an update was started or pulled, and has not all been put in place.",
     "installer": "the installed version's installer has not finished, so some of it is not set up.",
 }
 STALE_TITLES = {"tray": "the tray", "app": "the Ops app"}
@@ -21127,7 +21381,7 @@ def privileged_lock_busy(path: str | Path | None = None) -> bool:
 def installer_window_open(run: Callable[..., tuple[int, str, str]] = _run_text) -> bool:
     """True while an installer window is open on this computer."""
     try:
-        return run(["pgrep", "-f", f"{re.escape(INSTALLED_PATH)} --installer"], timeout=5)[0] == 0
+        return run(["pgrep", "-f", f"{re.escape(INSTALLED_PATH)} --(carry-on|installer)"], timeout=5)[0] == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -21345,6 +21599,10 @@ def _unstep(feature_key: str, name: str, kind: str, detail: str, root: bool, **e
     return step
 
 
+# What the app keeps in the home folder that it can make or fetch again.
+APP_TREES = (FONTS_HOME, ".cache/aiov2_ctl", ".cache/ops_gui")
+
+
 def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                    purge_browser_profile: bool = False) -> list[dict[str, Any]]:
     """The steps that remove a selection, as plain data. Pure: reads nothing and changes nothing."""
@@ -21473,7 +21731,8 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                                 f"and the readsb recovery. The SDR rail and readsb are left as they are.", True,
                                 units=(SDR_WATCHDOG_TIMER,),
                                 paths=(f"/etc/systemd/system/{SDR_WATCHDOG_TIMER}",
-                                       f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_RECOVERY_DROPIN_PATH)))
+                                       f"/etc/systemd/system/{SDR_WATCHDOG_SERVICE}", SDR_RECOVERY_DROPIN_PATH),
+                                folders=(str(Path(SDR_RECOVERY_DROPIN_PATH).parent),)))
         elif key in ("app", "console"):
             which = "gui" if key == "app" else "console"
             name = next(n for k, n, _ in OPS_SHORTCUTS if k == which)
@@ -21488,7 +21747,12 @@ def uninstall_plan(selected: Iterable[str], state: Mapping[str, Any],
                 units = tuple(f"aiov2-phone-{name}.service" for name in PHONE_MODULES)
                 plan.append(_unstep(key, "phone-services", "units", "Remove optional phone services.", True,
                                     units=units, paths=tuple("/etc/systemd/system/" + unit for unit in units)
-                                    + tuple(str(Path(PHONE_DIR) / f"phone_{name}.py") for name in PHONE_MODULES)))
+                                    + tuple(str(Path(PHONE_DIR) / f"phone_{name}.py") for name in PHONE_MODULES),
+                                    folders=(PHONE_DIR,)))
+                plan.append(_unstep(key, "caches", "user-trees",
+                                    f"Remove the app's own fonts and the pictures it can make or fetch again, as {user}: "
+                                    + ", ".join(str(Path(home) / tree) for tree in APP_TREES) + ".", False,
+                                    trees=tuple(str(Path(home) / tree) for tree in APP_TREES)))
                 plan.append(_unstep(key, "startup", "user-file",
                                     f"Remove the file that opens the app in full screen at login, as {user}, if "
                                     f"Settings > General put one there.", False,
@@ -21807,9 +22071,34 @@ def _un_local_ai(step: Mapping[str, Any], ctx: Mapping[str, Any],
     return ("failed", (err.strip().splitlines() or ["could not be removed"])[-1]) if rc else ("done", "")
 
 
+def _un_user_trees(step: Mapping[str, Any], ctx: Mapping[str, Any],
+                   run: InstallerTextRunner = _run_text) -> tuple[str, str]:
+    """Remove folders of this tool's own from the home folder, as the user."""
+    user, home = ctx.get("user"), ctx.get("home")
+    if not user or not home:
+        return "failed", NO_USER_MESSAGE
+    if not {*step["trees"]} <= {str(Path(home) / tree) for tree in APP_TREES}:
+        return "failed", "that is not one of this tool's folders; nothing was removed"
+    there = [p for p in step["trees"] if _uninstall_entry_exists(p)]
+    if not there:
+        return "already", ""
+    rc, _, err = run(as_user(user, ["rm", "-rf", "--", *there]), cwd="/", timeout=120)
+    return ("failed", (err.strip().splitlines() or ["could not be removed"])[-1]) if rc else ("done", "")
+
+
+def _remove_empty(folders: Iterable[str]) -> None:
+    """Remove each folder that has nothing left in it."""
+    for folder in folders:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+
+
 def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]:
     there = [p for p in step["paths"] if _uninstall_entry_exists(p)]
     if not there:
+        _remove_empty(step.get("folders", ()))
         return "already", ""
     for unit in step.get("units", ()):
         status = call_command(["systemctl", "disable", "--now", unit],
@@ -21817,6 +22106,7 @@ def _un_units(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str
         if status and unit == RAILS_BOOT_SERVICE:
             return "failed", f"Could not disable {unit}. Kept its unit file and controller for retry."
     _remove_paths(there)
+    _remove_empty(step.get("folders", ()))
     call_command(["systemctl", "daemon-reload"])
     return "done", ""
 
@@ -22007,6 +22297,7 @@ def _un_note(step: Mapping[str, Any], ctx: Mapping[str, Any]) -> tuple[str, str]
 UNINSTALL_ACTIONS = {
     "files": _un_files,
     "user-file": _un_user_file,
+    "user-trees": _un_user_trees,
     "units": _un_units,
     "udev": _un_udev,
     "gps-speed": _un_gps_speed,
@@ -22290,6 +22581,9 @@ def installer_arguments(mode: str, keys: Iterable[str] = ()) -> list[str]:
     """What follows the program's name for a run from the window."""
     if mode == "repair":
         return ["--repair", "--yes"]
+    if mode == "finish":
+        # An install of its own and not --apply, so that it is recorded as complete and nothing is removed.
+        return ["--install", "--only", ",".join(keys), "--whole", "--yes"]
     return ["--apply", "--keep", ",".join(keys), "--yes"]
 
 
@@ -22302,6 +22596,8 @@ def installer_argv(how: str, program: str, mode: str, keys: Iterable[str] = (), 
 
 def installer_command_text(mode: str, keys: Iterable[str] = ()) -> str:
     """The same thing as a person would type it, for when the window cannot get root itself."""
+    if mode == "finish":
+        return "aiov2_ctl --update"
     return "sudo aiov2_ctl " + " ".join(installer_arguments(mode, keys)[:-1])
 
 
@@ -22398,6 +22694,10 @@ def installer_plan_summary(count: int, removing: bool, notes: Iterable[str] | No
 
 
 def installer_finished_text(mode: str, exit_code: int) -> str:
+    if mode == "finish":
+        return ("Your update is installed. Your settings were kept." if exit_code == 0 else
+                "The update is not finished. Your settings are as they were. To finish it, run this in a terminal:  "
+                "aiov2_ctl --update")
     what = "Repair" if mode == "repair" else "Install"
     if exit_code == 0:
         return f"{what} complete."
@@ -22544,6 +22844,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state, facts)
             self.mode = "install"
             self.process = None
+            self.carry_check: Callable[[], str] | None = None
+            self.carry_done: Callable[[bool], None] | None = None
             self.boxes, self.notes = {}, {}
             self.stack = QStackedWidget()
             outer = QVBoxLayout(self)
@@ -22779,7 +23081,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 lead = format_repair(self.chosen, self.state)
             else:
                 self.chosen = self.picker.selected()
-                gone = apply_changes(self.chosen, self.recorded)["remove"]
+                gone = [] if mode == "finish" else apply_changes(self.chosen, self.recorded)["remove"]
                 self.purge_browser_profile.setVisible("browser" in gone)
                 lead = format_uninstall_plan(uninstall_plan(gone, self.state), gone) + chr(10) if gone else ""
             plan = install_plan(self.chosen, self.facts, self.state)
@@ -22813,6 +23115,10 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             def resolve() -> None:
                 nonlocal plan, state
                 try:
+                    if mode == "finish" and self.carry_check is not None:
+                        if problem := self.carry_check():
+                            raise InstallError(problem)
+                        self.carry_check = None                 # once is enough when the plan is made again
                     if state.get("no_package_lists"):
                         # A fresh system. Where root needs no password the lists are fetched here, else the message says how.
                         if how == "sudo" and not package_lists_present():
@@ -22840,6 +23146,44 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.plan = report.get("plan", self.plan)
                 self.downloads = big_downloads(self.plan, report)
                 self.go_button.setEnabled(self.how is not None)
+            if self.mode == "finish":
+                self.carry_on_with(report)
+
+        # -- finishing the original's update: the same pages, with nobody asked to press anything
+        def carry_on(self, check: Callable[[], str], done: Callable[[bool], None]) -> None:
+            """Install the usual set and whatever is here already, by itself. `check` says why not to, and `done`
+            is told how it ended."""
+            self.carry_check, self.carry_done = check, done
+            self.picker = FeaturePicker(plain_selection({}, self.state)[0], self.state, self.facts)
+            self.show_ticks()
+            self.show_plan("finish")
+            self.carry_wait()
+
+        def carry_wait(self) -> None:
+            """The running page, before there is anything running."""
+            self.run_head.setText("Finishing your update")
+            self.stage_label.setText("Your update has been downloaded. This finishes installing it.")
+            self.done_label.setText("Checking what was downloaded and what is needed. This can take a minute."
+                                    + (" You will be asked for your password once." if self.how == "pkexec" else ""))
+            for button in (self.again_button, self.close_button, self.extras_button):
+                button.setEnabled(False)
+            self.show_step(2)
+            self.stack.setCurrentIndex(2)
+
+        def carry_on_with(self, report: Mapping[str, Any]) -> None:
+            """The plan is ready: go on with it, or say why not."""
+            if report["errors"] or self.how is None:
+                self.log.setPlainText("\n".join(report["errors"] or [self.how_label.text()]))
+                self.finished(1)
+            elif report.get("risk"):
+                # Protected packages or removals always need a person's own yes.
+                self.how_label.setText("This one needs your yes, because of the changes listed above. "
+                                       + self.how_label.text())
+                self.show_step(1)
+                self.stack.setCurrentIndex(1)
+                self.place_focus()
+            else:
+                self.start()
 
         # -- page 3: doing it
         def run_page(self) -> QWidget:
@@ -22915,11 +23259,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             """Untick it, and show the plan again without it. Nothing has been changed yet."""
             if self.mode == "repair" or item["key"] not in self.picker.ticked:
                 self.how_label.setText(f"{item['title']} was not downloaded, so nothing was changed.")
+                if self.mode == "finish":
+                    self.finished(1)
                 return
             self.picker.toggle(item["key"])
             self.show_ticks()
             self.show_plan(self.mode)
             self.how_label.setText(f"{item['title']} was left out. " + self.how_label.text())
+            if self.mode == "finish":
+                self.carry_wait()
 
         def start(self) -> None:
             argv = installer_argv(self.how, self.program, self.mode, self.chosen)
@@ -22929,12 +23277,15 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 if not self.agree_to_download(item):
                     self.leave_out(item)
                     return
-            argv.append("--approve-plan=" + self.approval)
+            # Root refreshes old package lists first, which changes the token. With nobody to approve it again, only
+            # a plan that was approved by hand is held to it: root still refuses protected changes without one.
+            if self.mode != "finish" or self.stack.currentIndex() == 1:
+                argv.append("--approve-plan=" + self.approval)
             if self.downloads:
                 argv += ["--allow-download", ",".join(item["key"] for item in self.downloads)]
             if self.purge_browser_profile.isChecked():
                 argv.append("--purge-browser-profile")
-            self.run_head.setText("Repairing" if self.mode == "repair" else "Installing")
+            self.run_head.setText({"repair": "Repairing", "finish": "Finishing your update"}.get(self.mode, "Installing"))
             self.log.setPlainText("")
             self.done_label.setText("Working. This can take a few minutes when packages are downloaded.")
             self.again_button.setEnabled(False)
@@ -22992,6 +23343,8 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.close_button.setDefault(True)
             self.close_button.setFocus()
             self.show_step(3)
+            if self.mode == "finish" and self.carry_done is not None:
+                self.carry_done(ok)
 
         def open_extras(self) -> None:
             """The last step, from Done or straight from the app."""
@@ -23028,8 +23381,10 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
     return InstallerWindow()
 
 
-def run_installer(extras: bool = False) -> int:
-    """aiov2_ctl --installer, or with `extras` its last step on its own. Returns an exit code."""
+def run_installer(extras: bool = False,
+                  carry_on: tuple[Callable[[], str], Callable[[bool], None]] | None = None) -> int:
+    """aiov2_ctl --installer, or with `extras` its last step on its own, or with `carry_on` (what to check first,
+    what to call at the end) finishing the original's update by itself. Returns an exit code."""
     if os.geteuid() == 0:
         print("Run the installer window as yourself, not as root: it asks for root when it installs.")
         return 1
@@ -23063,6 +23418,8 @@ def run_installer(extras: bool = False) -> int:
     window.show()
     if extras:
         window.open_extras()
+    if carry_on:
+        window.carry_on(*carry_on)
     return app.exec()
 
 
@@ -23299,8 +23656,130 @@ def update_self(confirmed: bool = False, expected_target: str | None = None) -> 
         release_lock(checkout_lock)
 
 
-def _clean_update_checkout(repo: str | Path) -> bool:
-    """Ops runs from the checkout. A fast-forward can leave unrelated tracked edits in place."""
+GIT_LOCKS = ("index.lock", "HEAD.lock", "ORIG_HEAD.lock")
+
+
+def git_at_work(repo: str | Path, git_dir: str | Path, proc: str | Path = "/proc") -> bool:
+    """True when a git program is running in this checkout, or one is running that cannot be looked at."""
+    inside = [os.path.realpath(repo), os.path.realpath(git_dir)]
+    try:
+        pids = [name for name in os.listdir(proc) if name.isdecimal()]
+    except OSError:
+        return True
+    for pid in pids:
+        try:
+            name = (Path(proc) / pid / "comm").read_text().strip()
+            if name != "git" and not name.startswith("git-"):
+                continue
+            where = os.readlink(Path(proc) / pid / "cwd")
+        except (FileNotFoundError, ProcessLookupError):
+            continue                                            # it ended while we looked
+        except OSError:
+            return True
+        if any(where == folder or where.startswith(folder + "/") for folder in inside):
+            return True
+    return False
+
+
+def _tree_files(repo: str | Path, commit: str) -> dict[str, str]:
+    """{path: git's id of what it holds} for every file of a commit."""
+    rows = (row.split(b"\t", 1) for row in _git_bytes(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0") if row)
+    return {os.fsdecode(name): info.split()[2].decode("ascii") for info, name in rows}
+
+
+def _on_disk(path: Path) -> bytes | None:
+    """What a file holds as git would store it, or None when nothing is there. Raises OSError for a folder."""
+    try:
+        return os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _half_moved(repo: str | Path, dirty: Iterable[str], old: Mapping[str, str], new: Mapping[str, str]) -> list[str]:
+    """The files that are not explained by a move from `old` to `new` that was cut off: the person's own. Each file
+    must hold what it held before or after the move, or nothing yet; one, the last being written, may be cut short."""
+    own, short = [], 0
+    staged = {}
+    for row in _git_bytes(repo, "ls-files", "-s", "-z").split(b"\0"):
+        if row:
+            info, name = row.split(b"\t", 1)
+            staged[os.fsdecode(name)] = info.split()[1].decode("ascii")
+    for name in sorted({*dirty, *(new.keys() - old.keys())}):
+        sides = (old.get(name), new.get(name))
+        data = _on_disk(Path(repo) / name)
+        if sides[0] == sides[1] or staged.get(name) not in (None, *sides):
+            own.append(name)
+        elif data and hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() not in sides:
+            if short or not sides[1] or not _git_bytes(repo, "cat-file", "blob", sides[1]).startswith(data):
+                own.append(name)
+            short = 1
+    return own
+
+
+def mend_checkout(repo: str | Path, target: str = "", say: Callable[[str], object] = print) -> bool:
+    """Undo a move of the checkout that was cut off part way, so it can be made again. True when it did.
+
+    git leaves its lock behind and a mix of old and new files. The lock is only removed when no git is running here.
+    Files are only put back when every difference is explained by the move: a personal edit is never touched."""
+    try:
+        git_dir = Path(os.fsdecode(_git_bytes(repo, "rev-parse", "--absolute-git-dir")).rstrip("\n"))
+        locks = [git_dir / name for name in GIT_LOCKS if (git_dir / name).exists()]
+        locks += [p for p in (git_dir / "refs" / "heads").glob("*.lock")]
+        dirty = [os.fsdecode(row[3:]) for row in _git_bytes(
+            repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no").split(b"\0") if row]
+        if not locks and not dirty:
+            return False
+        if git_at_work(repo, git_dir):
+            if locks:
+                say("Another git program is working in the checkout. Wait for it to finish, then try again.")
+            return False
+        old = _tree_files(repo, "HEAD")
+        names = [read_update_mark(repo).get("commit", ""), target]
+        names += [f"refs/{where}/{branch}" for where in ("heads", "remotes/origin") for _, branch in CHANNELS]
+        names += [f"{RELEASE_REFS}/{name}" for name in _releases(repo)[:10]]
+        own, seen = None, set()
+        for name in filter(None, names):
+            try:
+                commit = _git_bytes(repo, "rev-parse", "--verify", name + "^{commit}").strip().decode("ascii")
+                if commit in seen:
+                    continue
+                seen.add(commit)
+                new = _tree_files(repo, commit)
+                left = _half_moved(repo, dirty, old, new)
+            except OSError:
+                continue
+            if own is None or len(left) < len(own):             # the move that explains the most is the one that was cut
+                own = left
+            if not own:
+                break
+        own = dirty if own is None else own
+        for lock in locks:
+            lock.unlink(missing_ok=True)
+        if own:
+            if locks:
+                say("An earlier update was cut off. Its lock was removed, but these files are changed in a way the update "
+                    "does not explain, so they were left alone: " + ", ".join(own[:5])
+                    + (f" and {len(own) - 5} more" if len(own) > 5 else ""))
+            return False
+        if dirty:
+            with tempfile.TemporaryFile() as wanted:
+                wanted.write(b"".join(os.fsencode(name) + b"\0" for name in dirty))
+                wanted.seek(0)
+                _git_bytes(repo, "restore", "--source=HEAD", "--staged", "--worktree", "--pathspec-from-file=-",
+                           "--pathspec-file-nul", stdin=wanted, timeout=300)
+            for name in new.keys() - old.keys():
+                (Path(repo) / name).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return False
+    say("An earlier update was cut off while the files were being changed. The checkout was put back as it was.")
+    return True
+
+
+def _clean_update_checkout(repo: str | Path, target: str = "") -> bool:
+    """Ops runs from the checkout. A fast-forward can leave unrelated tracked edits in place. With `target`, what an
+    interrupted move to it left behind is cleared first."""
+    if target:
+        mend_checkout(repo, target)
     rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"],
                                cwd=repo, timeout=30)
     if rc:
@@ -23330,6 +23809,7 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
 
     incoming = f"HEAD..{target}"
     rc, log, _ = _run_text([*CHANGELOG_LOG, incoming], cwd=repo, timeout=60)
+    release = release_name(repo, branch, target)
     if rc:
         print("Could not read the incoming changes. Nothing was installed.")
         return 1
@@ -23345,7 +23825,7 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
             if pulled:
                 # Nothing was fetched to look over, so what goes in as root is the checkout as it stands: it has
                 # to be a signed commit (when that is required) with nothing changed on top, pinned by its SHA.
-                if not _clean_update_checkout(repo):
+                if not _clean_update_checkout(repo, target):
                     return 1
                 # Only ever the resolved release, never HEAD: a checkout that has moved past the release holds
                 # unreleased code, and installing the release under it would leave the update pending forever.
@@ -23371,14 +23851,17 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
             if commit and not release_starts(repo, branch, commit):
                 return 1
             report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
-            return finish_update(two_steps=pulled, commit=commit)
+            code = finish_update(two_steps=pulled, commit=commit)
+            if code == 0:
+                clear_update_mark(repo)
+            return code
         forget_old_refusal(target)
         print("Already up to date.")
         if notice := meshtastic_repo_notice():
             print(notice)
         return 0
 
-    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
+    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"]), release))
     titles = change_titles(records)
     if titles:
         print("\nWhat is in this update:")
@@ -23415,10 +23898,12 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
     # Move the checkout to exactly that commit, with the objects already fetched, so there is no second
     # network step. A fast-forward only: if the checkout has gone its own way or carries local changes, refuse
     # and leave it exactly as it is. Never reset, clean or overwrite the user's checkout.
-    if not _clean_update_checkout(repo):
+    if not _clean_update_checkout(repo, commit):
         return 1
     print("\nMoving the checkout to the reviewed commit…\n")
+    write_update_mark(repo, commit, release)
     if not run_cmd(["git", "merge", "--ff-only", commit], cwd=repo):
+        clear_update_mark(repo)
         print("The checkout could not be fast-forwarded to the reviewed commit, so nothing was changed. "
               "It has local commits or changes of its own. Sort those out, then run: aiov2_ctl --update")
         return 1
@@ -23435,7 +23920,11 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
     report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
 
     # Root is only used for the install; the user has just reviewed the changes.
-    return finish_update(two_steps=True, commit=commit)
+    code = finish_update(two_steps=True, commit=commit)
+    if code == 0:
+        clear_update_mark(repo)
+    return code
+
 
 def check_update_interactive() -> int:
     """Check for updates, show diff, and prompt user to update."""
@@ -23476,7 +23965,8 @@ def check_update_interactive() -> int:
         print("Already up to date.")
         return 0
 
-    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"])))
+    print(update_summary_line(len(changelog_lines(records)), pretty_date(records[0]["date"]),
+                              release_name(repo, branch, target)))
     titles = change_titles(records)
     if titles:
         print("\nWhat is in this update:")
@@ -23486,7 +23976,10 @@ def check_update_interactive() -> int:
     if link:
         print(f"\nView the changes in the repository:\n  {link}")
 
-    response = input("\nUpdate now? [Y/n]: ").strip().lower()
+    try:
+        response = input("\nUpdate now? [Y/n]: ").strip().lower()
+    except EOFError:                                            # nobody is there to answer
+        response = "n"
 
     if response in ("", "y", "yes"):
         print("\nStarting update...\n")
@@ -24348,6 +24841,242 @@ def build_extras_page(how: str | None, program: str | None = None, on_back: Call
     return page
 
 
+# aio_controller/handover.py
+"""Finishing an update that the original aiov2_ctl started.
+
+The original (hackergadgets/aiov2_ctl) updates itself by pulling its checkout and copying one file, this program,
+over the installed one. Nothing else of this version is set up by that: no Ops app, no packages, no install record.
+None of the original's code runs the new file afterwards either, so the first command that does carries the update
+on, once, in the installer window. See docs/wiki/Installation.md, "Coming from the original aiov2_ctl".
+"""
+
+
+# All the original ever wrote in install.json. This project's installer adds a journal before its first step.
+ORIGINAL_META_KEYS = frozenset(("repo_path", "remote", "branch"))
+CARRY_ON_NAME = str(Path(".config") / "aiov2_ctl" / "carry_on.json")
+CARRY_ON_NOTICE = ("Your update has been downloaded, but not all of it is installed yet.\n"
+                   "Finish installing it with: aiov2_ctl --update")
+CARRY_ON_OPENING = "Your update has been downloaded. The window that is opening finishes installing it."
+# The original's own commands: what its menu entry, login entry and tray run, and what its owner types. Commands
+# that install, update or remove something themselves are not here.
+CARRY_ON_COMMANDS = (None, "--gui", "--status", "--power", "--watch", "--help", "-h", "--check-update", "--measure",
+                     "--mesh-on-boot", "--mesh-off-boot", "--boot-rail", "--boot-rails-status", "--autostart",
+                     "--no-autostart", "GPS", "LORA", "SDR", "USB")
+SESSION_NAMES = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE",
+                 "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL")
+NETWORK_WAIT = 90.0          # a uConsole that has just logged in may still be joining its Wi-Fi
+
+
+def installed_by_original(meta: object, installed: Callable[[], str | None], checkout: Callable[[], str | None],
+                          result_there: Callable[[], bool]) -> bool:
+    """True when the original's installer put this version in place and this project's never ran here.
+
+    The record has to hold what the original writes and nothing else, the installed program has to be the one in
+    its checkout, and there must be no result of an install of ours. The files are only read once the record fits,
+    so every other computer pays for one small look."""
+    if not isinstance(meta, dict) or not set(meta) <= ORIGINAL_META_KEYS:
+        return False
+    if not all(isinstance(meta.get(key), str) and meta[key] for key in ("repo_path", "branch")):
+        return False
+    if result_there():
+        return False
+    stamp = installed()
+    return bool(stamp) and stamp == checkout()
+
+
+def handover_waiting() -> bool:
+    """True when this is the installed program, the original put it here, and nobody is installing right now."""
+    if Path(CONTROLLER_PATH) != Path(os.path.realpath(INSTALLED_PATH)):
+        return False
+    meta = load_install_meta()
+    return (installed_by_original(meta, lambda: file_stamp(INSTALLED_PATH), lambda: source_stamp(meta),
+                                  lambda: os.path.lexists(INSTALL_RESULT_PATH))
+            and not privileged_lock_busy())
+
+
+# ---- once only -------------------------------------------------------------------------------------------------
+
+def carry_on_path(home: str | Path | None = None) -> Path:
+    return Path(home or os.path.expanduser("~")) / CARRY_ON_NAME
+
+
+def carry_on_tried(home: str | Path | None = None) -> bool:
+    return os.path.lexists(carry_on_path(home))
+
+
+def claim_carry_on() -> bool:
+    """Take the one try there is. False when it has been used, or cannot be written down: a try that cannot be
+    remembered could come back at every login."""
+    path = carry_on_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "x", encoding="utf-8") as stream:
+            json.dump({"outcome": "started", "when": time.time()}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return True
+    except OSError:
+        return False
+
+
+def note_carry_on(outcome: str) -> None:
+    """Write down how it ended, for anyone who looks. The file being there is what stops a second try."""
+    try:
+        carry_on_path().write_text(json.dumps({"outcome": outcome, "when": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+# ---- the first command after the handover ------------------------------------------------------------------------
+
+def can_open_window() -> bool:
+    """A screen of this device's own, and what the window needs to be drawn with."""
+    return desktop_running() and not is_ssh_session() and importlib.util.find_spec("PyQt6") is not None
+
+
+def carry_on_argv() -> list[str]:
+    return ["/usr/bin/python3", INSTALLED_PATH, "--carry-on"]
+
+
+def other_trays(uid: int | None = None) -> list[int]:
+    """The trays this user has running, apart from this process."""
+    uid = os.getuid() if uid is None else uid
+    return [pid for pid, owner, _, argv, cwd in process_table()
+            if owner == uid and pid != os.getpid() and is_tray_process(argv, cwd)]
+
+
+def session_of(pid: int, proc: str | Path = "/proc") -> dict[str, str]:
+    """The desktop session a process belongs to, from its environment."""
+    pairs = (item.partition(b"=") for item in (Path(proc) / str(pid) / "environ").read_bytes().split(b"\0"))
+    found = {os.fsdecode(name): os.fsdecode(value) for name, _, value in pairs if value}
+    return {name: found[name] for name in SESSION_NAMES if name in found}
+
+
+def open_for_tray_owner(popen: Callable[..., object] = subprocess.Popen) -> bool:
+    """The original's tray changes a boot rail by running this program as root, which is the only time it runs it.
+    Open the window as the person who pressed it, on the desktop their tray is on, never as root."""
+    try:
+        who = invoking_user()
+        if who is None or carry_on_tried(who.pw_dir) or not handover_waiting():
+            return False
+        session = next((s for s in map(session_of, other_trays(who.pw_uid))
+                        if s.get("DISPLAY") or s.get("WAYLAND_DISPLAY")), None)
+        if session is None:
+            return False
+        popen(carry_on_argv(), user=who.pw_uid, group=who.pw_gid,
+              extra_groups=os.getgrouplist(who.pw_name, who.pw_gid), cwd=who.pw_dir, start_new_session=True,
+              env={"HOME": who.pw_dir, "USER": who.pw_name, "LOGNAME": who.pw_name,
+                   "PATH": "/usr/local/bin:/usr/bin:/bin", **session},
+              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False                    # the rail is what was asked for: that goes ahead whatever happens here
+
+
+def carry_on_from(arg: str | None, rest: Sequence[str], popen: Callable[..., object] = subprocess.Popen) -> str:
+    """Called for every command. '' nearly always. 'opened' when it opened the window that finishes the original's
+    update, 'told' when it could only say how. What it says goes to stderr, so the command's own answer is as it was."""
+    if arg not in CARRY_ON_COMMANDS or "--json" in rest:
+        return ""
+    if os.geteuid() == 0:
+        switching = arg == "--boot-rail" and rest and rest[-1].lower() in ("on", "off")
+        return "opened" if switching and open_for_tray_owner(popen) else ""
+    if not handover_waiting():
+        return ""
+    if can_open_window() and not carry_on_tried():
+        try:
+            popen(carry_on_argv(), start_new_session=True, stdin=subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if sys.stderr.isatty():
+                print(CARRY_ON_OPENING + "\n", file=sys.stderr)
+            return "opened"
+        except OSError:
+            pass
+    if sys.stderr.isatty():
+        print(CARRY_ON_NOTICE + "\n", file=sys.stderr)
+    return "told"
+
+
+# ---- the window --------------------------------------------------------------------------------------------------
+
+def handover_problem(repo: str | None, branch: str, wait: float = NETWORK_WAIT,
+                     sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> str:
+    """Why the downloaded version must not be installed, or ''. The original's updater checked nothing, so this makes
+    the checks an update makes here: nothing changed by hand, signed when that is required, and the same files as
+    the release when it was published with checksums."""
+    if not repo:
+        return "The folder the update was downloaded to is not there any more."
+    until = clock() + wait
+    while True:
+        try:
+            fetch_update_target(repo, branch, timeout=30)
+            break
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            if clock() >= until:
+                return f"The project's repository could not be reached: {str(exc).strip()[:200]}"
+            sleep(5)
+    rc, changed, _ = _run_text(["git", "status", "--porcelain", "--untracked-files=no"], cwd=repo, timeout=30)
+    if rc:
+        return "The downloaded files could not be checked."
+    if changed.strip():
+        return "Files in the folder the update was downloaded to have been changed by hand."
+    rc, head, _ = _run_text(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, timeout=5)
+    commit = head.strip()
+    if rc or not commit:
+        return "The downloaded version could not be read."
+    if signed_updates_required():
+        commit, reason = resolve_verified_commit(repo, commit, True)
+        if reason:
+            return reason
+    if not release_matches(repo, branch, commit):
+        return str((load_release_check() or {}).get("reason") or "It is not the version that was published.")
+    return ""
+
+
+def replace_trays(popen: Callable[..., object] = subprocess.Popen,
+                  trays: Callable[[], Iterable[int]] = other_trays,
+                  close: Callable[[list[int]], int] = close_processes) -> bool:
+    """Close the tray that is running, which is still the old program, and start the new one in its place. Nothing
+    is started when there was no tray."""
+    running = list(trays())
+    if not running:
+        return False
+    close(running)
+    try:
+        popen(["/usr/bin/python3", INSTALLED_PATH, "--gui"], start_new_session=True, stdin=subprocess.DEVNULL,
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
+
+
+def carry_on_finished(ok: bool, replace: Callable[[], object] = replace_trays) -> None:
+    """After a good install the new tray takes over. After a bad one the tray that is there is left alone."""
+    note_carry_on("done" if ok else "failed")
+    if ok:
+        replace()
+
+
+def carry_on_command(args: Sequence[str] = (), window: Callable[..., int] = run_installer) -> int:
+    """aiov2_ctl --carry-on: the window that finishes the original's update. It is opened by carry_on_from."""
+    if args:
+        print("Usage: aiov2_ctl --carry-on")
+        return 2
+    if os.geteuid() == 0:
+        print("Run this as yourself, not with sudo: it asks for root itself.")
+        return 1
+    if not handover_waiting():
+        print("There is no update from the original aiov2_ctl to finish. See: aiov2_ctl --update-status")
+        return 0
+    if not can_open_window() or not claim_carry_on():
+        print(CARRY_ON_NOTICE)
+        return 1
+    meta: Mapping[str, Any] = load_install_meta()
+    repo = _checkout_directory(meta["repo_path"])
+    branch = update_branch(meta, get_git_branch(repo) if repo else None)
+    return window(carry_on=(lambda: handover_problem(repo, branch), carry_on_finished))
+
+
 # aio_controller/gui.py
 # ==============================
 # GUI (Tray + Left-click window)
@@ -24605,6 +25334,9 @@ def run_gui() -> None:
     if not instance_lock.tryLock(100):
         print("AIOv2 GUI already running.")
         return
+    # The original's tray holds a different lock, so one that is still up after an update has to be closed.
+    if old_trays := other_trays():
+        close_processes(old_trays)
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("No system tray available in this session. Showing the fallback window instead.")
@@ -25141,7 +25873,9 @@ def run_gui() -> None:
         watch.start(FINISH_WATCH_MS)
         box.exec()
         watch.stop()
-        if box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
+        if box.clickedButton() is now and handover_waiting():
+            run_update()                # the original's update again: the whole install, which its window did not finish
+        elif box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
             subprocess.Popen([INSTALLED_PATH, "--installer"], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -25333,15 +26067,20 @@ def _wifi_active_ours(run: str | None = None, proc: str = "/proc") -> dict[int, 
 
 
 def _wifi_active_end(run: str | None = None, wait: float = 1.5) -> None:
-    """Ask what a run started to end, then make it."""
+    """Ask what a run started to end, then make it. A tool can start another program just as it is looked for, so
+    each look also tells whatever is new."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        for pid in _wifi_active_ours(run):
-            try:
-                os.kill(pid, sig)
-            except ProcessLookupError:
-                pass
+        told: set[int] = set()
         end = time.monotonic() + wait
-        while _wifi_active_ours(run) and time.monotonic() < end:
+        while left := _wifi_active_ours(run):
+            for pid in left.keys() - told:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            told |= left.keys()
+            if time.monotonic() >= end:
+                break
             time.sleep(0.1)
 
 
@@ -26179,7 +26918,7 @@ FIXES_APT = ("cm5-backlight", "qt6-wayland")   # steps that call apt, so they ar
 
 
 class Fix:
-    """One common fix as plain data. `state` is applied/needed/n-a/info, `cls` is safe/consent/document, `command`
+    """One common fix as plain data. `state` is one of FIXES_STATES, `cls` is safe/consent/document, `command`
     is the exact command or config line that would fix it (shown, never run by the checker), `appliable` says
     whether the apply path can carry it out."""
     __slots__ = ("name", "title", "cls", "state", "risk", "command", "detail", "appliable")
@@ -26423,7 +27162,7 @@ def fix_eeprom_poweroff(eeprom_config_text: str | None, available: bool | None =
     if available is None:
         available = bool(eeprom_config_text) or rpi_eeprom_available()
     if not available:
-        return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "n-a", "none",
+        return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "n/a", "none",
                    detail=RPI_EEPROM_UNAVAILABLE)
     return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "needed",
                "medium: rewrites the bootloader EEPROM; backed up first, applied only when named with --only",
@@ -26937,7 +27676,7 @@ USAGE:
   aiov2_ctl --update
   aiov2_ctl --channel [stable|beta]
   aiov2_ctl --check-update
-  aiov2_ctl --version                              (version and controller fingerprint)
+  aiov2_ctl --version                              (version, controller fingerprint and release)
   aiov2_ctl --firmware-gpio [show|apply|remove]     (optional early boot rail settings)
   aiov2_ctl --help
   aiov2_ctl --autostart
@@ -27162,6 +27901,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
         "--fixes": fixes_command, "--extras": extras_command,
         "--update-status": update_status_command, "--finish-update": finish_update_command,
+        "--carry-on": carry_on_command,
         "--sync-firmware-gpio": sync_firmware_gpio_command, "--firmware-gpio": firmware_gpio_command,
     }
     no_args = {
@@ -27227,6 +27967,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
             sys.exit(1)
         print(f"aiov2_ctl {__version__} (controller SHA-256 {stamp})")
+        release = running_release()
+        if release:
+            print(f"Release: {release}")
         return
 
     if BOARD_PROFILE is None and (arg is None or arg in (
@@ -27286,7 +28029,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 parser.error("Supply one full commit ID for --expected-target")
 
     apply_configured_resistance()
-    notice = unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
+    carried = carry_on_from(arg, args[1:])
+    notice = "" if carried else unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
     if notice:
         print(notice + "\n", file=sys.stderr)
 
@@ -27319,6 +28063,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--watch":
         show_watch()
     elif arg == "--gui":
+        if carried == "opened" and other_trays():
+            return                      # the old tray is still up: the window puts the new one in its place at the end
         run_gui()
     elif arg == "--mesh-on-boot":
         if parsed.state == "status":

@@ -266,7 +266,7 @@ def build_info():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     rev = _run(["git", "-C", here, "rev-parse", "--short", "HEAD"], 5)
     version = _run(["aiov2_ctl", "--version"], 5)
-    match = re.fullmatch(r"aiov2_ctl (v?[0-9][A-Za-z0-9.+_-]{0,47}) \(controller SHA-256 ([a-f0-9]{64})\)", version)
+    match = re.fullmatch(r"aiov2_ctl (v?[0-9][A-Za-z0-9.+_-]{0,47}) \(controller SHA-256 ([a-f0-9]{64})\)", version.split("\n")[0])
     return {"app": rev if re.fullmatch(r"[a-f0-9]{7,40}", rev) else "unknown",
             "controller_version": match[1] if match else "unknown",
             "controller_sha256": match[2] if match else "unknown"}

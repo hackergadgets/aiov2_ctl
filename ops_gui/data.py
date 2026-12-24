@@ -834,6 +834,8 @@ SETTINGS_SCHEMA = {
     "narration": {"kind": "bool"},
     "squelch_on": {"kind": "bool"},
     "squelch_voice": {"kind": "bool"},
+    "squelch_voice_id": {"kind": "str"},
+    "squelch_voice_services": {"kind": "dict"},
     "squelch_agent": {"kind": "str"},
     "squelch_radio": {"kind": "str"},
     "squelch_told": {"kind": "list"},

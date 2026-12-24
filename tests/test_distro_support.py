@@ -145,7 +145,7 @@ class RpiEepromTests(unittest.TestCase):
 
     def test_fix_is_not_applicable_without_rpi_eeprom(self):
         f = a.fix_eeprom_poweroff(None, available=False)
-        self.assertEqual(f.state, "n-a")
+        self.assertEqual(f.state, "n/a")
         self.assertIn("not available on this distro", f.detail)
 
     def test_set_boot_order_on_kali(self):

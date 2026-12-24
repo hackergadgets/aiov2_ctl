@@ -267,7 +267,10 @@ def test_fullscreen_audio_duck_and_restore(monkeypatch, finish):
         elif finish == "silent":
             ended.set()
             from PyQt6.QtTest import QTest
-            QTest.qWait(100)
+            for _ in range(500):                                # by count, as this test holds the clock still
+                if win.sdr.audio_gain == 16:
+                    break
+                QTest.qWait(20)                                 # the tune ends on a thread, and the next tick sees it
             assert win.isFullScreen()
         else:
             off()
@@ -303,7 +306,7 @@ def test_shane_is_credited_for_the_app_and_its_long_list():
     roles = [e["role"] for e in credits.CREDITS]
     assert roles == ["Original hardware and software", "Software", "Contributed features", "Contributors",
                      "Ideas from Openseason", "Covered ground idea", "4G modem", "Together", "Amateur radio list",
-                     "Battery size and calibration", "Local AI model", "Screensaver art", "Dependencies"]
+                     "Battery size and calibration", "Local AI model", "Voices for Squelch", "Screensaver art", "Dependencies"]
     others = [line for e in credits.CREDITS if e["names"] != ["Shane Rounce"] for _, g in e.get("groups", ()) for line in g]
     assert not set(lines) & set(others)
 

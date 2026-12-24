@@ -5,7 +5,7 @@ outside it uses the app's private socket.
 It only receives. Nothing here can send or open a shell, and the tabs that can are not in TABS. Saved data is read only
 through ops_agent.data_sources, which has a switch for each source: one for Local AI, one for Claude and Codex. A caller on the
 socket is always taken to be Claude or Codex. The only settings changed here are those switches, off at once or on
-after a yes. A rail is switched only after a yes, on the screen or spoken in a conversation. The LoRa rail is never switched
+after a yes, and his voice, among those already on the device. A rail is switched only after a yes, on the screen or spoken in a conversation. The LoRa rail is never switched
 on here, because its service starts sending by itself. The tools and their rules are in ops_agent.toolbox, and every caller ends up in run()
 or run_async(), which check them. Importing this needs no Qt, NumPy or app: tools/aio-mcp.py uses send()."""
 import json
@@ -722,6 +722,23 @@ def keep(win, key, value):
     squelch_view.save(win, key, value)
 
 
+def do_voices(win):
+    from ops_agent import voices
+    return result(True, voices.listing(settings_of(win)))
+
+
+def do_voice(win, voice):
+    """Only among the voices already on the device: adding one, or one that sends words away, is for the person."""
+    from ops_agent import voices
+    found = voices.switchable(settings_of(win), voice)
+    if found is None:
+        return refused("That voice is not on this uConsole. Voices are added, and online ones picked, in Settings, Accessibility, Squelch.")
+    if voices.saved_id(settings_of(win)) != found.id:
+        keep(win, voices.SETTING, found.id)
+        voices.KEEPER.end()
+    return result(True, f"Squelch now speaks with {found.name[0].lower() + found.name[1:] if found.id == voices.USUAL else found.name}.")
+
+
 def do_sources(win, who):
     return result(True, ds.listing(settings_of(win)))
 
@@ -969,12 +986,12 @@ def run_now(win, name, args, who=LOCAL):
         if name in ("status", "sources", "read_source"):
             return {"status": do_status, "sources": do_sources, "read_source": do_read_source}[name](win, who, **args)
         if name in READS:
-            return {"list_tabs": do_list_tabs, "radios": do_radios, "nearby": do_nearby}[name](win, **args)
+            return {"list_tabs": do_list_tabs, "radios": do_radios, "nearby": do_nearby, "voices": do_voices}[name](win, **args)
         win._squelch_busy = True                            # a question on the screen lets other requests in
         try:
             if toolbox.TOOLS[name].kind == toolbox.ASK:
                 return do_ask(win, name, args)
-            return {"open_tab": do_open_tab, "stop_audio": do_stop_audio, "stop_sdr": do_stop_sdr}[name](win, **args)
+            return {"open_tab": do_open_tab, "stop_audio": do_stop_audio, "stop_sdr": do_stop_sdr, "voice": do_voice}[name](win, **args)
         finally:
             win._squelch_busy = False
     except Exception as exc:

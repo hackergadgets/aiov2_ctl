@@ -32,6 +32,24 @@ Reading never uses the network: it looks at the package lists already on the uCo
 
 In the ops app: Settings > Features shows "2 updates" or "1 missing" on a feature that has some, with an Update button, and a "Refresh package lists" button. Settings > Updates shows the system updates and an "Install updates" button.
 
+## If an update was cut off
+
+A flat battery or a closed lid can stop an update part way. Start with these two, in this order:
+
+```bash
+sudo aiov2_ctl --repair
+aiov2_ctl --finish-update
+```
+
+`--repair` finishes packages that were left half installed, after asking you. `--finish-update` finishes the update itself, and says so when there is nothing left to do. An update that began and never reached its end is always reported as unfinished by `aiov2_ctl --update-status`.
+
+To do the same by hand:
+
+- **apt says dpkg was interrupted, or has unmet dependencies.** Run `sudo dpkg --configure -a`, then `sudo apt-get -f install`, then `aiov2_ctl --finish-update`. The first command alone is not always enough.
+- **git says `index.lock` exists, or the checkout has changes you did not make.** Run `aiov2_ctl --update` again. It sees that a move was cut off, puts the files back and carries on. If the installed version is too old to know this, run `install.sh` again as in [Installation](Installation).
+
+An edit of your own in the checkout is never thrown away. When there is one, the update stops and names the files. Keep them with `git stash` in the checkout, then update again.
+
 ## Channels
 
 | Channel | What you get |
@@ -43,7 +61,7 @@ Each channel selects its highest numbered release reachable from its remote
 branch. Stable uses tags such as `v1.2.3` and beta uses tags such as
 `v1.2.3-beta.2`. Until a channel has a matching release tag, it follows the
 remote branch tip. Use `aiov2_ctl --version` to see the installed controller's
-version and SHA-256 fingerprint.
+version and SHA-256 fingerprint, and the release it came from when that is known.
 
 See which you are on, and whether anything is waiting:
 

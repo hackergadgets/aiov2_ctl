@@ -122,7 +122,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Feature | Packages |
 |---|---|
 | Tray | `python3-pyqt6` |
-| App | `git`, `python3-pyqt6`, `fonts-spleen`, `python3-numpy`, `qt6-wayland`; the bootstrap adds `fonts-terminus` and `fontconfig` |
+| App | `git`, `python3-pyqt6`, `fonts-spleen`, `fonts-terminus`, `fontconfig`, `age`, `python3-numpy`, `qt6-wayland` |
 | Console | `git`, `python3-textual`, `python3-numpy`, `python3-scipy` |
 | Wiki pictures | `qt6-image-formats-plugins` |
 | Browser | `python3-pyqt6.qtwebengine` |
@@ -131,7 +131,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Open windows | `wlrctl` |
 | Spoken voice | `espeak-ng` |
 | GPS, mesh, SDR, aircraft | `gpsd`, `meshtasticd`, `rtl-sdr`, `readsb` respectively |
-| Mesh QR export | `qrencode` (added by the bootstrap) |
+| Mesh QR export | `qrencode`, with the mesh |
 | Passive listening | `iw` |
 | Network tools | `nmap`, `iperf3`, `tcpdump`, `masscan`, `arp-scan`, `netdiscover`, `nbtscan`, `smbclient`, `snmp`, `onesixtyone`, `sslscan`, `testssl.sh` |
 | Web and DNS tools | `nikto`, `whatweb`, `dirb`, `gobuster`, `ffuf`, `wfuzz`, `sqlmap`, `dnsrecon`, `dnsenum`, `whois` |
@@ -144,7 +144,7 @@ The security tools come from the system's own package sources, the same way on D
 
 The amateur radio programs come from the system's own sources too, and one that a system does not have is named and skipped in the same way. GridTracker is not in the Debian or Kali sources, so it is not part of the group. The feature only installs the programs. It starts nothing, changes none of their settings and does not touch the app's own transmit switch. You need a licence to transmit on the amateur bands. For your locator, use **Copy grid square** on the [GPS](GPS.md) tab. The list of what works on a uConsole comes from [hConsole](https://github.com/ko6ejv/hConsole) by ko6ejv.
 
-The bootstrap treats the bitmap fonts and qrencode as optional when unavailable in the package sources. It also installs missing bundled font families under your own data directory (normally `~/.local/share/fonts/aiov2_ctl`) and refreshes the font cache.
+The fonts, `age` and `qrencode` are optional when unavailable in the package sources. The installer also puts the app's own font families in `~/.local/share/fonts/aiov2_ctl` when they are missing, and refreshes the font cache. An update does the same.
 
 <!-- image: installer-07-packages.png - apt and font installation output -->
 
@@ -234,7 +234,7 @@ The installer window has the same thing as "Repair what is installed".
 
 ## Things to know
 
-- **Packages that are not in your package sources.** `meshtasticd` does not come from Debian, and `readsb` is in Debian 13 but not Debian 12. The installer installs everything else and lists that feature as "not installed", with where to get the package. That is not a failure: the install still ends "Install complete." `sudo aiov2_ctl --add-apps` sets up the Meshtastic package source; run the install again afterwards.
+- **Packages that are not in your package sources.** `meshtasticd` does not come from Debian, `readsb` and `wlrctl` are in Debian 13 but not Debian 12, and `satdump` is in neither. The installer installs everything else and lists that feature as "not installed", with where to get the package. That is not a failure: the install still ends "Install complete." `sudo aiov2_ctl --add-apps` sets up the Meshtastic package source; run the install again afterwards.
 - **A fresh system image.** Before the system has fetched its package lists, the plan cannot know which packages exist. It says so, and the install fetches the lists first.
 - **The ops app and console need the checkout.** If `install.sh` ran without `git`, it downloaded only the one program file. The plan then says the app and console cannot go in. Install `git` and run `install.sh` again.
 - **An older install.** Earlier versions kept the ops app in a folder of its own, `~/ops-agentic`. An install or update removes that folder when it holds nothing of yours (no changed files, nothing unpushed, nothing stashed), and otherwise leaves it and says why.
@@ -243,6 +243,28 @@ The installer window has the same thing as "Repair what is installed".
 - **Start menu icons.** uConsole Ops, the Ops console and the installer have the project's own pixel-style icons, and the tray's entry uses the board picture the tray shows. If the checkout has no icon files, the app and console entries use the desktop theme's icons.
 
 See also: [Uninstall](Uninstall), [Updates and Channels](Updates-and-Channels), [OS Compatibility & Requirements](OS-Compatibility-&-Requirements).
+
+## Coming from the original aiov2_ctl
+
+If you installed the original `aiov2_ctl` from HackerGadgets, press **Update available** in its tray as usual. You only
+press it once.
+
+1. A terminal opens, downloads this version and closes. The tray you already have keeps working, and its rail switches
+   still do what they did.
+2. The next time you log in, restart, or open **AIO v2 Controller** from the menu, a window opens by itself:
+   *Your update has been downloaded. This finishes installing it.* To see it straight away, open **AIO v2 Controller**
+   when the terminal has closed. Changing a rail under **Rails on boot** in the old tray opens it too.
+3. The window checks what was downloaded, asks for your password if your system needs one, and installs the usual set:
+   the Ops app, its console and what they need. A download of 100 MB or more asks first. It then swaps the old tray for
+   the new one.
+
+Your rails on boot, your choice for Meshtastic at boot and the tray's login entry are kept.
+
+The window opens by itself once. If it could not finish, or you use the uConsole over SSH, run:
+
+```bash
+aiov2_ctl --update
+```
 
 ## If a feature install fails
 
@@ -262,4 +284,4 @@ Anything that would download 100 MB or more asks a second question of its own, w
 sudo aiov2_ctl --install --only localai --yes --allow-download localai
 ```
 
-The preview lists the resolved packages and versions, including dependencies, upgrades and removals. A removal or protected-package change needs explicit approval. For unattended use, pass the displayed `--approve-plan=TOKEN` only after reviewing that transaction. A changed resolution requires a new preview. If refreshing package lists fails, the installer stops and reports the refresh error.
+The preview lists the resolved packages and versions, including dependencies, upgrades and removals. A removal or a change to a protected package needs explicit approval. Putting git or PyQt6 on a system that does not have them is an ordinary install, which `--yes` covers. For unattended use, pass the displayed `--approve-plan=TOKEN` only after reviewing that transaction. A changed resolution requires a new preview. If refreshing package lists fails, the installer stops and reports the refresh error.

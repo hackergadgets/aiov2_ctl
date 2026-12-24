@@ -245,8 +245,8 @@ def test_import_button_saves_bookmarks_and_preserves_existing_items(tmp_path, mo
 def test_scan_range_button_navigates_and_starts_existing_seeker():
     from types import SimpleNamespace
 
-    from PyQt6.QtTest import QTest
     from ops_gui.sdr_panel import Seeker
+    from tests._settle import settle
 
     calls = []
     engine = SimpleNamespace(tune_limits=lambda: (24, 1700), modulations=["AM"],
@@ -274,7 +274,7 @@ def test_scan_range_button_navigates_and_starts_existing_seeker():
         assert not page.seeker.active
         page.sdr = engine
         page.starting = False
-        QTest.qWait(150)
+        assert settle(until=lambda: page.seeker.active)         # it looks again every 100 ms, later when the machine is busy
         assert calls[:4] == [1, "halt", "AM", 118.0]
         assert page.seeker.active and page.seeker.scanning
         assert (page.seeker.low, page.seeker.high) == (118.0, 118.05)

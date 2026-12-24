@@ -686,7 +686,7 @@ class View(QWidget):
         if not speaks(self.win.settings) or not self.isVisible():
             return
         if self.voice is None:
-            self.voice = voice.Voice(sound=lambda: voice.settings(self.win.settings))
+            self.voice = voice.squelch(lambda: self.win.settings)
         said, now = squelch_agent.brief(text), time.monotonic()
         if said == self.last_said[0] and now - self.last_said[1] < REPEAT_S:
             return                                          # it is on the screen; hearing it again helps nobody

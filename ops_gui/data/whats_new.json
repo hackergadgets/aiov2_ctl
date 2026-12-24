@@ -1,11 +1,29 @@
 {
- "version": "v0.1.0-beta.251",
+ "version": "v0.1.0-beta.252",
  "headlines": [
-  {"title": "Squelch has a new face", "text": "He is drawn closer to anime, his keys go away when nothing moves, and he dances to music."},
-  {"title": "You choose what the assistants can read", "text": "Every source has its own switch for Local AI and for Claude and Codex. Anything private starts off."},
-  {"title": "Local AI knows your kit", "text": "The assistant on this device has one name everywhere, and can answer about the uConsole itself."},
-  {"title": "An encyclopedia with no network", "text": "Together keeps the places you open, saves Wikipedia summaries and searches your Kiwix books."},
-  {"title": "Extras from other people", "text": "The installer can help you add programs this project cannot carry, such as Kismet and the Kiwix reader."},
-  {"title": "Radio, music and volume", "text": "The radio stays audible under a conversation. The volume is in the Media tab, the mini player and on Squelch's face."}
+  {
+   "title": "Squelch has a new face",
+   "text": "He is drawn closer to anime, his keys go away when nothing moves, and he dances to music."
+  },
+  {
+   "title": "You choose what the assistants can read",
+   "text": "Every source has its own switch for Local AI, as the assistant on this device is now called, and for Claude and Codex."
+  },
+  {
+   "title": "A choice of voices",
+   "text": "British voices to download, your own speech server, or online ones. Settings > Accessibility > Squelch."
+  },
+  {
+   "title": "An encyclopedia with no network",
+   "text": "Together keeps the places you open, saves Wikipedia summaries and searches your Kiwix books."
+  },
+  {
+   "title": "Extras from other people",
+   "text": "The installer can help you add programs this project cannot carry, such as Kismet and the Kiwix reader."
+  },
+  {
+   "title": "Radio, music and volume",
+   "text": "The radio stays audible under a conversation. The volume is in the Media tab, the mini player and on Squelch's face."
+  }
  ]
 }

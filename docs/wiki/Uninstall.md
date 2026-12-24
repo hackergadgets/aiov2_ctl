@@ -68,6 +68,8 @@ Run the installer again: see [Installation](Installation). The tray's login entr
 ## What is left behind, on purpose
 
 - `/usr/local/share/aiov2_ctl/config.json`: your saved rail settings.
-- `~/.config/aiov2_ctl`, `~/.config/ops_gui`, `~/.local/state/ops_gui`: your settings and logs.
+- `~/.config/aiov2_ctl`, `~/.config/ops_gui`, `~/.config/ops-agent`, `~/.local/state/ops_gui`: your settings and logs.
 - The checkout in `~/aiov2_ctl-ace`, which holds the program and the ops app's files. Delete it yourself if you want it gone.
 - Every package, unless you add `--packages` (see above).
+
+The app's own fonts and the pictures it can make or fetch again (`~/.cache/aiov2_ctl` and `~/.cache/ops_gui`) are removed with the app.

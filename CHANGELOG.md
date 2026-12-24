@@ -37,6 +37,17 @@ The short version of the list below.
 
 ## Unreleased on fork beta
 
+- Coming from the original `aiov2_ctl`: one press of Update in its tray is enough. The original only copies one file, so the first time the new program is run after that, at the next login or when the tray is opened from the menu, a window opens by itself and finishes the install. It keeps your rails on boot, your Meshtastic setting and your login entry, happens once, and says the one command to run if it cannot finish.
+- Stopping an active Wi-Fi run also ends a program the tool started at the very moment it was being stopped.
+- Debian 12: the Ops app starts again. It used parts of Qt newer than the 6.4 that Debian 12 has, to follow a light or dark desktop. There it now looks at the desktop's own colours as it starts, and follows a later change at the next start.
+- An install or update that was cut off now puts itself right. The updater and `install.sh` recognise files left half changed, put them back and carry on, and never touch an edit of yours. `aiov2_ctl --repair` finishes packages that were left half installed, after asking. An update that never reached its end always says so.
+- A package your system does not carry, such as SatDump on Debian 12, no longer makes the whole install count as failed. The feature is listed as not available on this system, with what you can do about it.
+- Updating now brings everything a new install gets: `age` for the Files vault, `qrencode` for mesh QR codes, and the app's fonts.
+- `sh install.sh --yes` works on a fresh system without a second approval for git and PyQt6. Removing or changing a protected package that is already there still needs its own yes.
+- `aiov2_ctl --version` names the release on a second line, a big update says an update is ready instead of counting its changes, `aiov2_ctl --fixes` no longer stops with an error, and uninstall also removes the app's caches, fonts and empty folders.
+- Squelch has a choice of voices. **Get more voices** in Settings > Accessibility > Squelch adds British voices by Piper, a small one by KittenTTS and an experimental one by Supertonic, each fetched only after you say yes, checked against its own checksum and run as a program of its own. The usual voice stays the default, and speaks whenever another fails.
+- Squelch can also speak through a speech server of your own, Azure Speech with your own key, or two unofficial online voices. The card says who gets his words. Keys are kept apart from the settings in a file only you can read.
+- `tools/voice-bench.py` times each installed voice on your own device.
 - Settings: the Platform page is split up so things can be found. Its switches are now on **Tabs**, **Sounds**, **Mesh and GPS**, **Network**, **Phones** and **Steam**, and everything you had saved still applies. The switch for the Windows tab is now called Windows, and Quiet mode says exactly what it silences.
 - Fewer tabs: Offline maps is now a key on the Map tab, and the Tool index is a page of the Tools tab. Their old names still open them, from Squelch, saved shortcuts, the start screen and `--tab`, and your saved tab order and kit layouts carry over.
 - **What works on my kit**: a page that lists each feature as ready, only bench tested, still to set up, or missing a part, and names the part. It works without the AIO board too, and switches nothing on to look. It opens once after a first install, and from Help, the Tool index and the kit test's results. `aiov2_ctl --what-works` prints the same list.

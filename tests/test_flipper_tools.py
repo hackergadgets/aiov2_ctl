@@ -815,7 +815,7 @@ class PanelTests(unittest.TestCase):
 # ---- the window: the stream feeds the screen, and gives way to the tab's commands ------------------------------
 
 class FakeFeed:
-    """Stands in for LiveStream: hands over its frames, then holds the run open until it is stopped."""
+    """Stands in for LiveStream: hands over its frames, then holds the run open until it is stopped, however long that takes."""
     unsupported = False
     stopped = False
 
@@ -829,7 +829,7 @@ class FakeFeed:
         self.stopped = False
         for bits in self.frames:
             on_frame(bits)
-        self.gate.wait(10)
+        self.gate.wait()                                        # a time limit here would let the timer start a second run
         return len(self.frames)
 
     def stop(self):
@@ -862,8 +862,13 @@ def _shown(win):
     return None if pix is None or pix.isNull() else pix.toImage()
 
 
-def test_the_window_draws_the_newest_stream_frame_and_stops_the_feed(win):
+def test_the_window_draws_the_newest_stream_frame_and_stops_the_feed(win, monkeypatch):
+    from ops_gui import data
     from tests._settle import settle
+    # The window's own refresh finds no Flipper here and would switch the live display off half way through. Let one
+    # that is running finish, and have any later one leave the Flipper as it is.
+    monkeypatch.setattr(data, "companion_status", lambda *_: None)
+    assert settle(win=win)
     first, newest = bytearray(s.STREAM_FRAME_BYTES), bytearray(s.STREAM_FRAME_BYTES)
     first[0] = 0x80                                             # top left pixel
     newest[-1] = 0x01                                           # bottom right pixel
@@ -872,13 +877,17 @@ def test_the_window_draws_the_newest_stream_frame_and_stops_the_feed(win):
     win.toggle_live()
     try:
         assert win.live
-        assert settle(until=lambda: _shown(win) is not None, win=win)
+
+        def newest_drawn():                                     # the first may be drawn on its way to the newest
+            image = _shown(win)
+            return image is not None and image.pixelColor(image.width() - 1, image.height() - 1).lightness() == 0
+        assert settle(until=newest_drawn)
         image = _shown(win)
         assert (image.width(), image.height()) == (384, 192)    # the whole 128 x 64 screen, three times the size
         assert image.pixelColor(383, 191).lightness() == 0      # the newest frame, not the first
         assert image.pixelColor(0, 0).lightness() == 255
         win.grab_frame()                                        # a timer tick while the run is still going
-        assert feed.runs == 1
+        assert (feed.runs, feed.stops) == (1, 0) and win.live
     finally:
         win.toggle_live()
     assert not win.live

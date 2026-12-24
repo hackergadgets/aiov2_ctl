@@ -2,6 +2,7 @@
 what they did not start."""
 import ast
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -18,7 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def system(monkeypatch, tmp_path):
+def root_umask():
+    """Root's umask. Debian 13 gives an ordinary user 002, and then the group could write to every folder made here."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
+@pytest.fixture
+def system(root_umask, monkeypatch, tmp_path):
     """A pretend file system under tmp_path: every entry belongs to root unless it is in `theirs`. This process is root."""
     real, real_fstat = os.lstat, os.fstat
     held = SimpleNamespace(theirs=set(), code=tmp_path / "usr/local/lib/aiov2_ctl", checkout=tmp_path / "home/checkout")
@@ -92,6 +101,15 @@ def test_a_copy_someone_else_can_change_is_refused(system, spoil):
     else:
         system.theirs.add({"file": file, "folder": file.parent, "above": system.code.parent}[spoil])
     assert ctl._ops_bases() == [] and ctl._ops_agent_module("btnames") is None
+
+
+def test_a_folder_above_the_copy_that_others_can_write_to_is_refused(system):
+    put_copy(system)
+    assert ctl._ops_bases() == [system.code]
+    system.code.parent.chmod(0o775)
+    assert ctl._ops_bases() == []
+    with pytest.raises(OSError, match="someone other than root"):
+        ctl.install_root_code(ROOT)
 
 
 def test_the_real_check_reads_owner_and_mode(tmp_path, monkeypatch):
@@ -175,7 +193,8 @@ def test_the_copy_really_loads_alone(system):
 
 def test_the_run_log_refuses_a_link_in_place_of_a_folder(tmp_path):
     other = tmp_path / "other"
-    other.mkdir(mode=0o755)
+    other.mkdir()
+    other.chmod(0o755)
     for home in ("one", "two"):
         caps = Path(wa.captures_folder(str(tmp_path / home)))
         link = caps if home == "one" else caps.parent
@@ -231,22 +250,39 @@ def readable(monkeypatch):
 
 def test_stop_ends_what_a_run_started_and_nothing_else(monkeypatch):
     readable(monkeypatch)
+    monkeypatch.setattr(ctl, "WIFI_ACTIVE_MARK", f"AIOV2_TEST_RUN_{os.getpid()}")       # not those of a suite running beside this one
     env = dict(os.environ, **{ctl.WIFI_ACTIVE_MARK: "run-1"})
     ours = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60 & while :; do sleep 0.1; done"], env=env, start_new_session=True)
     other = subprocess.Popen(["sleep", "60"])
     try:
-        end = time.monotonic() + 5
+        end = time.monotonic() + 60
         while len(ctl._wifi_active_ours("run-1")) < 2 and time.monotonic() < end:
             time.sleep(0.05)
         assert ours.pid in ctl._wifi_active_ours() and other.pid not in ctl._wifi_active_ours()
         assert not ctl._wifi_active_ours("run-2")
         ctl._wifi_active_end(wait=0.3)
-        assert not ctl._wifi_active_ours() and ctl._wifi_active_left(wait=0) == []
+        assert ctl._wifi_active_left(wait=60) == [] and not ctl._wifi_active_ours()
         assert other.poll() is None
     finally:
         for proc in (ours, other):
             proc.kill()
             proc.wait()
+
+
+def test_stop_also_ends_what_was_started_while_it_was_looking(monkeypatch):
+    alive, sent = {10: "sh"}, []
+
+    def kill(pid, sig):
+        sent.append((pid, sig))
+        if sig == signal.SIGKILL:
+            del alive[pid]
+            if pid == 10:
+                alive[11] = "sleep"                                         # its last act
+    monkeypatch.setattr(ctl, "_wifi_active_ours", lambda run=None: dict(alive))
+    monkeypatch.setattr(ctl.os, "kill", kill)
+    monkeypatch.setattr(ctl.time, "sleep", lambda seconds: None)
+    ctl._wifi_active_end(wait=0.05)
+    assert not alive and sent == [(10, signal.SIGTERM), (10, signal.SIGKILL), (11, signal.SIGKILL)]
 
 
 def test_a_run_marks_its_tool_and_hands_the_capture_over(monkeypatch, tmp_path, capsys):

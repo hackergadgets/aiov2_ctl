@@ -6,8 +6,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "aio_controller"
 # Dependencies precede consumers so default argument expressions work just as in the package.
 MODULES = ("config", "common", "rootcode", "desktop", "service", "gpio", "adsb_feed", "sdr_owner", "devices", "telemetry",
-           "flipper_tools", "status", "power", "battery_size", "light_sleep", "release_check", "install", "extras", "gui", "network", "modem", "fixes",
-           "cli")
+           "flipper_tools", "status", "power", "battery_size", "light_sleep", "release_check", "install",
+           "extras", "handover", "gui", "network", "modem", "fixes", "cli")
 
 
 def render():

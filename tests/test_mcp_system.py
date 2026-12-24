@@ -37,7 +37,7 @@ class ServerTests(unittest.TestCase):
         tools = {t["name"]: t for t in self.call("tools/list")["result"]["tools"]}
         self.assertFalse(set(mcp.TOOLS) & set(mcp.APP_TOOLS))
         self.assertEqual({n for n, t in tools.items() if t["annotations"]["readOnlyHint"]},
-                         set(mcp.TOOLS) | {"status", "list_tabs", "find_stations", "sources", "read_source"})
+                         set(mcp.TOOLS) | {"status", "list_tabs", "find_stations", "sources", "read_source", "voices"})
         self.assertEqual({n for n, t in tools.items() if t["annotations"].get("destructiveHint")}, {"rail", "source_switch"})
         self.assertEqual(tools["cb"]["inputSchema"]["properties"]["channel"]["maximum"], 40)
         with patch.object(mcp.squelch, "send", return_value={"ok": True, "text": "Tuned.", "card": None}) as send:

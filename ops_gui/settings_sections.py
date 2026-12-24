@@ -14,6 +14,13 @@ def _set_text(widget, text):
         widget.setText(text)
 
 
+def _show_note(label, text):
+    """A line that takes no room while it is empty."""
+    _set_text(label, text)
+    if label.isHidden() != (not text):
+        label.setVisible(bool(text))
+
+
 def build_edge_glow(win, layout, onoff, choices, setting):
     """Display controls for the optional port-aligned edge lighting."""
     enabled = onoff(lambda on: win.set_flag("edge_glow", on))
@@ -660,7 +667,9 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
     from ops_agent import voice
 
-    from . import squelch_dance, squelch_view
+    from ops_agent import voices as speakers
+
+    from . import squelch_dance, squelch_view, voices_ui
     v = card("Squelch", right)
     squelch_box = onoff(lambda on: win.set_flag(squelch_view.ON, on))
     squelch_box.setAccessibleName("Show Squelch")
@@ -735,6 +744,8 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
                 f"QSlider::sub-page:horizontal {{ background: {t['accent']}; border: 2px solid {t['border']}; border-radius: 0px; }}"
                 f"QSlider::handle:horizontal {{ width: 18px; margin: -11px 0; background: {t['btn']}; border: 2px solid {t['muted']}; "
                 f"border-radius: 0px; }}"
+                f"QSlider::sub-page:horizontal:disabled {{ background: {t['border']}; }}"
+                f"QSlider::handle:horizontal:disabled {{ background: {t['field']}; border-color: {t['border']}; }}"
                 f"QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus {{ border-color: {t['accent']}; background: {t['text']}; }}")
 
     guide_box = QLineEdit()
@@ -743,7 +754,19 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     guide_box.editingFinished.connect(lambda: squelch_view.save(win, squelch_view.GUIDANCE, guide_box.text().strip()))
     setting(v, "Guidance for Squelch", "How he should treat you, and anything he should know. It goes with each question, "
                                        "so Claude or Codex get it too if you ask them.", guide_box)
-    sliders = {}
+    who_box = QComboBox()
+    who_box.setAccessibleName("Squelch's voice")
+    who_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    who_box.setMinimumContentsLength(18)
+    who_box.currentIndexChanged.connect(lambda _index: choose_voice())
+    setting(v, "Voice", "Who speaks for him. The usual voice is always here, and speaks if another cannot.", who_box)
+    more_key = QPushButton("Get more voices")
+    more_key.clicked.connect(lambda: voices_ui.manage(win, refresh_voice))
+    setting(v, "More voices", "Clearer voices to download, your own speech server, and online ones. Each asks first.", more_key)
+    who_said = QLabel()
+    who_said.setWordWrap(True)
+    v.addWidget(who_said)
+    sliders, slider_hints = {}, {}
     for name, title, hint in (
             ("volume", "Voice volume", "Louder or quieter than everything else on the uConsole."),
             ("pitch", "Voice pitch", "Lower on the left, higher on the right."),
@@ -759,6 +782,8 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
         slider.setAccessibleName(title)
         slider.valueChanged.connect(lambda _value: save_voice.start())
         setting(v, title, hint, slider)
+        holder = slider.parentWidget()                             # no label to reword when a caller lays the row out itself
+        slider_hints[name] = next((label for label in (holder.findChildren(QLabel) if holder else ()) if label.text() == hint), None), hint
     voice_keys = QWidget()
     voice_row = QHBoxLayout(voice_keys)
     voice_row.setContentsMargins(0, 0, 0, 0)
@@ -772,9 +797,36 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
 
     def hear_voice():
         keep_voice()
-        heard[:] = heard or [voice.Voice(sound=lambda: voice.settings(win.settings))]
+        heard[:] = heard or [voice.squelch(lambda: win.settings)]
         heard[0].hush()
+        speakers.worked(speakers.VOICES[speakers.saved_id(win.settings)])       # a new try, even just after a failure
         heard[0].say("Hello, I am Squelch. This is how I sound.")
+        watch_voice.start()
+
+    def heard_voice():
+        """While Listen is speaking, show at once if the voice failed."""
+        _show_note(who_said, voices_ui.summary(win.settings))
+        if not heard or not getattr(heard[0], "busy", bool)():
+            watch_voice.stop()
+
+    def choose_voice():
+        squelch_view.save(win, speakers.SETTING, who_box.currentData())
+        speakers.KEEPER.end()                               # the last one's program is not kept for nothing
+        refresh_voice()
+
+    def refresh_voice():
+        saved = getattr(win, "settings", None) or {}
+        with QSignalBlocker(who_box):
+            who_box.clear()
+            for value, words in voices_ui.choices(saved):
+                who_box.addItem(words, value)
+            who_box.setCurrentIndex(who_box.findData(speakers.saved_id(saved)))
+        _show_note(who_said, voices_ui.summary(saved))
+        now = speakers.chosen(saved) or speakers.VOICES[speakers.USUAL]
+        for name, slider in sliders.items():
+            slider.setEnabled(name in now.sliders)
+            if slider_hints[name][0] is not None:
+                _set_text(slider_hints[name][0], slider_hints[name][1] if name in now.sliders else f"{now.name} has no {name} control.")
 
     def usual_voice():
         for name, slider in sliders.items():
@@ -785,6 +837,9 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
     save_voice.setSingleShot(True)
     save_voice.setInterval(400)
     save_voice.timeout.connect(keep_voice)
+    watch_voice = QTimer(voice_keys)
+    watch_voice.setInterval(500)
+    watch_voice.timeout.connect(heard_voice)
     for text, press in (("Listen", hear_voice), ("Reset", usual_voice)):
         made = QPushButton(text)
         made.clicked.connect(lambda _=False, press=press: press())
@@ -796,6 +851,7 @@ def build_accessibility(win, sub, reading_layouts, page, columns, card, onoff, s
         refresh_links()
         refresh_sources()
         refresh_encyclopedia()
+        refresh_voice()
         saved = getattr(win, "settings", None) or {}
         guide_box.setText(str(saved.get(squelch_view.GUIDANCE) or ""))
         for name, slider in sliders.items():

@@ -27,7 +27,7 @@ FEATURES = {
     "flipper": ("cli gui console", "Ops-App.md"),
     "autostart": ("cli gui", "Ops-App.md"),
 }
-APP_TOOLS = {"app": ["status", "list_tabs", "open_tab", "sources", "read_source", "source_switch"], "sdr": ["tune", "cb", "stop_sdr"],
+APP_TOOLS = {"app": ["status", "list_tabs", "open_tab", "sources", "read_source", "source_switch", "voices", "voice"], "sdr": ["tune", "cb", "stop_sdr"],
              "media": ["play_station", "play_media", "stop_audio"], "together": ["find_stations"]}
 RAILS = {"gps": "GPS", "mesh": "LORA", "sdr": "SDR", "adsb": "SDR", "listening": "USB"}
 

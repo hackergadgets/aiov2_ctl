@@ -17,9 +17,10 @@ from .desktop import (
 )
 from .devices import companions_summary_line
 from .gpio import GpioController, usb_rail_on_guarded
+from .handover import handover_waiting, other_trays
 from .install import (
     FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, SD_FIRST_BOOT_ORDER,
-    check_update_available, file_stamp, finish_prompt_due, get_boot_order, installer_window_open,
+    check_update_available, close_processes, file_stamp, finish_prompt_due, get_boot_order, installer_window_open,
     update_is_unfinished
 )
 from .power import SourceWatch, power_auto_apply, read_power_auto, read_power_source
@@ -287,6 +288,9 @@ def run_gui() -> None:
     if not instance_lock.tryLock(100):
         print("AIOv2 GUI already running.")
         return
+    # The original's tray holds a different lock, so one that is still up after an update has to be closed.
+    if old_trays := other_trays():
+        close_processes(old_trays)
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("No system tray available in this session. Showing the fallback window instead.")
@@ -823,7 +827,9 @@ def run_gui() -> None:
         watch.start(FINISH_WATCH_MS)
         box.exec()
         watch.stop()
-        if box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
+        if box.clickedButton() is now and handover_waiting():
+            run_update()                # the original's update again: the whole install, which its window did not finish
+        elif box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
             subprocess.Popen([INSTALLED_PATH, "--installer"], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

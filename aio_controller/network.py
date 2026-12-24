@@ -123,15 +123,20 @@ def _wifi_active_ours(run: str | None = None, proc: str = "/proc") -> dict[int, 
 
 
 def _wifi_active_end(run: str | None = None, wait: float = 1.5) -> None:
-    """Ask what a run started to end, then make it."""
+    """Ask what a run started to end, then make it. A tool can start another program just as it is looked for, so
+    each look also tells whatever is new."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        for pid in _wifi_active_ours(run):
-            try:
-                os.kill(pid, sig)
-            except ProcessLookupError:
-                pass
+        told: set[int] = set()
         end = time.monotonic() + wait
-        while _wifi_active_ours(run) and time.monotonic() < end:
+        while left := _wifi_active_ours(run):
+            for pid in left.keys() - told:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            told |= left.keys()
+            if time.monotonic() >= end:
+                break
             time.sleep(0.1)
 
 

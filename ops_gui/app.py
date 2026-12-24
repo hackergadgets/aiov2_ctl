@@ -18,7 +18,7 @@ from ops_agent import handoff
 from . import scratch
 from . import fieldlog
 from . import startup
-from . import runtime
+from . import runtime, old_qt
 from . import focusnav, navring
 from . import screensaver
 from . import (dither, helpview, controls, clicks, dashboard, data, drawer, flipper_panel, gps_panel, home_panel, lora_panel, marauder_panel, registry,
@@ -320,7 +320,7 @@ def build_window(plugin_registry=None):
 
     def system_is_dark():
         try:
-            return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+            return old_qt.system_is_dark(QApplication.instance())
         except Exception:
             return False
 
@@ -751,7 +751,7 @@ def build_window(plugin_registry=None):
             self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
             self.saved_theme = data.load_settings().get("theme")
             try:
-                QApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.set_theme())
+                old_qt.when_system_theme_changes(QApplication.instance(), self.set_theme)
             except Exception:
                 pass
             self.set_theme()

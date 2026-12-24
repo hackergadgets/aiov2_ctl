@@ -274,7 +274,7 @@ class PlanTests(unittest.TestCase):
 
 
     def test_every_step_is_a_small_dict_with_the_agreed_fields(self):
-        kinds = {"apt", "copy", "sudoers", "udev", "gps-speed", "systemd", "service-off", "launchers", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
+        kinds = {"apt", "copy", "sudoers", "udev", "gps-speed", "systemd", "service-off", "launchers", "fonts", "phone-services", "old-folder", "wiki-on", "wiki-pictures", "ghost-on",
                  "browser-on", "media-on", "terminal-on", "together-on", "local-ai", "wifi-active-on", "wifi-active-sudoers",
                  "desktop-entry", "autostart", "note"}
         for step in a.install_plan(a.feature_keys(), NOTHING_THERE, state()):
@@ -926,8 +926,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("--add-apps", words)
             tray = [s for s in a.install_plan(["tray"], ALL_THERE, state()) if s["kind"] == "apt"][0]
             status, words = a._act_apt(tray, {"apt_updated": True})
-            self.assertEqual(status, "failed", "an ordinary Debian package that is missing is still a failure")
-            self.assertIn("python3-pyqt6", words)
+            self.assertEqual(status, "skipped", "a system that does not carry a package has not failed")
+            self.assertIn("not available on this system: python3-pyqt6", words)
             console = [s for s in a.install_plan(["console"], ALL_THERE, state()) if s["kind"] == "apt"][0]
             status, words = a._act_apt(console, {"apt_updated": True})
             self.assertEqual(status, "note")
@@ -1651,6 +1651,7 @@ class UninstallTests(unittest.TestCase):
                    "/home/shane/.local/share/aiov2_ctl/media/enabled",
                    "/home/shane/.local/share/aiov2_ctl/terminal/enabled",
                    "/home/shane/.local/share/aiov2_ctl/together/enabled",
+                   "/home/shane/.local/share/fonts/aiov2_ctl", "/home/shane/.cache/aiov2_ctl", "/home/shane/.cache/ops_gui",
                    "/home/shane/.local/share/applications/iga-browser.desktop")
         for p in paths:
             self.assertTrue(p.startswith(allowed), p)
@@ -1821,7 +1822,7 @@ class UninstallTests(unittest.TestCase):
         sel = ["flipper", "gps", "app", "tray"]
         plan = a.uninstall_plan(sel, self.st())
         by = {"un.flipper.udev": ("done", ""), "un.gps.kept": ("note", ""), "un.app.shortcut": ("already", ""),
-              "un.app.startup": ("already", ""), "un.app.phone-services": ("already", ""),
+              "un.app.caches": ("already", ""), "un.app.startup": ("already", ""), "un.app.phone-services": ("already", ""),
               "un.app.close": ("already", ""), "un.app.files-kept": ("note", ""), "un.tray.close": ("already", ""),
               "un.tray.desktop-entry": ("failed", "busy")}
         rows = dict((k, s) for k, s, _ in a.uninstall_results(sel, [(s, *by[s["id"]]) for s in plan]))
@@ -2363,7 +2364,7 @@ class UpdateTests(unittest.TestCase):
         said.clear()
         self.assertEqual(a.update_install_command(lambda c: ran.append(c) or 1, said.append, euid=0, trusted=True), 1)
         self.assertEqual(len(ran), 1)
-        self.assertIn("sudo aiov2_ctl --install", "".join(said))
+        self.assertIn("aiov2_ctl --finish-update", "".join(said))
 
     def test_the_root_half_refuses_without_root_or_a_root_owned_program(self):
         ran = []
@@ -2377,7 +2378,7 @@ class UpdateTests(unittest.TestCase):
                                          lead=["sudo"]), 0)
         self.assertEqual([c[-1] for c in ran], ["--update-install"])
         self.assertEqual(a.finish_update(True, run=lambda c: 1, trusted=True, say=said.append, lead=["sudo"]), 1)
-        self.assertIn("sudo aiov2_ctl --install", "".join(said))
+        self.assertIn("aiov2_ctl --finish-update", "".join(said))
 
     def test_no_way_to_root_is_said_and_nothing_runs(self):
         ran, said = [], []

@@ -347,7 +347,12 @@ def channel_text(ch):
     if ch["incoming"] is None:
         return where
     n = len(ch["incoming"])
-    return f"{where} " + ("Up to date." if n == 0 else f"{_plural(n, 'change')} waiting.")
+    return f"{where} " + ("Up to date." if n == 0 else waiting_text(n) + ".")
+
+
+def waiting_text(n):
+    """How much is waiting, without the full stop. Past 50 a count says nothing."""
+    return "An update is ready" if n > 50 else f"{_plural(n, 'change')} waiting"
 
 
 def incoming_text(ch, limit=6):
@@ -398,7 +403,7 @@ def update_notice(ch, dismissed="", busy=False):
         return None
     where = f" on the {ch['channel']} channel" if ch["channel"] else ""
     return {"id": words[0], "title": "Update available",
-            "body": f"{_plural(len(ch['incoming']), 'change')} waiting{where}."}
+            "body": f"{waiting_text(len(ch['incoming']))}{where}."}
 
 
 def other_channel(ch):

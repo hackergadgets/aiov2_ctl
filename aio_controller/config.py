@@ -106,7 +106,8 @@ def load_system_config() -> dict[str, object]:
 def _atomic_write_json(path: str | Path, config: dict[str, object]) -> None:
     """Publish a complete configuration, with strict file and directory sync."""
     from .install import _atomic_write
-    mode = 0o600
+    # The tray reads the system file as the person using it, so a new one is made for everyone to read.
+    mode = 0o644 if os.fspath(path) == CONFIG_PATH else 0o600
     try:
         mode = stat.S_IMODE(Path(path).stat().st_mode)
     except FileNotFoundError:

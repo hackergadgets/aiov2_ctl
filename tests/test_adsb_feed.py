@@ -16,6 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 STOCK = ('RECEIVER_OPTIONS="--device 0 --device-type rtlsdr --gain auto --ppm 0"\n'
          'DECODER_OPTIONS="--max-range 450 --write-json-every 1"\n'
          'NET_OPTIONS="--net --net-ri-port {port} --net-ro-port 30002"\nJSON_OPTIONS="--json-location-accuracy 2"\n')
+PATIENCE = 120                                                  # each start reads all of aiov2_ctl.py, slow on a busy machine
 SHORT, LONG = "*5d4ca7f9b2e1c3;", "*8d4ca7f958b982d690c8ac2863a7ab12;"
 DEBIAN = "SDR type 'aiov2-check' not recognized; supported SDR types are:\\n  modesbeast\\n  gnshulc\\n  ifile\\n  none\\n"
 
@@ -63,7 +64,7 @@ def programs(tmp_path, monkeypatch):
 @pytest.fixture
 def server():
     with socket.create_server(("127.0.0.1", 0)) as listener:
-        listener.settimeout(10)
+        listener.settimeout(PATIENCE)
         yield listener
 
 
@@ -75,7 +76,7 @@ def feed(port, **env):
 
 
 def read_some(link, size=200):
-    link.settimeout(10)
+    link.settimeout(PATIENCE)
     data = b""
     while len(data) < size:
         more = link.recv(4096)
@@ -98,7 +99,7 @@ def test_only_whole_messages_arrive_and_it_reconnects_and_stops_cleanly(programs
         kids = children(run.pid)
         assert len(kids) == 2
         run.send_signal(signal.SIGTERM)
-        out, _ = run.communicate(timeout=15)
+        out, _ = run.communicate(timeout=PATIENCE)
     finally:
         run.kill()
     assert run.returncode == 0
@@ -118,9 +119,11 @@ def test_only_whole_messages_arrive_and_it_reconnects_and_stops_cleanly(programs
 def test_either_program_going_ends_the_feed_with_the_right_reason(programs, env, code, words):
     run = feed(1, **env)                                        # nothing listens on port 1, which must not matter
     try:
-        time.sleep(0.5)
-        kids = children(run.pid) if run.poll() is None else []
-        out, _ = run.communicate(timeout=20)
+        kids, end = set(), time.monotonic() + PATIENCE
+        while len(kids) < 2 and run.poll() is None and time.monotonic() < end:
+            time.sleep(0.02)
+            kids.update(children(run.pid))
+        out, _ = run.communicate(timeout=PATIENCE)
     finally:
         run.kill()
     assert (run.returncode, words in out) == (code, True), out

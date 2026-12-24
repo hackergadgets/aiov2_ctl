@@ -1,8 +1,10 @@
 """Squelch's voice: the narrator's queue, with a brighter character and a mouth that follows every sound.
 
 ops_agent/voice_synth.py makes the sound and says which mouth shape goes with each moment. This plays it and keeps time.
-Where that cannot run, the narrator's plain voice is used and the mouth just moves."""
+Where that cannot run, the narrator's plain voice is used and the mouth just moves. Another voice picked in Settings
+(ops_agent/voices.py) is said sentence by sentence, and gives way to this one the moment it fails."""
 import json
+import queue
 import shutil
 import subprocess
 import sys
@@ -10,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import narrate
+from . import narrate, voices
 
 SYNTH = Path(__file__).with_name("voice_synth.py")
 LAG = 0.09                                                  # seconds between handing sound over and hearing it
@@ -56,8 +58,17 @@ class Voice(narrate.Narrator):
     def __init__(self, which=shutil.which, popen=subprocess.Popen, make=make, sound=dict):
         super().__init__(which, popen)
         self.which, self.make, self.sound = which, make, sound  # sound(): the settings for the next line
+        self.saved = dict                                   # saved(): the app's settings, which say whose voice it is
         self.playing = None                                 # (when it began, mouth) while a line is being heard
         self.words = ""                                     # the line being said
+
+    @property
+    def ready(self):
+        return not self.closed and (bool(self.tool) or voices.chosen(self.saved()) is not None)
+
+    def close(self):
+        super().close()
+        voices.KEEPER.end()
 
     def mouth(self, now=None):
         """The mouth shape for this moment: "rest" when nothing is being said."""
@@ -76,10 +87,66 @@ class Voice(narrate.Narrator):
         return shape
 
     def _speak(self, turn, line):
-        made = self.make(line, self.sound())
-        ways = players(made[0], self.which) if made else []
+        saved = self.saved()
+        picked = voices.chosen(saved)
         try:
             self.words = line
+            if picked is None:
+                self._say(turn, line, self.make(line, self.sound()))
+            elif voices.resting(picked):
+                self._usual(turn, line)
+            else:
+                self._sentences(turn, line, picked, saved)
+        finally:
+            self.playing, self.words = None, ""
+
+    def _usual(self, turn, line):
+        """The usual voice in place of another. Without espeak-ng there is nothing to fall back to."""
+        if not self.tool:
+            self.fault = "The chosen voice failed and espeak-ng is not installed, so nothing was said."
+            return
+        self._say(turn, line, self.make(line, self.sound()))
+
+    def _sentences(self, turn, line, picked, saved):
+        """Say a line with another voice. The next sentence is made while one is heard, so there is no long gap."""
+        pieces, ready = voices.sentences(line), queue.Queue()
+
+        def over():
+            return turn != self.turn or self.closed
+
+        def work():
+            for at, piece in enumerate(pieces):
+                try:
+                    made = picked.make(piece, saved, over)
+                except voices.Hushed:
+                    break
+                except Exception as exc:                    # whatever went wrong, the rest is still said
+                    voices.failed(picked, str(exc) if isinstance(exc, voices.Failed) else "something went wrong")
+                    ready.put(" ".join(pieces[at:]))
+                    break
+                voices.worked(picked)
+                ready.put((piece, made))
+            ready.put(None)
+        threading.Thread(target=work, name="voice-sentences", daemon=True).start()
+        while not over():
+            try:
+                got = ready.get(timeout=.05)                # so a hush does not wait for a slow voice
+            except queue.Empty:
+                continue
+            if got is None:
+                return
+            if isinstance(got, str):
+                self._usual(turn, got)
+            else:
+                self._say(turn, *got)
+
+    def _say(self, turn, line, made):
+        """Play one made line, or let the narrator's plain voice say it when it could not be made or played."""
+        ways = players(made[0], self.which) if made else []
+        if not ways and not self.tool:
+            self.fault = "No sound player was found." if made else narrate.MISSING
+            return
+        try:
             if not ways:
                 self.playing = (time.monotonic() + LAG, [])
                 super()._speak(turn, line)
@@ -96,7 +163,7 @@ class Voice(narrate.Narrator):
                     return
             self.fault = f"The voice could not be played with {' or '.join(tried)}. Check the sound output."
         finally:
-            self.playing, self.words = None, ""
+            self.playing = None
 
     def _play(self, turn, argv, rate, mouth, samples):
         """Play one line. False when the player failed, so another may be tried, None when it had to be stopped
@@ -142,3 +209,9 @@ class Voice(narrate.Narrator):
             return True
         return None if late.is_set() else False
 
+
+def squelch(saved):
+    """Squelch's own voice. `saved()` gives the app's settings, read again for each line."""
+    made = Voice(sound=lambda: settings(saved()))
+    made.saved = saved
+    return made

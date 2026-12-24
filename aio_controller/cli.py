@@ -3,7 +3,7 @@ from typing import NoReturn
 from .config import BOARD_PROFILE, CONFIG_PATH, __version__, ethernet_port_command, fan_command, sync_firmware_gpio_command
 from .battery_size import battery_calibrate_command, battery_size_command
 from .fixes import firmware_gpio_command
-from .install import file_stamp, _COMMIT_RE
+from .install import file_stamp, _COMMIT_RE, running_release
 from . import CONTROLLER_PATH
 import argparse
 import json
@@ -28,6 +28,7 @@ from .gpio import (
     usb_rail_mark_command, usb_rail_on_guarded
 )
 from .gui import run_gui
+from .handover import carry_on_command, carry_on_from, other_trays
 from .install import (
     finish_update_command, update_status_command,
     add_apps, apply_command, boot_device_command, channel_command, check_update_interactive,
@@ -167,7 +168,7 @@ USAGE:
   aiov2_ctl --update
   aiov2_ctl --channel [stable|beta]
   aiov2_ctl --check-update
-  aiov2_ctl --version                              (version and controller fingerprint)
+  aiov2_ctl --version                              (version, controller fingerprint and release)
   aiov2_ctl --firmware-gpio [show|apply|remove]     (optional early boot rail settings)
   aiov2_ctl --help
   aiov2_ctl --autostart
@@ -392,6 +393,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--radio-silence": radio_silence_command, "--usb-rail-check": usb_rail_check_command,
         "--fixes": fixes_command, "--extras": extras_command,
         "--update-status": update_status_command, "--finish-update": finish_update_command,
+        "--carry-on": carry_on_command,
         "--sync-firmware-gpio": sync_firmware_gpio_command, "--firmware-gpio": firmware_gpio_command,
     }
     no_args = {
@@ -457,6 +459,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             print("Could not read the aiov2_ctl controller fingerprint.", file=sys.stderr)
             sys.exit(1)
         print(f"aiov2_ctl {__version__} (controller SHA-256 {stamp})")
+        release = running_release()
+        if release:
+            print(f"Release: {release}")
         return
 
     if BOARD_PROFILE is None and (arg is None or arg in (
@@ -516,7 +521,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 parser.error("Supply one full commit ID for --expected-target")
 
     apply_configured_resistance()
-    notice = unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
+    carried = carry_on_from(arg, args[1:])
+    notice = "" if carried else unfinished_notice_for(arg, args[1:], sys.stdout.isatty(), pending_update)
     if notice:
         print(notice + "\n", file=sys.stderr)
 
@@ -549,6 +555,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif arg == "--watch":
         show_watch()
     elif arg == "--gui":
+        if carried == "opened" and other_trays():
+            return                      # the old tray is still up: the window puts the new one in its place at the end
         run_gui()
     elif arg == "--mesh-on-boot":
         if parsed.state == "status":

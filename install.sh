@@ -158,7 +158,7 @@ try:
     fetch, verify, signed = (tool[name] for name in ('fetch_update_target', 'resolve_verified_commit',
                                                      'signed_updates_required'))
     branch = tool['get_git_branch'](repo)
-except (KeyError, SyntaxError):
+except Exception:                       # too old to have them, or a copy that was cut off
     sys.exit(3)
 try:
     if not branch or branch == 'HEAD':
@@ -177,6 +177,37 @@ PY
     GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=200 -c http.lowSpeedTime=60 -C "$checkout" pull --ff-only >/dev/null 2>&1
 }
 
+# An update that was cut off leaves git's lock and a mix of old and new files. The program knows that state and undoes
+# it without touching anything of the person's. The checkout's own copy may be half written, so when it cannot do it
+# the published one is fetched for the job.
+mend_with() {
+    python3 - "$1" "$checkout" <<'PY'
+import runpy
+import sys
+
+try:
+    mend = runpy.run_path(sys.argv[1], run_name='aiov2_ctl')['mend_checkout']
+except Exception:
+    sys.exit(3)
+try:
+    mend(sys.argv[2])
+except Exception as exc:
+    print(f'install.sh: the checkout could not be put right: {exc}')
+PY
+}
+
+changed_checkout() {
+    [ -n "$(git -C "$checkout" status --porcelain --untracked-files=no 2>/dev/null)" ]
+}
+
+mend_checkout() {
+    [ -e "$checkout/.git/index.lock" ] || changed_checkout || return 0
+    mend_with "$checkout/aiov2_ctl.py" && return 0
+    [ -e "$checkout/.git/index.lock" ] || return 0
+    (file="$tmp/mend.py"; fetch_controller) || return 0
+    mend_with "$tmp/mend.py" || note "$checkout holds an update that was cut off. Look at it with: git -C $checkout status"
+}
+
 # 3. Find or make a checkout: the one an earlier install recorded, else the usual folder, else ~/aiov2_ctl (where
 # the README has always said to clone it), else a new clone. Each is used only if it is this repository.
 checkout=""
@@ -189,9 +220,10 @@ if command -v git >/dev/null 2>&1; then
         fi
     done
     if [ -n "$checkout" ]; then
+        [ "$dry" -eq 1 ] || mend_checkout
         if [ "$dry" -eq 1 ]; then
             note "using the checkout in $checkout as it is."
-        elif [ -n "$(git -C "$checkout" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+        elif changed_checkout; then
             note "$checkout has changes of your own, so it was not updated; installing what is there."
         elif update_checkout; then
             note "updated the checkout in $checkout."
@@ -236,92 +268,19 @@ if [ "$chosen" -eq 0 ]; then
 fi
 
 # 6. Install.
-# Keep the fonts with the Ops app's own package transaction, including previews and feature selection.
-# The controller already lists Spleen; add the fallback and the tools for installing the bundled fonts.
-install_code=$(cat <<'PY'
-import os
-import runpy
-import sys
-
-sys.argv = sys.argv[1:]
-sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
-controller = runpy.run_path(sys.argv[0])
-for feature in controller['FEATURES']:
-    if feature['key'] == 'app':
-        # age encrypts the Files tab's vault.
-        feature['apt'] = tuple(dict.fromkeys((*feature['apt'], 'fonts-spleen', 'fonts-terminus', 'fontconfig',
-                                              'age')))
-    # Mesh channel QR export needs the qrencode tool.
-    if feature['key'] in ('mesh', 'lora'):
-        feature['apt'] = tuple(dict.fromkeys((*feature['apt'], 'qrencode')))
-
-# The app can still use its bundled font on Debian releases without the bitmap packages.
-optional = controller['OPTIONAL_PACKAGES']
-optional['app'] = tuple(dict.fromkeys((*optional.get('app', ()), 'fonts-spleen', 'fonts-terminus', 'age')))
-for key in ('mesh', 'lora'):
-    optional[key] = tuple(dict.fromkeys((*optional.get(key, ()), 'qrencode')))
-for package in ('fonts-spleen', 'fonts-terminus'):
-    controller['PACKAGE_HINTS'][package] = 'The Ops app can use the other installed fonts.'
-controller['PACKAGE_HINTS']['age'] = 'The Files tab vault cannot encrypt or unlock without it.'
-controller['PACKAGE_HINTS']['qrencode'] ='Mesh channel QR export is unavailable without it.'
-
-# Install the shipped fonts alongside the app launchers, as the desktop user.
-font_script = r'''
-changed=0
-directory="${XDG_DATA_HOME:-$HOME/.local/share}/fonts/aiov2_ctl"
-for font in "$1"/tools/fonts/*.ttf "$1"/tools/fonts/*.otf; do
-    [ -f "$font" ] || continue
-    name=${font##*/}
-    [ ! -e "$directory/$name" ] || continue
-    family=$(fc-scan --format '%{family}' "$font") || exit 1
-    [ -n "$family" ] || exit 1
-    installed=$(fc-list "$family") || exit 1
-    [ -z "$installed" ] || continue
-    mkdir -p "$directory" || exit 1
-    install -m 644 "$font" "$directory/$name" || exit 1
-    changed=1
-done
-if [ "$changed" -eq 1 ]; then
-    if [ -f "$1/tools/fonts/OFL.txt" ] && [ ! -e "$directory/OFL.txt" ]; then
-        install -m 644 "$1/tools/fonts/OFL.txt" "$directory/OFL.txt" || exit 1
-    fi
-    fc-cache -f "$directory" || exit 1
-fi
-'''
-
-def app_launchers(step, ctx):
-    status, detail = controller['_act_launchers'](step, ctx)
-    if status in ('done', 'already'):
-        command = controller['as_user'](ctx['user'], ['sh', '-c', font_script, 'install-fonts', step['path']])
-        code, _, error = controller['_run_text'](command, cwd=step['path'], timeout=120)
-        if code:
-            return 'failed', 'Could not install the bundled fonts: ' + error.strip()
-    return status, detail
-
-controller['INSTALL_ACTIONS']['app.launchers'] = app_launchers
-controller['main']()
-PY
-)
-if [ -n "$checkout" ] && [ -d "$checkout/ops_gui" ]; then
-    note "If the Ops app is selected, its bundled fonts are installed in your fonts folder."
+# The program's own steps bring the app's packages and fonts, so an update brings them too.
+# A copy that was cut off between two lines is still valid Python, but never reaches its own last lines.
+if grep -Fq '# Generated by tools/build_controller.py' "$file" && ! grep -q '^if __name__ == "__main__":' "$file"; then
+    die "$file is not complete, so nothing was installed. An update may have been cut off. Look at it with: git -C ${checkout:-.} status"
 fi
 if [ "$dry" -eq 1 ]; then
     printf 'Showing the plan only (no root needed): python3 aiov2_ctl.py --install %s\n\n' "$*"
-    if [ -n "$checkout" ] && [ -d "$checkout/ops_gui" ]; then
-        python3 -c "$install_code" "$file" --install "$@"
-    else
-        python3 "$file" --install "$@"
-    fi
+    python3 "$file" --install "$@"
     exit $?
 fi
 printf 'About to run as root: sudo python3 %s --install %s\n' "$file" "$*"
 printf 'It prints its plan and asks before changing anything.\n\n'
-if [ -n "$checkout" ] && [ -d "$checkout/ops_gui" ]; then
-    set -- -c "$install_code" "$file" --install "$@"
-else
-    set -- "$file" --install "$@"
-fi
-sudo python3 "$@" && {
+sudo python3 "$file" --install "$@" && {
     # On a successful install, surface the common uConsole fixes without applying any: just say how many
     # there are and how to see them. Nothing here changes the system.
     command -v aiov2_ctl >/dev/null 2>&1 && aiov2_ctl --fixes --count 2>/dev/null || true

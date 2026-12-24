@@ -10,8 +10,9 @@ from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QTabWidget, QWidget
 
-from ops_gui import data, edge_glow, mini_place, nowplaying, volume
+from ops_gui import data, edge_glow, mini_place, nowplaying, style, volume
 from ops_gui.nowplaying import NowPlayingDrawer
+from tests._settle import settle
 from tests.test_volume import Server
 
 
@@ -60,11 +61,16 @@ def on_screen(drawer, part):
     return QRect(part.mapTo(drawer.parentWidget(), QPoint(0, 0)), part.size())
 
 
+def bars_above(win):
+    """The tabs and the keys in their corner, which a style sheet can make reach lower than the tabs."""
+    return [on_screen(win.nowplaying, bar) for bar in (win.tabs.tabBar(), win.tabs.cornerWidget(Qt.Corner.TopRightCorner))]
+
+
 def assert_clear(win):
     """Neither the tab nor the open player touches a mark, the tabs, the corner keys or the status bar."""
     drawer = win.nowplaying
     marks = [rect for _edge, rect in win.edge_overlay.marks()]
-    bars = [QRect(0, 0, 1280, win.tabs.tabBar().height()), win.status_frame.geometry()]
+    bars = [QRect(0, 0, 1280, win.tabs.tabBar().height()), *bars_above(win), win.status_frame.geometry()]
     parts = [drawer.tab, *([drawer.panel] if drawer.panel.isVisible() else [])]
     for part in parts:
         box = on_screen(drawer, part)
@@ -97,7 +103,16 @@ def test_no_drop_point_puts_it_on_a_mark_or_a_bar(window, height):
     assert seen == set(mini_place.EDGES)
 
 
-def test_it_moves_off_a_mark_that_appears_and_follows_the_window(window):
+@pytest.fixture(params=["plain", "app sheet"])
+def sheet(request):
+    """The app's own style sheet, or none. Set here, as an earlier test in the same process may have left either."""
+    app, before = QApplication.instance(), QApplication.instance().styleSheet()
+    app.setStyleSheet(style.stylesheet("dark") if request.param == "app sheet" else "")
+    yield request.param
+    app.setStyleSheet(before)
+
+
+def test_it_moves_off_a_mark_that_appears_and_follows_the_window(sheet, window):
     win = window()
     drawer = win.nowplaying
     drawer.place = ("right", .74)
@@ -114,7 +129,8 @@ def test_it_moves_off_a_mark_that_appears_and_follows_the_window(window):
     win.edge_overlay.hide()                                 # with no glows only the bars are in its way
     drawer.place = ("left", 0.0)
     drawer.reposition()
-    assert drawer.geometry() == QRect(0, 52, mini_place.THICK, 48)
+    lowest = max(bar.y() + bar.height() for bar in bars_above(win))
+    assert lowest >= 52 and drawer.geometry() == QRect(0, lowest, mini_place.THICK, mini_place.LONG)
 
 
 def test_the_open_player_leaves_homes_keys_alone_when_there_is_room():
@@ -280,8 +296,8 @@ def test_it_closes_by_itself_and_gives_the_highlight_back(window, monkeypatch):
     QTest.qWait(120)
     assert drawer.expanded                                  # not while the volume is being held
     drawer.volume.strip.setSliderDown(False)
-    QTest.qWait(150)
-    assert not drawer.expanded and QApplication.focusWidget() is drawer.tab
+    assert settle(until=lambda: not drawer.expanded)
+    assert QApplication.focusWidget() is drawer.tab
     QTest.qWait(60)
     assert not drawer.expanded                              # having the highlight back does not open it again
 
@@ -292,8 +308,8 @@ def test_the_highlight_opens_it_and_a_quick_press_only_once(window, monkeypatch)
     win.activateWindow()
     drawer = win.nowplaying
     drawer.tab.setFocus(Qt.FocusReason.TabFocusReason)
-    QTest.qWait(30)
-    assert drawer.expanded and not drawer.pinned
+    assert settle(until=lambda: drawer.expanded)
+    assert not drawer.pinned
     drawer.tab.click()
     assert drawer.expanded and drawer.pinned
     drawer.tab.click()

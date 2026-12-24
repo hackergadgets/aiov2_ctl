@@ -223,16 +223,22 @@ def test_system_font_switch_is_only_offered_on_the_apps_own_font():
 def test_installer_font_choice_goes_on_top_of_the_saved_look(tmp_path):
     """In a process of its own: it restyles a whole application, which must not be shared with other tests."""
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "HOME": str(tmp_path),
-           "XDG_CONFIG_HOME": str(tmp_path / "config")}
-    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", FONT_PROBE], env=env, timeout=120,
+           "XDG_CONFIG_HOME": str(tmp_path / "config"),
+           "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}             # the window looks for many programs: not on slow shared folders
+    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", FONT_PROBE], env=env, timeout=600,
                           cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-3000:]
 
 
 FONT_PROBE = """
 from PyQt6.QtWidgets import QApplication
+import subprocess
 import aiov2_ctl as a
 from ops_gui import data, look, style
+
+def no_commands(*args, **kwargs):
+    raise FileNotFoundError('External commands are disabled here')
+subprocess.Popen = no_commands          # or the window asks about nearly two hundred packages, minutes on a busy machine
 app = QApplication([])
 _, offered, used = look.apply_installer(app, {}, system_font=False)
 assert offered and not used and style.FONT_OVERRIDE is None

@@ -44,7 +44,7 @@ FIXES_APT = ("cm5-backlight", "qt6-wayland")   # steps that call apt, so they ar
 
 
 class Fix:
-    """One common fix as plain data. `state` is applied/needed/n-a/info, `cls` is safe/consent/document, `command`
+    """One common fix as plain data. `state` is one of FIXES_STATES, `cls` is safe/consent/document, `command`
     is the exact command or config line that would fix it (shown, never run by the checker), `appliable` says
     whether the apply path can carry it out."""
     __slots__ = ("name", "title", "cls", "state", "risk", "command", "detail", "appliable")
@@ -288,7 +288,7 @@ def fix_eeprom_poweroff(eeprom_config_text: str | None, available: bool | None =
     if available is None:
         available = bool(eeprom_config_text) or rpi_eeprom_available()
     if not available:
-        return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "n-a", "none",
+        return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "n/a", "none",
                    detail=RPI_EEPROM_UNAVAILABLE)
     return Fix("eeprom-poweroff", "EEPROM POWER_OFF_ON_HALT", "consent", "needed",
                "medium: rewrites the bootloader EEPROM; backed up first, applied only when named with --only",
