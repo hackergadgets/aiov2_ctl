@@ -485,7 +485,8 @@ aiov2_ctl --features --json                # the same as data
 aiov2_ctl --install --dry-run              # the plan, in plain words; changes nothing and needs no root
 sudo aiov2_ctl --install                   # a new machine: the usual set. One already set up: what it has, brought up to date
 sudo aiov2_ctl --install --all             # every public feature, including the IGA browser and the security tools
-sudo aiov2_ctl --install --only core,tray  # just these (and what they need)
+sudo aiov2_ctl --install --only core       # the smallest install: the command line and the rails
+sudo aiov2_ctl --install --only core,tray  # the same with the tray
 sudo aiov2_ctl --install --without app,console
 sudo aiov2_ctl --install --pick            # tick the features you want on screen, then see the plan
 sudo aiov2_ctl --install --yes             # do not ask; needed when there is no terminal to ask on

@@ -12,6 +12,7 @@ The installer:
 Which section you need:
 
 - A new install: start at step 1.
+- Only the rails and the command line, with or without the tray: [The smallest install](#the-smallest-install).
 - You have the HackerGadgets version from before: [Coming from the original](#coming-from-the-original-aiov2_ctl).
 - You have my fork, `AceMedia/aiov2_ctl`: [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
 - No AIO board: the same steps work. See [Without the AIO Board](Without-the-AIO-Board).
@@ -40,6 +41,22 @@ sh install.sh --dry-run
 ```
 
 On a fresh system, `sh install.sh` and `aiov2-ctl-setup` select all public features except the optional IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools), the amateur radio programs and companion USB permissions. Running either again keeps the recorded selection, including IGA if previously chosen. Use `--pick` to choose features, `--only` for a specific list or `--all` to include every public feature, including IGA.
+
+### The smallest install
+
+You do not need the Ops app or the radio tools. For the command line and the rails only:
+
+```bash
+sh install.sh --only core
+```
+
+With the tray as well:
+
+```bash
+sh install.sh --only core,tray
+```
+
+Add more later with `aiov2_ctl --installer`, or `sudo aiov2_ctl --install --pick` in a terminal.
 
 ## 2. Choose the features
 
@@ -276,13 +293,19 @@ press it once, but it finishes in two steps, with a gap in the middle where noth
 
 1. **The download.** A terminal opens, downloads this version and closes. The tray you already have keeps working, and
    its rail switches still do what they did. Nothing tells you there is more to do, because the old tray does not know.
-2. **The finish.** The next time you log in, restart, or open **AIO v2 Controller** from the menu, a window opens by
-   itself: *Your update has been downloaded. This finishes installing it.* To see it straight away, open
-   **AIO v2 Controller** when the terminal has closed. Changing a rail under **Rails on boot** in the old tray, or
-   running a command such as `aiov2_ctl --status` in a terminal on the desktop, opens it too.
-3. The window checks what was downloaded, so it needs the network. It asks for your password if your system needs one,
-   downloads the packages, and installs the usual set: the Ops app, its console and what they need. A download of
-   100 MB or more asks first. It then swaps the old tray for the new one.
+2. **The choice.** Open **AIO v2 Controller** from the menu when the terminal has closed, or log in again, and the
+   installer opens by itself. Changing a rail under **Rails on boot** in the old tray, or running a command such as
+   `aiov2_ctl --status` in a terminal on the desktop, opens it too. Only what you already had is ticked:
+   - the controller and command line
+   - the tray
+   - the tray's login entry, if it was on
+
+Everything else is optional, the Ops app included. Leave the ticks as they are to update only what you had, or tick
+more. Then press **Next** and **Install**. Nothing is installed until you press **Install**.
+
+The installer checks what was downloaded, so it needs the network. It asks for your password if your system needs one,
+and downloads the packages for what you ticked. Anything of 100 MB or more asks first. It then swaps the old tray for
+the new one.
 
 These are kept:
 
@@ -290,19 +313,28 @@ These are kept:
 - your choice for Meshtastic at boot
 - the tray's login entry
 
-The window opens by itself once. If you closed it, it could not finish, or you use the uConsole over SSH, run this as
-yourself, without `sudo`:
+Closing the window before you press **Install** changes nothing, and it is offered again next time.
+
+In a terminal or over SSH, run this as yourself, without `sudo`. It finishes the update with only what the original had:
 
 ```bash
 aiov2_ctl --update
+```
+
+You can add more whenever you like, in a window or in a terminal:
+
+```bash
+aiov2_ctl --installer
+sudo aiov2_ctl --install --pick
 ```
 
 `aiov2_ctl --update-status` says whether anything is left to do. If packages were cut off half way, run
 `sudo aiov2_ctl --repair` first. An edit of your own in the old checkout stops the update, and it says so. See
 [If an update was cut off](Updates-and-Channels#if-an-update-was-cut-off).
 
-Afterwards you are on the stable channel, and later updates finish in one step. Open **uConsole Ops** from the menu to
-see what is new, and **Help > What works on my kit** to see what your kit can use.
+Afterwards you are on the stable channel, and later updates finish in one step and keep the features you chose. If you
+added the Ops app, open **uConsole Ops** from the menu and press **Help > What works on my kit** to see what your kit
+can use. `aiov2_ctl --what-works` gives the same list in a terminal.
 
 ## If a feature install fails
 

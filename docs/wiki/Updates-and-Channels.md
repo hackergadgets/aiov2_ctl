@@ -10,7 +10,7 @@ aiov2_ctl --update
 
 Run it as yourself, not with `sudo`. It lists what is waiting, installs it, and keeps the features you have. A tray or ops app that is already open keeps running the old version until you restart it.
 
-Coming from the original HackerGadgets version? One press of Update in its tray is enough, but it finishes in a second step. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl). From my fork, see [Moving over from the fork](#moving-over-from-the-fork).
+Coming from the original HackerGadgets version? One press of Update in its tray is enough. Then open **AIO v2 Controller**, and the installer opens with only what you had ticked. Everything new is optional. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl). From my fork, see [Moving over from the fork](#moving-over-from-the-fork).
 
 In the ops app, Settings > Features has an Update button, and the app shows a notice with "Update now" and "Dismiss" when an update is waiting.
 
