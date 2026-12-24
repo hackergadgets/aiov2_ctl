@@ -18,7 +18,7 @@ from . import CONTROLLER_PATH
 from .common import get_git_branch, is_ssh_session
 from .config import INSTALL_RESULT_PATH, INSTALLED_PATH, load_install_meta
 from .install import (
-    UPDATE_NEXT, _checkout_directory, _run_text, close_processes, desktop_running, fetch_update_target, file_stamp, invoking_user,
+    _checkout_directory, _run_text, close_processes, desktop_running, fetch_update_target, file_stamp, invoking_user,
     is_tray_process, privileged_lock_busy, process_table, release_matches, resolve_verified_commit, run_installer,
     signed_updates_required, source_stamp, update_branch
 )
@@ -29,8 +29,8 @@ from .release_check import load_release_check
 ORIGINAL_META_KEYS = frozenset(("repo_path", "remote", "branch"))
 CARRY_ON_NAME = str(Path(".config") / "aiov2_ctl" / "carry_on.json")
 CARRY_ON_NOTICE = ("Your update has been downloaded, but not all of it is installed yet.\n"
-                   "Finish installing it with: " + UPDATE_NEXT["installer"])
-CARRY_ON_OPENING = "Your update has been downloaded. The window that is opening finishes installing it."
+                   "Choose what to install and finish with: aiov2_ctl --finish-update")
+CARRY_ON_OPENING = "Your update has been downloaded. Choose what to install in the window that is opening."
 # The original's own commands: what its menu entry, login entry and tray run, and what its owner types. Commands
 # that install, update or remove something themselves are not here.
 CARRY_ON_COMMANDS = (None, "--gui", "--status", "--power", "--watch", "--help", "-h", "--check-update", "--measure",
@@ -78,11 +78,21 @@ def carry_on_tried(home: str | Path | None = None) -> bool:
     return os.path.lexists(carry_on_path(home))
 
 
-def claim_carry_on() -> bool:
+def carry_on_later(home: str | Path | None = None) -> bool:
+    """True when the window was closed with nothing installed. Starting the tray, by hand or at login, offers it again."""
+    try:
+        return json.loads(carry_on_path(home).read_text(encoding="utf-8")).get("outcome") == "later"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def claim_carry_on(again: bool = False) -> bool:
     """Take the one try there is. False when it has been used, or cannot be written down: a try that cannot be
-    remembered could come back at every login."""
+    remembered could come back with every command. `again`: a person asked for another."""
     path = carry_on_path()
     try:
+        if again or carry_on_later():
+            path.unlink(missing_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "x", encoding="utf-8") as stream:
             json.dump({"outcome": "started", "when": time.time()}, stream)
@@ -157,7 +167,7 @@ def carry_on_from(arg: str | None, rest: Sequence[str], popen: Callable[..., obj
         return "opened" if switching and open_for_tray_owner(popen) else ""
     if not handover_waiting():
         return ""
-    if can_open_window() and not carry_on_tried():
+    if can_open_window() and (not carry_on_tried() or (arg == "--gui" and carry_on_later())):
         try:
             popen(carry_on_argv(), start_new_session=True, stdin=subprocess.DEVNULL,
                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -232,8 +242,9 @@ def carry_on_finished(ok: bool, replace: Callable[[], object] = replace_trays) -
 
 
 def carry_on_command(args: Sequence[str] = (), window: Callable[..., int] = run_installer) -> int:
-    """aiov2_ctl --carry-on: the window that finishes the original's update. It is opened by carry_on_from."""
-    if args:
+    """aiov2_ctl --carry-on [--again]: the window that finishes the original's update. It is opened by carry_on_from,
+    and with --again by the tray's Finish now."""
+    if list(args) not in ([], ["--again"]):
         print("Usage: aiov2_ctl --carry-on")
         return 2
     if os.geteuid() == 0:
@@ -242,10 +253,19 @@ def carry_on_command(args: Sequence[str] = (), window: Callable[..., int] = run_
     if not handover_waiting():
         print("There is no update from the original aiov2_ctl to finish. See: aiov2_ctl --update-status")
         return 0
-    if not can_open_window() or not claim_carry_on():
+    if not can_open_window() or not claim_carry_on(bool(args)):
         print(CARRY_ON_NOTICE)
         return 1
     meta: Mapping[str, Any] = load_install_meta()
     repo = _checkout_directory(meta["repo_path"])
     branch = update_branch(meta, get_git_branch(repo) if repo else None)
-    return window(carry_on=(lambda: handover_problem(repo, branch), carry_on_finished))
+    ended: list[bool] = []
+
+    def done(ok: bool) -> None:
+        ended.append(ok)
+        carry_on_finished(ok)
+
+    code = window(carry_on=(lambda: handover_problem(repo, branch), done))
+    if not ended:
+        note_carry_on("later")          # closed before anything was installed
+    return code

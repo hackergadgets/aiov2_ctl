@@ -17,7 +17,7 @@ from .desktop import (
 )
 from .devices import companions_summary_line
 from .gpio import GpioController, usb_rail_on_guarded
-from .handover import CARRY_ON_NOTICE, handover_waiting, other_trays
+from .handover import CARRY_ON_NOTICE, carry_on_argv, handover_waiting, other_trays
 from .install import (
     FINISH_ASKED_PATH, FINISH_PROMPT, NVME_FIRST_BOOT_ORDER, PENDING_NOTICE, SD_FIRST_BOOT_ORDER, UNFINISHED_NOTICE,
     check_update_available, close_processes, file_stamp, finish_prompt_due, get_boot_order, installer_window_open,
@@ -839,7 +839,8 @@ def run_gui() -> None:
         box.exec()
         watch.stop()
         if box.clickedButton() is now and handover_waiting():
-            run_update()                # the original's update again: the whole install, which its window did not finish
+            subprocess.Popen([*carry_on_argv(), "--again"], start_new_session=True,      # the original's update
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif box.clickedButton() is now and update_is_unfinished() and not installer_window_open():
             subprocess.Popen([INSTALLED_PATH, "--installer"], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -1,8 +1,8 @@
 """The whole jump from the original aiov2_ctl, with its own code doing its half, in a folder of its own.
 
 Every system path in both programs is moved under a temporary folder and sudo, systemctl and pinctrl are stand-ins,
-so nothing here can reach the computer it runs on. The one thing that is not real is the installer at the end: a
-recorder takes its place and writes the record a finished install leaves."""
+so nothing here can reach the computer it runs on. Two things are not real: the person, whose presses of Next and
+Install come from a timer, and the installer at the end, where a recorder writes the record a finished install leaves."""
 import getpass
 import json
 import os
@@ -137,6 +137,28 @@ def device(tmp_path):
         os.kill(pid, signal.SIGKILL)
 
 
+PERSON = '''
+_window = build_installer_window
+
+
+def build_installer_window(*args, **kw):
+    from PyQt6.QtCore import QTimer
+    window = _window(*args, **kw)
+    hand = QTimer(window)
+
+    def press():
+        page = window.stack.currentIndex()
+        if window.finishing and page == 0:
+            window.next_button.click()
+        elif page == 1 and window.go_button.isEnabled():
+            window.go_button.click()
+    hand.timeout.connect(press)
+    hand.start(200)
+    return window
+
+'''
+
+
 def publish(device):
     """This working copy, as one fast-forward of the original's main."""
     head = git(ROOT, "rev-parse", "HEAD").strip()
@@ -145,7 +167,7 @@ def publish(device):
     assert text.count(main) == 1
     # What apt says about this computer has no place in a rehearsal.
     text = text.replace(main, '\ndef plan_package_preview(plan, state):\n    return {"errors": [], "notes": [], "token": "t", '
-                              '"risk": False, "transactions": [], "unavailable": [], "downloads": {}}\n\n' + main)
+                              '"risk": False, "transactions": [], "unavailable": [], "downloads": {}}\n\n' + PERSON + main)
     blob = git(device.bare, "hash-object", "-w", "--stdin", stdin=text).strip()
     index = {"GIT_INDEX_FILE": str(device.bare / "rehearsal-index")}
     git(device.bare, "read-tree", head, env=index)
@@ -197,8 +219,8 @@ def test_one_press_of_update_in_the_original_ends_in_a_finished_install(device):
         assert device.outcome() == "done"
         installs = device.calls("--whole")
         assert len(installs) == 1
-        for feature in ("core", "tray", "app", "console", "gps", "mesh"):
-            assert feature in installs[0].split("--only ")[1].split()[0].split(",")
+        chosen = installs[0].split("--keep ")[1].split()[0].split(",")
+        assert {"core", "tray"} <= set(chosen) and not {"app", "console"} & set(chosen)       # what was here, no more
         tray.wait(timeout=20)                                                 # closed, and a fresh one in its place
         while not device.processes("--gui") and time.monotonic() < until:
             time.sleep(0.1)

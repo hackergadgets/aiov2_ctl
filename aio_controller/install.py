@@ -6383,7 +6383,13 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     state = install_state(euid=euid) if state is None else state
     # Re-running either wrapper honours recorded choices and legacy feature markers.
     fresh_bootstrap = opts.get("bootstrap") and not recorded_features(meta, state) and not features_in_place(state)
-    if (not fresh_bootstrap and opts["only"] is None and not opts["all"]
+    # The first time, with a person there and nothing chosen on the command line, they choose from the list.
+    first = nothing_chosen_yet(meta)
+    if (first and interactive and not opts["yes"] and not opts["dry_run"] and opts["only"] is None and not opts["all"]
+            and not opts["without"] and not opts.get("repair")):
+        opts["pick"] = True
+        selected, _ = plain_selection(meta, state)
+    elif (not fresh_bootstrap and opts["only"] is None and not opts["all"]
             and not opts["without"] and not opts.get("repair")):
         selected, left = plain_selection(meta, state)
         if left:
@@ -6403,6 +6409,9 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         if selected is None:
             say("Nothing was chosen and nothing was changed.")
             return 0
+        if first and execute is run_install and not opts["dry_run"] and apply_changes(selected, recorded_features(meta, state))["remove"]:
+            # Something the original put here was unticked. That is taken away first, then the rest goes in.
+            return apply_command(["--keep", ",".join(selected), "--whole"])
     plan = install_plan(selected, facts, state)
     if read_here and execute is run_install and not opts["dry_run"]:
         try:
@@ -6460,7 +6469,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     keep = set(recorded_features(meta, state)) | (set(selected) - set(refused))
     # Even --all can omit a recorded hidden feature. A partial selection must never
     # replace the full recovery journal or advance its completion fingerprint.
-    full_install = (opts["only"] is None or opts["whole"]) and not opts.get("pick") and keep.issubset(selected)
+    full_install = (opts["only"] is None or opts["whole"]) and (first or not opts.get("pick")) and keep.issubset(selected)
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep],
            "requested": list(selected), "full_install": full_install}
@@ -6634,22 +6643,26 @@ def recorded_features(meta: Mapping[str, Any] | None, state: Mapping[str, Any]) 
     listed = (meta or {}).get("features")
     if isinstance(listed, list):
         return [k for k in feature_keys() if k in listed]
-    return features_in_place(state)
+    # A feature told by its package alone counts only with what it needs: readsb is not a wish for the SDR programs.
+    found = features_in_place(state)
+    return [k for k in found if k in FEATURE_MARKERS or set(resolve_features([k])) <= set(found)]
+
+
+def nothing_chosen_yet(meta: Mapping[str, Any] | None) -> bool:
+    """True on a new machine and on one the original set up: nobody has chosen features here before."""
+    return not isinstance((meta or {}).get("features"), list)
 
 
 def plain_selection(meta: Mapping[str, Any] | None, state: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     """What `--install` with no choice installs, and which usual features that leaves alone.
 
     With a record of what is installed it keeps to that, so an update never brings back something that was
-    removed. With no record (a new machine, or one set up by a version from before installs were recorded) it
-    is the usual set and whatever is already in place."""
+    removed. A machine set up by a version from before installs were recorded keeps to what it has too: more is
+    the person's own choice. A new machine gets the usual set."""
     listed = (meta or {}).get("features")
-    if isinstance(listed, list) and listed:
-        chosen = set(resolve_features([k for k in feature_keys() if k in listed]))
-        left = [k for k in default_features() if k not in chosen]
-    else:
-        chosen = set(resolve_features(default_features())) | set(resolve_features(features_in_place(state)))
-        left = []
+    here = [k for k in feature_keys() if k in listed] if isinstance(listed, list) and listed else recorded_features({}, state)
+    chosen = set(resolve_features(here or default_features()))
+    left = [k for k in default_features() if k not in chosen]
     return [k for k in feature_keys() if k in chosen], left
 
 
@@ -7119,9 +7132,10 @@ def update_install_command(run: Callable[[list[str]], int] = install_call, say: 
 
 
 def finish_update(two_steps: bool, run: Callable[[list[str]], int] = install_call, trusted: bool | None = None,
-                  say: InstallerSay = print, lead: Sequence[str] | None = None, commit: str | None = None) -> int:
+                  say: InstallerSay = print, lead: Sequence[str] | None = None, commit: str | None = None,
+                  choose: bool = False) -> int:
     """Run the root half of an update. Returns an exit code. `commit` pins the reviewed revision so the root
-    half installs only from a tree exported from it."""
+    half installs only from a tree exported from it. `choose` lets the person at the terminal pick the features."""
     trusted = is_trusted_file(INSTALLED_PATH) if trusted is None else trusted
     if not trusted:
         # Not installed yet, so there is no root-owned copy to run: install from here, as before.
@@ -7136,6 +7150,8 @@ def finish_update(two_steps: bool, run: Callable[[list[str]], int] = install_cal
     python3 = "/usr/bin/python3"  # Ignore virtual environments on PATH.
     sys.stdout.flush()
     for cmd in update_commands(python3, INSTALLED_PATH, two_steps, lead, commit):
+        if choose and not two_steps:
+            cmd = [word for word in cmd if word != "--yes"]
         if run(cmd) != 0:
             say("\nThe update stopped here. Finish it with: aiov2_ctl --finish-update")
             return 1
@@ -7896,16 +7912,20 @@ def finish_update_command(args: Sequence[str] = (), ask: Callable[[str], str] = 
     if state == "program":
         # The checkout holds new code. That goes in by the checked path only, which needs the network.
         return update_self(confirmed=yes)
-    if not yes:
+    choose = not yes and sys.stdin.isatty() and nothing_chosen_yet(load_install_meta())
+    if not yes and not choose:
         if not sys.stdin.isatty():
             print("Finish the update with: aiov2_ctl --finish-update --yes")
             return 1
         if ask("Run the installer now, as root, to finish the update? [y/N]: ").strip().lower() not in ("y", "yes"):
             print("Left as it is.")
             return 0
-    code = finish_update(two_steps=False)
+    code = finish_update(two_steps=False, choose=choose)
     if code:
         return code
+    if choose and pending_update():
+        print("\nLeft as it is. Choose and finish later with: aiov2_ctl --finish-update")
+        return 0
     if pending_update():
         print("\nThe installer ran, but the update still reads as unfinished. See: aiov2_ctl --update-status")
         return 1
@@ -8902,6 +8922,8 @@ def parse_apply_args(args: Iterable[str]) -> dict[str, list[str] | bool | str | 
             i += 1
         elif arg == "--purge-browser-profile":
             opts["purge_browser_profile"] = True
+        elif arg == "--whole":
+            opts["whole"] = True      # finishing an update: recorded as a complete install
         elif re.fullmatch(r"--approve-plan=[0-9a-f]{64}", arg):
             opts["approve_plan"] = arg[15:]
         elif arg == "--dry-run":
@@ -8972,6 +8994,8 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
         flags.append("--approve-plan=" + approved)
     if opts.get("allow_download"):
         flags += ["--allow-download", ",".join(opts["allow_download"])]
+    if opts.get("whole"):
+        flags.append("--whole")
     return install(["--only", ",".join(changes["install"]), *flags])
 
 
@@ -8993,8 +9017,7 @@ def installer_arguments(mode: str, keys: Iterable[str] = ()) -> list[str]:
     if mode == "repair":
         return ["--repair", "--yes"]
     if mode == "finish":
-        # An install of its own and not --apply, so that it is recorded as complete and nothing is removed.
-        return ["--install", "--only", ",".join(keys), "--whole", "--yes"]
+        return ["--apply", "--keep", ",".join(keys), "--whole", "--yes"]      # whole: recorded as complete
     return ["--apply", "--keep", ",".join(keys), "--yes"]
 
 
@@ -9008,7 +9031,7 @@ def installer_argv(how: str, program: str, mode: str, keys: Iterable[str] = (), 
 def installer_command_text(mode: str, keys: Iterable[str] = ()) -> str:
     """The same thing as a person would type it, for when the window cannot get root itself."""
     if mode == "finish":
-        return "aiov2_ctl --update"
+        return "aiov2_ctl --finish-update"
     return "sudo aiov2_ctl " + " ".join(installer_arguments(mode, keys)[:-1])
 
 
@@ -9046,6 +9069,8 @@ def installer_summary(picker: FeaturePicker, state: Mapping[str, Any], recorded:
     return text
 
 
+CARRY_ON_CHOICE = ("What you already had is ticked. Leave it like that to update only that, or tick anything else you "
+                   "want. Nothing is installed until you press Install.")
 INSTALLER_STEPS = ("Choose", "Review", "Install", "Done", "Extras")
 INSTALLER_KEY_PADDING = 56          # clear space either side of a key's words, in total, on a full key
 INSTALLER_SMALL_KEY_PADDING = 40    # and on a small one, such as "Show details"
@@ -9257,6 +9282,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.picker = FeaturePicker(recorded_features(load_install_meta() or {}, state) or None, state, facts)
             self.mode = "install"
             self.process = None
+            self.finishing = False                 # finishing the original's update, which nobody has chosen for yet
             self.carry_check: Callable[[], str] | None = None
             self.carry_done: Callable[[bool], None] | None = None
             self.boxes, self.notes = {}, {}
@@ -9350,9 +9376,9 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
         def choose_page(self) -> QWidget:
             page = QWidget()
             col = QVBoxLayout(page)
-            head = QLabel("Choose what to install")
-            head.setObjectName("heading")
-            col.addWidget(head)
+            self.choose_head = QLabel("Choose what to install")
+            self.choose_head.setObjectName("heading")
+            col.addWidget(self.choose_head)
             inner = QWidget()
             grid = QGridLayout(inner)
             grid.setColumnStretch(0, 1)
@@ -9406,7 +9432,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.next_button.setObjectName("next")
             self.tone(self.next_button, "go")
             self.next_button.setDefault(True)
-            self.next_button.clicked.connect(lambda: self.show_plan("install"))
+            self.next_button.clicked.connect(lambda: self.show_plan("finish" if self.finishing else "install"))
             keys.addWidget(self.next_button)
             col.addLayout(keys)
             return page
@@ -9495,7 +9521,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 lead = format_repair(self.chosen, self.state)
             else:
                 self.chosen = self.picker.selected()
-                gone = [] if mode == "finish" else apply_changes(self.chosen, self.recorded)["remove"]
+                gone = apply_changes(self.chosen, self.recorded)["remove"]
                 self.purge_browser_profile.setVisible("browser" in gone)
                 lead = format_uninstall_plan(uninstall_plan(gone, self.state), gone) + chr(10) if gone else ""
             plan = install_plan(self.chosen, self.facts, self.state)
@@ -9560,44 +9586,17 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 self.plan = report.get("plan", self.plan)
                 self.downloads = big_downloads(self.plan, report)
                 self.go_button.setEnabled(self.how is not None)
-            if self.mode == "finish":
-                self.carry_on_with(report)
+                self.risky = bool(report.get("risk"))
 
-        # -- finishing the original's update: the same pages, with nobody asked to press anything
+        # -- finishing the original's update: the same pages, starting from what is here already
         def carry_on(self, check: Callable[[], str], done: Callable[[bool], None]) -> None:
-            """Install the usual set and whatever is here already, by itself. `check` says why not to, and `done`
-            is told how it ended."""
-            self.carry_check, self.carry_done = check, done
-            self.picker = FeaturePicker(plain_selection({}, self.state)[0], self.state, self.facts)
+            """Let the person choose, with only what the original had ticked. Nothing is installed until they press
+            Install. `check` says why the download must not be installed, and `done` is told how it ended."""
+            self.finishing, self.carry_check, self.carry_done = True, check, done
+            self.picker.choose(plain_selection({}, self.state)[0], CARRY_ON_CHOICE)
+            self.choose_head.setText("Your update is here. Choose what to install")
+            self.repair_button.hide()
             self.show_ticks()
-            self.show_plan("finish")
-            self.carry_wait()
-
-        def carry_wait(self) -> None:
-            """The running page, before there is anything running."""
-            self.run_head.setText("Finishing your update")
-            self.stage_label.setText("Your update has been downloaded. This finishes installing it.")
-            self.done_label.setText("Checking what was downloaded and what is needed. This can take a minute."
-                                    + (" You will be asked for your password once." if self.how == "pkexec" else ""))
-            for button in (self.again_button, self.close_button, self.extras_button):
-                button.setEnabled(False)
-            self.show_step(2)
-            self.stack.setCurrentIndex(2)
-
-        def carry_on_with(self, report: Mapping[str, Any]) -> None:
-            """The plan is ready: go on with it, or say why not."""
-            if report["errors"] or self.how is None:
-                self.log.setPlainText("\n".join(report["errors"] or [self.how_label.text()]))
-                self.finished(1)
-            elif report.get("risk"):
-                # Protected packages or removals always need a person's own yes.
-                self.how_label.setText("This one needs your yes, because of the changes listed above. "
-                                       + self.how_label.text())
-                self.show_step(1)
-                self.stack.setCurrentIndex(1)
-                self.place_focus()
-            else:
-                self.start()
 
         # -- page 3: doing it
         def run_page(self) -> QWidget:
@@ -9673,15 +9672,11 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             """Untick it, and show the plan again without it. Nothing has been changed yet."""
             if self.mode == "repair" or item["key"] not in self.picker.ticked:
                 self.how_label.setText(f"{item['title']} was not downloaded, so nothing was changed.")
-                if self.mode == "finish":
-                    self.finished(1)
                 return
             self.picker.toggle(item["key"])
             self.show_ticks()
             self.show_plan(self.mode)
             self.how_label.setText(f"{item['title']} was left out. " + self.how_label.text())
-            if self.mode == "finish":
-                self.carry_wait()
 
         def start(self) -> None:
             argv = installer_argv(self.how, self.program, self.mode, self.chosen)
@@ -9691,9 +9686,9 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                 if not self.agree_to_download(item):
                     self.leave_out(item)
                     return
-            # Root refreshes old package lists first, which changes the token. With nobody to approve it again, only
-            # a plan that was approved by hand is held to it: root still refuses protected changes without one.
-            if self.mode != "finish" or self.stack.currentIndex() == 1:
+            # Root refreshes old package lists first, which changes the token. The original never kept the lists fresh,
+            # so finishing its update is held to it only for protected changes: root refuses those without one.
+            if self.mode != "finish" or self.risky:
                 argv.append("--approve-plan=" + self.approval)
             if self.downloads:
                 argv += ["--allow-download", ",".join(item["key"] for item in self.downloads)]
@@ -9758,6 +9753,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
             self.close_button.setFocus()
             self.show_step(3)
             if self.mode == "finish" and self.carry_done is not None:
+                self.finishing = self.finishing and not ok
                 self.carry_done(ok)
 
         def open_extras(self) -> None:
@@ -9798,7 +9794,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
 def run_installer(extras: bool = False,
                   carry_on: tuple[Callable[[], str], Callable[[bool], None]] | None = None) -> int:
     """aiov2_ctl --installer, or with `extras` its last step on its own, or with `carry_on` (what to check first,
-    what to call at the end) finishing the original's update by itself. Returns an exit code."""
+    what to call at the end) finishing the original's update. Returns an exit code."""
     if os.geteuid() == 0:
         print("Run the installer window as yourself, not as root: it asks for root when it installs.")
         return 1
@@ -10311,7 +10307,8 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
                     return 1
                 if not release_matches(repo, branch, commit):
                     return 1
-            if not confirmed:
+            choose = not confirmed and not pulled and sys.stdin.isatty() and nothing_chosen_yet(load_install_meta())
+            if not confirmed and not choose:
                 if not sys.stdin.isatty():
                     print(f"Finish the update with: {later}")
                     return 1
@@ -10322,7 +10319,7 @@ def _update_self_locked(repo: str, branch: str, confirmed: bool, expected_target
             if commit and not release_starts(repo, branch, commit):
                 return 1
             report_and_disable_mesh_autostart_if_default("Meshtastic boot config status:")
-            code = finish_update(two_steps=pulled, commit=commit)
+            code = finish_update(two_steps=pulled, commit=commit, choose=choose)
             if code == 0:
                 clear_update_mark(repo)
             return code

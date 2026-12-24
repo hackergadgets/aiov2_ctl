@@ -952,7 +952,7 @@ class CommandTests(unittest.TestCase):
             asked.append(prompt)
             return answer
         code = a.install_command(args, facts=ALL_THERE, state=state(), execute=execute, ask=ask, isatty=isatty,
-                                 euid=euid, say=said.append)
+                                 euid=euid, say=said.append, pick=lambda picker, *_: picker.selected())
         return code, "\n".join(said), asked, ran
 
     def test_a_dry_run_prints_the_plan_changes_nothing_and_needs_no_root(self):
@@ -2165,13 +2165,12 @@ class PlainInstallTests(unittest.TestCase):
     def test_a_record_that_misses_what_a_feature_needs_gets_it(self):
         self.assertEqual(a.plain_selection({"features": ["adsb"]}, state())[0], ["core", "sdr", "adsb"])
 
-    def test_an_older_install_with_no_record_gets_the_usual_set_and_keeps_what_it_has(self):
+    def test_an_older_install_with_no_record_keeps_to_what_it_has(self):
         # What the project this was forked from leaves: the program, completion, the tray entry, the boot unit.
         old = state(present={"exe", "completion", "rails-unit", "desktop-entry", "autostart"}, installed={"readsb"})
         chosen, left = a.plain_selection({"repo_path": "/home/shane/aiov2_ctl", "branch": "main"}, old)
-        self.assertEqual(left, [])
-        for key in a.default_features() + ["autostart", "adsb"]:
-            self.assertIn(key, chosen)
+        self.assertEqual(chosen, ["core", "tray", "autostart"])       # readsb alone does not bring the SDR programs
+        self.assertIn("app", left)
 
     def test_an_empty_record_counts_as_none(self):
         self.assertEqual(a.plain_selection({"features": []}, state())[0], a.resolve_features(a.default_features()))

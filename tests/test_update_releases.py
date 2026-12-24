@@ -137,7 +137,7 @@ class UpdateReleaseTests(unittest.TestCase):
               patch.object(controller, "report_and_disable_mesh_autostart_if_default"),
               patch.object(controller, "finish_update", return_value=0) as finish):
             self.assertEqual(controller._update_self_locked(self.checkout, "main", True), 0)
-        finish.assert_called_once_with(two_steps=True, commit=release)
+        finish.assert_called_once_with(two_steps=True, commit=release, choose=False)
 
     def test_switch_refuses_when_a_tag_named_like_the_branch_hides_local_commits(self):
         self.git(self.origin, "commit", "--allow-empty", "-m", "Release")

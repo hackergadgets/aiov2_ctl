@@ -193,7 +193,7 @@ def test_new_code_already_in_the_checkout_is_checked_too(world, monkeypatch):
     world.finish.assert_not_called()
     world.served = world.sums()
     assert world.update() == 0
-    world.finish.assert_called_once_with(two_steps=True, commit=world.release)
+    world.finish.assert_called_once_with(two_steps=True, commit=world.release, choose=False)
 
 
 def test_channel_switch_is_refused_and_stays_where_it_was(world):

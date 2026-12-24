@@ -89,12 +89,23 @@ def test_not_while_something_is_installing_or_when_run_from_somewhere_else(devic
 
 def test_it_runs_once_only(device):
     windows = []
-    run = lambda **kw: windows.append(kw) or 0
+    run = lambda **kw: windows.append(kw) or kw["carry_on"][1](False) or 0
     assert a.carry_on_command([], run) == 0 and len(windows) == 1
     assert a.carry_on_command([], run) == 1 and len(windows) == 1
     popen = mock.Mock()
     assert a.carry_on_from("--gui", [], popen) == "told" and not popen.called
-    assert json.loads(a.carry_on_path().read_text())["outcome"] == "started"
+    assert json.loads(a.carry_on_path().read_text())["outcome"] == "failed"
+    assert a.carry_on_command(["--again"], run) == 0 and len(windows) == 2      # the tray's Finish now
+
+
+def test_a_window_closed_before_installing_is_offered_again_with_the_tray_only(device):
+    windows = []
+    run = lambda **kw: windows.append(kw) or 0
+    assert a.carry_on_command([], run) == 0 and json.loads(a.carry_on_path().read_text())["outcome"] == "later"
+    popen = mock.Mock()
+    assert a.carry_on_from("--status", [], popen) == "told" and not popen.called
+    assert a.carry_on_from("--gui", [], popen) == "opened" and popen.called
+    assert a.carry_on_command([], run) == 0 and len(windows) == 2
 
 
 def test_a_try_that_cannot_be_written_down_is_not_made(device):
@@ -108,7 +119,7 @@ def test_with_no_screen_it_says_the_one_command_and_leaves_the_window_for_later(
     monkeypatch.setattr(a.sys.stderr, "isatty", lambda: True, raising=False)
     assert a.carry_on_from("--status", [], mock.Mock()) == "told"
     said = capsys.readouterr()
-    assert said.out == "" and "Your update has been downloaded" in said.err and a.UPDATE_NEXT["installer"] in said.err
+    assert said.out == "" and "Your update has been downloaded" in said.err and "aiov2_ctl --finish-update" in said.err
     assert not a.carry_on_tried()
 
 
@@ -310,13 +321,27 @@ def window(device, monkeypatch, tmp_path):
     seen.win = a.build_installer_window(state=dict(STATE), facts={"aio_board": True, "internal_card": False,
                                                                   "flipper": False, "desktop": True}, how="sudo")
 
-    def run(problem=""):
-        seen.win.carry_on(lambda: problem, seen.ended.append)
-        assert seen.win.stack.currentIndex() == 2 and "Your update has been downloaded" in seen.win.stage_label.text()
+    def pump(ready):
         until = time.monotonic() + 20
-        while not seen.ended and time.monotonic() < until and seen.win.stack.currentIndex() == 2:
+        while not ready() and time.monotonic() < until:
             app.processEvents()
             time.sleep(0.01)
+        assert ready()
+
+    def run(problem="", tick=(), install=True):
+        win = seen.win
+        win.carry_on(lambda: problem, seen.ended.append)
+        assert win.stack.currentIndex() == 0 and not seen.argv.exists()
+        for key in tick:
+            win.toggle(key)
+        got = []
+        win.preview_finished.connect(lambda *_: got.append(1))
+        win.next_button.click()
+        pump(lambda: got)
+        assert win.stack.currentIndex() == 1 and not seen.argv.exists()
+        if install:
+            win.go_button.click()
+            pump(lambda: seen.ended or win.stack.currentIndex() != 2)
         return seen
     seen.run = run
     yield seen
@@ -324,33 +349,52 @@ def window(device, monkeypatch, tmp_path):
     app.processEvents()
 
 
-def test_the_window_installs_the_usual_set_by_itself_and_keeps_what_was_here(window):
+def test_the_window_starts_from_what_was_here_and_installs_only_that(window):
     window.run()
     assert window.ended == [True]
     argv = window.argv.read_text().split()
-    keys = argv[2].split(",")
-    assert argv[:2] == ["--install", "--only"] and argv[3:] == ["--whole", "--yes"]
-    assert set(a.default_features()) <= set(keys) and "autostart" in keys
-    assert "Your settings were kept" in window.win.done_label.text()
+    assert argv[:2] == ["--apply", "--keep"] and argv[3:] == ["--whole", "--yes"]
+    assert argv[2].split(",") == a.recorded_features({}, STATE)
+    assert "tray" in argv[2] and not {"app", "console"} & set(argv[2].split(","))
+    assert "Your settings were kept" in window.win.done_label.text() and not window.win.finishing
 
 
-def test_a_failed_install_says_the_one_command(window, monkeypatch):
+def test_the_window_says_that_nothing_is_installed_until_it_is_asked(window):
+    window.win.carry_on(lambda: "", window.ended.append)
+    assert window.win.message.text() == a.CARRY_ON_CHOICE and window.win.repair_button.isHidden()
+    window.win.close()
+    assert not window.ended and not window.argv.exists()
+
+
+def test_what_is_ticked_goes_in_as_well(window):
+    window.run(tick=["app"])
+    assert window.ended == [True] and {"core", "tray", "app"} <= set(window.argv.read_text().split()[2].split(","))
+
+
+def test_what_the_original_put_here_can_be_left_out(window):
+    window.run(tick=["tray"], install=False)
+    assert window.win.removing and window.win.go_button.text() == "Remove and install"
+    window.win.go_button.click()
+    assert "tray" not in window.win.chosen
+
+
+def test_a_failed_install_says_the_one_command_and_can_be_tried_again(window, monkeypatch):
     monkeypatch.setenv("CODE", "1")
     window.run()
     assert window.ended == [False] and a.UPDATE_NEXT["installer"] in window.win.done_label.text()
+    assert window.win.finishing
 
 
 def test_a_failed_check_runs_nothing_as_root(window):
-    window.run("These files are not the ones that were published.")
-    assert window.ended == [False] and not window.argv.exists()
-    assert "not the ones that were published" in window.win.log.toPlainText()
+    window.run("These files are not the ones that were published.", install=False)
+    assert not window.win.go_button.isEnabled() and not window.ended and not window.argv.exists()
+    assert "not the ones that were published" in window.win.plan_text.toPlainText()
 
 
-def test_protected_changes_wait_for_a_person(window):
+def test_protected_changes_carry_the_plan_that_was_agreed_to(window):
     window.report["risk"] = True
     window.run()
-    assert not window.ended and not window.argv.exists()
-    assert window.win.stack.currentIndex() == 1 and window.win.go_button.isEnabled()
+    assert "--approve-plan=t" in window.argv.read_text().split()
 
 
 def test_a_big_download_still_asks_and_no_leaves_only_that_out(window, monkeypatch):
@@ -358,9 +402,9 @@ def test_a_big_download_still_asks_and_no_leaves_only_that_out(window, monkeypat
     monkeypatch.setattr(a, "big_downloads", lambda plan, report=None: [item] if any(s["feature"] == "media" for s in plan) else [])
     asked = []
     monkeypatch.setattr(window.win, "agree_to_download", lambda which: asked.append(which["key"]) and False)
-    window.run()
-    keys = window.argv.read_text().split()[2].split(",")
-    assert asked == ["media"] and window.ended == [True] and "media" not in keys and "app" in keys
+    window.run(tick=["app", "media"])
+    assert asked == ["media"] and not window.argv.exists() and window.win.stack.currentIndex() == 1
+    assert "media" not in window.win.chosen and "app" in window.win.chosen
 
 
 def test_a_whole_list_is_a_complete_install_and_an_added_one_is_not():
@@ -381,7 +425,7 @@ def test_a_whole_install_is_recorded_as_finished(monkeypatch, flags, whole):
 def test_the_tray_with_no_screen_says_an_update_is_unfinished(device, monkeypatch, capsys):
     monkeypatch.setattr(a, "is_ssh_session", lambda: False)
     monkeypatch.setattr(a, "has_desktop_session", lambda: False)
-    for waiting, state, told in ((True, "", a.UPDATE_NEXT["installer"]), (False, "program", a.PENDING_NOTICE),
+    for waiting, state, told in ((True, "", a.CARRY_ON_NOTICE), (False, "program", a.PENDING_NOTICE),
                                  (False, "installer", a.UNFINISHED_NOTICE), (False, "", None)):
         monkeypatch.setattr(a, "handover_waiting", lambda waiting=waiting: waiting)
         monkeypatch.setattr(a, "pending_update", lambda state=state: state)
@@ -393,4 +437,51 @@ def test_the_tray_with_no_screen_says_an_update_is_unfinished(device, monkeypatc
 
 def test_the_notice_and_the_status_name_the_same_command(device):
     state = a.pending_update()
-    assert a.handover_waiting() and a.UPDATE_NEXT[state] in a.CARRY_ON_NOTICE
+    assert a.handover_waiting() and a.UPDATE_NEXT[state].removesuffix(" --yes") in a.CARRY_ON_NOTICE
+
+
+@pytest.mark.parametrize(("tty", "args", "words"), [(True, [], False), (True, ["--yes"], True)])
+def test_finishing_in_a_terminal_lets_the_person_choose(device, monkeypatch, tty, args, words):
+    ran = []
+    monkeypatch.setattr(a.sys.stdin, "isatty", lambda: tty, raising=False)
+    monkeypatch.setattr(a, "privileged_lock_busy", lambda: False)
+    monkeypatch.setattr(a, "is_trusted_file", lambda path: True)
+    monkeypatch.setattr(a, "install_call", lambda cmd: ran.append(cmd) or 0)
+    real = a.finish_update
+    monkeypatch.setattr(a, "finish_update", lambda **kw: real(run=a.install_call, **kw))
+    a.finish_update_command(args, ask=lambda _: pytest.fail("asked twice"))
+    assert len(ran) == 1 and "--install" in ran[0] and ("--yes" in ran[0]) is words
+
+
+FRESH = dict(STATE, present=set(), installed=set())
+
+
+def first_install(monkeypatch, args, state, tty=True, chosen=None, meta=None):
+    seen = SimpleNamespace(offered=None, ran=[])
+    monkeypatch.setattr(a, "load_install_meta", lambda: meta)
+
+    def pick(picker, *_):
+        seen.offered = picker.selected()
+        return chosen or picker.selected()
+    seen.code = a.install_command(args, facts={}, state=dict(state), euid=0, isatty=tty, say=lambda _: None, ask=lambda _: "y",
+                                  pick=pick, execute=lambda plan, ctx, say: seen.ran.append(ctx) or [])
+    return seen
+
+
+@pytest.mark.parametrize("args", [[], ["--bootstrap"]])
+def test_a_first_install_in_a_terminal_opens_on_the_list(monkeypatch, args):
+    seen = first_install(monkeypatch, args, FRESH, chosen=["core"])
+    assert set(seen.offered) == set(a.default_features())
+    assert seen.ran[0]["requested"] == ["core"] and seen.ran[0]["full_install"] is True
+
+
+def test_the_originals_owner_is_offered_what_they_have(monkeypatch):
+    seen = first_install(monkeypatch, [], STATE, meta=dict(OLD_META))
+    assert seen.offered == a.recorded_features({}, STATE) and seen.ran[0]["full_install"] is True
+
+
+@pytest.mark.parametrize(("args", "meta"), [(["--bootstrap", "--yes"], None), (["--only", "core"], None),
+                                            ([], {"features": ["core"]})])
+def test_the_list_is_not_forced_on_anybody_who_has_chosen(monkeypatch, args, meta):
+    seen = first_install(monkeypatch, args, FRESH, meta=meta)
+    assert seen.offered is None and seen.ran

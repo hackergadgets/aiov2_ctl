@@ -112,7 +112,7 @@ def test_finish_with_yes_runs_the_installer_once_and_reports(monkeypatch, capsys
     monkeypatch.setattr(a, "finish_update", lambda **kw: calls.append(kw) or 0)
     monkeypatch.setattr(a, "gather_update_report", lambda: a.update_report("", None, None, None, False, False, None, ["app"]))
     assert a.finish_update_command(["--yes"], ask=lambda _: pytest.fail("must not ask")) == 0
-    assert calls == [{"two_steps": False}]
+    assert calls == [{"two_steps": False, "choose": False}]
     out = capsys.readouterr().out
     assert "Update finished." in out and "the Ops app" in out
 

@@ -1,9 +1,11 @@
 #!/bin/sh
 # Bootstrap for a fresh uConsole: fetch this tool and review the installation plan.
 #
-#   sh install.sh                      keep your selection, or start with public features except IGA,
+#   sh install.sh                      the first time, choose what to install from a list; after that, bring
+#                                      what you chose up to date
+#   sh install.sh --only core          the smallest install: the command line and the rails
+#   sh install.sh --yes                ask nothing: keep your selection, or start with public features except IGA,
 #                                      the security tools, amateur radio programs and companion USB permissions
-#   sh install.sh --yes                accept that plan without asking
 #   sh install.sh --dry-run            show the plan and change nothing (no root needed)
 #   sh install.sh --all                install all public features, including IGA
 #   sh install.sh --only core,tray     any flags are passed on to: aiov2_ctl --install
@@ -290,7 +292,7 @@ if [ "$dry" -eq 1 ]; then
     exit $?
 fi
 printf 'About to run as root: sudo python3 %s --install %s\n' "$file" "$*"
-printf 'It prints its plan and asks before changing anything.\n\n'
+printf 'It shows what it will do and asks before changing anything.\n\n'
 sudo python3 "$file" --install "$@" && {
     # On a successful install, surface the common uConsole fixes without applying any: just say how many
     # there are and how to see them. Nothing here changes the system.
