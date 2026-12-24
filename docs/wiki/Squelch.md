@@ -183,12 +183,12 @@ Use `--quiet` to keep one test silent. See [Reporting Problems](Reporting-Proble
 
 Press **F7** in the app, speak, and press it again, or hold it with [push to talk](#push-to-talk). The words go where the cursor is, including Terminal and the AI Console. It never presses Enter for you.
 
-In any other window, use `aiov2_ctl --dictate`.
+In any other window, use `aiov2_ctl --dictate`: run it once to listen and again to stop. Bind it to a key on your desktop. It needs `wtype` to type into other windows, which is in [Extras](Installation#extras-from-other-people), and recording needs `pipewire-bin`.
 
-The recording is turned into text on the uConsole and deleted straight away. Dictation and **Talk** need the speech recogniser. To add it, run this from the checkout as your normal user:
+The recording is turned into text on the uConsole and deleted straight away. Dictation and **Talk** need the speech recogniser. To add it, run this as your normal user:
 
 ```bash
-python3 -m ops_agent.transcribe --install
+aiov2_ctl --dictate setup
 ```
 
 It understands English, and is a small recogniser, so short clear phrases work best.

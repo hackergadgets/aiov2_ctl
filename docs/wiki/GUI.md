@@ -22,6 +22,8 @@ Right-clicking the tray icon opens the control menu.
 
 From here you can:
 
+- Open the Ops app or the Ops console, when they are installed
+- Choose a [kit mode](Ops-App#kit-modes) (**Kit modes**), when the Ops app is installed
 - Toggle GPIO-controlled peripherals:
   - GPS
   - LoRa
@@ -29,15 +31,15 @@ From here you can:
   - USB
 - Set which rails come on at boot (**Rails on boot**)
 - Choose the boot device, SD or NVMe first (**Boot device**)
+- Switch Wi-Fi, Bluetooth and LoRa off together, and back (**Radio silence**)
 - See, start, stop or restart `meshtasticd` and `readsb` (**App Services**)
 - See the current system power draw (battery-sourced)
 - See which companion devices are plugged in
 - Open the installer window (**Add or remove features…**)
-- See whether an update is waiting, and install it
+- See whether an update is waiting, and install it, or finish one that was cut off
 - Quit the GUI cleanly
 
-Each toggle maps directly to a GPIO pin.  
-There is no intermediate state or software abstraction; toggling is immediate.
+Each toggle maps directly to a GPIO pin. The LoRa toggle also starts and stops the mesh service, and the USB toggle goes through the [brown-out guard](Troubleshooting#the-brown-out-guard).
 
 ### Rails on boot submenu
 

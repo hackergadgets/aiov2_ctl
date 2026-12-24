@@ -37,6 +37,8 @@ The key is momentary. Releasing it, leaving the page, changing mode or losing wi
 
 The **Frame preview** page builds APRS status, CCIR selective calling, DTMF, POCSAG pager messages, Security+ and KeeLoq remote frames, and RDS for bench testing. Select a mode, enter the frequency and target, and fill in any payload. **Preview (dry run)** runs the builder and `txguard.send(dry_run=True)`, showing the result and recent audit entries. The preview works without a TX radio.
 
+`aiov2_ctl --transmit` does the same from a terminal, for FM, FSK, AFSK, RDS, signalling and remote frames. It is a dry run unless you add `--yes`, and `--dry-run` always wins. Sending from it has not been tried on the air. See `aiov2_ctl --transmit --help`.
+
 <!-- Screenshot: Frame preview showing the three checks and audit log. -->
 
 The bounded send path checks:

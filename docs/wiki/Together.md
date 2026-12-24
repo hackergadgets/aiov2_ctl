@@ -61,7 +61,7 @@ If my site ever stops taking signals, the tab says so and does not try again unt
 
 These work with no network, and nothing they use is sent anywhere.
 
-- **Nearby** finds the nearest town to my GPS position, or a place by name. Cities come with the app. **Get all towns** downloads every town and village from my site, about 12 MB, after asking.
+- **Nearby** finds the nearest town to my GPS position, or a place by name. Its **Near me** key works on the kit and sends nothing, unlike **Find me** on the Place page. Cities come with the app. **Get all towns** downloads every town and village from my site, about 12 MB, after asking.
 - **Night sky** shows the stars, constellations and Moon above the open place, or above my position. North is marked.
 - **Globe** turns slowly with the real day and night edge. It is also one of the [screensavers](Ops-App).
 - The nearest place also shows on the GPS tab's Live page, under the saved waypoints when one is selected, for the start of a walk recorded in Everything, and for the start of a wardrive or Bluetooth log chosen in **Files > Survey and wardrive logs**.

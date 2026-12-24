@@ -96,6 +96,7 @@ tabs and cycling through three full-screen states apply to the embedded browser.
 | Enter (in the address field) | Open the address |
 | Ctrl+T | New page |
 | Ctrl+W | Close page |
+| Ctrl+Shift+T | Open the last closed page again |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous IGA page (from the app's row of tabs they switch the app's tabs, as before) |
 | Ctrl+R | Reload |
 | Ctrl+F | Find in page |
@@ -165,6 +166,9 @@ In **Settings > IGA** you can choose **No search (addresses only)** (the default
 search address with `%s` where the words go, such as `https://example.org/search?q=%s`. With a search engine
 chosen, what you type goes to that engine and nowhere else.
 
+**Open address** under **Tor Browser** in Settings > IGA opens an address in a separate Tor Browser you have
+installed. If there is none, it offers the official download page. IGA itself does not use Tor.
+
 ## What is kept on the device, and where
 
 IGA's saved files are under `~/.local/share/aiov2_ctl/iga`, a folder only you can read. The standalone browser uses its own `standalone/` subfolder.
@@ -173,7 +177,7 @@ IGA's saved files are under `~/.local/share/aiov2_ctl/iga`, a folder only you ca
 | --- | --- | --- |
 | The switch | `enabled` | Written by the installer. |
 | Bookmarks | `bookmarks.json` | Readable only by you. A damaged file is treated as empty and left alone until you add a bookmark. |
-| Visited pages | `history.json` | **Off by default.** Only when **Remember visited pages** is on: up to 500 pages. **Clear history** empties it. |
+| Visited pages | `history.json` | **Off by default.** Only when **Remember visited pages** is on: up to 500 pages. **Clear history** in Settings > IGA empties it, with one key for the tab and one for the standalone window. |
 | Cookies (signed-in sessions), site storage, cache | `profile/` | Saved between runs only when **Keep site logins and data** is on and **Clear the session on exit** is off. |
 
 **Clear data now** in the menu requests cookie and HTTP cache clearing and clears IGA's history. Bookmarks

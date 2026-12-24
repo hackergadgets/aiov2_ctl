@@ -81,7 +81,7 @@ aiov2_ctl --crash [list | show N | latest | clear --yes] [--json]
 aiov2_ctl --report [--save FILE] [--issue-url]
 aiov2_ctl --app [status | restart | log [-n 200]]
 aiov2_ctl --what-works
-aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | together | all] [--yes]
+aiov2_ctl --kit-test [quick | gps | sdr | lora | usb | together | flipper | iphone | android | devices | all] [--yes] [--speak | --quiet]
 ```
 
 - `--home` is the one to reach for first: it prints the Home tiles as text - rails, battery percent, watts and
@@ -484,7 +484,7 @@ aiov2_ctl --features                       # what can be installed, what is on b
 aiov2_ctl --features --json                # the same as data
 aiov2_ctl --install --dry-run              # the plan, in plain words; changes nothing and needs no root
 sudo aiov2_ctl --install                   # a new machine: the usual set. One already set up: what it has, brought up to date
-sudo aiov2_ctl --install --all             # everything, including the aircraft receiver and tray at login
+sudo aiov2_ctl --install --all             # every public feature, including the IGA browser and the security tools
 sudo aiov2_ctl --install --only core,tray  # just these (and what they need)
 sudo aiov2_ctl --install --without app,console
 sudo aiov2_ctl --install --pick            # tick the features you want on screen, then see the plan
@@ -506,7 +506,13 @@ aiov2_ctl --update                         # run it as yourself; it asks before 
 aiov2_ctl --channel                        # which channel this is on, and what is waiting
 aiov2_ctl --channel beta                   # switch to beta, then update
 aiov2_ctl --channel stable                 # and back
+aiov2_ctl --version                        # the version, its fingerprint and the release it came from
+aiov2_ctl --extras                         # programs from other people that the app can use
+aiov2_ctl --extras kismet                  # the exact commands for one, changing nothing
+sudo aiov2_ctl --extras kismet --yes       # run them
 ```
+
+The channels are stable (`main`) and beta (`beta`). The `dev` branch is for development and is not a channel. See [The branches](Updates-and-Channels#the-branches).
 
 ## Health check
 
@@ -559,7 +565,7 @@ See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [Companion Devices](Companion
 
 For a defensive, read-only check of your own network (encryption, WPS, evil twins, exposed services), see [Network Assessment](Network-Assessment).
 
-## SDR helpers
+## SDR tools
 
 ```bash
 sudo aiov2_ctl --sdr-biastee on|off
@@ -611,6 +617,75 @@ sudo aiov2_ctl --fixes apply --only ant2 --yes # apply one consent-only fix by n
 ```
 
 `--fixes` is read only and needs no root. It checks each common fix and shows its state, its risk and the exact command or config line that would fix it, grouped as safe, consent-only or documented. The apply path touches only the safe idempotent fixes unless a consent fix is named, backs up any file it edits to `*.pre-fix`, and refuses apt steps on battery. Nothing is applied without asking. See [Common Fixes](Common-Fixes).
+
+## Every command
+
+`aiov2_ctl --help` has the options. This is the whole list, with where to read more. **sudo** marks a command that needs root to make a change.
+
+**The board and power**
+
+| Command | What it does |
+|---|---|
+| `GPS on`, `LORA off`, and so on | Switch a rail |
+| `--status`, `--power`, `--watch`, `--measure` | Read the board, now or live, or measure one rail |
+| `--home`, `--battery` | The Home tiles and the battery as text |
+| `--boot-rail`, `--boot-rails-status` (sudo to change) | Which rails come on at boot |
+| `--firmware-gpio`, `--sync-firmware-gpio` (sudo) | Set the rails earlier, from `config.txt` |
+| `--rail-check` | Whether the device behind each rail has turned up |
+| `--usb-rail-check`, `--usb-rail-mark`, `--usb-rail-clear` | The [USB brown-out guard](Troubleshooting#the-brown-out-guard) |
+| `--battery-guard`, `--brownout-check` | [Battery warnings and the safe shutdown](Power-&-Telemetry) |
+| `--battery-size`, `--battery-calibrate` (sudo) | [The battery gauge](Power-Tools#battery-size-and-calibration) |
+| `--power-report`, `--power-profile`, `--power-auto`, `--light-sleep`, `--benchmark`, `--fan` | [Power Tools](Power-Tools) |
+| `--phone-charge` | [iPhone charging over USB](#iphone-charging-over-usb) |
+| `--radio-silence` (sudo) | Wi-Fi, Bluetooth and LoRa off together, and back |
+| `--boot-device` (sudo) | Start from SD or NVMe first |
+| `--ethernet-port` (sudo) | The CM5's own Ethernet port |
+| `--rtc`, `--sync-rtc`, `--rtc-from-gps` (sudo) | The hardware clock |
+
+**The tray, the app and Squelch**
+
+| Command | What it does |
+|---|---|
+| `--gui`, `--autostart`, `--no-autostart` | [The tray](GUI) |
+| `--app`, `--mode` | The Ops app: its state, its log, and [kit modes](Ops-App#kit-modes) |
+| `--dictate`, `--dictate setup` | [Dictation](Squelch#dictation) into any window |
+| `--what-works`, `--kit-test` | What this kit can use, and the [kit test](Reporting-Problems#test-the-kit) |
+| `--crash`, `--report` | Crash reports, and the report for an issue |
+
+**Radios**
+
+| Command | What it does |
+|---|---|
+| `--decode`, `--record`, `--calibrate`, `--fm`, `--receivers` | [SDR](SDR) and [Decoders](Decoders) |
+| `--sdr-owner`, `--sdrpp-sound`, `--fix-sdr`, `--sdr-biastee` | [SDR tools](#sdr-tools) |
+| `--satpasses`, `--tiles` | [Satellites](Satellites) and [Offline Maps](Offline-Maps) |
+| `--gps-time`, `--gps-systems` | [GPS](GPS) time and satellites |
+| `--lora-owner`, `--mesh-on-boot`, `--mesh-off-boot`, `--meshcore`, `--lorawan` | [LoRa Mesh](LoRa-Mesh) and [MeshCore](MeshCore) |
+| `--transmit` | [Transmit](Transmit). A dry run unless you add `--yes` |
+
+**Networks and what is nearby**
+
+| Command | What it does |
+|---|---|
+| `--wifi`, `--wifi-listen`, `--wifi-survey`, `--wifi-monitor`, `--bt-scan` | [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) |
+| `--csi`, `--wardrive`, `--ble-adv`, `--remote-id`, `--flock` | Sensing, survey logs, Bluetooth adverts, drones and Flock cameras |
+| `--net`, `--traffic`, `--modem` | The wired network, passive traffic and a 4G modem |
+| `--assess` | [Network Assessment](Network-Assessment) |
+| `--webaccess`, `--mqtt` | [Web Access](Web-Access), and Home Assistant |
+| `--companions`, `--flipper`, `--marauder` | [Companion Devices](Companion-Devices) |
+
+**Installing and looking after it**
+
+| Command | What it does |
+|---|---|
+| `--install`, `--installer`, `--features`, `--apply`, `--repair`, `--uninstall` (sudo) | [Installation](Installation) and [Uninstall](Uninstall) |
+| `--extras` (sudo to install) | [Extras from other people](Installation#extras-from-other-people) |
+| `--update`, `--check-update`, `--update-status`, `--finish-update`, `--channel`, `--version` | [Updates and Channels](Updates-and-Channels) |
+| `--system-updates` (sudo to install) | The system's own packages |
+| `--add-apps`, `--remove-apps` (sudo) | [Applications](Applications) |
+| `--doctor`, `--fixes` | [Health Check](Health-Check) and [Common Fixes](Common-Fixes) |
+| `--setup-sudoers` (sudo) | Lets the tray make changes without a password |
+| `--help` | The full reference |
 
 ## Privileges
 

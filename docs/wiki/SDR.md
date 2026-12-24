@@ -58,7 +58,7 @@ The choices are `app`, `adsb` (`readsb`), `ais` (AIS-catcher) and `sdrpp`. The s
 
 ## In the Ops app
 
-The SDR tab is there while the SDR rail is on. The radio starts when you open the tab and is given back as soon as you leave it.
+The SDR tab is there while the SDR rail is on. The radio starts when you open the tab. It keeps playing when you move to a tab that does not need the receiver. It is given back when something else takes the receiver, when you press **Y**, when the SDR rail goes off or when you close the app.
 
 The top of the page is a spectrum with a waterfall under it and the frequency drawn over it. Click the spectrum to tune to that point. Click it, or press Tab, to give it the keyboard, and an orange border shows it has it: now the arrow keys tune. Left and right step by the same fine amount as the on-screen `<` and `>` keys (per mode, down to 500 Hz on CW), and up and down take a coarser jump for moving across a band. A shaded band over the spectrum shows the IF bandwidth, the width the receiver listens to around the frequency; drag either edge to widen or narrow it. For the single-sideband and CW modes the band sits on one side of the carrier, as those modes hear. Each mode opens at a sensible width and keeps to its own limits: about 200 kHz for broadcast WFM, 50 kHz for FM and 12.5 kHz for NFM, narrower again for the voice and CW modes. Below are rows of large keys:
 
@@ -70,10 +70,13 @@ The top of the page is a spectrum with a waterfall under it and the frequency dr
 - **RF gain.** The tuner's own gain, before anything is decoded. **Auto** lets the dongle choose, **Manual** holds a fixed gain, and **Weak** uses the maximum for faint signals such as CB. Too much gain on a strong band only adds noise.
 - **Upconverter.** For short wave with an upconverter such as the Nooelec Ham It Up (+125 MHz), or a custom offset. With it set, you tune the real frequency, for example 7.1 for 40 m.
 - **Bias-T.** See below.
+- **Decode.** Opens the [decoder menu](#decode-and-timed-captures). When the frequency you are on suits a decoder, the key shows its name with a question mark.
 
 A signal meter shows how far the tuned signal stands over the noise, in dB, with the best it has reached in brackets after it (`+12 dB over noise (peak +15)`), so a signal that came and went while you were moving an antenna still shows its best. The peak falls back after a while rather than sticking forever.
 
 The receiver runs a proper channel filter before it demodulates, so the mode you choose hears only its own channel. The demodulation runs in real time on the uConsole's own ARM core, and the sound comes out loud, at full bandwidth and without clipping.
+
+Right-click the spectrum to tune there, copy the frequency or measure the waterfall speed for 30 seconds.
 
 ### Oscillator correction (ppm)
 
@@ -81,7 +84,7 @@ Every dongle's crystal is a little off, so a station can sit a few kHz from wher
 
 - `ppm` shows the correction set now.
 - `ppm 12`, `ppm -8`, `ppm 0` set a whole-number correction by hand.
-- `cal` (or `ppm cal`) calibrates for you: tune to a strong, steady FM station first, with no upconverter, and it measures how far that carrier is off and sets the ppm to match. Run `cal` again to check the offset has shrunk.
+- `cal` (or `ppm cal`) calibrates for you: tune to a strong, steady FM station first, with no upconverter, and it measures how far that carrier is off and sets the ppm to match. Run `cal` again to check the offset has shrunk. This is bench tested.
 
 The correction stays set until you change it, and it applies to every frequency.
 
@@ -115,6 +118,8 @@ Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no cha
 
 #### Compare two antennas
 
+This comparison is bench tested.
+
 1. Tune to the band you want, stop recording, turn off Bias-T and choose a fixed RF gain. Right-click **ANT** or type `test ab` in the frequency box and press Enter.
 2. Fit antenna A. Give it a new name and choose **Measure A**. The test finds up to six steady stations and saves a single pass. Listening resumes before you swap antennas.
 3. Put antenna B in the same position. Enter a different name and choose **Measure B**. The receiver measures the exact frequencies saved for A without choosing a new set.
@@ -129,7 +134,7 @@ Use `test list` to see saved names and `test cmp Whip Dipole` to compare saved r
 Bias-T puts a few volts on the antenna lead to power an amplified antenna, an LNA or an upconverter. It can damage an antenna that is a DC short.
 
 - It is never switched on for you.
-- In the Ops app it is switched off when you leave the SDR tab.
+- In the Ops app it is switched off when the SDR receiver is given back or the app closes. Moving to another tab while the radio keeps playing leaves it on, so switch it off by hand before you change the antenna.
 - Keep it off unless what is on the antenna lead needs it.
 
 For the aircraft receiver there is a separate setting, because Debian's `readsb` does not switch the bias tee itself:
@@ -191,7 +196,7 @@ The line under the frequency says which of these it is:
 | **Squelched: signal below threshold** | Nothing is wrong: the signal fell under your squelch level, for example while you moved the antenna. | Nothing. Lower the squelch, or wait for the signal. |
 | **Audio output stalled** or **Audio output stopped** | The speaker, headphones or Bluetooth output stopped taking sound. | Restarts the sound output, up to five times, then stops and says so. |
 
-When the radio comes back the line says so once, for example *SDR back after 4 s (rail or USB had dropped)*. With **Settings > Debug logging** on, each of these is also counted in the field log under a fixed name (such as `sdr_device_lost`), with no frequency attached, so a drop-out can be matched against the battery readings afterwards.
+When the radio comes back the line says so once, for example *SDR back after 4 s (rail or USB had dropped)*. With **Settings > Debug > Keep a local log** on, each of these is also counted in the field log under a fixed name (such as `sdr_device_lost`), with no frequency attached, so a drop-out can be matched against the battery readings afterwards.
 
 ## In the Ops console
 
@@ -207,15 +212,34 @@ A new waterfall row means fresh input arrived. Revisiting the tab or refreshing 
 
 With the spectrum focused and a CB plan or FM Broadcast selected, **Shift+Up/Down** or **Page Up/Down** steps through named channels or FM presets. FM presets are your saved stations first, then what the last FM scan found, each shown by its saved name or, with none, by its frequency. The selected name appears below the frequency. A name is only shown when it is true where you are: one you saved, or the station's own RDS name. The list the app first shipped with is kept as one optional set, **Built-in UK stations (London and South East England only)**, off by default; turn it on or off from the last entry of the FM station list. It is saved with your other settings. With no named channels available, these shortcuts leave the frequency alone. The plain arrows still tune by frequency.
 
+**Shift** with left or right takes finer steps in SSB and CW, **Home** puts the tuned frequency back in the middle, and **G** snaps to the channel grid where the band has one.
+
 Press **H**, **?** or **F1** on the focused plot for the key guide. While it is open, clicks and tuning keys leave the frequency alone. Press **Esc** to close it. **L** locks the display range and **T** switches the fixed-time waterfall. **Tab** moves focus away from the plot so the arrows can navigate again.
 
 ## Saved stations and captures
 
 SDR stations, Radio presets and the Favourites tab use the same saved-items store. Older station and FM preset files are folded into it when loaded. See [Saved Items](Saved-Items) and [Radio](Radio).
 
-Use **REC IQ** to record the raw I/Q stream or **REC AUDIO** to record demodulated audio as WAV with Listen on. Retuning ends an audio recording. The Files and Media tabs see the same capture catalogue. The CLI offers `aiov2_ctl --record --help`, `aiov2_ctl --calibrate --help` and `aiov2_ctl --fm --help` over the shared receiver. See [Decoders](Decoders) for operational receiver cards.
+Use **REC IQ** to record the raw I/Q stream or **REC AUD** to record demodulated audio as WAV with Listen on. Raw I/Q takes about 288 MB a minute. Retuning ends either recording. The Files and Media tabs see the same capture catalogue. The CLI offers `aiov2_ctl --record --help`, `aiov2_ctl --calibrate --help` and `aiov2_ctl --fm --help` over the shared receiver. See [Decoders](Decoders) for operational receiver cards.
 
 ![The SDR tab with its recording controls and the signal readout](img/demo/sdr-recording.webp)
+
+### The FM station list
+
+With FM Broadcast selected, the station list also has **Search presets...** and **Manage stations...**. In Manage stations, **Remember current** keeps the station you are on. You can mark a favourite, rename it, add a note, remove it and undo that, or show **Favourites only**.
+
+### Decode and timed captures
+
+**Decode** opens a menu of decoders. RDS and Morse run on the SDR tab itself, and the others open their card on the [Decoders](Decoders) tab. **Scheduled captures** at the top of the menu records audio or I/Q, runs a decoder or takes a Meteor-M pass at a set time. **Release idle SDR** there frees the receiver for a job that needs it to itself. See [Timed recordings](Ops-App#timed-recordings).
+
+### Band plan and other programs
+
+The strip under the waterfall names the part of the band you are in. Right-click it to edit or reload the plan, or use **Settings > SDR**. Your own copy is `bandplan.json` in the app's preferences folder.
+
+**Settings > SDR** also has these switches:
+
+- **Decode RDS**, **VOR bearing** and **Fox hunt** show their readings on the SDR tab. FM with RDS is proven in use. VOR, Fox hunt and Morse are bench tested.
+- **rigctl server** lets a logger or a Gqrx-style program on this uConsole tune the SDR. It answers only on 127.0.0.1, on the port you set, while the SDR has the radio. It cannot transmit.
 
 ## Scan all / Hunt
 

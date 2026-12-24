@@ -23,6 +23,17 @@ aiov2_ctl --mesh-off-boot         # the default
 
 The tray's **App Services** menu shows whether `meshtasticd` is running and can start, stop or restart it.
 
+### Who the radio belongs to
+
+If you run something other than Meshtastic on the board's LoRa radio, say so with **Radio owner** in Settings > LoRa, or from a terminal:
+
+```bash
+aiov2_ctl --lora-owner                 # who has it now, changing nothing
+aiov2_ctl --lora-owner reticulum       # or meshtastic, meshcore, none
+```
+
+With **None**, this program manages nothing on the radio. See [Troubleshooting](Troubleshooting).
+
 ## Before you transmit
 
 Meshtastic must be set to your region (for example `EU_868`, `US`, `ANZ`). Set it in the Meshtastic app before sending anything; see [Applications](Applications).
@@ -40,12 +51,15 @@ The LoRa tab is there while the LoRa rail is on. It has four pages.
 - A live feed of what is heard.
 - A message box, with a **Send on** list of the channels set up on the radio, the primary first and disabled ones left out. If the connection does not give that list, it shows the channels heard lately instead. Nothing is written to the radio.
 - The channel you choose stays chosen. It only changes by itself when **Follow** is on and **Lock** is off.
+- **Best** picks the channel for you, and a line shows how busy the channel is.
 - If the connection to the mesh is lost, the tab says so, stops offering to send and connects again.
 - **Export history** saves the nodes, positions and messages to a new file that only your account can read. A second export never overwrites the first.
 
 Receiving is the default. Sending has to be switched on with **Allow sending** each time you open the tab, because a message goes out over the air.
 
 After Send, the tab says the message was handed to the radio. Whether anyone received it is not known. With **Ask for acknowledgement** switched on in Settings > LoRa (it is off by default), each message asks for an acknowledgement and the mesh retries it when none comes, so the radio sends more. The message then shows as acknowledged, failed with the reason, or not acknowledged after a minute; an answer that comes later still counts.
+
+**Quick replies** (Settings > LoRa, off by default) puts up to eight short messages of your own on the tab. Each is at most 133 bytes and never holds a position. **Kit alerts**, also off by default, shares this kit's own notices with your other kits on a private channel, and **Pre-silence notice** sends one message before you go quiet. See [Kit alerts](Ops-App#kit-alerts). Both are bench tested.
 
 [![LoRa, Mesh](img/app/tab-lora-mesh.webp)](img/app/tab-lora-mesh.webp)
 
@@ -69,7 +83,7 @@ Nodes that have told the mesh their position, drawn around this node by bearing 
 
 ### LoRaWAN
 
-LoRaWAN is what many utility meters, parking sensors and weather stations use. This page listens for them with the same LoRa radio and lists what they send in the open. It only receives.
+LoRaWAN is what many utility meters, parking sensors and weather stations use. This page listens for them with the same LoRa radio and lists what they send in the open. It only receives. It is bench tested.
 
 Press **Listen**. Meshtastic and this cannot share the radio, so when the mesh is running the page asks before pausing it. You receive no mesh messages while it listens. The mesh is started again when you press **Stop**, leave the LoRa tab or close the app. The tab's other pages can be opened while it listens. If the program is killed outright or the power goes, the mesh stays stopped until you start it: `sudo systemctl start meshtasticd`.
 
@@ -125,7 +139,7 @@ When the app or console reaches a radio over USB serial rather than through `mes
 
 ## When the connection drops
 
-Leave the LoRa page open. The app can reconnect after a dropped or stalled session. A late reply from the old connection belongs to that session. Keep **Allow Sending** off when checking reception and reconnect behaviour.
+Leave the LoRa page open. The app can reconnect after a dropped or stalled session. A late reply from the old connection belongs to that session. Keep **Allow sending** off when checking reception and reconnect behaviour.
 
 ### GPS check-in from the GUI
 
@@ -133,6 +147,6 @@ On the Mesh tab, enable **Allow sending** and choose **GPS check-in**. When ther
 
 ## Share channels by QR
 
-On the LoRa tab, **Export channel QR** asks for confirmation before displaying a Meshtastic QR code made from the enabled channels and their keys. It needs `qrencode`. I only share this code with people I trust, since anyone who scans it can use those channels. **Import channel link** accepts a Meshtastic channel link.
+On the LoRa tab, **Export channel QR** asks for confirmation before displaying a Meshtastic QR code made from the enabled channels and their keys. It needs `qrencode`. I only share this code with people I trust, since anyone who scans it can use those channels. **Import channel link** accepts a Meshtastic channel link. It replaces the channels on the radio from the first one on, and the radio settings with them, region included, so export your own first.
 
 <!-- image: mesh-channel-qr.png - the export confirmation and QR preview using test channels -->

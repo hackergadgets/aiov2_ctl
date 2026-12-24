@@ -10,6 +10,8 @@ aiov2_ctl --update
 
 Run it as yourself, not with `sudo`. It lists what is waiting, installs it, and keeps the features you have. A tray or ops app that is already open keeps running the old version until you restart it.
 
+Coming from the original HackerGadgets version? One press of Update in its tray is enough, but it finishes in a second step. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl). From my fork, see [Moving over from the fork](#moving-over-from-the-fork).
+
 In the ops app, Settings > Features has an Update button, and the app shows a notice with "Update now" and "Dismiss" when an update is waiting.
 
 If an update was left unfinished, Settings > Features says which kind it is: a newer version fetched into the checkout but never put in place, so the old one is still running, or a new version in place whose installer has not run. Update finishes either.
@@ -54,8 +56,8 @@ An edit of your own in the checkout is never thrown away. When there is one, the
 
 | Channel | What you get |
 |---|---|
-| stable | The tested version. |
-| beta | Changes first, before they are well tested. |
+| stable | The tested version, from the `main` branch. |
+| beta | Changes first, before they are well tested, from the `beta` branch. |
 
 Each channel selects its highest numbered release reachable from its remote
 branch. Stable uses tags such as `v1.2.3` and beta uses tags such as
@@ -78,11 +80,40 @@ aiov2_ctl --channel beta
 aiov2_ctl --channel stable
 ```
 
-In the ops app: Settings > Features > "Switch to beta".
+`aiov2_ctl --channel beta` also runs the update. In the ops app: Settings > Features > **Switch channel**.
 
 [![Settings > Features in the ops app](img/app/settings-08-features.webp)](img/app/settings-08-features.webp)
 
 Going back to stable returns to the tested version, which is older. What beta set up is not removed. The ops app and console change channel with the rest, since they are in the same checkout.
+
+## The branches
+
+The main repository is [hackergadgets/aiov2_ctl](https://github.com/hackergadgets/aiov2_ctl). It has three branches:
+
+| Branch | What it is for | In the app |
+|---|---|---|
+| `main` | The tested version | the **Stable** channel |
+| `beta` | The next version, for people who like to try things early | the **Beta** channel |
+| `dev` | Where work is put together. It can be broken at any time | never offered |
+
+Work goes from `dev` to `beta`, and from `beta` to `main`. The app and `aiov2_ctl --channel` only know stable and beta, so nobody is moved to `dev` by an update. If you want it, for development, check it out with git yourself. To come back to a channel, run `aiov2_ctl --channel stable`.
+
+## Moving over from the fork
+
+If you installed from my fork, `AceMedia/aiov2_ctl`, your checkout follows that repository. Its history is different from the main repository's, so `aiov2_ctl --update` cannot take you across. Make a new checkout beside the old one instead:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/main/install.sh
+AIOV2_DIR=~/aiov2_ctl-main sh install.sh
+```
+
+`AIOV2_DIR` matters. The usual folder, `~/aiov2_ctl-ace`, already holds the fork, and the script leaves a folder alone when it is a checkout of something else.
+
+- It keeps the features you have, and your settings and saved data are not in the checkout.
+- If you also have an original HackerGadgets checkout in `~/aiov2_ctl`, the script uses that one in place of a new folder.
+- You start on stable. For beta, run `aiov2_ctl --channel beta` afterwards.
+- Close and reopen the tray and the Ops app, then check with `aiov2_ctl --version` and `aiov2_ctl --channel`.
+- Keep the old folder until you are happy. If you changed files in it, copy them out before you delete it.
 
 ## Release checks
 

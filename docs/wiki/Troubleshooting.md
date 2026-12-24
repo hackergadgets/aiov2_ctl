@@ -347,10 +347,12 @@ For more info see: https://forum.clockworkpi.com/t/statement-regarding-aio-v2-in
 
 ---
 
-## RTC & Backup Battery (SR69 / Button Cell)
+## RTC & Backup Battery (Button Cell)
 
 The AIO v2 board includes a **hardware real-time clock (RTC)**.  
-To retain correct time across power loss, the RTC requires a _**SR69 watch battery**_ fitted to the AIO v2 board.
+To retain correct time across power loss, the RTC requires a small button cell fitted to the AIO v2 board.
+
+The first version of this page called it an SR69 watch battery. The messages in `aiov2_ctl`, and owners on the ClockworkPi forum, say CR1220. I have not settled which is right for every board, so check the cell your board came with, or ask HackerGadgets, before you buy one.
 
 Without this battery:
 
@@ -407,6 +409,14 @@ They come with this tool's git checkout, and this install has none: `install.sh`
 ### `~/ops-agentic` was left behind
 
 Earlier versions kept the ops app in that folder. An install or update removes it only when it holds nothing of yours, and says why when it leaves it: changed files, stashed work, or commits that were never pushed. It is also left for one update if the app that asked for the update was running from it; start the app again and it goes at the next one. Nothing uses the folder any more, so you can delete it yourself.
+
+### I pressed Update in the original tray and nothing happened
+
+The terminal closes and the old tray carries on, which is expected. Open **AIO v2 Controller** from the menu, or log in again, and a window finishes the install. If it does not, run `aiov2_ctl --update`. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl).
+
+### I installed from the fork and `--update` never brings the main repository's version
+
+It cannot, because the two histories differ. See [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
 
 ### "Finish the update" in the tray or on `--status`
 

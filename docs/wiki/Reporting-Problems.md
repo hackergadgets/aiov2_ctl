@@ -27,7 +27,7 @@ The next time the app starts it shows a notice with two buttons:
 - **Do it for me** runs every step while you watch. It opens each page, switches what it needs, says what it is checking and moves on by itself.
 - **Guide me** tells you what to press, such as switching GPS on or opening a tab, and waits until you have done it. **Do it for me** on the card takes over that step, and so does waiting 90 seconds. LoRa is always switched for you, because its own switch starts the mesh.
 
-**Skip** goes to the next step and **End** stops the test.
+**Skip** goes to the next step and **End** stops the test. Turn on **Read the next test aloud** to hear each check and its result. At the end a card shows the results, with **Close**, **Prepare report** and **What works**, which lists what your kit can do.
 
 The checks:
 
@@ -52,7 +52,7 @@ Apart from that press on a Flipper, these only read. Nothing is paired, mounted,
 
 ### From a terminal
 
-`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results. Add `--yes` to run it without a question, or `--guide` to be guided. The other names are `quick`, `gps`, `sdr`, `lora`, `usb`, `together`, `flipper`, `iphone`, `android` and `devices`.
+`aiov2_ctl --kit-test all` does the same from a terminal or over SSH, in the Ops app that is already open, and prints the results. Add `--yes` to run it without a question, `--guide` to be guided, or `--speak` or `--quiet` to choose whether it is read aloud. The other names are `quick`, `gps`, `sdr`, `lora`, `usb`, `together`, `flipper`, `iphone`, `android` and `devices`.
 
 The test itself never transmits. It leaves the rails alone when the battery is low, and leaves the USB rail alone on a unit marked as affected by the brown-out. A step that could not run is shown as skipped, not passed.
 
@@ -60,7 +60,7 @@ The last results go into the report below. They hold no network names, addresses
 
 ## The report
 
-**Prepare report** shows versions, controller status, doctor output, the local self-check, recent app log and up to three saved crash reports. The field log is excluded. Automatic redaction can miss details in free text. I check for credentials, locations, device names and network details before sharing. **Save to file** writes a private copy on the kit.
+**Prepare report** shows versions, controller status, doctor output, the local self-check, recent app log and up to three saved crash reports. The field log is excluded. Automatic redaction can miss details in free text. I check for credentials, locations, device names and network details before sharing. **Save to file** writes a private copy on the kit. From a terminal, `aiov2_ctl --report` prints the same report, and `--save FILE` writes it to a file.
 
 ## Sending it
 

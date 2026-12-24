@@ -53,9 +53,9 @@ I check Power and Services if setup fails. The layout only changes after verific
 
 ## Which tabs you see
 
-The available tabs depend on your settings, installed features and connected hardware. Power, Ghost hunt and IGA can also appear. You can change the order of your tabs. Settings is the last tab until you move it.
+The available tabs depend on your settings, installed features and connected hardware. You can change the order of your tabs. Settings is the last tab until you move it.
 
-The Radio, Satellites, Decoders, Transmit, Favourites, Files, Map and Web access tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, Map on Settings > Map, and the rest are on Settings > Tabs. Satellites also needs the SDR and GPS rails. See the sections below for each.
+The Radio, Satellites, Occupancy, Decoders, Transmit, Favourites, Files, Map, Comms plan, Library, Windows and Web access tabs are opt-in: each is off until you switch it on in Settings. Radio sits on Settings > SDR, Transmit on Settings > Transmit, Decoders on Settings > General, Map on Settings > Map, Web access on Settings > Phones, and the rest are on Settings > Tabs. Radio needs the SDR rail, and Satellites the SDR and GPS rails. See the sections below for each.
 
 | Tab | When it is there |
 |---|---|
@@ -71,6 +71,8 @@ The Radio, Satellites, Decoders, Transmit, Favourites, Files, Map and Web access
 | Wiki | when the Local wiki feature is installed |
 | Media | when the Media feature is installed |
 | Terminal | when the Terminal feature is installed |
+| Power | unless you turn it off in Settings > General |
+| Together, IGA, Ghost hunt | when that feature is installed |
 | Local AI | when the Local AI models folder exists |
 | AI Console | always; it can install Claude Code and Codex for you |
 
@@ -159,7 +161,7 @@ The board readout keeps the last successful reading if a refresh fails. Check wh
 
 The landing screen, and the one dashboard. Along the top are the clock, power and a ticker; below, what is switched on and what it is doing, the machine's vitals, the radios, the last Wi-Fi scan, the network address and any power warnings; then a row of soft keys on the function keys. A part with nothing to show stays hidden. Tap a rail to switch it. On battery, right-click a rail in the rack for **Measure draw**: it switches the rail, compares the battery's draw before and after, remembers the result and asks first (see [Power & Telemetry](Power-&-Telemetry)). It is drawn to be cheap on the battery and stops updating while hidden.
 
-Turn on **SITREP on Home** in Settings, beside the Home tab switch, for five lights above the dashboard: Power (battery and time left), Comms (the mesh and unread messages), Weather, Position (the fix and your grid square) and Around (trackers away from their owner, from the last Bluetooth look). Green is fine, amber wants a look, red wants you now, and a hollow light means nothing is watching. It only shows what the app already knows and starts no radio or scan. Nothing feeds the Weather line yet, so it says it is not watching.
+Turn on **SITREP on Home** in Settings, beside the Home tab switch, for five lights above the dashboard: Power (battery and time left), Comms (the mesh and unread messages), Weather, Position (the fix and your grid square) and Around (trackers away from their owner, from the last Bluetooth look). Green is fine, amber wants a look, red wants you now, and a hollow light means nothing is watching. It only shows what the app already knows and starts no radio or scan. The Weather line follows the [alert watch](Decoders#alert-watch), and says it is not watching while that is off.
 
 Home does not mention a Flipper Zero unless one is plugged in. While one is, a small framed block appears in the rack, under USB: its name, whether it is connected (`CONNECTED`, `BRIDGE` while its USB-UART Bridge app is running, `NO ANSWER` while its command line is not answering), what the link is being used for (`CLI READY`, `SHOWING ITS DISPLAY`, `RUNNING A COMMAND`), and then as much of its firmware, battery, SD card and port as fits. Tap it to open the Flipper tab. Unplug the Flipper and the block goes. See [Companion Devices](Companion-Devices).
 
@@ -341,7 +343,7 @@ The Marauder tab runs the passive Wi-Fi scans of an ESP32 Marauder board; no att
 
 ### Tools
 
-The small offline tools you use rather than set. They sit on a tab of their own, before Everything, in two groups.
+The small offline tools you use rather than set. They sit on a tab of their own, before Everything: **Utilities**, **Checks** and [**Room check**](#room-check). The [Security tools](#security-tools) and the [Tool index](#tool-index) are pages here too, once you switch them on.
 
 **Utilities**
 
@@ -361,7 +363,7 @@ Nothing on this tab is a preference, so nothing here is saved. These tools were 
 
 ### Settings
 
-Settings is the last tab by default. Its row of page tabs is larger than the inner tabs on other pages, so a page is easier to pick. Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
+The [Settings](Settings) page of this wiki lists every page and control. Settings is the last tab by default. Its row of page tabs is larger than the inner tabs on other pages, so a page is easier to pick. Settings groups preferences into pages. On/off preferences use the same pixel-style I/O switches as the rail controls. The bottom status bar is borderless.
 
 [![Settings](img/app/app-06-settings.webp)](img/app/app-06-settings.webp)
 
@@ -601,6 +603,26 @@ Favourites uses the same saved-items store as SDR stations and Radio presets. Ea
 
 Your PACE plan, check-in times, contacts and repeaters in a private file, with a list of UK channels to listen to. Opt-in and receive only. See [Comms Plan](Comms-Plan).
 
+### Map
+
+Aircraft, ships and APRS stations your own receivers have heard, on a map kept on the uConsole. **Offline maps** on the same tab saves an area for use with no signal. Opt-in. See [Offline Maps](Offline-Maps).
+
+### Power
+
+Battery, power draw and the rails, with the power profiles, a report, light sleep, a benchmark and the **Radio silence** switch. On to begin with. See [Power Tools](Power-Tools) and [Power & Telemetry](Power-&-Telemetry).
+
+### Together
+
+Places, their weather, world moments, radio stations and KiwiSDR receivers from my site to.gether.earth, and a local encyclopedia of what you opened. It is there when the Together feature is installed. See [Together](Together).
+
+### IGA and Ghost hunt
+
+[IGA](IGA-Browser) is a small web browser, and [Ghost hunt](Ghost-Hunt) is a toy that cannot detect anything. Each is there when its feature is installed.
+
+### Squelch
+
+Not a tab, but a face at the top right that you can talk or type to from any of them. Off until you turn on **Show Squelch** in Settings > Accessibility. See [Squelch](Squelch).
+
 ### Occupancy
 
 Leaves the SDR sweeping one band for hours and draws what was busy, and when. Opt-in. See [Occupancy](Occupancy).
@@ -661,6 +683,8 @@ The remaining groups explain what is left out on purpose and what belongs only t
 PortaPack hardware.
 
 ## Settings pages
+
+These are notes on the pages that need more than a line. [Settings](Settings) has the full list.
 
 ### System
 
@@ -728,11 +752,13 @@ Switching the LoRa rail on manually starts `meshtasticd`. To start the mesh at b
 
 **Ask for acknowledgement** is off unless you switch it on. When it is on, each message you send asks for an acknowledgement and the mesh retries a message that is not acknowledged, so the radio sends more. See [LoRa Mesh](LoRa-Mesh).
 
+**Radio owner** hands the radio to Meshtastic, MeshCore or Reticulum, and **Quick replies** keeps messages you send with one press.
+
 [![Settings > LoRa](img/app/settings-05-lora.webp)](img/app/settings-05-lora.webp)
 
 ### Wi-Fi
 
-Saved scans. They are kept private to your account.
+Saved scans, which are kept private to your account, the optional **Ask Claude to explain a finding** and the **Flock camera watch**. Both are off to begin with.
 
 [![Settings > Wi-Fi](img/app/settings-06-wi-fi.webp)](img/app/settings-06-wi-fi.webp)
 
@@ -770,11 +796,11 @@ See [Reporting Problems](Reporting-Problems).
 
 ### Watch list
 
-The frequencies, channels and signatures you want a short alert tone for when one comes in. The tone itself is off until you switch Alert tones on in Settings > Audio.
+Words, callsigns, aircraft, ships, pagers, mesh nodes and distress beacons to look out for in what the decoders hear. You get a notice when one turns up, and a short tone too if you switch **Alert tones** on in Settings > Audio.
 
 ### SDR
 
-The receiver's own preferences: the saved ppm oscillator correction, the upconverter offset and the defaults the SDR tab opens with. See [SDR](SDR).
+The band plan, which program has the dongle, which receiver to use and the converter on its antenna lead, RDS, VOR and fox hunt, the rigctl server, and the switch for the Radio tab. See [SDR](SDR).
 
 ### Transmit
 

@@ -10,6 +10,7 @@
 **Controls and settings**
 
 - [Ops App](Ops-App)
+- [Settings](Settings)
 - [GUI](GUI)
 - [Spectral Skin](Spectral-Skin)
 - [CLI Usage](CLI-Usage)

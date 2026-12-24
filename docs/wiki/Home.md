@@ -15,7 +15,12 @@ It provides:
 - Turnkey setup for common radio and GNSS applications, and an apt and Flathub Store for optional desktop apps
 - Pixel and Spectral skins with optional depth controls and I/O edge glow, guided section tours and cross-tab media playback
 - An interactive AI Console that can install, sign in to and run Claude Code or Codex
-- [Squelch](Squelch), a small face you can talk or type to, with dictation and tests read aloud
+- [Squelch](Squelch), a small face you can talk or type to, with a choice of voices, dictation and tests read aloud
+- Receive-only [decoders](Decoders) for sensors, ships, aircraft, pagers, weather alerts and more
+- [Together](Together) for places and weather, and an offline [Library](Library) for your own books
+- A page that says [what works on your kit](Ops-App#what-works-on-my-kit), and which features are only bench tested
+
+A good part of it also works on a uConsole [without the AIO board](Without-the-AIO-Board).
 
 This tool is designed to feel like a **first-class system utility**, not a script.
 
@@ -31,6 +36,11 @@ sh install.sh
 ```
 
 It shows its plan and asks before changing anything. See [Installation](Installation) for the picker, the installer window and choosing features.
+
+Already have an older `aiov2_ctl`?
+
+- From HackerGadgets: press Update once in the tray, then see [Coming from the original](Installation#coming-from-the-original-aiov2_ctl).
+- From my fork, `AceMedia/aiov2_ctl`: see [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
 
 Open a new shell and try:
 
@@ -100,7 +110,7 @@ These are documented plainly so users can make informed decisions.
 
 **It is not:**
 - A driver replacement
-- A fix for under-spec’d hardware
+- A fix for under-specified hardware
 - A generic GPIO wrapper
 
 ---
@@ -111,7 +121,7 @@ These are documented plainly so users can make informed decisions.
 
 - **[Installation](Installation)**: the quick install, choosing features, the picker and the installer window
 - **[Uninstall](Uninstall)**: what is removed, what is left, removing one feature
-- **[Updates and Channels](Updates-and-Channels)**: updating, stable and beta
+- **[Updates and Channels](Updates-and-Channels)**: updating, stable and beta, the branches, and moving over from the fork
 - **[OS Compatibility & Requirements](OS-Compatibility-&-Requirements)**
 - **[Without the AIO Board](Without-the-AIO-Board)**: what works on a plain uConsole
 
@@ -120,26 +130,43 @@ These are documented plainly so users can make informed decisions.
 - **[CLI Usage](CLI-Usage)**: commands, measurement mode, examples
 - **[GUI](GUI)**: the tray, the status window, the installer window
 - **[Ops App](Ops-App)**: the full-screen app, its tabs and keys
+- **[Settings](Settings)**: every Settings page and what each control does
+- **[Spectral Skin](Spectral-Skin)**: the looks, depth controls and edge glow
 - **[Ops Console](Ops-Console)**: the same tools in a terminal
 - **[Power & Telemetry](Power-&-Telemetry)**: how power is measured, noise floor, why battery current matters
+- **[Power Tools](Power-Tools)**: profiles, light sleep, benchmark, fan curve and battery size
 - **[Applications](Applications)**: Meshtastic, SDR++, tar1090, PyGPSClient
 - **[Media player](Media-Player)**: the optional tab for local video and audio
 - **[Squelch](Squelch)**: the face you can talk to, Local AI, Claude and Codex, and dictation
 - **[Together](Together)**: places, weather and a local encyclopedia
 - **[Library](Library)**: your own books, read with no network
 - **[Comms Plan](Comms-Plan)**: how your group keeps in touch
+- **[Saved Items](Saved-Items)**: favourites, files and notes
+- **[Open Windows](Open-Windows)**: list, switch and close windows
+- **[IGA Browser](IGA-Browser)**: a small web browser as a tab
+- **[Steam Link](Steam-Link)**: streaming and the gamepad
+- **[Web Access](Web-Access)**: a status page for a paired phone
+- **[Ghost Hunt](Ghost-Hunt)**: just for fun
 
 **Radios and companions**
 
 - **[GPS](GPS)**: the receiver, the GPS tab, tracks and waypoints
+- **[Offline Maps](Offline-Maps)**: the Map tab and saving areas
 - **[LoRa Mesh](LoRa-Mesh)**: Meshtastic, the LoRa tab, messages and the radar
+- **[MeshCore](MeshCore)**: the second mesh
 - **[SDR](SDR)**: the receiver, the SDR tab, Bias-T and aircraft
+- **[Radio](Radio)**: the retro FM tuner
+- **[Decoders](Decoders)**: every receive-only decoder and what it needs
+- **[Transmit](Transmit)**: frame previews, and what a licensed operator needs to send
+- **[Satellites](Satellites)**: passes and weather pictures
 - **[Occupancy](Occupancy)**: what was busy on a band, and when
 - **[Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth)**: the radios, passive scanning and listening, the wired network
+- **[Network Assessment](Network-Assessment)**: a read-only check of your own network
 - **[Companion Devices](Companion-Devices)**: Flipper Zero and ESP32 Marauder boards
 
 **When something is wrong**
 
 - **[Health Check](Health-Check)**: `aiov2_ctl --doctor`
+- **[Common Fixes](Common-Fixes)**: `aiov2_ctl --fixes`
 - **[Troubleshooting](Troubleshooting)**: known hardware limits, SDR audio, Wi-Fi/Bluetooth power, install and update problems
 - **[Reporting Problems](Reporting-Problems)**: logs, crash reports and opening an issue

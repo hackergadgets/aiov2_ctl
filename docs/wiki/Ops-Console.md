@@ -29,7 +29,7 @@ ssh MY-UCONSOLE 'aiov2_ctl --status --json'
 ssh MY-UCONSOLE 'aiov2_ctl --features --json'
 ```
 
-The console itself needs an interactive terminal. Use `python3 ops.py --no-prompts` from the checkout to preserve rail states on entry and exit. A local AI Console tab in the graphical app starts an installed Claude Code or Codex CLI explicitly. There is also a separate read-only MCP discovery adapter over SSH stdio for external assistants. AIO has no in-app MCP server. See the [agent guide](https://github.com/AceMedia/aiov2_ctl/blob/main/docs/agent-guide.md) for remote discovery.
+The console itself needs an interactive terminal. Use `python3 ops.py --no-prompts` from the checkout to preserve rail states on entry and exit. A local AI Console tab in the graphical app starts an installed Claude Code or Codex CLI explicitly. There is also a separate MCP adapter, `tools/aio-mcp.py`, that an assistant can start over SSH. It reads the kit's state, and can ask the running Ops app to open tabs, tune, play or switch rails, within what you allow. It opens no network port. See the [agent guide](https://github.com/hackergadgets/aiov2_ctl/blob/main/docs/agent-guide.md) for remote discovery.
 
 ## What it shows
 
@@ -41,6 +41,7 @@ A panel for each rail that is on (GPS, SDR, LoRa), a Flipper panel when a Flippe
 |---|---|
 | `Q` | quit |
 | `O` | move to or from the status panel |
+| `Shift`+`G` | open the Ops app, when there is a desktop |
 | `L` | Wi-Fi scan (passive) |
 | `K` | refresh the Flipper panel, when one is plugged in |
 | `I` | the Flipper's screen, when one is plugged in |
@@ -89,7 +90,7 @@ Bias-T puts voltage on the antenna lead. Read [SDR](SDR) before pressing `B`.
 
 ## Going back to the app
 
-Quit the console and open "uConsole Ops" from the start menu. The console lets go of the SDR dongle, the serial ports and `gpsd` when it quits.
+On the uConsole's own screen, press `Shift`+`G`. The console closes once the app has taken over. Or quit the console and open "uConsole Ops" from the start menu. The console lets go of the SDR dongle, the serial ports and `gpsd` when it quits.
 
 ## If it crashes
 

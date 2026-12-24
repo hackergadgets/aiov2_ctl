@@ -1,6 +1,6 @@
 # Companion Devices
 
-Tools for a Flipper Zero and for ESP32 boards running Marauder, plugged into the uConsole. They only apply when the device is plugged in; with nothing there, no port is opened.
+Tools for a Flipper Zero and for ESP32 boards running Marauder, plugged into the uConsole. They are bench tested. They only apply when the device is plugged in; with nothing there, no port is opened.
 
 ## Finding them
 
@@ -115,7 +115,7 @@ The Flipper's command line has no way to stop it charging, so there is no settin
 
 ### An optional add-on
 
-A Flipper Zero is not needed for anything else here. It is an add-on: plug one into a USB port (with the USB rail on) and you get the commands above, the Flipper tab (status, live display, a row of tools for sending files, a device report, a Wi-Fi board check and receive-only sub-GHz listening, the SD card's files, its apps, the header pins and a clock check) and, through its USB-UART Bridge app, a way to reach an ESP32 Marauder board.
+A Flipper Zero is not needed for anything else here. It is an add-on: plug one into a USB port (with the USB rail on) and you get the commands above, the Flipper tab (status, live display, a row of tools for sending files, a device report, a Wi-Fi board check and receive-only sub-GHz listening, the SD card's files, its apps, the header pins, which stay read only until you turn on **Allow outputs**, and a clock check) and, through its USB-UART Bridge app, a way to reach an ESP32 Marauder board.
 
 The app only shows Flipper things while one is plugged in. With none there, the Home screen has no Flipper row and there is no Flipper tab. Plug one in and a small block appears on Home, in the rack under USB, and stays up to date while it is connected:
 
@@ -147,6 +147,8 @@ Drives the Marauder firmware's serial command line (115200 baud) on an ESP32 boa
 - `recon` is a longer listen, 60 seconds by default, on Marauder firmware that has `recon wifi`. It asks the board first, and says so if it is too old. It hears the same access points and stations as `scan`; a board with its own SD card also keeps a log there. Marauder's Bluetooth recon is not offered.
 - Scans need time: 10 seconds may hear nothing; the default of 30 seconds finds far more.
 - While the Flipper's bridge app is running, the Flipper's own command line is not available, so `--flipper` commands do not work until you leave the app.
+
+In the Ops app the **Marauder** tab runs the same passive scans: choose a mode and a length, then **Start scan**. The networks heard are on the left and the board's own output on the right.
 
 The logs contain the names and MAC addresses of nearby networks, so treat them as private. This is for looking at your own networks and equipment, and the law where you live applies.
 

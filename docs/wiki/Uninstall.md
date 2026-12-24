@@ -4,7 +4,7 @@
 
 It never:
 
-- removes a package (`gpsd`, `meshtasticd`, PyQt6 and the rest stay, since other things may use them);
+- removes a package unless you ask with `--packages` (`gpsd`, `meshtasticd`, PyQt6 and the rest stay, since other things may use them);
 - switches a rail or stops or starts a radio service;
 - deletes your saved rail settings, or the ops app's logs and settings.
 
@@ -42,6 +42,8 @@ sudo aiov2_ctl --uninstall --only flipper
 
 Whatever cannot work without the feature you name is removed with it (removing `sdr` also removes `adsb`; removing `tray` also removes `autostart`).
 
+Add `--yes` to skip the question. Removing `browser` keeps your IGA bookmarks, history and logins. To delete those too, close IGA and the Ops app and add `--purge-browser-profile`.
+
 In the installer window, untick the feature and press "See the plan". The plan lists what will be removed first, and the button reads "Remove and install".
 
 [![One feature unticked in the installer window](img/install/gui-03-one-feature-unticked.webp)](img/install/gui-03-one-feature-unticked.webp)
@@ -59,7 +61,7 @@ sudo aiov2_ctl --uninstall --only gps --packages --dry-run   # see exactly which
 sudo aiov2_ctl --uninstall --only gps --packages
 ```
 
-Only packages the removed features list are considered, and of those only the ones that are installed, that no feature staying installed lists, and that are not protected. The protected ones are never removed: Python, PyQt, git, apt, sudo, systemd and the other things the controller and the system itself need. The plan names every package that will go before anything happens. It uses `apt-get remove`, so settings files stay, and it never runs `purge` or `autoremove`. A feature that could not be removed keeps its packages.
+Only packages listed by removed features that this installer has on record are considered, and of those only the ones that are installed, that no feature staying installed lists, and that are not protected. The protected ones are never removed: Python, PyQt, git, apt, sudo, systemd and the other things the controller and the system itself need. The plan names every package that will go before anything happens. It uses `apt-get remove`, so settings files stay, and it never runs `purge` or `autoremove`. A feature that could not be removed keeps its packages.
 
 ## Putting it back
 
@@ -70,7 +72,7 @@ Run the installer again: see [Installation](Installation). The tray's login entr
 - `/usr/local/share/aiov2_ctl/config.json`: your saved rail settings.
 - `~/.config/aiov2_ctl`, `~/.config/ops_gui`, `~/.config/ops-agent`, `~/.local/state/ops_gui`: your settings and logs.
 - The checkout in `~/aiov2_ctl-ace`, which holds the program and the ops app's files. Delete it yourself if you want it gone.
-- `~/.local/share/aiov2_ctl`: only what you saved or downloaded there, such as models, voices and ghost hunt sessions. Its empty folders are removed.
+- `~/.local/share/aiov2_ctl`: only what you saved or downloaded there, such as voices, ghost hunt sessions and models you added yourself. The Local AI model and its engine go with the Local AI feature. Its empty folders are removed.
 - `/run/aiov2_ctl/privileged.lock`: an empty file that keeps two installs apart. It is in memory and goes at the next restart.
 - Every package, unless you add `--packages` (see above).
 

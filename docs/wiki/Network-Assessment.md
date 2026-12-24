@@ -1,6 +1,6 @@
 # Network Assessment
 
-The `--assess` command is a defensive self-assessment of your own network. It is read-only: it looks at what the passive tools and the owner-confirmed checks already see, and turns it into plain advice. It never transmits, and it never touches the active Wi-Fi modes. It is for checking and fixing problems on your own kit, not for acting on anyone else's.
+The `--assess` command is a defensive self-assessment of your own network. It is read-only: it looks at what the passive tools and the owner-confirmed checks already see, and turns it into plain advice. It sends nothing unless you confirm the device check, and it never touches the active Wi-Fi modes. It is for checking and fixing problems on your own kit, not for acting on anyone else's.
 
 ## Three modes, one radio
 
@@ -25,6 +25,7 @@ aiov2_ctl --assess link --bssid AA:BB:CC:DD:EE:FF [--channel 6] [--seconds 20] [
 Looks at the access points around you, with a focus on the ones that are yours.
 
 - **Encryption**: classifies each network as Open, WEP, WPA, WPA2, WPA3, OWE or Enterprise, and flags the weak ones. Open and WEP are serious; the original WPA with TKIP is worth replacing.
+- **Management frames**: flags your networks that do not protect them (802.11w), since that is what lets someone knock your devices off.
 - **WPS**: flags access points that leave WPS on, since its push-button and PIN setup have known attacks that can recover the Wi-Fi password.
 - **Evil twins and look-alikes**: spots the same network name coming from more than one address, a known name turning up on a brand-new address, or one name offering more than one security setting. A router's own 2.4 and 5 GHz radios, and a mesh node of yours, are recognised as one piece of kit (same vendor, a near address and the same security) and collapsed into a single calm row, rather than each reading as a twin. But a weak or open access point wearing your own network's name is flagged hard as a possible evil twin, because that is just what an impostor looks like. On any look-alike finding, **Look closer** opens a drill-down (below).
 - **Hidden names and odd beacons**: notes networks that hide their name (which is not a security control) so you can account for them.
@@ -36,7 +37,7 @@ Each finding reads as three plain lines: what was found, why it matters, and how
 
 On a look-alike finding, **Look closer** builds a dossier for that one access point from the passive scan alone: its address and vendor, the bands and security it shows, how it compares with the network you know, and a plain, rule-based verdict, from "could not be judged yet" up to "likely an evil twin", with what to do next. It still sends nothing and transmits nothing.
 
-An opt-in **Ask Claude** layer can reason over that same dossier for a second opinion in plain words. It is off unless you switch it on and add an API key in Settings, and the drill-down never calls it by itself. What it sends is the passive finding already on your screen, and nothing else.
+An opt-in **Ask Claude** layer can reason over that same dossier for a second opinion in plain words. It is off unless you switch it on and add an API key in Settings > Wi-Fi, and the drill-down never calls it by itself. What it sends is the passive finding already on your screen, and nothing else.
 
 ### My access points
 
@@ -54,7 +55,9 @@ Follows one device's signal over a short window on one channel, reusing the same
 
 ## In the Ops app
 
-The Wi-Fi tab has a **Defensive** page. "Check my networks" runs the posture assessment and shows each finding as a card: what, why and how to fix. A look-alike finding carries a **Look closer** button for its drill-down, with **Ask Claude** as well once you have switched it on. "Check my devices" lists your hosts, and offers the same owner-confirmation as the Network tab before it sends the sweep and port check. Nothing on the tab transmits.
+The Wi-Fi tab has a **Defensive** page. "Check my networks" runs the posture assessment and shows each finding as a card: what, why and how to fix. A look-alike finding carries a **Look closer** button for its drill-down, with **Ask Claude** as well once you have switched it on. "Check my devices" lists your hosts, and offers the same owner-confirmation as the Network tab before it sends the sweep and port check. Nothing else on the page sends anything.
+
+The Network tab has more for a network you own: **Listen 30s**, **Sweep my subnet**, **Check ports**, **Scan** (Quick, Profile, Deep or Gentle) and a **Speed test** against your own server. All but Listen send traffic. See [Network](Ops-App#network). These checks are bench tested.
 
 See also [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) and [CLI Usage](CLI-Usage).
 

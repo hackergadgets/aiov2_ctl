@@ -23,7 +23,7 @@ The app does not download books. For Wikipedia and other whole sites, pick a fil
 
 ## Reading
 
-- **Previous** and **Next** turn the page or part, and **Contents** lists the parts of a book that has them.
+- **Previous** and **Next** turn the page or part, and **Contents** lists the parts of a book that has them. Type a number in the **Page** box to jump to a page or part.
 - **Smaller** and **Larger** change the size of the text, or the zoom of a PDF.
 - **Dark page** and **Light page** swap the colours.
 - A book opens where you left it.
@@ -33,6 +33,7 @@ The **Library** tile for Home shows the book you last had open. Turn it on in th
 
 ## Limits
 
+- The tab is bench tested. It still needs a check with very large books.
 - A PDF page is shown as a picture, so its words cannot be searched or copied.
 - Pictures in EPUB, Markdown and Kiwix pages are replaced by their descriptions.
 - A text or Markdown book can be up to 16 MB. An EPUB whose pages are locked cannot be opened.

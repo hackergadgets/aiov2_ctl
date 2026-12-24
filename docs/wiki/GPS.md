@@ -44,7 +44,7 @@ This goes through `gpsd`, so `gpsd` has to be running. Thanks to OXOOOOX for sha
 
 ## In the Ops app
 
-The GPS tab is there while the GPS rail is on. Its pages include the following.
+The GPS tab is there while the GPS rail is on. Its pages are Live, Track, Back, Propagation, and Sun and places.
 
 ### Live
 
@@ -54,6 +54,8 @@ The GPS tab is there while the GPS rail is on. Its pages include the following.
 - **Copy coordinates** puts the position on the clipboard.
 - **Grid square** shows your six character Maidenhead locator while there is a live fix. **Copy grid square** puts it on the clipboard, ready to paste into WSJT-X, JS8Call, Pat or any other program that asks for one. The app does not change another program's settings.
 - Save a waypoint: one line is added to `~/aiov2-captures/waypoints.csv`.
+- **GPS time** shows where the uConsole's clock is getting its time. The controls that change it appear with **Settings > Mesh and GPS > GPS time discipline** on. See [GPS time](Ops-App#gps-time). This is bench tested.
+- **Check clock** compares the board's hardware clock with GPS, and **Set clock from GPS** sets it. In a terminal these are `aiov2_ctl --rtc` and `sudo aiov2_ctl --rtc-from-gps`.
 
 The app only talks to `gpsd` while this tab is showing.
 
@@ -63,7 +65,7 @@ The picture was taken indoors, a minute after the rail came on, so there is no f
 
 ### Track
 
-- The position in four forms: decimal degrees, degrees and minutes, degrees minutes and seconds, and a Maidenhead locator.
+- The position in four forms: decimal degrees, degrees and minutes, degrees minutes and seconds, and a Maidenhead locator. **Copy position** puts it on the clipboard.
 - A track recorder. It is off until you turn its switch on. While on, it writes where you go to a GPX file in `~/aiov2-captures/gps`. The first usable fix is saved straight away. Ops saves again every 20 new points or about 30 seconds after the first unsaved point, whichever comes first. It also saves when you stop or leave GPS. Stopping without a usable fix writes no file. If the final save fails, keep Ops open and turn the switch on to retry.
 - Trip figures and a north-up trace of the track with a scale bar. There are no map tiles and nothing is fetched.
 - The waypoints saved on the Live page, newest first.
@@ -76,7 +78,13 @@ Track and waypoint files are private to your account (mode 600) and never leave 
 
 Choose the start of the recorded walk or a saved place. **Mark start here** saves a place only with a live fix. The compass checks again when you press the button.
 
-The arrow is relative to your direction of travel while there is enough recent movement. With recording off, Back keeps up to eight recent points in memory for the arrow. They are never written to the track and are cleared when you leave Back or lose the fix. When you stop, it shows a bearing from north. If the receiver loses its fix, the link drops or the reading is more than five seconds old, any remaining direction and distance are labelled as coming from the last known position. Invalid coordinates give no arrow.
+The arrow is relative to your direction of travel while there is enough recent movement. With recording off, Back keeps up to eight recent points in memory for the arrow. They are never written to the track and are cleared when you leave Back or lose the fix. When you stop, it shows a bearing from north. If the receiver loses its fix, the link drops or the reading is more than five seconds old, any remaining direction and distance are labelled as coming from the last known position. Invalid coordinates give no arrow. The compass is bench tested.
+
+### Propagation
+
+A rough guide to the amateur short wave bands. It shows the solar flux, the K-index and the A-index, rates 80/40 m, 30/20 m and 17 to 10 m as good, fair or poor, and says how close you are to the grey line.
+
+The figures come from the US space weather service, NOAA SWPC. Opening the page fetches them when you are online and the saved copy is more than three hours old, and **Refresh** fetches them now. Offline it shows the saved copy with its age. Your position is not sent. It is a rule of thumb, not a forecast.
 
 ### Sun and places
 
@@ -90,7 +98,7 @@ It is all worked out on the uConsole, with no network. Sunrise and sunset are fo
 
 - **Wi-Fi Survey and Bluetooth** can keep a log with a position for each thing heard. The position is where the uConsole was, not where the network or device is. Both need the GPS rail on and a fix, and neither switches the rail for you.
 - **Everything** stamps its readings with the position when there is a fix, and draws the uConsole's own track afterwards. See [Ops App](Ops-App).
-- **The field log** (Settings > Debug, off until switched on) records the GPS reading every few seconds. It holds positions, so it is never put into a problem report.
+- **The field log** (**Settings > Debug > Keep a local log**, on by default in the beta and off in the stable version) records the GPS reading every few seconds. It holds positions, so it is never put into a problem report.
 
 ## In the Ops console
 

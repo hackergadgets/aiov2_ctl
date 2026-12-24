@@ -14,6 +14,8 @@ The plan may say there is no sign of the AIO board. That is only a note, and the
 
 ## What works
 
+The app can check your own uConsole. Press **What works on my kit** on the Help tab, or run `aiov2_ctl --what-works`. It lists each feature as ready, only bench tested, needing setup or missing a part. It switches nothing on.
+
 | Works on its own | Notes |
 |---|---|
 | Home, Power, Network, Tools and Settings | The battery and charger are the uConsole's own |
@@ -23,7 +25,8 @@ The plan may say there is no sign of the AIO board. That is only a note, and the
 | [Squelch](Squelch), Local AI, dictation and the AI Console | Local AI needs 4 GB of memory |
 | Wi-Fi scanning | With the uConsole's built-in Wi-Fi |
 | [Flipper Zero and ESP32 Marauder](Companion-Devices) | Over USB |
-| 4G | With a USB modem. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) |
+| [IGA](IGA-Browser) and [Phone web access](Web-Access) | Optional. Web access is bench tested |
+| 4G | With a USB modem. Bench tested. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) |
 
 ## With a USB receiver
 
@@ -37,6 +40,6 @@ Plug in a USB RTL-SDR and the [SDR](SDR) tab appears while it is there. It needs
 
 ## Leave the rail switches alone
 
-The app cannot always tell whether a board is fitted, because its radios vanish from view while they are off. So the GPS, LoRa, SDR and USB switches are still shown. On a plain uConsole they have nothing to switch, and they drive pins that something else you have fitted may use. Leave them off, now and at boot.
+The app cannot always tell whether a board is fitted, because its radios vanish from view while they are off. So the GPS, LoRa, SDR and USB switches are still shown. On a plain uConsole they have nothing to switch, and they drive pins that something else you have fitted may use. Leave them off, now and at boot. For the same reason, leave the managed config.txt block out of [Common Fixes](Common-Fixes).
 
 The ClockworkPi 4G card is one example. It is switched on through pins that the AIO v2 uses for its LoRa radio, so the app never switches it on. If you are certain there is no AIO in your uConsole, follow ClockworkPi's own steps, linked from [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth).

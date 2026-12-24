@@ -12,7 +12,7 @@ Each fix reports its state (applied, needed, not applicable, or informational), 
 ## The three classes
 
 - **Safe** fixes are idempotent and reversible. They can be applied for you, and the installer counts how many are waiting. Applying them twice changes nothing the second time, and any file that is edited is backed up to `*.pre-fix` first.
-- **Consent only** fixes are never applied on their own. You apply one by naming it, because it depends on your hardware or a value only you know.
+- **Consent only** fixes are never applied on their own. You apply one by naming it, because it depends on your hardware. The two that need a value or steps from you are only reported.
 - **Documented** fixes are explained here and never applied, because they are hardware dependent or a matter of taste.
 
 ## Applying the safe fixes
@@ -24,6 +24,10 @@ sudo aiov2_ctl --fixes apply --only NAME     # apply one fix by name (how a cons
 ```
 
 The apply path shows its plan and asks before changing anything. A step that uses apt is refused when the uConsole is on battery, since an upgrade that stops half way on a flat cell is worse than waiting; plug in, or add `--on-battery` to go ahead anyway.
+
+The names you can apply are `config-txt`, `wifi-powersave`, `cm5-backlight` and `qt6-wayland`, and, only when named, `eeprom-poweroff` and `ant2`. The rest are reported and never applied.
+
+The managed config.txt block is for the AIO board, and the check cannot tell whether you have one. On a uConsole without it, apply the others by name and leave `config-txt` out.
 
 ## What it checks
 
@@ -40,7 +44,7 @@ The apply path shows its plan and asks before changing anything. A step that use
 ### Consent only (named, with a backup and a warning)
 
 - **EEPROM POWER_OFF_ON_HALT** so the PMIC cuts power on halt instead of draining the cells.
-- **Battery-capacity overlay**, which needs the design capacity of your actual cell, so you supply the mAh. See [Battery size](Power-Tools#battery-size-and-calibration).
+- **Battery-capacity overlay**, which needs the design capacity of your actual cell, so you supply the mAh. Reported only: use `aiov2_ctl --battery-size`. See [Battery size](Power-Tools#battery-size-and-calibration).
 - **Fuel-gauge calibration**, a guide to a full charge and a discharge under load. See [Battery size and calibration](Power-Tools#battery-size-and-calibration).
 - **dtparam=ant2**, which selects the second antenna port and is only correct for specific antenna wiring.
 

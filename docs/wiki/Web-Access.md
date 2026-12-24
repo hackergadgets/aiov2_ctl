@@ -1,6 +1,6 @@
 # Web Access
 
-The Web access tab opens a local HTTPS status page. Access starts off. When I open it, the page stays read only unless I separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
+The Web access tab opens a local HTTPS status page. It is bench tested, and still needs a proper check with a phone. Access starts off. When I open it, the page stays read only unless I separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
 
 ## What the phone sees
 
@@ -21,8 +21,8 @@ The tab is opt-in and off by default. Turn on **Phone web access** in Settings >
 ## Opening a window
 
 1. Pick how long to stay open: 15, 30 or 60 minutes.
-2. Tick the adapters to serve on. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual, mobile data and monitor interfaces are never offered. Only private addresses (10.x, 172.16 to 172.31 and 192.168.x) are served, never a public one. A Tailscale address (100.64.x and up) is offered on Tailscale's own link when you tick it.
-3. Tap **Turn on**. The button shows `Working` and the badge `Starting` while the addresses and certificate are made ready. The badge then turns to `Open`, a countdown shows the time left, and the URL a phone types in appears. The window closes by itself when the time is up; **Turn off** ends it early.
+2. Tick the adapters to serve on, up to four. Ethernet and the Bluetooth phone link are chosen by default; Wi-Fi is served only when you tick it, and loopback, bridge, virtual, mobile data and monitor interfaces are never offered. Only private addresses (10.x, 172.16 to 172.31 and 192.168.x) are served, never a public one. A Tailscale address (100.64.x and up) is offered on Tailscale's own link when you tick it.
+3. Tap **Turn on**. The button shows `Working` and the badge `Starting` while the addresses and certificate are made ready. The badge then turns to `Open`, a countdown shows the time left, and the address appears with a QR code to scan. The window closes by itself when the time is up; **Turn off** ends it early.
 
 If no chosen adapter has an address, the badge says `Open, no adapter`: tick one that is connected.
 
@@ -53,7 +53,7 @@ A second box, **Allow rail switching this session**, lets paired, signed-in brow
 
 ## The pairing code
 
-A phone that reaches the page is asked to pair. The kit shows a single six-digit code on its own screen for two minutes; type that code on the phone to pair it. The tab shows the code and its countdown while it is up.
+A phone that reaches the page is asked to pair. Tap **Show a code on the kit** on the phone. The kit shows a single six-digit code on its own screen for two minutes; type that code on the phone to pair it. The tab shows the code and its countdown while it is up.
 
 - Five tries per code; a used-up code is gone and you tap for a new one.
 - Three used-up codes in a row lock pairing for fifteen minutes.
@@ -63,7 +63,7 @@ A phone that reaches the page is asked to pair. The kit shows a single six-digit
 
 ## The kit password
 
-After pairing, a phone must enter the kit password before it sees any status. The first phone to pair sets that password; it is kept only as a PBKDF2 hash and compared in constant time. Five wrong tries lock login for fifteen minutes.
+After pairing, a phone must enter the kit password before it sees any status. The first phone to pair sets that password, with at least eight characters; it is kept only as a PBKDF2 hash and compared in constant time. Five wrong tries lock login for fifteen minutes. The browser remembers the login for up to a year.
 
 ## Security notes
 

@@ -6,9 +6,9 @@ The Radio tab is a friendly front end. It drives the one shared SDR engine that 
 
 ## Switching it on
 
-The Radio tab is opt-in and off by default. Turn it on in **Settings > SDR** (Retro radio), and it slots into your tab order without a restart.
+The Radio tab is opt-in and off by default. Turn it on in **Settings > SDR > Retro radio** (**Radio tab**), and it slots into your tab order without a restart.
 
-The tuner shares the receiver that the SDR tab builds, so the SDR rail must be on and the [SDR](SDR) tab opened once to power up the receiver. Until then the dial shows `---.-` and says so. The dongle has a single owner, so only one of the SDR tab and the Radio tab plays sound at a time: the Radio tab takes the receiver when you open it and gives it back as soon as you leave.
+The tuner shares the receiver that the SDR tab builds, so the SDR rail must be on, or a USB receiver plugged in, and the [SDR](SDR) tab opened once to power up the receiver. Until then the dial shows `---.--` and says so. The dongle has a single owner, so only one of the SDR tab and the Radio tab plays sound at a time: the Radio tab takes the receiver when you open it. The station keeps playing when you move to a tab that does not need the receiver. It stops when something else takes the receiver, when you press **Y** or when the SDR rail goes off.
 
 ## The face
 
@@ -23,9 +23,9 @@ The tuner shares the receiver that the SDR tab builds, so the SDR rail must be o
 
 One thumb runs the lot, by the on-screen keys or the keyboard:
 
-- **Tune.** The `−` and `+` tuning keys keys, or the left and right arrows, step one 0.1 MHz click. Stepping off one end of the band wraps round to the other.
-- **Seek.** The `◀` and `▶` seek keys keys, or the up and down arrows, snap to the next strong station in that direction. Only the signal level decides what counts as a station, read from the receiver's own scan. The scan measures each 100 kHz channel, so a seek lands on the station's own frequency and not the channel beside it. Seeking wraps round the band and stays put when nothing is strong enough.
-- **Save.** The `★ Save` key, or Enter or Space, adds the current station to your presets, or drops it if it is already saved. A new favourite takes the RDS name when there is one.
+- **Tune.** The `−` and `+` tuning keys, or the left and right arrows, step one 0.1 MHz click. The step key switches between **Coarse · 100 kHz** and **Fine · 10 kHz**. Stepping off one end of the band wraps round to the other.
+- **Seek.** The `◀` and `▶` seek keys, or the up and down arrows, snap to the next strong station in that direction. Only the signal level decides what counts as a station, read from the receiver's own scan. The scan measures each 100 kHz channel, so a seek lands on the station's own frequency and not the channel beside it. Seeking wraps round the band and stays put when nothing is strong enough.
+- **Save.** The `☆ Save` key adds the current station to your presets, with the name in the **Preset name** box or the RDS name when there is one. On a saved station the key reads `★ Overwrite` and replaces the saved name. **Remove preset** drops it. Enter or Space saves a station, or drops it if it is already saved.
 
 ## Presets
 
@@ -33,4 +33,4 @@ A row of preset keys sits under the dial, one per saved station. Tap one to tune
 
 ## The shared receiver
 
-Everything the tuner does is the SDR engine's own work: the WFM demodulator, the spectrum, the signal reading and the RDS decoder all live in the SDR code. The Radio tab only coordinates and holds state. That is why it needs the receiver powered first, and why it hands the dongle back the moment you leave. For the full radio, with every band, mode and the antenna aids, use the [SDR](SDR) tab.
+Everything the tuner does is the SDR engine's own work: the WFM demodulator, the spectrum, the signal reading and the RDS decoder all live in the SDR code. The Radio tab only coordinates and holds state. That is why it needs the receiver powered first, and why it hands the dongle over as soon as something else needs it. For the full radio, with every band, mode and the antenna aids, use the [SDR](SDR) tab.

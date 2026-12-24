@@ -1,4 +1,6 @@
 aiov2_ctl relies on **actual hardware measurements** from your uConsole with the HackerGadgets AIO v2 (All-In-One) expansion board.  
+The battery readings come from the uConsole's own gauge, so they work without the board too. Only the rails and `--measure` need it.
+
 This expansion board integrates radio peripherals, GPS, a real-time clock, USB hub, and more, all of which can be individually powered on or off using GPIOs controlled by aiov2_ctl, making accurate power measurement useful and necessary.
 
 ---
@@ -98,7 +100,7 @@ Measuring feature power is helpful to:
 aiov2_ctl --measure SDR
 ```
 
-Compares the battery's draw with the rail off and on. Run it on battery. In the Ops app the same measurement is **Measure draw** on a rail's right-click menu in the Home rack (on battery), or `Shift` with the rail's key, and the results are kept on Settings > Power. See [CLI Usage](CLI-Usage) for the options and how to read the result.
+Compares the battery's draw with the rail off and on. Run it on battery. In the Ops app the same measurement is **Measure draw** on a rail's right-click menu in the Home rack (on battery), or `Shift` with the rail's key, and the results are kept on Settings > Power, where **Clear** removes them. See [CLI Usage](CLI-Usage) for the options and how to read the result.
 
 ---
 
@@ -130,14 +132,14 @@ same fullness as the percentage lines, so neither path lags.
 |---|---|---|
 | Low | trusted level 40% or less, or averaged OCV under 3.75 V held 30 s | "Battery low": plug in soon |
 | Critical | trusted level 15% or less, or averaged OCV under 3.62 V | "Battery critical": plug in now |
-| About to cut out | raw voltage under a load-aware floor (3.40 V light, rising to 3.55 V above 2 A), or predicted to sag below 3.55 V at the recent peak draw, or under 3.30 V at once, or the Pi's under-voltage flag, whatever any percentage says | "Battery about to cut out" |
+| About to cut out | raw voltage under a load-aware floor (3.40 V up to 1 A, rising to 3.55 V at 2 A), or predicted to sag below 3.55 V at the recent peak draw, or under 3.30 V at once, or the Pi's under-voltage flag, whatever any percentage says | "Battery about to cut out" |
 
 The cut-out is current-aware because the freeze struck at a raw voltage (3.45 V) that looks fine at rest: under
 a heavy pull the cell is predicted to collapse, so the guard trips before it does. It also uses the Pi's own
 under-voltage flag (`vcgencmd get_throttled`, bit 0), which latches a spike a 5 second poll would miss, and the
 lowest plausible voltage sample rather than the highest, so a sag is not hidden. A level clears only once its
 figure is back 0.10 V (or 5%) above its threshold, so a wobbling reading does not flap. Nothing warns while the
-cell is charging. Every level is a named constant at the top of the battery guard block in `aiov2_ctl.py`;
+cell is charging. Every level is a named constant at the top of the battery guard block in `aio_controller/telemetry.py`;
 cells, wiring and age differ, so they may need tuning per unit.
 
 The warnings are the app's notifications while it is open and tray messages otherwise. The tray

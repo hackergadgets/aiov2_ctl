@@ -51,11 +51,18 @@ On the Map tab, open **Show contacts** to see the tracks alongside the map. I li
 
 <!-- image: map-tracks-list.png - the map and its tracks sidebar -->
 
+## Other controls on the Map tab
+
+- **Aircraft**, **Ships**, **APRS** and **HFDL** choose which contacts are drawn. Drones heard through [Remote ID](Wi-Fi-and-Bluetooth#remote-id) are drawn too.
+- **Listen for ships** and **Listen for APRS** start those receivers from the map. They need the SDR and their decoders, see [Decoders](Decoders).
+- **Satellite** draws aerial pictures you have already put in the tile cache. It downloads none.
+- **Live now** appears while the [Together](Together) tab is on, and shows roughly where people are on to.gether.earth. It uses the network and is off until you tick it.
+
 ## Flock sightings
 
 On the Map tab, press **Flock sightings** to mark where the Flock camera watch heard a possible camera. The layer is off by default and the choice is remembered. It needs no network.
 
-- Sightings are saved only while **Mark possible Flock cameras** is on in Settings and the GPS has a fix. Only probable and high matches are kept, as they are heard by the Bluetooth scan or the Wi-Fi survey.
+- Sightings are saved only while **Mark possible Flock cameras** is on in Settings > Wi-Fi and the GPS has a fix. Only probable and high matches are kept, as they are heard by the Bluetooth scan or the Wi-Fi survey.
 - A mark is where the uConsole was when it heard the camera best. It is not the position of the camera, and a match is a hint, not proof.
 - A camera heard again within 100 metres stays one mark. Heard further away, it gets another. The newest 2,000 marks are kept.
 - The dates appear once you zoom in.
@@ -73,4 +80,4 @@ On the Map tab, press **Covered ground** to shade where you have already been. I
 - The map looks for new tracks every 30 seconds while it is open. A GPS track fills in as it is saved. A wardrive log appears once you save it.
 - A damaged or cut-off file is used up to the damage, and the map says how many files it could not read in full.
 
-The shading is worked out in memory. It saves no new position file, and neither your tracks nor the shading are sent anywhere or added to debug reports.
+Covered ground is bench tested. The shading is worked out in memory. It saves no new position file, and neither your tracks nor the shading are sent anywhere or added to debug reports.

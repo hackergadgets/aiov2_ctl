@@ -1,6 +1,8 @@
 # Wi-Fi and Bluetooth
 
-Everything here listens only. Nothing deauthenticates, injects, spoofs or transmits.
+The scans, surveys and Sense listen only. Nothing on this page deauthenticates, injects or spoofs. The few things that do send are the wired sweep and port check, **Ring my tracker** and the 4G modem, and each waits for you to ask.
+
+The ordinary Wi-Fi and Bluetooth scans are proven in use. The survey, Sense, wardriving, trackers, Remote ID and the modem are bench tested.
 
 ## The radios
 
@@ -165,7 +167,7 @@ aiov2_ctl --wifi-monitor status
 
 ## In the Ops app
 
-The Wi-Fi tab has pages for scans, channels, Survey and Sense. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port or a 4G modem. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App). For a read-only, defensive check of your own network, see [Network Assessment](Network-Assessment).
+The Wi-Fi tab has six pages: Networks, Channels, Radios and saved, Sense, Survey and Defensive. A Bluetooth tab appears when the internal card is there, and a Network tab when there is a wired port or a 4G modem. The card is on the USB rail, so Survey, Sense and Bluetooth need that rail on. See [Ops App](Ops-App). For a read-only, defensive check of your own network, see [Network Assessment](Network-Assessment).
 
 ### Wi-Fi > Sense
 
@@ -179,7 +181,13 @@ With **Button and toggle sounds** enabled in Settings > Audio, the visible Sense
 
 ### Survey and Bluetooth
 
-I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Files are in the WigleWifi-1.6 format. A Passpoint network's roaming consortium identifiers go in RCOIs and a Bluetooth device's company number in MfgrId, when they were heard. Otherwise those columns stay blank. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips.
+Survey has subtabs for Access points, Devices, Probing, Channels, Drones and the Survey log. Select an access point and choose **Sense this network** to have Sense watch that one alone.
+
+I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Files are in the WigleWifi-1.6 format. A Passpoint network's roaming consortium identifiers go in RCOIs and a Bluetooth device's company number in MfgrId, when they were heard. Otherwise those columns stay blank. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips. [Auracast broadcasts](Ops-App#bluetooth) are listed under the table when one is heard.
+
+With **Mark possible Flock cameras** on in Settings > Wi-Fi, both scans also mark devices that look like a Flock camera. A match is a hint, not proof. They can be drawn on the [map](Offline-Maps#flock-sightings).
+
+**Tools > Room check** walks you through looking for cameras, trackers and steady transmitters in a room. It is bench tested. See [Room check](Ops-App#room-check).
 
 <!-- image: wifi-sense.png - the integrated Sense page -->
 <!-- image: wifi-survey.png - Survey with wardrive logging -->

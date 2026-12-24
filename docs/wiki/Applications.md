@@ -2,6 +2,8 @@
 
 This page covers the primary applications installed via `sudo aiov2_ctl --add-apps`, with practical tips and regional notes. `sudo aiov2_ctl --remove-apps` removes them again.
 
+Meshtastic MUI, SDR++ Brown, tar1090 and PyGPSClient come from the HackerGadgets package source. Where your system does not have it, such as plain Debian or Kali, `--add-apps` says so and installs none of them.
+
 These are separate programs from the Ops app, which has its own pages for the same radios: [GPS](GPS), [LoRa Mesh](LoRa-Mesh) and [SDR](SDR).
 
 ---
@@ -33,7 +35,7 @@ Check status:
 
 To start the mesh at boot, save the LoRa rail as on and enable service autostart:
 
-`aiov2_ctl --boot-rail LORA on`
+`sudo aiov2_ctl --boot-rail LORA on`
 
 `aiov2_ctl --mesh-on-boot`
 
@@ -97,9 +99,12 @@ If no audio is heard on first launch:
 4. Add `linux_pulseaudio_sink`
 5. Open **Sinks** and select your audio output device
 
+`aiov2_ctl --sdrpp-sound` shows the same change to the SDR++ settings, and `aiov2_ctl --sdrpp-sound --yes` makes it.
+
 ### Notes
 - Only **one SDR application can access the device at a time**
 - If SDR++ fails to start, ensure `readsb` or another SDR app is not running
+- `aiov2_ctl --sdr-owner` shows which program has the dongle. `aiov2_ctl --sdr-owner sdrpp` says what would stop to hand it over, and `--yes` does it
 
 ---
 
@@ -153,7 +158,7 @@ A, B, X and Y only reach a game as gamepad buttons when the back switch is in ga
 
 ## Apps Store and game streaming
 
-Enable **Settings > General > Show the Apps tab**, then open **Apps > Store**. Search by name for apt packages and Flathub applications, or choose **Suggested**. Each row shows its package source, availability and installation state. Install and Remove ask for confirmation. Apt changes use the controller's package simulation and authorisation path. Flatpak actions use the installed Flatpak CLI and Flathub remote. If Flatpak is missing or its search fails, apt search remains available and the Store reports the problem. Installed Flatpaks also appear in the launcher grid through their desktop entries.
+Turn on **Apps tab** in the **Tabs** card in **Settings > General**. It is off by default. Then open **Apps > Store**. Search by name for apt packages and Flathub applications, or choose **Suggested**. Each row shows its package source, availability and installation state. Install and Remove ask for confirmation. Apt changes use the controller's package simulation and authorisation path. Flatpak actions use the installed Flatpak CLI and Flathub remote. If Flatpak is missing or its search fails, apt search remains available and the Store reports the problem. Installed Flatpaks also appear in the launcher grid through their desktop entries.
 
 For Xbox Cloud Gaming (xCloud) or streaming from your own Xbox, choose **Xbox Game Streaming (Greenlight)** from Suggested. [Xbox Cloud Gaming](https://xbox.com/play) in a compatible browser is a fallback for cloud streaming. **Moonlight** streams from a compatible NVIDIA/Sunshine PC. **Steam** and **Steam Link** are also suggested, subject to OS and architecture availability. Shane's related [AceMedia/nexus-launcher](https://github.com/AceMedia/nexus-launcher) project targets Microsoft Store games on x86 Linux. For the ARM uConsole, use streaming.
 

@@ -9,9 +9,16 @@ The installer:
 - never switches a rail on, never starts a radio, and makes nothing start at boot except its own two housekeeping units and, only if you pick it, the tray at login;
 - runs as root only what needs root. Anything in your home folder is done as you.
 
+Which section you need:
+
+- A new install: start at step 1.
+- You have the HackerGadgets version from before: [Coming from the original](#coming-from-the-original-aiov2_ctl).
+- You have my fork, `AceMedia/aiov2_ctl`: [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
+- No AIO board: the same steps work. See [Without the AIO Board](Without-the-AIO-Board).
+
 ## 1. Download and bootstrap
 
-On a uConsole running Debian, Raspberry Pi OS or a Debian-derived distribution such as Kali, open a terminal as your normal desktop user. Python 3 and curl (or wget for the bootstrap download) are needed. Install missing prerequisites through apt first. On Kali the Meshtastic package source maps to Debian 13. If the HackerGadgets apt source is unavailable, its board and bundled application packages are skipped. GPIO uses pinctrl when available, with gpiod as a fallback. See [OS Compatibility](OS-Compatibility-&-Requirements).
+On a uConsole running Debian, Raspberry Pi OS or a Debian-derived distribution such as Kali, open a terminal as your normal desktop user. Python 3.11 or later and curl (or wget for the bootstrap download) are needed. Install missing prerequisites through apt first. On Kali the Meshtastic package source maps to Debian 13. If the HackerGadgets apt source is unavailable, its board and bundled application packages are skipped. GPIO uses pinctrl when available, with gpiod as a fallback. See [OS Compatibility](OS-Compatibility-&-Requirements).
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/main/install.sh
@@ -22,7 +29,7 @@ I check the operating system, Python and that you are running as your own user b
 
 <!-- image: installer-01-bootstrap.png - downloading and starting install.sh -->
 
-If git is missing, the script offers to install it through apt, with a readiness and package preview. It looks for the recorded checkout first, then `~/aiov2_ctl-ace` (or `AIOV2_DIR`), then `~/aiov2_ctl`. It updates a clean matching checkout by fast-forward, or clones a new one. Local edits and unrelated folders are preserved. If a checkout cannot be made, it downloads the controller alone, which means the app, console and checkout-based updates cannot be set up yet.
+If git is missing, the script offers to install it through apt, with a readiness and package preview. It looks for the recorded checkout first, then `~/aiov2_ctl-ace` (or `AIOV2_DIR`), then `~/aiov2_ctl`. It updates a clean matching checkout by fast-forward, or clones a new one. Local edits and unrelated folders are preserved, and a checkout of a fork counts as unrelated. If a checkout cannot be made, it downloads the controller alone, which means the app, console and checkout-based updates cannot be set up yet.
 
 <!-- image: installer-02-checkout.png - the checkout or download stage -->
 
@@ -121,7 +128,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 
 | Feature | Packages |
 |---|---|
-| Tray | `python3-pyqt6` |
+| Tray | `python3-pyqt6`, `qt6-wayland` |
 | App | `git`, `python3-pyqt6`, `fonts-spleen`, `fonts-terminus`, `fontconfig`, `age`, `python3-numpy`, `qt6-wayland` |
 | Console | `git`, `python3-textual`, `python3-numpy`, `python3-scipy` |
 | Wiki pictures | `qt6-image-formats-plugins` |
@@ -130,7 +137,15 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Terminal | `python3-pyte` |
 | Open windows | `wlrctl` |
 | Spoken voice | `espeak-ng` |
+| Local AI | `python3-venv`, `python3-pip`, `python3-numpy`, `python3-jinja2`, `python3-diskcache`, `python3-typing-extensions`, `cmake`, `ninja-build`, `build-essential`, to build its engine |
 | GPS, mesh, SDR, aircraft | `gpsd`, `meshtasticd`, `rtl-sdr`, `readsb` respectively |
+| Weather satellite pictures | `satdump`, `python3-ephem` |
+| DAB and DAB+ | `welle.io` |
+| Beacon recordings | `python3-numpy` |
+| NAVTEX and SAME | `python3-scipy` |
+| APRS | `direwolf` |
+| 433 MHz sensors | `rtl-433` |
+| Pagers | `multimon-ng` |
 | Mesh QR export | `qrencode`, with the mesh |
 | Passive listening | `iw` |
 | Network tools | `nmap`, `iperf3`, `tcpdump`, `masscan`, `arp-scan`, `netdiscover`, `nbtscan`, `smbclient`, `snmp`, `onesixtyone`, `sslscan`, `testssl.sh` |
@@ -195,6 +210,16 @@ sudo aiov2_ctl --extras kismet --yes   # run them
 aiov2_ctl --extras --window            # open the page in a window
 ```
 
+What is on the list:
+
+| Used for | Installed for you after a yes | Set up by hand |
+|---|---|---|
+| Wi-Fi and mesh | Kismet, the MeshCore console | the Meshtastic service, Reticulum |
+| Reading and media | the Kiwix reader, FFmpeg | books for Kiwix |
+| Decoders | SoX, DABlin | the newest `readsb`, SatDump, `rtl_433`, `multimon-ng` and Dire Wolf, AIS-catcher, `acarsdec`, `dumpvdl2`, `dumphfdl`, the RS41 and other weather balloon decoders, `dab2eti`, `osmo-tetra`, `tetra-kit`, OP25 |
+| The desktop | `wtype`, `wmctrl`, `swayidle` and `swaylock`, `age` | `wlrctl`, SDR++ Brown, Steam Link |
+| Assistants | | Claude Code, Codex |
+
 It works on Debian 12, Debian 13 and Kali, and does not need the AIO board. When a project has no packages for your system, its row says so.
 
 Books for Kiwix are big, so nothing downloads one for you. Pick a book at [library.kiwix.org](https://library.kiwix.org), check its size, and save the .zim file in the `Kiwix` folder in your home folder. The Library tab finds it there.
@@ -203,7 +228,7 @@ To remove an extra, use `sudo apt remove` with its package name, then delete its
 
 ## 7. Choose a channel and update
 
-I keep stable on the main branch and beta on the beta branch. Stable gets the tested version and beta gets changes earlier. Run these as yourself.
+I keep stable on the `main` branch and beta on the `beta` branch. Stable gets the tested version and beta gets changes earlier. There is a `dev` branch too, for development, which the app never offers. See [The branches](Updates-and-Channels#the-branches). Run these as yourself.
 
 ```bash
 aiov2_ctl --channel
@@ -247,24 +272,37 @@ See also: [Uninstall](Uninstall), [Updates and Channels](Updates-and-Channels), 
 ## Coming from the original aiov2_ctl
 
 If you installed the original `aiov2_ctl` from HackerGadgets, press **Update available** in its tray as usual. You only
-press it once.
+press it once, but it finishes in two steps, with a gap in the middle where nothing seems to happen.
 
-1. A terminal opens, downloads this version and closes. The tray you already have keeps working, and its rail switches
-   still do what they did.
-2. The next time you log in, restart, or open **AIO v2 Controller** from the menu, a window opens by itself:
-   *Your update has been downloaded. This finishes installing it.* To see it straight away, open **AIO v2 Controller**
-   when the terminal has closed. Changing a rail under **Rails on boot** in the old tray opens it too.
-3. The window checks what was downloaded, asks for your password if your system needs one, and installs the usual set:
-   the Ops app, its console and what they need. A download of 100 MB or more asks first. It then swaps the old tray for
-   the new one.
+1. **The download.** A terminal opens, downloads this version and closes. The tray you already have keeps working, and
+   its rail switches still do what they did. Nothing tells you there is more to do, because the old tray does not know.
+2. **The finish.** The next time you log in, restart, or open **AIO v2 Controller** from the menu, a window opens by
+   itself: *Your update has been downloaded. This finishes installing it.* To see it straight away, open
+   **AIO v2 Controller** when the terminal has closed. Changing a rail under **Rails on boot** in the old tray, or
+   running a command such as `aiov2_ctl --status` in a terminal on the desktop, opens it too.
+3. The window checks what was downloaded, so it needs the network. It asks for your password if your system needs one,
+   downloads the packages, and installs the usual set: the Ops app, its console and what they need. A download of
+   100 MB or more asks first. It then swaps the old tray for the new one.
 
-Your rails on boot, your choice for Meshtastic at boot and the tray's login entry are kept.
+These are kept:
 
-The window opens by itself once. If it could not finish, or you use the uConsole over SSH, run:
+- your rails on boot
+- your choice for Meshtastic at boot
+- the tray's login entry
+
+The window opens by itself once. If you closed it, it could not finish, or you use the uConsole over SSH, run this as
+yourself, without `sudo`:
 
 ```bash
 aiov2_ctl --update
 ```
+
+`aiov2_ctl --update-status` says whether anything is left to do. If packages were cut off half way, run
+`sudo aiov2_ctl --repair` first. An edit of your own in the old checkout stops the update, and it says so. See
+[If an update was cut off](Updates-and-Channels#if-an-update-was-cut-off).
+
+Afterwards you are on the stable channel, and later updates finish in one step. Open **uConsole Ops** from the menu to
+see what is new, and **Help > What works on my kit** to see what your kit can use.
 
 ## If a feature install fails
 

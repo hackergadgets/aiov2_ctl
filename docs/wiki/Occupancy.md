@@ -2,7 +2,7 @@
 
 Leave the SDR sweeping one band for hours, then see what was busy, and when. It only listens.
 
-Off by default. Turn it on in **Settings > Tabs > Spectrum occupancy**, and an **Occupancy** tab appears. It needs `rtl_power`, which comes with the installer's Software radio feature, and a receiver.
+Off by default. Turn it on in **Settings > Tabs > Spectrum occupancy**, and an **Occupancy** tab appears. It needs `rtl_power`, which comes with the installer's Software radio feature, and a receiver. It is bench tested.
 
 ## Record
 
@@ -25,7 +25,7 @@ The receiver does one job at a time. While this runs, the SDR tab, Radio and the
 
 ## Read the chart
 
-Frequency runs from left to right and time runs down, oldest at the top. The brighter a cell, the further that signal stood above the noise. Move with the arrow keys: the line below gives the frequency, the time, the strength, and the position if the GPS had a fix.
+Frequency runs from left to right and time runs down, oldest at the top. The brighter a cell, the further that signal stood above the noise. Move with the arrow keys, or jump along the band with Page Up and Page Down: the line below gives the frequency, the time, the strength, and the position if the GPS had a fix.
 
 The bottom line lists the busiest channels and how much of the time each was in use. A channel counts as busy at 10 dB or more above the noise.
 

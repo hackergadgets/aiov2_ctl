@@ -2,6 +2,8 @@
 
 Set the stream to **1280 × 720 at 60 fps** for the [uConsole's 60 Hz panel](https://www.clockworkpi.com/uconsole) in landscape. Match the host game's resolution to 1280 × 720 where possible. If the connection struggles, try 30 fps with the panel still at 60 Hz.
 
+The controller mapping is bench tested. It still needs a check with a real game.
+
 ## uConsole controls
 
 1. Put the back switch in **gamepad mode**. In keyboard mode the buttons type j, k, u and i.

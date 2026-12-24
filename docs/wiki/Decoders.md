@@ -4,9 +4,11 @@ The Decoders tab gathers the receive-only decoders this kit can run in one place
 
 Enable **Decoders** in **Settings > General**. Each card shows whether its tools are available. If you see **Set up**, use it to review the missing components. **Start** begins reception on a live card and **Stop** releases the receiver. Leaving the tab also releases it. Only one runner can use a dongle at a time.
 
+Each card starts with its mark. Every decoder card is **Bench tested** at the moment: it has been checked with recordings or made-up signals, and not yet marked as proven on the air. The DAB scan has found real stations on my kit, but playing one still needs a check. **What works on my kit** in Help and `aiov2_ctl --what-works` give the same marks.
+
 <!-- image: tab-decoders.png - the Decoders tab running -->
 
-Live runners are available for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB, SAME, Meteor-M, ACARS, VDL Mode 2, RS41 radiosondes and pagers. EPIRB and TETRA ask you to pick a saved I/Q recording. For ACARS and VDL Mode 2 the cards use the European channel sets. Only selected fields are shown.
+Live runners are available for sensors, AIS, APRS, ADS-B, NAVTEX, HFDL, DAB, SAME, Meteor-M, ACARS, VDL Mode 2, RS41 radiosondes, pagers and the sub-GHz survey. EPIRB and TETRA ask you to pick a saved I/Q recording. For ACARS and VDL Mode 2 the cards use the European channel sets. Only selected fields are shown.
 
 See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) for the receivers that run as their own apps.
 
@@ -27,11 +29,11 @@ Timed captures check these imports before requesting the receiver. Tool versions
 
 ### From Settings
 
-Use **Set up** on the card to open the relevant entry in **Settings > Features**. This route covers sensors, APRS, ADS-B, weather satellites, DAB, saved EPIRB recordings, NAVTEX and SAME. Review the packages before applying changes. Reopen Decoders to refresh the status.
+Use **Set up** on the card to open the relevant entry in **Settings > Features**. This route covers sensors, APRS, ADS-B, weather satellites, DAB, saved EPIRB recordings, NAVTEX, SAME and pagers. Review the packages before applying changes. Reopen Decoders to refresh the status.
 
 ### From the AIS, HFDL, ACARS, VDL Mode 2 and Radiosondes cards
 
-Choose **Set up** and review the system packages, source addresses and checksums. Approval covers the changes shown. The build runs under your desktop account. Keep Ops open until the check finishes. Setup uses a blank recording and leaves reception off.
+Choose **Set up** and review the system packages, source addresses and checksums. Approval covers the changes shown. The build runs under your desktop account. Keep Ops open until the check finishes. Setup uses a blank recording and leaves reception off. Once built, the AIS, HFDL, ACARS and VDL Mode 2 cards have a **Repair** key that builds the decoder again.
 
 - **AIS** builds AIS-catcher with RTL-SDR support and checks it with a blank recording. The local build leaves out the web viewer, API and delivery services.
 - **HFDL** builds libacars and dumphfdl with SoapySDR support.
@@ -56,6 +58,8 @@ Ops looks for the system decoder first, then the copy built under your account. 
 A decoder whose program is not installed is not listed. When some can be added, an **Add decoders** row at the foot of the tab says how many. Choose it to list them, each with its own **Set up** button, and choose it again to hide them. A decoder that this app cannot set up, such as TETRA or OP25, appears only once its program is installed. Install that tool from your distribution or its upstream project, then reopen the tab.
 
 ## The cards
+
+The cards are 433 and 868 MHz sensors, AIS ships, APRS, ADS-B aircraft, Weather satellites, ACARS, VDL Mode 2, Radiosondes, Pagers, HFDL, NAVTEX, DAB radio, EPIRB beacons, SAME weather alerts, TETRA, Police / P25 and DMR, Sub-GHz survey, and Garage and gate remotes. You see the ones whose tools are installed.
 
 ### 433 and 868 MHz sensors
 The card uses `rtl_433` at **433.92 MHz**. The backend also knows 868 MHz presets. The card does not switch between bands.
@@ -95,14 +99,14 @@ Weather-balloon radiosondes between 400 and 406 MHz. Enter the frequency in MHz 
 POCSAG and FLEX pager messages. Needs `rtl_fm` and `multimon-ng`. Choose a frequency in MHz. Only the paging standard appears in the card history. Message text and addresses stay out of the display and notifications.
 
 ### HFDL
-HF Data Link aircraft messages on the shortwave bands. Needs `dumphfdl`. Band: HF, so an upconverter is needed. Ground stations and aircraft transmit on HFDL; this only listens.
+HF Data Link aircraft messages on the shortwave bands. Needs `dumphfdl`. Band: HF, so an upconverter is needed. Choose the band on the card. Aircraft that send a position can also show on the Map tab. Ground stations and aircraft transmit on HFDL; this only listens.
 
 ### NAVTEX
 In **SDR**, select **Ham It Up (+125 MHz)** if that is the upconverter fitted.
 In **Decoders > Marine and aviation**, choose **518 kHz** for the international
 service or **490 kHz** for the national service. Select Start. Stop before changing
 channel. The card shows the receiver frequency and the offset in use. It needs
-`rtl_fm` and an upconverter.
+`rtl_fm`, NumPy, SciPy and an upconverter.
 
 The SITOR-B decoder combines repeated characters and groups messages by station
 and subject, with the newest group first. A star marks an unrecovered character
@@ -121,10 +125,10 @@ provide no separate station logo. I leave the picture area empty when the statio
 has no slide.
 
 ### EPIRB beacons
-406 MHz distress-beacon bursts, decoded to a beacon identity. Needs `rtl_fm`. Decode only: this kit never synthesises a beacon.
+406 MHz distress-beacon bursts, decoded to a beacon identity. The card opens a saved I/Q recording and needs only NumPy. Decode only: this kit never synthesises a beacon.
 
 ### SAME weather alerts
-NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm`. This is a United States service. The receiver decodes headers only. While it is running, I also show new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications. I cannot test SAME on the air from the UK, so it stays marked untested on the air until someone in the United States confirms it.
+NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm` and NumPy. This is a United States service. The receiver decodes headers only. While it is running, I also show new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications. I cannot test SAME on the air from the UK, so it stays marked untested on the air until someone in the United States confirms it.
 
 ### Alert watch
 Turn on **Settings > Notifications > Alert watch** to have an alert reach you on any screen. It is off by default. It takes alerts from three decoders:
@@ -153,6 +157,9 @@ A few decoders use the live SDR audio directly:
 
 - **RDS**, **VOR bearing** and **Fox hunt** read the sound the [SDR](SDR) tab already produces. Each has its own switch in Settings > SDR, and the readout shows on the SDR tab once it is on and you are tuned to the right signal in the right mode.
 - **Morse (CW)** is read straight from the demodulated audio and shown under the SDR waterfall when you are in CW, USB or LSB. There is nothing to switch on.
+
+The **Decode** key on the SDR tab opens the right one of these, or the right card here, for the frequency you are on. See [Decode and timed captures](SDR#decode-and-timed-captures).
+
 ## Sub-GHz and remotes
 
 **Sub-GHz survey** uses `rtl_433` to tell whether a remote sends the same code every press (it can be replayed, which is a finding) or a rolling code. Use it on remotes you own or have been asked to check.

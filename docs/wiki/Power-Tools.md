@@ -4,8 +4,8 @@ Tools for setting the uConsole up well for your hardware and for debugging it: a
 configured right now, three power profiles, a rule that picks a profile by itself on battery and on charge, and
 a short benchmark. Each one is a command, and the ops app's **Power** tab runs the same commands.
 
-Nothing here contacts the network, switches an AIO rail or sets anything up to happen at boot. Stopping a
-service is only ever shown as a command for you to run.
+Nothing here contacts the network, and only [radio silence](#radio-silence) switches an AIO rail. Only the fan curve and battery size write to `config.txt`, and both show
+the change first. Stopping a service is only ever shown as a command for you to run.
 
 A reading that cannot be taken on your unit (a CM4, another board, a missing tool) is shown as
 "not available on this unit". Nothing is guessed.
@@ -114,11 +114,22 @@ uConsole off.
   them back at any time. It is safe to run twice. A restart also clears everything.
 
 In the app it is under **Settings > Power > Light sleep**, off by default. It never starts by itself. The app cannot
-type your password, so if your account needs one for sudo, use the command in a terminal. I have not measured what
-it saves yet.
+type your password, so if your account needs one for sudo, use the command in a terminal. It is bench tested, and I have not measured
+what it saves yet.
 
 The idea comes from uConsole-sleep by paragonnov, with testing notes from teo, korenl137 and opt385. mikevitelli
 found that suspend is compiled out of the kernel.
+
+## Radio silence
+
+```bash
+aiov2_ctl --radio-silence status
+sudo aiov2_ctl --radio-silence on
+sudo aiov2_ctl --radio-silence off
+```
+
+`on` switches Wi-Fi, Bluetooth, the LoRa rail and the mesh service off in one go. `off` puts back only what was on
+before. Over SSH on Wi-Fi, `on` cuts you off. In the app it is the **RADIO SILENCE** card on the Power tab.
 
 ## Benchmark
 
@@ -165,6 +176,7 @@ The ops app's **Power** tab sits after Network and is on by default (Settings > 
   checkout), the tab says so at the top and its buttons are greyed out until you update.
 - **Findings**: the report's suggestions. **Copy report** puts the full text report on the clipboard for a bug
   report.
+- **Radio silence**: the switch described [above](#radio-silence).
 - **Readings**: refreshed every five seconds while the tab is showing.
 - **Benchmark**: runs in the background, shows progress, then the result beside the previous run.
 
