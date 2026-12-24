@@ -4,6 +4,19 @@ from ops_agent import aircraft, maplayer
 from ops_gui import data, mapview
 
 
+def _dispose_page(page):
+    # processEvents() in subsequent tests can still fire this page's timer:
+    # there is no app.exec() loop here to deliver deferred deletes for us.
+    from PyQt6 import sip
+    from PyQt6.QtCore import QCoreApplication, QEvent, QTimer
+
+    for timer in page.findChildren(QTimer):
+        timer.stop()
+    page.deleteLater()
+    QCoreApplication.sendPostedEvents(page, QEvent.Type.DeferredDelete)
+    assert sip.isdeleted(page)
+
+
 def test_aircraft_feed_and_cut_off():
     doc = {"now": 1, "aircraft": [
         {"hex": "4ca1b2", "flight": "RYR12  ", "lat": 53.4, "lon": -1.5, "alt_baro": 3000, "track": 90, "gs": 200,
@@ -101,7 +114,7 @@ def test_page_and_settings_build_offscreen(tmp_path, monkeypatch):
     sett = mapview.build_settings(win)
     sett.findChildren(qt.QCheckBox)[0].setChecked(True)
     assert win.settings["map_tab"] is True and Win.rebuilt == 1
-    page.deleteLater()
+    _dispose_page(page)
     sett.deleteLater()
     app.processEvents()
 
@@ -123,7 +136,7 @@ def test_map_worker_shuts_down(tmp_path):
     canvas.shutdown()                              # sentinel + join, so no daemon worker leaks (#17)
     assert not canvas.worker_thread.is_alive()
     page.stop_all()
-    page.deleteLater()
+    _dispose_page(page)
     app.processEvents()
 
 
@@ -180,7 +193,7 @@ def test_shared_offline_download_controls(tmp_path, monkeypatch):
     finally:
         deactivate()
         page.canvas.shutdown()
-        page.deleteLater()
+        _dispose_page(page)
         settings.deleteLater()
         offline.deleteLater()
         app.processEvents()
@@ -337,7 +350,7 @@ def test_optional_map_controls_offscreen(tmp_path, monkeypatch):
         style.set_spectral(previous_skin)
         page.stop_all()
         page.canvas.shutdown()
-        page.deleteLater()
+        _dispose_page(page)
         app.processEvents()
 
 
@@ -409,7 +422,7 @@ def test_track_list_keyboard_and_radio_offscreen(tmp_path, monkeypatch):
         page.stop_all()
         page.canvas.shutdown()
         page.close()
-        page.deleteLater()
+        _dispose_page(page)
         app.processEvents()
 
 
@@ -473,5 +486,5 @@ def test_hfdl_tracks_use_decoder_snapshot_and_existing_card_offscreen(tmp_path, 
         deactivate()
         page.close()
         win.dec_widget.close()
-        page.deleteLater()
+        _dispose_page(page)
         app.processEvents()
