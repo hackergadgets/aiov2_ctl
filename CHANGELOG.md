@@ -39,6 +39,7 @@ The short version of the list below.
 
 - One feature whose packages do not fit your system no longer stops the whole install. This happened on Kali images that are behind Kali's own packages. A feature like that is now left out by itself, the plan says why, and you can add it later.
 - The Media tab can play through GStreamer. The installer uses it where Qt's own player does not fit the system, as on those Kali images, and the tab looks and works the same.
+- Meshtastic is one tick in the installer's last step, or `sudo aiov2_ctl --extras meshtasticd --yes`, on Debian and Kali. The command we named before needs the HackerGadgets package source, so on plain Debian and Kali it installed nothing. A new install is also given the AIO v2 board's LoRa radio, and is not started for you.
 - On a Raspberry Pi board with nothing that can switch the power rails, such as Kali, the installer adds `gpiod`.
 - With `gpiod`, the rails' chip is found by its name. Its number can differ between kernels.
 

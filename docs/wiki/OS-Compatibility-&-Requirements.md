@@ -167,7 +167,7 @@ Latency and random I/O performance remain vastly better than SD or USB storage, 
 - **Debian 12 (bookworm) or Debian 13 (trixie)**, or a system built on one of them, such as Raspberry Pi OS or Kali. The installer has been run from nothing on a clean Debian 13 system.
 - `python3` (3.11 or later), `sudo` and `curl`. The installer offers to install `git` if it is missing, and installs everything else it needs with `apt`.
 - A desktop, for the tray, the installer window and the Ops app. The command line and the Ops console work without one.
-- `meshtasticd` does not come from plain Debian. `sudo aiov2_ctl --add-apps` sets up the Meshtastic package source for Debian 12 or 13, whichever you run.
+- `meshtasticd` does not come from plain Debian or Kali. `sudo aiov2_ctl --extras meshtasticd --yes` installs it from the Meshtastic project's own package source, on Debian 12, Debian 13 and Kali.
 - `readsb` is in Debian 13, but that build cannot read the dongle itself. The installer adds a small service that reads it. Debian 12 has neither `readsb` nor `wlrctl`, which the Windows tab uses on a Wayland desktop.
 - On Debian 12 the Ops app picks up the desktop's light or dark setting when it starts, so a later change shows at the next start.
 

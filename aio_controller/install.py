@@ -230,10 +230,15 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     base = f"https://download.opensuse.org/repositories/network:/Meshtastic:/beta/{repo_dir}/"
     wanted = f"Types: deb\nURIs: {base}\nSuites: /\nSigned-By: {key}\n"
 
-    for entry in (source, legacy, old_key, key):
+    # --extras meshtasticd keeps the same source in files of its own. Two entries with different keys stop apt.
+    ours = (Path(apt_dir) / "sources.list.d/aiov2-extra-meshtasticd.sources", Path(apt_dir) / "keyrings/aiov2-extra-meshtasticd.asc")
+    for entry in (source, legacy, old_key, key, *ours):
         if entry.is_symlink():
             raise ValueError(f"Refusing to replace a linked APT file: {entry}")
-    before = {path: _apt_snapshot(path) for path in (key, source, legacy, old_key)}
+    before = {path: _apt_snapshot(path) for path in (key, source, legacy, old_key, *ours)}
+    if before[ours[0]] is not None and before[ours[1]] is not None and before[legacy] is None and before[source] is None \
+            and f"URIs: {base}\n".encode() in before[ours[0]][0]:
+        return False
     if before[legacy] is not None:
         lines = before[legacy][0].decode().splitlines()
         if any(line.strip() and not line.lstrip().startswith("#") and
@@ -271,7 +276,7 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     elif before[source] is not None and before[source][1] not in (0o444, 0o644):
         # Regenerate only the recognised stanza. A healthy key needs no download.
         after[source] = (wanted.encode(), 0o644)
-    after[legacy] = after[old_key] = None
+    after[legacy] = after[old_key] = after[ours[0]] = after[ours[1]] = None
     if after == before:
         return False
     _publish_meshtastic_repo(before, after)
@@ -2024,7 +2029,8 @@ NATIVE_PLAYER = ("python3-gi", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-bas
                  "gstreamer1.0-libav")
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
-    "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
+    "meshtasticd": "It comes from the Meshtastic project's own package source. Tick it in the last step, Extras from "
+                   "other people, or run: sudo aiov2_ctl --extras meshtasticd --yes",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
     "kismet": "The other capture tools work without it. You can add it at the end, under Extras from other people.",
     "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",

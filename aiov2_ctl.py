@@ -13868,10 +13868,15 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     base = f"https://download.opensuse.org/repositories/network:/Meshtastic:/beta/{repo_dir}/"
     wanted = f"Types: deb\nURIs: {base}\nSuites: /\nSigned-By: {key}\n"
 
-    for entry in (source, legacy, old_key, key):
+    # --extras meshtasticd keeps the same source in files of its own. Two entries with different keys stop apt.
+    ours = (Path(apt_dir) / "sources.list.d/aiov2-extra-meshtasticd.sources", Path(apt_dir) / "keyrings/aiov2-extra-meshtasticd.asc")
+    for entry in (source, legacy, old_key, key, *ours):
         if entry.is_symlink():
             raise ValueError(f"Refusing to replace a linked APT file: {entry}")
-    before = {path: _apt_snapshot(path) for path in (key, source, legacy, old_key)}
+    before = {path: _apt_snapshot(path) for path in (key, source, legacy, old_key, *ours)}
+    if before[ours[0]] is not None and before[ours[1]] is not None and before[legacy] is None and before[source] is None \
+            and f"URIs: {base}\n".encode() in before[ours[0]][0]:
+        return False
     if before[legacy] is not None:
         lines = before[legacy][0].decode().splitlines()
         if any(line.strip() and not line.lstrip().startswith("#") and
@@ -13909,7 +13914,7 @@ def ensure_meshtastic_repo(apt_dir: str | Path = "/etc/apt") -> bool:
     elif before[source] is not None and before[source][1] not in (0o444, 0o644):
         # Regenerate only the recognised stanza. A healthy key needs no download.
         after[source] = (wanted.encode(), 0o644)
-    after[legacy] = after[old_key] = None
+    after[legacy] = after[old_key] = after[ours[0]] = after[ours[1]] = None
     if after == before:
         return False
     _publish_meshtastic_repo(before, after)
@@ -15659,7 +15664,8 @@ NATIVE_PLAYER = ("python3-gi", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-bas
                  "gstreamer1.0-libav")
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
-    "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
+    "meshtasticd": "It comes from the Meshtastic project's own package source. Tick it in the last step, Extras from "
+                   "other people, or run: sudo aiov2_ctl --extras meshtasticd --yes",
     "readsb": "'sudo aiov2_ctl --add-apps' installs it together with the map.",
     "kismet": "The other capture tools work without it. You can add it at the end, under Extras from other people.",
     "python3-libzim": "Kiwix books cannot be opened without it; the other kinds of book still work.",
@@ -24259,6 +24265,8 @@ EXTRAS_USAGE = ("Usage: aiov2_ctl --extras                     list them\n"
                 "       sudo aiov2_ctl --extras NAME... --yes  run them\n"
                 "       aiov2_ctl --extras --window            open them in the installer window")
 EXTRAS_APT_DIR = "/etc/apt"
+MESH_CONFIG_DIR = "/etc/meshtasticd"
+MESH_RADIO_PATH = f"{MESH_CONFIG_DIR}/config.d/aiov2-lora.yaml"
 EXTRAS_KEY_LIMIT = 256 * 1024
 EXTRAS_RELEASES = {"bookworm": "Debian 12", "trixie": "Debian 13", "kali": "Kali"}
 
@@ -24271,6 +24279,7 @@ class ExtraRepo(NamedTuple):
     machines: tuple[str, ...]
     known_by: str               # part of the address that shows the source is already set up here
     fingerprint: str = ""       # the signing key's, when the project publishes one: a key that differs is refused
+    flat: bool = False          # one folder for each release, with no suites or components inside it
 
 
 class Extra(NamedTuple):
@@ -24332,6 +24341,17 @@ EXTRAS = (
                     "https://cwill747.github.io/meshcore-uconsole", {"bookworm": "bookworm", "trixie": "trixie"},
                     ("arm64",), "cwill747.github.io/meshcore-uconsole"),
           note="It needs the AIO board's LoRa radio. Only one mesh program can use that radio at a time."),
+
+    # The source has a build for each Debian. Kali rolling takes the Debian 13 one, which was installed and run there.
+    Extra("meshtasticd", "Meshtastic service", "Runs the Meshtastic mesh on the LoRa radio of the AIO board.",
+          "The Meshtastic project", "GPL-3.0", "https://meshtastic.org/docs/hardware/devices/linux-native-hardware/",
+          "about 20 MB", "LoRa mesh", ("meshtasticd",), "source", ("meshtasticd",),
+          ExtraRepo("https://download.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_13/Release.key",
+                    "https://download.opensuse.org/repositories/network:/Meshtastic:/beta/{suite}/",
+                    {"bookworm": "Debian_12", "trixie": "Debian_13", "kali": "Debian_13"}, ("arm64", "amd64"),
+                    "repositories/network:/Meshtastic:/beta", flat=True),
+          note=f"A new install is given the AIO v2 board's radio in {MESH_RADIO_PATH}. It is not "
+               "started and does not start at boot: turn it on in the LoRa tab."),
 
     # ---- one press: already in the system's own package sources, but not installed by any feature
     Extra("kiwix", "Kiwix reader", "Reads whole websites such as Wikipedia with no network, and serves them to other "
@@ -24461,10 +24481,6 @@ EXTRAS = (
           "GPL-3.0", "https://github.com/sannysanoff/SDRPlusPlusBrown", "about 100 MB", "SDR receiver owner switch",
           ("sdrpp",), "manual", commands=(("sudo", "aiov2_ctl", "--add-apps"),),
           note="That command brings in the board maker's other programs too, and needs their package source."),
-    Extra("meshtasticd", "Meshtastic service", "Runs the Meshtastic mesh on the LoRa radio of the AIO board.",
-          "The Meshtastic project", "GPL-3.0", "https://meshtastic.org/docs/hardware/devices/linux-native-hardware/",
-          "about 20 MB", "LoRa mesh", ("meshtasticd",), "manual", commands=(("sudo", "aiov2_ctl", "--add-apps"),),
-          note="That command sets up its signed package source and the board maker's programs."),
     # CHECK: pipx puts rnsd in ~/.local/bin, so log in again if the app does not see it at first.
     Extra("reticulum", "Reticulum", "A private mesh network that runs over many kinds of link.", "Mark Qvist",
           "Reticulum License (has limits on use, read it first)", "https://github.com/markqvist/Reticulum",
@@ -24578,8 +24594,9 @@ def extra_plan(extra: Extra, release: str | None = None, machine: str | None = N
         return ExtraPlan(extra, tuple(commands))
     key = Path(apt_dir) / "keyrings" / f"aiov2-extra-{extra.key}.asc"
     suite = repo.suites[release]
+    where = "Suites: /\n" if repo.flat else f"Suites: {suite}\nComponents: main\n"
     text = (f"# {extra.title}, added by aiov2_ctl --extras. Delete this file to remove the source.\n"
-            f"Types: deb\nURIs: {repo.uri.format(suite=suite)}\nSuites: {suite}\nComponents: main\n"
+            f"Types: deb\nURIs: {repo.uri.format(suite=suite)}\n{where}"
             f"Architectures: {machine}\nSigned-By: {key}\n")
     # The limit is on the file itself, so the download stops there even when the site does not say how long it is.
     fetch = ("prlimit", f"--fsize={EXTRAS_KEY_LIMIT}", "curl", "-fsSL", "--max-filesize", str(EXTRAS_KEY_LIMIT), "--proto", "=https", "--proto-redir",
@@ -24673,6 +24690,43 @@ def _extra_key_ready(part: Path, key: Path, fingerprint: str = "") -> None:
     os.replace(part, key)
 
 
+def mesh_radio_text(chip: str) -> str:
+    """The AIO v2 board's LoRa radio, in meshtasticd's own words."""
+    number = chip.removeprefix("gpiochip")
+    return ("# The LoRa radio of the HackerGadgets AIO v2 board, written by aiov2_ctl because none was set up.\n"
+            "Lora:\n  Module: sx1262\n  DIO2_AS_RF_SWITCH: true\n  DIO3_TCXO_VOLTAGE: true\n  IRQ: 26\n  Busy: 24\n"
+            "  Reset: 25\n  spidev: spidev1.0\n" + (f"  gpiochip: {number}\n" if number not in ("", "0") else ""))
+
+
+def finish_meshtasticd(was_here: bool, folder: str | Path = MESH_CONFIG_DIR, board: str | None = None,
+                       run: Callable[..., int] = install_call) -> str:
+    """After its package: give it the board's radio when it has none, and keep a service this added from starting."""
+    words = []
+    if not was_here:
+        run(["systemctl", "disable", "--now", "meshtasticd.service"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = Path(folder)
+    if board is None:
+        try:
+            board = Path(BOARD_MODEL_PATH).read_text(errors="replace")
+        except OSError:
+            board = ""
+    files = [base / "config.yaml", *sorted((base / "config.d").glob("*.y*ml"))]
+    # Its own file says "auto", which looks for a USB radio and never finds the board's. On a new install that is
+    # nobody's choice. One that was here already may have a USB radio, so it is left alone.
+    chosen = was_here or any(re.search(r"^[ \t]+Module:[ \t]*(?!auto\b)\w", path.read_text(errors="replace"), re.M) for path in files if path.is_file())
+    if chosen:
+        words.append("Its radio settings were left as they are.")
+    elif board.startswith("Raspberry Pi") and base.is_dir():
+        (base / "config.d").mkdir(mode=0o755, exist_ok=True)
+        _atomic_write(str(base / "config.d" / Path(MESH_RADIO_PATH).name), mesh_radio_text(GpioController.gpiod_chip()), 0o644)
+        words.append("It was given the AIO v2 board's LoRa radio.")
+    else:
+        words.append("No radio is set up for it yet. See the LoRa mesh page of the wiki.")
+    if not was_here:
+        words.append("It is not running. Turn it on in the LoRa tab.")
+    return " ".join(words)
+
+
 def run_extra(plan: ExtraPlan, yes: bool = False, run: Callable[..., int] = install_call) -> tuple[str, str]:
     """Run exactly the reviewed commands: ('done' or 'failed' or 'refused', words). When anything fails, the package
     source and its key go back to what they were before: gone, or as an earlier run left them."""
@@ -24681,6 +24735,7 @@ def run_extra(plan: ExtraPlan, yes: bool = False, run: Callable[..., int] = inst
     if not yes:
         return "refused", "Nothing was changed: it needs a yes."
     commands = list(plan.commands)
+    was_here = extra_installed(plan.extra)
     source, key, part = Path(plan.source_path), Path(plan.key_path), Path(plan.key_path + ".part")
     finished = False
     before: dict[Path, bytes | None] = {}           # what was there when this run began
@@ -24713,6 +24768,11 @@ def run_extra(plan: ExtraPlan, yes: bool = False, run: Callable[..., int] = inst
                     path.unlink(missing_ok=True)
                 elif not path.exists() or path.read_bytes() != data:
                     _atomic_write(str(path), data, 0o644, binary=True)
+    if plan.extra.key == "meshtasticd":
+        try:
+            return "done", finish_meshtasticd(was_here, run=run)
+        except OSError as exc:
+            return "failed", f"it is installed, but its radio could not be set up: {exc}"
     return "done", plan.extra.note
 
 

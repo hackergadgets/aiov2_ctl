@@ -2,7 +2,7 @@
 
 The AIO board's LoRa radio runs a Meshtastic mesh through the `meshtasticd` service. The `mesh` feature of the installer installs it.
 
-`meshtasticd` does not come from Debian. `sudo aiov2_ctl --add-apps` sets up the Meshtastic package source, picking the build that matches your system (Debian 12 or 13).
+`meshtasticd` does not come from Debian or Kali. Tick **Meshtastic service** in the installer's last step, Extras from other people, or run it yourself: `sudo aiov2_ctl --extras meshtasticd --yes` installs it from the Meshtastic project's own package source, picking the build that matches your system. A new install is given the AIO v2 board's radio, and is not started for you. One you already had is left as it is.
 
 ## Switching it on
 
@@ -135,7 +135,7 @@ When the app or console reaches a radio over USB serial rather than through `mes
 - **The LoRa rail is off.** Switch it on.
 - **`meshtasticd` is stopped.** Turn the LoRa rail off and on again, or run `sudo systemctl start meshtasticd`.
 - **The Python library is missing.** `pip3 install --break-system-packages meshtastic`
-- **The package cannot be found.** Run `sudo aiov2_ctl --add-apps` to set up the Meshtastic package source, then install again.
+- **The package cannot be found.** Run `sudo aiov2_ctl --extras meshtasticd --yes`.
 
 ## When the connection drops
 

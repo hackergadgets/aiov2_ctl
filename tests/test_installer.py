@@ -399,7 +399,7 @@ class PlanTests(unittest.TestCase):
     def test_a_package_that_is_not_in_the_sources_is_said_so_with_what_to_do(self):
         plan = a.install_plan(["mesh"], ALL_THERE, state(unavailable={"meshtasticd"}))
         note = [s for s in plan if s["id"] == "mesh.apt-missing-meshtasticd"][0]
-        self.assertIn("--add-apps", note["detail"])
+        self.assertIn("--extras meshtasticd", note["detail"])
 
     def test_the_app_runs_from_this_tools_own_checkout_and_nothing_is_fetched(self):
         plan = a.install_plan(["app", "console"], ALL_THERE, state())
@@ -923,7 +923,7 @@ class RunTests(unittest.TestCase):
             mesh = [s for s in a.install_plan(["mesh"], ALL_THERE, state()) if s["kind"] == "apt"][0]
             status, words = a._act_apt(mesh, {"apt_updated": True})
             self.assertEqual(status, "skipped")
-            self.assertIn("--add-apps", words)
+            self.assertIn("--extras meshtasticd", words)
             tray = [s for s in a.install_plan(["tray"], ALL_THERE, state()) if s["kind"] == "apt"][0]
             status, words = a._act_apt(tray, {"apt_updated": True})
             self.assertEqual(status, "skipped", "a system that does not carry a package has not failed")

@@ -110,6 +110,7 @@ def test_boot_cli_only_uses_gpio_commands_with_gpiod(tmp_path, monkeypatch, lora
     monkeypatch.setattr(ctl.sys, "argv", ["aiov2_ctl", "--apply-boot-rails"])
     monkeypatch.setattr(ctl.GpioController, "gpio_backend", lambda: "gpiod")
     monkeypatch.setattr(ctl.GpioController, "gpiod_major", lambda: 2)
+    monkeypatch.setattr(ctl.GpioController, "gpiod_chip", lambda: "gpiochip0")
     monkeypatch.setattr(ctl, "mark_rails_changed", lambda: None)
 
     expected = []
