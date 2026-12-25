@@ -22,6 +22,11 @@ def size_tour_keys(*buttons):
         if button.styleSheet() != sheet:
             button.setStyleSheet(sheet)
         button.setFont(font)
+        if not style.DEPTH_CONTROLS:
+            # Qt draws these itself, and on some systems picks a wider font than the one asked for.
+            button.ensurePolished()
+            drawn = button.fontMetrics()
+            width = max(width, drawn.horizontalAdvance(text), drawn.boundingRect(text).width())
         button.setFixedSize(width + 2 * SIDE_PADDING, height)
 
 

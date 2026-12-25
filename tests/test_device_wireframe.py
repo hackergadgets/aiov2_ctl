@@ -1,6 +1,7 @@
 """The device line drawing: positions follow the app's glow map, and the screen is never altered."""
 import importlib.util
 import os
+import sys
 
 import pytest
 from PyQt6.QtGui import QColor, QImage
@@ -10,6 +11,7 @@ from ops_gui import edge_glow, top_ports
 _spec = importlib.util.spec_from_file_location(
     "device_wireframe", os.path.join(os.path.dirname(__file__), "..", "tools", "device_wireframe.py"))
 dw = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = dw  # newer Pythons look the module up by name when they hand work to another process
 _spec.loader.exec_module(dw)
 
 
