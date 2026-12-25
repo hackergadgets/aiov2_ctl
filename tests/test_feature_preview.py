@@ -50,7 +50,7 @@ class PreviewTests(unittest.TestCase):
                            ("risk", 0), ("transactions", [{}]), ("transactions", [])):
             with self.subTest(key=key, value=value):
                 self.assertIsNone(parse_package_preview(json.dumps({**report, key: value})))
-        for key in set(report) - {"downloads"}:              # sizes only, so not needed to authorise
+        for key in set(report) - {"downloads", "misfits"}:   # sizes, and which feature does not fit: neither authorises
             with self.subTest(missing=key):
                 self.assertIsNone(parse_package_preview(json.dumps({k: v for k, v in report.items() if k != key})))
         duplicate = '{"errors":["blocked"],' + json.dumps(report)[1:]

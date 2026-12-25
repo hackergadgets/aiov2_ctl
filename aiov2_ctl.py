@@ -1988,6 +1988,10 @@ def parse_pinctrl_level(out: str | None) -> Literal["hi", "lo", "--"] | None:
 # GPIO Helpers
 # ==============================
 GPIOD_CHIP = "gpiochip0"
+# The chip that has the header's lines, by the name its driver gives it: CM5 and Pi 5, then CM4 and Pi 4, then CM3.
+# On the first of those the number has differed between kernels, so the name decides and the number is the fallback.
+GPIOD_LABELS = ("pinctrl-rp1", "pinctrl-bcm2711", "pinctrl-bcm2835")
+_found_chip: list[str] = []
 GPIO_TOOL_HINT = ("Neither pinctrl nor gpioset was found, so the power rails cannot be switched. "
                   "Install raspi-utils (Raspberry Pi OS) or gpiod (Debian, Kali).")
 
@@ -2072,12 +2076,21 @@ class GpioController:
         return int(m.group(1)) if m else 1
 
     @staticmethod
-    def gpioset_argv(pin: int, state: bool, major: int) -> list[str]:
+    def gpiod_chip(run: Callable[[list[str]], str | None] | None = None) -> str:
+        """The gpiochip the rails are on. Looked up once, and again next time if nothing was recognised."""
+        if not _found_chip:
+            out = (run or GpioController.run)(["gpiodetect"]) or ""
+            chips = {label: name for name, label in re.findall(r"^(gpiochip\d+) \[([^\]]+)\]", out, re.M)}
+            _found_chip.extend([chips[label] for label in GPIOD_LABELS if label in chips][:1])
+        return _found_chip[0] if _found_chip else GPIOD_CHIP
+
+    @staticmethod
+    def gpioset_argv(pin: int, state: bool, major: int, chip: str = GPIOD_CHIP) -> list[str]:
         value = "1" if state else "0"
         if major >= 2:
             # -t0: set the line and exit, leaving it driven, instead of holding it until killed.
-            return ["gpioset", "-t0", "-c", GPIOD_CHIP, f"{pin}={value}"]
-        return ["gpioset", GPIOD_CHIP, f"{pin}={value}"]
+            return ["gpioset", "-t0", "-c", chip, f"{pin}={value}"]
+        return ["gpioset", chip, f"{pin}={value}"]
 
     @staticmethod
     def set_gpio(pin: int, state: bool) -> int:
@@ -2088,7 +2101,8 @@ class GpioController:
             return 1
         backend = GpioController.gpio_backend()
         if backend == "gpiod":
-            argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major())
+            argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major(),
+                                               GpioController.gpiod_chip())
         elif backend is None:
             print(GPIO_TOOL_HINT, file=sys.stderr)
             return 1
@@ -2141,7 +2155,7 @@ class GpioController:
             # a driven rail into an input, so its state is left unknown.
             if GpioController.gpiod_major() < 2:
                 return False, "unknown"
-            out = GpioController.run(["gpioget", "--as-is", "-c", GPIOD_CHIP, str(pin)]) or ""
+            out = GpioController.run(["gpioget", "--as-is", "-c", GpioController.gpiod_chip(), str(pin)]) or ""
             # A partial response or another line's level cannot confirm this rail.
             value = out.strip()
             for prefix in (f'"{pin}"=', f'{pin}='):
@@ -15938,6 +15952,23 @@ def desktop_available(environ: Mapping[str, str] | None = None,
     return False
 
 
+RAIL_PACKAGE = "gpiod"
+BOARD_MODEL_PATH = "/proc/device-tree/model"
+
+
+def rail_package_needed(which: Callable[[str], str | None] = shutil.which, model: str | None = None) -> bool:
+    """True on a Raspberry Pi board with nothing here that can switch a rail. Raspberry Pi OS brings pinctrl; Kali
+    and plain Debian bring neither that nor gpiod."""
+    if which("pinctrl") or which("gpioset"):
+        return False
+    if model is None:
+        try:
+            model = Path(BOARD_MODEL_PATH).read_text(errors="replace")
+        except OSError:
+            return False
+    return model.startswith("Raspberry Pi")
+
+
 def hardware_facts(usb_ids: Iterable[tuple[str, str]] | None = None,
                    environ: Mapping[str, str] | None = None,
                    exists: Callable[[str], bool] = _installer_target_exists,
@@ -16339,6 +16370,8 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
         "installed": installed,
         "unavailable": unavailable,
         "no_package_lists": not lists,
+        "rail_package": rail_package_needed() and not package_installed(RAIL_PACKAGE, run)
+                        and (not lists or package_available(RAIL_PACKAGE, run)),
         "sudoers_listening": listening,
         "missing_radio_tools": missing_radio_tools,
         "present": present,
@@ -16536,6 +16569,7 @@ class PackagePreview(TypedDict):
     errors: list[str]
     notes: list[str]
     downloads: NotRequired[dict[str, int]]
+    misfits: NotRequired[dict[str, str]]
     big_downloads: NotRequired[list[dict[str, str]]]
 
 
@@ -17179,6 +17213,10 @@ def install_plan(
         if f["hardware"] and facts.get(f["hardware"]) is False:
             plan.append(_step(key, "hardware", "note", HARDWARE_MISSING[f["hardware"]], False, ""))
         plan += _apt_step(key, state)
+        if key == "core" and state.get("rail_package"):
+            plan.append(_step(key, "rail-tool", "apt", f"Install the package {RAIL_PACKAGE}, because nothing here can "
+                              "switch the power rails yet.", True, f"Remove with: sudo apt remove {RAIL_PACKAGE}",
+                              packages=(RAIL_PACKAGE,), optional=(RAIL_PACKAGE,)))
         if key == "core":
             if state.get("no_package_lists"):
                 plan.append(_step(key, "no-lists", "note",
@@ -17575,8 +17613,7 @@ def features_command(args: Iterable[str] | None = ()) -> int:
         what, key = args[1:]
         if what == "add":
             state = install_state()
-            plan = install_plan([key], hardware_facts(), state)
-            report = plan_package_preview(plan, state)
+            plan, report, _ = fitting_plan(install_plan([key], hardware_facts(), state), state, [key])
             report["big_downloads"] = [{"key": item["key"], "question": big_download_question(item)}
                                        for item in big_downloads(plan, report)]
         else:
@@ -17995,12 +18032,18 @@ def package_preview(
     transactions = []
     risky = False
     whose, each, downloads = [], [], {}
+    misfits: dict[str, str] = {}
     for index, argv in enumerate(commands):
         try:
             changes = feature_simulation(argv, run)
         except InstallError as exc:
             errors.append(str(exc))
+            if index < len(owners):
+                misfits.setdefault(owners[index], "")
             continue
+        gone = sorted(name for kind, name, _, _ in transaction_rows(changes) if kind == "remove")
+        if gone and index < len(owners):
+            misfits[owners[index]] = ", ".join(gone)
         transactions.append({"argv": argv, "changes": changes})
         whose.append(owners[index] if index < len(owners) else "")
         notes.append("Requested: " + " ".join(argv))
@@ -18024,7 +18067,7 @@ def package_preview(
         notes.append("This transaction removes packages or changes a protected package. Review before approving.")
     digest = hashlib.sha256(json.dumps([transactions, unavailable], sort_keys=True).encode()).hexdigest()
     return {"version": 1, "token": digest, "transactions": transactions, "unavailable": unavailable, "risk": risky, "errors": errors, "notes": notes,
-            "downloads": downloads}
+            "downloads": downloads, "misfits": misfits}
 
 
 def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState) -> PackagePreview:
@@ -18073,6 +18116,55 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
         preview["errors"].append("This system has not fetched its package lists yet. Check the network connection, run "
                                  "sudo apt-get update, and try again.")
     return preview
+
+
+def held_back(preview: Mapping[str, Any], asked: Iterable[str]) -> dict[str, str]:
+    """{feature: the packages it would remove, or ''} for the optional features to leave out so that the rest can go in.
+
+    On a system that is behind its package sources, as Kali often is, one feature's packages may only fit by taking
+    others away. That used to stop the whole install. What needs a feature that is left out goes with it. Nothing is
+    left out when that is all that was asked for: the plan is then shown and approved, or refused, as it stands."""
+    held = {key: why for key, why in (preview.get("misfits") or {}).items() if key and not feature_row(key)["required"]}
+    for key in feature_keys():                                  # the registry lists a feature after what it needs
+        if key not in held and set(held) & set(feature_row(key)["needs"]):
+            held[key] = ""
+    rest = {key for key in asked if key not in held and not feature_row(key)["required"]}
+    return held if rest else {}
+
+
+def without_misfits(plan: _planner.Sequence[PlanStep], held: Mapping[str, str]) -> list[PlanStep]:
+    """The plan with each feature that does not fit replaced by one line that says so."""
+    out, said = [], set()
+    for step in plan:
+        key = step["feature"]
+        if key not in held:
+            out.append(step)
+        elif key not in said:
+            said.add(key)
+            why = f"They would remove {held[key]}." if held[key] else "The package system cannot fit them in."
+            if set(held) & set(feature_row(key)["needs"]):
+                why = "It needs " + ", ".join(feature_row(k)["title"] for k in feature_row(key)["needs"] if k in held) + "."
+            out.append(_step(key, "packages-do-not-fit", "note",
+                             f"{feature_row(key)['title']} was left out, because its packages do not fit this system as "
+                             f"it is now. {why} The rest still goes in. When the system is up to date, add it with: "
+                             f"sudo aiov2_ctl --install --only {key}", False, "", skips=True))
+    return out
+
+
+def fitting_plan(plan: list[PlanStep], state: PlannerState, asked: Iterable[str]) -> tuple[list[PlanStep], PackagePreview, dict[str, str]]:
+    """(plan, its package preview, what was left out). The window, --install and --apply all come through here, so an
+    approval given in one is for the same packages in the next."""
+    preview = plan_package_preview(plan, state)
+    if "core" in (preview.get("misfits") or {}):                # only the rail tool brings a package to it
+        plan = [_step("core", "rail-tool", "note", f"{RAIL_PACKAGE} does not fit this system as it is now, so the power "
+                      f"rails cannot be switched yet. When the system is up to date: sudo apt install {RAIL_PACKAGE}",
+                      False, "") if step["id"] == "core.rail-tool" else step for step in plan]
+        preview = plan_package_preview(plan, state)
+    held = held_back(preview, asked)
+    if held:
+        plan = without_misfits(plan, held)
+        preview = plan_package_preview(plan, state)
+    return plan, preview, held
 
 
 def approve_preview(
@@ -20053,10 +20145,12 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
         if fetched:
             state = install_state(euid=euid)
             plan = install_plan(selected, facts, state)
-    say(format_plan(plan, selected))
     preview = None
+    held: dict[str, str] = {}
     if execute is run_install:
-        preview = plan_package_preview(plan, state)
+        plan, preview, held = fitting_plan(plan, state, opts["only"] or selected)
+    say(format_plan(plan, selected))
+    if preview is not None:
         if opts["dry_run"]:
             for line in preview["notes"] + preview["errors"]:
                 say(line)
@@ -20093,7 +20187,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
             return 0
 
     # What is recorded as installed afterwards: what was there before, and this selection.
-    keep = set(recorded_features(meta, state)) | (set(selected) - set(refused))
+    keep = set(recorded_features(meta, state)) | (set(selected) - set(refused) - set(held))
     # Even --all can omit a recorded hidden feature. A partial selection must never
     # replace the full recovery journal or advance its completion fingerprint.
     full_install = is_whole_install(opts, first, first and not features_in_place(state)) and keep.issubset(selected)
@@ -22594,8 +22688,8 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
     flags = (["--dry-run"] if opts["dry_run"] else []) + (["--yes"] if opts["yes"] else [])
     approved = opts.get("approve_plan")
     if changes["remove"] and install is install_command and not opts["dry_run"]:
-        plan = install_plan(changes["install"], hardware_facts(), state)
-        preview = plan_package_preview(plan, state)
+        plan, preview, held = fitting_plan(install_plan(changes["install"], hardware_facts(), state), state,
+                                           changes["install"])
         # Settled here, before anything is removed, so that a no cannot stop the change half way.
         downloads = big_downloads(plan, preview)
         refused = refused_downloads(downloads, opts.get("allow_download", ()), opts["yes"], sys.stdin.isatty(), input, say)
@@ -22604,7 +22698,8 @@ def apply_command(args: Iterable[str], state: Mapping[str, Any] | None = None, m
             return 1
         if refused:
             changes["install"] = [key for key in changes["install"] if key not in refused]
-            preview = plan_package_preview(install_plan(changes["install"], hardware_facts(), state), state)
+            preview = fitting_plan(install_plan(changes["install"], hardware_facts(), state), state,
+                                   changes["install"])[1]
         opts["allow_download"] = [item["key"] for item in downloads if item["key"] not in refused]
         if not approve_preview(preview, approved, sys.stdin.isatty(), input, say):
             return 1
@@ -23190,7 +23285,7 @@ def build_installer_window(state: Mapping[str, Any] | None = None, facts: Mappin
                         if package_lists_present():
                             state = install_state()
                             plan = install_plan(chosen, facts, state)
-                    report = plan_package_preview(plan, state)
+                    plan, report, _ = fitting_plan(plan, state, chosen)
                     report["plan"] = plan
                 except Exception as exc:
                     report = {"errors": [str(exc)], "notes": []}

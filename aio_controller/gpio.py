@@ -74,6 +74,10 @@ def parse_pinctrl_level(out: str | None) -> Literal["hi", "lo", "--"] | None:
 # GPIO Helpers
 # ==============================
 GPIOD_CHIP = "gpiochip0"
+# The chip that has the header's lines, by the name its driver gives it: CM5 and Pi 5, then CM4 and Pi 4, then CM3.
+# On the first of those the number has differed between kernels, so the name decides and the number is the fallback.
+GPIOD_LABELS = ("pinctrl-rp1", "pinctrl-bcm2711", "pinctrl-bcm2835")
+_found_chip: list[str] = []
 GPIO_TOOL_HINT = ("Neither pinctrl nor gpioset was found, so the power rails cannot be switched. "
                   "Install raspi-utils (Raspberry Pi OS) or gpiod (Debian, Kali).")
 
@@ -158,12 +162,21 @@ class GpioController:
         return int(m.group(1)) if m else 1
 
     @staticmethod
-    def gpioset_argv(pin: int, state: bool, major: int) -> list[str]:
+    def gpiod_chip(run: Callable[[list[str]], str | None] | None = None) -> str:
+        """The gpiochip the rails are on. Looked up once, and again next time if nothing was recognised."""
+        if not _found_chip:
+            out = (run or GpioController.run)(["gpiodetect"]) or ""
+            chips = {label: name for name, label in re.findall(r"^(gpiochip\d+) \[([^\]]+)\]", out, re.M)}
+            _found_chip.extend([chips[label] for label in GPIOD_LABELS if label in chips][:1])
+        return _found_chip[0] if _found_chip else GPIOD_CHIP
+
+    @staticmethod
+    def gpioset_argv(pin: int, state: bool, major: int, chip: str = GPIOD_CHIP) -> list[str]:
         value = "1" if state else "0"
         if major >= 2:
             # -t0: set the line and exit, leaving it driven, instead of holding it until killed.
-            return ["gpioset", "-t0", "-c", GPIOD_CHIP, f"{pin}={value}"]
-        return ["gpioset", GPIOD_CHIP, f"{pin}={value}"]
+            return ["gpioset", "-t0", "-c", chip, f"{pin}={value}"]
+        return ["gpioset", chip, f"{pin}={value}"]
 
     @staticmethod
     def set_gpio(pin: int, state: bool) -> int:
@@ -174,7 +187,8 @@ class GpioController:
             return 1
         backend = GpioController.gpio_backend()
         if backend == "gpiod":
-            argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major())
+            argv = GpioController.gpioset_argv(pin, state, GpioController.gpiod_major(),
+                                               GpioController.gpiod_chip())
         elif backend is None:
             print(GPIO_TOOL_HINT, file=sys.stderr)
             return 1
@@ -227,7 +241,7 @@ class GpioController:
             # a driven rail into an input, so its state is left unknown.
             if GpioController.gpiod_major() < 2:
                 return False, "unknown"
-            out = GpioController.run(["gpioget", "--as-is", "-c", GPIOD_CHIP, str(pin)]) or ""
+            out = GpioController.run(["gpioget", "--as-is", "-c", GpioController.gpiod_chip(), str(pin)]) or ""
             # A partial response or another line's level cannot confirm this rail.
             value = out.strip()
             for prefix in (f'"{pin}"=', f'{pin}='):
