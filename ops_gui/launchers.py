@@ -5,6 +5,7 @@ Start menu entries for the Ops GUI and the Ops console (CLI).
 appear under the start menu's applications, no root needed) pointing at this checkout, so updating with git pull
 is all that is ever needed. `--remove-launchers` takes them away again. Nothing here runs as root.
 """
+import glob
 import os
 import shlex
 import sys
@@ -134,6 +135,56 @@ def install(repo, target=None, python="/usr/bin/python3", only=None):
     return written
 
 
+def _line(text, key):
+    return next((line for line in text.splitlines() if line.startswith(key + "=")), "")
+
+
+def _moved(name, text, repo):
+    """One of the app's own entries, as `text`, made to start the app in `repo`. The same text when it already does,
+    or when it is not one the app wrote. Every other line stays, so an entry switched off by hand stays off."""
+    from . import startup
+    if name == startup.FILE:
+        have = _line(text, "Exec")
+        old = startup.exec_repo_path(have[5:])
+        if not old or startup.FLAG not in have or os.path.realpath(old) == repo:
+            return text
+        return text.replace(have, _line(startup.entry(repo, launcher_python(repo)), "Exec"))
+    have = _line(text, "Path")
+    if not have or "ops_gui.desktop_saver" not in _line(text, "Exec"):
+        return text
+    want = "Path=" + repo.replace("\\", "\\\\").replace("\n", "\\n")
+    return text if have == want else text.replace(have, want)
+
+
+def follow(repo, target=None, autostart=None):
+    """Point the entries that open the app at login, and its screensavers, at `repo`, as the start menu's are.
+    Only ones that are already there: none is ever added. Returns the paths changed."""
+    from ops_agent.persistence import atomic_write_text
+    from . import startup
+    repo = os.path.realpath(repo)
+    if startup.temporary_repo(repo):
+        return []
+    target, autostart = target or applications_dir(), autostart or startup.autostart_dir()
+    paths = [os.path.join(autostart, name) for name in (startup.FILE, "aiov2-desktop-idle.desktop")]
+    paths += sorted(glob.glob(os.path.join(glob.escape(target), "aiov2-screensaver-*.desktop")))
+    changed = []
+    for path in paths:
+        try:
+            if os.path.islink(path):
+                continue
+            with open(path, encoding="utf-8") as stream:
+                text = stream.read()
+            new = _moved(os.path.basename(path), text, repo)
+            if new != text:
+                atomic_write_text(path, new, mode=os.stat(path).st_mode & 0o777)
+                changed.append(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError) as exc:
+            print(f"Could not update {path}: {exc}", file=sys.stderr)
+    return changed
+
+
 def remove(target=None):
     target = target or applications_dir()
     gone = []
@@ -158,6 +209,9 @@ def command(argv, repo=None):
                 only = argv[at + 1]
             for path in install(repo, python=launcher_python(repo), only=only):
                 print(f"Wrote {path}")
+            if only != "console":
+                for path in follow(repo):
+                    print(f"Updated {path}")
             title = "uConsole Ops" if only == "app" else "uConsole Ops Console" if only == "console" else "uConsole Ops and uConsole Ops Console"
             print(f"Find {'it' if only else 'them'} in the start menu under Applications > System: {title}.")
             return 0

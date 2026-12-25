@@ -30,7 +30,7 @@ I check the operating system, Python and that you are running as your own user b
 
 <!-- image: installer-01-bootstrap.png - downloading and starting install.sh -->
 
-If git is missing, the script offers to install it through apt, with a readiness and package preview. It looks for the recorded checkout first, then `~/aiov2_ctl-ace` (or `AIOV2_DIR`), then `~/aiov2_ctl`. It updates a clean matching checkout by fast-forward, or clones a new one. Local edits and unrelated folders are preserved, and a checkout of a fork counts as unrelated. If a checkout cannot be made, it downloads the controller alone, which means the app, console and checkout-based updates cannot be set up yet.
+If git is missing, the script offers to install it through apt, with a readiness and package preview. It looks for the recorded checkout first, then `~/aiov2_ctl-ace` (or `AIOV2_DIR`), then `~/aiov2_ctl`. It updates a clean matching checkout by fast-forward, or clones a new one. Local edits and unrelated folders are preserved. A copy of the original with edits of yours is left alone, and a new checkout is made beside it. In the same way, a checkout of a fork counts as unrelated. If a checkout cannot be made, it downloads the controller alone, which means the app, console and checkout-based updates cannot be set up yet.
 
 <!-- image: installer-02-checkout.png - the checkout or download stage -->
 

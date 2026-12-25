@@ -204,6 +204,15 @@ changed_checkout() {
     [ -n "$(git -C "$checkout" status --porcelain --untracked-files=no 2>/dev/null)" ]
 }
 
+# True when $1 is a copy of the original program with edits of the person's own. It cannot be updated without touching
+# them, and installing it would bring the old program back, so it is left alone and a new checkout is made beside it.
+# Not one that an update left half moved (mend_checkout sees to that), nor the folder a new checkout would go in.
+old_and_changed() {
+    [ "$1" != "$DIR" ] && ! grep -Fq '"--bootstrap"' "$1/aiov2_ctl.py" \
+        && [ ! -e "$1/.git/index.lock" ] && [ ! -e "$1/.git/aiov2_ctl-update.json" ] \
+        && (checkout=$1; changed_checkout)
+}
+
 mend_checkout() {
     cut=""
     if [ -e "$checkout/.git/index.lock" ] || [ -e "$checkout/.git/aiov2_ctl-update.json" ]; then cut=1; fi
@@ -224,10 +233,16 @@ installed. Put them aside with: git -C $checkout stash -u, then run this again."
 # 3. Find or make a checkout: the one an earlier install recorded, else the usual folder, else ~/aiov2_ctl (where
 # the README has always said to clone it), else a new clone. Each is used only if it is this repository.
 checkout=""
+kept=""
 if command -v git >/dev/null 2>&1; then
     recorded=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("repo_path") or "")' "$RECORD" 2>/dev/null || true)
     for candidate in "$recorded" "$DIR" "$HOME/aiov2_ctl"; do
         if ours "$candidate"; then
+            if old_and_changed "$candidate"; then
+                [ "$candidate" = "$kept" ] || note "$candidate is an older version with changes of your own, so it was left alone."
+                kept=$candidate
+                continue
+            fi
             checkout=$candidate
             break
         fi

@@ -110,8 +110,9 @@ AIOV2_DIR=~/aiov2_ctl-main sh install.sh
 `AIOV2_DIR` matters. The usual folder, `~/aiov2_ctl-ace`, already holds the fork, and the script leaves a folder alone when it is a checkout of something else.
 
 - It keeps the features you have, and your settings and saved data are not in the checkout.
-- If you also have an original HackerGadgets checkout in `~/aiov2_ctl`, the script uses that one in place of a new folder.
+- If you also have an original HackerGadgets checkout in `~/aiov2_ctl`, the script updates and uses that one in place of a new folder. If you have edited its files, it is left alone and you get the new folder.
 - You start on stable. For beta, run `aiov2_ctl --channel beta` afterwards.
+- The start menu, the entry that opens the Ops app at login and the screensavers all move to the new copy.
 - Close and reopen the tray and the Ops app, then check with `aiov2_ctl --version` and `aiov2_ctl --channel`.
 - Keep the old folder until you are happy. If you changed files in it, copy them out before you delete it.
 

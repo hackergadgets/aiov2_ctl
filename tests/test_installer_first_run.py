@@ -174,7 +174,7 @@ if __name__ == '__main__': print('STUB', {version}, ' '.join(sys.argv[1:]))
 """
 
 
-def rerun(tmp_path, program):
+def rerun(tmp_path, program, folder="mine", edit=None):
     """Run install.sh with a checkout that is one commit behind. `program` is the checkout's own aiov2_ctl.py."""
     env = dict(os.environ, HOME=str(tmp_path), AIOV2_DIR=str(tmp_path / "mine"), AIOV2_RECORD=str(tmp_path / "none.json"),
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
@@ -191,10 +191,14 @@ def rerun(tmp_path, program):
     (origin / "aiov2_ctl.py").write_text(program(1))
     git("add", ".", cwd=origin)
     git("commit", "-qm", "one", cwd=origin)
-    git("clone", "-q", str(origin), str(tmp_path / "mine"), cwd=tmp_path)
+    git("clone", "-q", str(origin), str(tmp_path / folder), cwd=tmp_path)
+    if edit:
+        with open(tmp_path / folder / "aiov2_ctl.py", "a") as f:
+            f.write(edit)
     # The script only takes a checkout of this project, so the address says so while git fetches from the folder.
     script = (REPO / "install.sh").read_text().replace("github\\.com[:/]$REPO", "$REPO")
     assert "github\\.com" not in script
+    script = script.replace('REPO_URL="https://github.com/$REPO.git"', f'REPO_URL="{origin}"')
     (tmp_path / "install.sh").write_text(script)
     (origin / "aiov2_ctl.py").write_text(program(2))
     git("commit", "-qam", "two", cwd=origin)
@@ -223,6 +227,30 @@ def test_running_it_again_does_not_take_code_the_updater_would_refuse(tmp_path):
 def test_a_checkout_too_old_for_that_is_pulled_as_before(tmp_path):
     done = rerun(tmp_path, lambda n: f"import sys\nif __name__ == '__main__': print('STUB', {n}, ' '.join(sys.argv[1:]))\n")
     assert "STUB 2 --install --yes" in done.stdout, done.stdout + done.stderr
+
+
+def plain(n):
+    return f"import sys\nif __name__ == '__main__': print('STUB', {n}, ' '.join(sys.argv[1:]))\n"
+
+
+@needs
+def test_an_old_copy_with_edits_is_left_alone_and_the_new_version_goes_in(tmp_path):
+    done = rerun(tmp_path, plain, folder="aiov2_ctl", edit="# mine\n")
+    assert "STUB 2 --install --yes" in done.stdout, done.stdout + done.stderr
+    assert done.stdout.count("left alone") == 1 and (tmp_path / "mine/.git").is_dir()
+    assert (tmp_path / "aiov2_ctl/aiov2_ctl.py").read_text() == plain(1) + "# mine\n"
+
+
+@needs
+def test_an_old_copy_without_edits_is_still_updated_in_place(tmp_path):
+    done = rerun(tmp_path, plain, folder="aiov2_ctl")
+    assert "STUB 2 --install --yes" in done.stdout and not (tmp_path / "mine").exists(), done.stdout + done.stderr
+
+
+@needs
+def test_edits_to_this_version_are_still_what_is_installed(tmp_path):
+    done = rerun(tmp_path, lambda n: plain(n) + "# \"--bootstrap\"\n", folder="aiov2_ctl", edit="# mine\n")
+    assert "STUB 1 --install --yes" in done.stdout and "has changes of your own" in done.stdout, done.stdout + done.stderr
 
 
 def test_every_download_has_a_limit_on_standing_still():
