@@ -37,7 +37,7 @@ The short version of the list below.
 
 ## 0.1.0
 
-- The first release of this version on the main repository, `hackergadgets/aiov2_ctl`. Installs and updates come from there: `main` is Stable, `beta` is Beta, and `dev` is for development and is never offered in the app. Bug reports still go to the issues on `AceMedia/aiov2_ctl` for now.
+- The first release of this version on the main repository, `hackergadgets/aiov2_ctl`. Installs and updates come from there: `main` is Stable, `beta` is Beta, and `dev` is for development and is never offered in the app. Bug reports go to the issues there too, and the wiki has a Help test page if you want to try things on your kit.
 - If you installed from the fork, an update cannot move you across, because the histories differ. Make a new checkout with `AIOV2_DIR=~/aiov2_ctl-main sh install.sh`. See Updates and Channels in the wiki.
 - The wiki has a Settings page that lists every setting, a list of every command, and a list of the extras from other people. The rest was checked against the app again.
 - Settings > Audio takes the place of Settings > Sounds: choose the output and the microphone, set the volume and the microphone's gain, watch how loud you are, and hear three seconds of yourself. Those three seconds are only ever in memory.
