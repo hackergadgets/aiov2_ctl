@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 MAX_BYTES = 1 << 20
-AGENT = "uConsole-AIO/2 (https://github.com/AceMedia/aiov2_ctl)"
+AGENT = "uConsole-AIO/2 (https://github.com/hackergadgets/aiov2_ctl)"
 
 
 def album_key(tags):

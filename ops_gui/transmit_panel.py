@@ -826,7 +826,7 @@ def build_panel(win, Switch=None):
                help_col)
     wiki = text_label("", help_col)
     wiki.setOpenExternalLinks(True)
-    links.append((wiki, "Transmit wiki", "https://github.com/AceMedia/aiov2_ctl/wiki/Transmit", "Setup and safety"))
+    links.append((wiki, "Transmit wiki", "https://github.com/hackergadgets/aiov2_ctl/wiki/Transmit", "Setup and safety"))
     help_layout.addStretch(1)
     tabs.addTab(help_page, "Setup and devices")
 

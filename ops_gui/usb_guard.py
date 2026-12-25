@@ -23,7 +23,7 @@ MARKER_PATH = "/usr/local/share/aiov2_ctl/usb_rail_affected"
 # enables skip the watch (and its ~5s delay). A fixed unit is "checked" but never "affected".
 CHECKED_PATH = "/usr/local/share/aiov2_ctl/usb_rail_checked"
 
-WIKI_URL = "https://github.com/AceMedia/aiov2_ctl/wiki/Troubleshooting"
+WIKI_URL = "https://github.com/hackergadgets/aiov2_ctl/wiki/Troubleshooting"
 
 DEFAULT_SAG_V = 0.20
 

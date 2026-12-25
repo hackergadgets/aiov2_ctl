@@ -2999,8 +2999,7 @@ def _hold_step(key: str) -> list[PlanStep]:
 # not come with it: they are lossless WebP files kept in the project's GitHub wiki, listed in
 # docs/wiki/pictures.json with their size and SHA-256, and downloaded only for someone who picks 'wikipics'.
 WIKI_DIR = str(Path("docs") / "wiki")
-PROJECT_REPO = "AceMedia/aiov2_ctl"
-MAIN_REPO = "hackergadgets/aiov2_ctl"         # its own wiki does not hold these pictures
+PROJECT_REPO = "hackergadgets/aiov2_ctl"
 WIKI_PICTURE_LIMIT = 4 << 20          # no single picture is anywhere near this
 _WIKI_PICTURE_PATH = re.compile(r"img/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.webp")
 
@@ -3280,10 +3279,10 @@ def _browser_steps(key: str, state: PlannerState) -> list[PlanStep]:
 
 
 def wiki_pictures_url(remote: str | None = None) -> str:
-    """Where the wiki's pictures are served from: the wiki of the repository this was installed from, or this
-    project's for the main repository. Each one is checked against the list in the checkout either way."""
+    """Where the wiki's pictures are served from: the wiki of the repository this was installed from, or the
+    main repository's when that is not known. Each one is checked against the list in the checkout either way."""
     slug = repo_slug(remote)
-    if not slug or slug.lower() == MAIN_REPO:
+    if not slug or slug.lower() == PROJECT_REPO:           # however its name was typed
         slug = PROJECT_REPO
     return f"https://raw.githubusercontent.com/wiki/{slug}/"
 

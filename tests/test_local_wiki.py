@@ -144,6 +144,19 @@ class PictureListTests(unittest.TestCase):
         for url in (None, "https://github.com/hackergadgets/aiov2_ctl.git", "git@github.com:HackerGadgets/aiov2_ctl.git"):
             self.assertEqual(a.wiki_pictures_url(url), ours, url)
 
+    def test_the_program_points_at_the_repository_the_installer_downloads(self):
+        with open(os.path.join(REPO, "install.sh"), encoding="utf-8") as f:
+            self.assertIn(f"{a.PROJECT_REPO}", f.read())
+        old = []
+        for folder in ("aio_controller", "ops_gui", "ops_agent"):
+            for where, _, names in os.walk(os.path.join(REPO, folder)):
+                for name in names:
+                    if name.endswith(".py"):
+                        with open(os.path.join(where, name), encoding="utf-8") as f:
+                            if "AceMedia/aiov2_ctl" in f.read():
+                                old.append(name)
+        self.assertEqual(old, [], "these still point at the fork, whose wiki lacks the newest pictures")
+
     def test_a_download_is_checked_before_it_is_kept(self):
         one, two, three = b"first picture", b"second picture", b"third"
         pictures = {"img/a.webp": entry(one), "img/sub/b.webp": entry(two), "img/c.webp": entry(three)}

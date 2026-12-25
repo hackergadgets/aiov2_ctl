@@ -40,6 +40,7 @@ The short version of the list below.
 - Running `install.sh` with an old, edited copy of the original in `~/aiov2_ctl` installs the new version. It used to install that old copy again. Your copy and your changes are left alone, and a new checkout is made in `~/aiov2_ctl-ace`.
 - Moving to another checkout, as you do when you come over from the fork, now takes the entry that opens the Ops app at login and the screensavers with it. They used to keep starting the old copy.
 
+- Wiki pictures come from this project's own wiki. They came from the fork's, which does not have the newest ones, so an update with Wiki pictures installed stopped before it had finished. The app's links to the wiki go to the same place.
 - The readme is in a new order, with a table of features that links to each wiki page, and the wiki shows the update from the original and a first install as short clips.
 
 ## 0.1.0

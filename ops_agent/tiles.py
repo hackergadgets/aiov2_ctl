@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 
 DEFAULT_UPSTREAM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 DEFAULT_CACHE = os.path.expanduser('~/.cache/uconsole-ops/tiles')
-USER_AGENT = 'uConsole-Ops/1.0 (+https://github.com/AceMedia/aiov2_ctl)'
+USER_AGENT = 'uConsole-Ops/1.0 (+https://github.com/hackergadgets/aiov2_ctl)'
 ATTRIBUTION = '© OpenStreetMap contributors'
 MAX_ZOOM = 19
 KEEP_SECS = 7 * 86400
