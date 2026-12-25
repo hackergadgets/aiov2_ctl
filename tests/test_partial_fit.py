@@ -108,3 +108,18 @@ def test_the_rail_tool_goes_in_with_core_and_cannot_stop_it():
 def test_the_rails_chip_is_found_by_name(monkeypatch, out, chip):
     monkeypatch.setattr(gpio, "_found_chip", [])
     assert gpio.GpioController.gpiod_chip(lambda argv: out) == chip
+
+
+PYTHON_MOVES = "Inst python3-minimal [3.13.9-3+b1] (3.14.8-1 Kali:rolling [arm64])\nInst python3 [3.13.9-3+b1] (3.14.8-1 Kali:rolling [arm64])\n"
+
+
+def test_a_feature_that_would_swap_the_systems_python_is_left_out():
+    plan, preview, held = fit(["core", "app", "library"], state(), {"python3-libzim": PYTHON_MOVES})
+    assert held == {"library": "Python 3.13 with 3.14"} and not preview["risk"] and not preview["errors"]
+    assert any("They would replace Python 3.13 with 3.14." in s["detail"] for s in plan)
+
+
+def test_an_ordinary_python_update_still_asks_and_leaves_nothing_out():
+    moves = PYTHON_MOVES.replace("3.14.8-1", "3.13.9-4")
+    _, preview, held = fit(["core", "app", "library"], state(), {"python3-libzim": moves})
+    assert not held and preview["risk"]

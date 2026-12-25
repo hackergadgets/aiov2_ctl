@@ -4432,6 +4432,19 @@ def protected_change(kind: str, name: str) -> bool:
     return base in PROTECTED_PACKAGES and not (kind == "install" and base in OWN_PREREQUISITES)
 
 
+def python_swap(rows: Iterable[tuple[str, str, str, str]]) -> str:
+    """'Python 3.13 with 3.14' when a transaction would move the system to another Python, else ''.
+
+    A stable Debian never does. A rolling system that is behind, as Kali images are, can: everything installed for
+    the old Python goes with it, so a feature that asks for this is left out like one that would remove packages."""
+    for kind, name, old, new in rows:
+        if kind == "upgrade" and name.partition(":")[0] in ("python3", "python3-minimal"):
+            was, now = (re.match(r"(?:\d+:)?(\d+\.\d+)", text or "") for text in (old, new))
+            if was and now and was[1] != now[1]:
+                return f"Python {was[1]} with {now[1]}"
+    return ""
+
+
 def package_preview(
         commands: Iterable[list[str]], unavailable: Iterable[str] = (), destinations: Iterable[str] = (),
         run: PlannerRun = _run_text, owners: _planner.Sequence[str] = ()) -> PackagePreview:
@@ -4452,6 +4465,8 @@ def package_preview(
         gone = sorted(name for kind, name, _, _ in transaction_rows(changes) if kind == "remove")
         if gone and index < len(owners):
             misfits[owners[index]] = ", ".join(gone)
+        elif index < len(owners) and (swap := python_swap(transaction_rows(changes))):
+            misfits.setdefault(owners[index], swap)
         transactions.append({"argv": argv, "changes": changes})
         whose.append(owners[index] if index < len(owners) else "")
         notes.append("Requested: " + " ".join(argv))
@@ -4527,7 +4542,7 @@ def plan_package_preview(plan: _planner.Sequence[PlanStep], state: PlannerState)
 
 
 def held_back(preview: Mapping[str, Any], asked: Iterable[str]) -> dict[str, str]:
-    """{feature: the packages it would remove, or ''} for the optional features to leave out so that the rest can go in.
+    """{feature: the packages it would remove, the Python it would swap, or ''} for the optional features to leave out so that the rest can go in.
 
     On a system that is behind its package sources, as Kali often is, one feature's packages may only fit by taking
     others away. That used to stop the whole install. What needs a feature that is left out goes with it. Nothing is
@@ -4549,7 +4564,8 @@ def without_misfits(plan: _planner.Sequence[PlanStep], held: Mapping[str, str]) 
             out.append(step)
         elif key not in said:
             said.add(key)
-            why = f"They would remove {held[key]}." if held[key] else "The package system cannot fit them in."
+            verb = "replace" if held[key].startswith("Python ") else "remove"      # package names are lower case
+            why = f"They would {verb} {held[key]}." if held[key] else "The package system cannot fit them in."
             if set(held) & set(feature_row(key)["needs"]):
                 why = "It needs " + ", ".join(feature_row(k)["title"] for k in feature_row(key)["needs"] if k in held) + "."
             out.append(_step(key, "packages-do-not-fit", "note",
