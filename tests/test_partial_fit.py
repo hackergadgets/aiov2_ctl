@@ -30,7 +30,7 @@ def fit(keys, st, answers):
 
 
 def test_one_feature_that_does_not_fit_does_not_stop_the_rest():
-    plan, preview, held = fit(["core", "app", "media"], state(), {"python3-pyqt6.qtmultimedia": None})
+    plan, preview, held = fit(["core", "app", "media"], state(), {"python3-pyqt6.qtmultimedia": None, "python3-gi": None})
     assert held == {"media": ""} and not preview["errors"]
     assert [s["id"] for s in plan if s["feature"] == "media"] == ["media.packages-do-not-fit"]
     assert any("fonts-spleen" in t["argv"] for t in preview["transactions"])
@@ -39,13 +39,32 @@ def test_one_feature_that_does_not_fit_does_not_stop_the_rest():
 
 
 def test_a_removal_leaves_the_feature_out_and_names_what_would_go():
-    plan, preview, held = fit(["core", "app", "media"], state(), {"python3-pyqt6.qtmultimedia": "Remv libshiboken6 [6.10]\n"})
+    plan, preview, held = fit(["core", "app", "media"], state(), {"python3-pyqt6.qtmultimedia": "Remv libshiboken6 [6.10]\n", "python3-gi": None})
     assert held == {"media": "libshiboken6"} and not preview["risk"]
     assert any("They would remove libshiboken6." in s["detail"] for s in plan)
 
 
+def test_media_plays_through_gstreamer_where_qts_player_does_not_fit():
+    for st in (state(), state(unavailable={install.QT_PLAYER})):
+        plan, preview, held = fit(["core", "app", "media"], st, {install.QT_PLAYER: None})
+        assert not held and not preview["errors"] and not preview["unavailable"]
+        step = next(s for s in plan if s["id"] == "media.apt")
+        assert set(install.NATIVE_PLAYER) < set(step["packages"]) and install.QT_PLAYER not in step["packages"]
+        assert any(s["id"] == "media.on" for s in plan) and not any("missing" in s["id"] for s in plan)
+
+
+def test_gstreamer_is_kept_once_it_is_the_player_and_nothing_counts_as_missing():
+    here = set(install.NATIVE_PLAYER) | {"python3-mutagen", "python3-numpy"}
+    st = state(installed=here, present={"media-on"})
+    assert install.native_player_in_use(st) and install.feature_installed("media", st) == "yes"
+    assert install.QT_PLAYER not in next(s for s in install.install_plan(["media"], {}, st) if s["id"] == "media.apt")["packages"]
+    # GStreamer being here is not a choice, and Qt's player is used wherever it is installed.
+    assert not install.native_player_in_use(state(installed=here))
+    assert not install.native_player_in_use(state(installed=here | {install.QT_PLAYER}, present={"media-on"}))
+
+
 def test_asked_for_alone_it_is_shown_as_it_stands():
-    _, preview, held = fit(["media"], state(), {"python3-pyqt6.qtmultimedia": None})
+    _, preview, held = fit(["media"], state(), {"python3-pyqt6.qtmultimedia": None, "python3-gi": None})
     assert not held and preview["errors"] == [NO_FIT]
 
 

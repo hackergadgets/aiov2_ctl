@@ -35,6 +35,12 @@ The short version of the list below.
 - An installer window with a preview of every change, a second question for big downloads, and a last step for extras from other people.
 - Updates that check a release against its own checksums before anything runs as root.
 
+## 0.1.2
+
+- One feature whose packages do not fit your system no longer stops the whole install. This happened on Kali images that are behind Kali's own packages, where Media could not go in without removing others. That feature is now left out by itself, the plan says why, and you can add it later.
+- On a Raspberry Pi board with nothing that can switch the power rails, such as Kali, the installer adds `gpiod`.
+- With `gpiod`, the rails' chip is found by its name. Its number can differ between kernels.
+
 ## 0.1.1
 
 - Running `install.sh` with an old, edited copy of the original in `~/aiov2_ctl` installs the new version. It used to install that old copy again. Your copy and your changes are left alone, and a new checkout is made in `~/aiov2_ctl-ace`.

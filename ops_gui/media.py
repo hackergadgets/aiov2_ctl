@@ -4,7 +4,7 @@ The Media tab: a native player for the local video and audio files on the uConso
 It is there only when the installer's 'Media' feature is on (an empty file, enabled, in the user's own
 ~/.local/share/aiov2_ctl/media folder). The backend is Qt's own QtMultimedia (QMediaPlayer with QAudioOutput,
 and QVideoWidget for video), which decodes through ffmpeg. That package, python3-pyqt6.qtmultimedia, is what
-the feature installs; nothing else is pulled in.
+the feature installs; nothing else is pulled in. Where it cannot go in, gst_player.py does the same on GStreamer.
 
 Music (~/Music) is walked into the hierarchy it sits in on disk, artist then album then tracks, and shown with its
 tags, cover art and a visualiser while it plays, so it feels like a music player rather than a flat list (issue
@@ -361,14 +361,16 @@ def save_visualiser(key, folder):
 # ---- the tab -----------------------------------------------------------------------------------------------------
 
 def _load_qt():
-    """QtMultimedia's player classes, or None when the package is not installed. Imported here, never at module
+    """QtMultimedia's player classes, or GStreamer's when that package is not installed, or None. Imported here, never at module
     top level, so this module and its helpers load without QtMultimedia present (the test runners, CI)."""
     try:
         from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
         from PyQt6.QtMultimediaWidgets import QVideoWidget
         return QMediaPlayer, QAudioOutput, QVideoWidget
     except Exception:
-        return None
+        from . import gst_player
+        native = gst_player.classes()
+        return native[:3] if native else None
 
 
 def _numpy():
@@ -396,6 +398,8 @@ def _buffer_mono(buf, np):
     """A QAudioBuffer turned into a short mono float array in -1..1 for the FFT, or None when the format is one we
     do not unpack. Decimated to at most ~1024 samples so the FFT stays cheap and never stutters playback. Kept at
     module level, guarded by its caller, so it is only reached on a Qt build that has QAudioBufferOutput."""
+    if hasattr(buf, "mono"):                                  # GStreamer's, unpacked already
+        return buf.mono(np)
     from PyQt6.QtMultimedia import QAudioFormat
     fmt = buf.format()
     channels = max(1, fmt.channelCount())
@@ -1240,6 +1244,9 @@ def build(win):
     # Where the Qt build and numpy allow, feed the visualiser the real audio so it shows a true spectrum. On the
     # Pi's older Qt this class is absent and the visualiser stays on its honest level driven animation.
     BufferOutput = _buffer_output_cls()
+    if BufferOutput is None and QMediaPlayer.__module__.endswith("gst_player"):
+        from . import gst_player
+        BufferOutput = gst_player.classes()[3]
     if BufferOutput is not None and np is not None:
         def on_buffer(buf):
             if music_view.vis.mode == CASSETTE_KEY:

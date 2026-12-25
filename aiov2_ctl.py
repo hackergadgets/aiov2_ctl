@@ -15652,6 +15652,11 @@ CHOSEN_TOOLS = (*SECURITY_FEATURES, "hamradio")
 NETWORK_TAB_TOOLS = ("nmap", "iperf3", "tcpdump")
 SKIPPABLE_PACKAGES = {f["key"]: tuple(p for p in f["apt"] if p not in NETWORK_TAB_TOOLS)
                       for f in FEATURES if f["key"] in CHOSEN_TOOLS}
+# Qt's multimedia package must match the rest of PyQt exactly, so on a system that is behind its package sources it may
+# not fit. The Media tab then plays through GStreamer, which such a system usually has already.
+QT_PLAYER = "python3-pyqt6.qtmultimedia"
+NATIVE_PLAYER = ("python3-gi", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
+                 "gstreamer1.0-libav")
 # What to say when a package is not in this system's package sources.
 PACKAGE_HINTS = {
     "meshtasticd": "It comes from the Meshtastic package source, which 'sudo aiov2_ctl --add-apps' sets up.",
@@ -16273,7 +16278,16 @@ def required_unavailable(key: str, unavailable: Iterable[str]) -> list[str]:
 def packages_not_needed(key: str, state: Mapping[str, Any]) -> set[str]:
     """Packages whose absence does not make a feature incomplete on this system."""
     absent = state.get("unavailable", ())
-    return set(OPTIONAL_PACKAGES.get(key, ())) | {p for p in SKIPPABLE_PACKAGES.get(key, ()) if p in absent}
+    needless = set(OPTIONAL_PACKAGES.get(key, ())) | {p for p in SKIPPABLE_PACKAGES.get(key, ()) if p in absent}
+    if key == "media" and native_player_in_use(state):
+        needless.add(QT_PLAYER)
+    return needless
+
+
+def native_player_in_use(state: Mapping[str, Any]) -> bool:
+    """True when Media was put in with GStreamer: its switch is on, GStreamer is here and Qt's player is not."""
+    installed = state.get("installed", ())
+    return "media-on" in state.get("present", ()) and QT_PLAYER not in installed and all(p in installed for p in NATIVE_PLAYER)
 
 
 def install_state(environ: Mapping[str, str] | None = None, euid: int | None = None,
@@ -16282,9 +16296,10 @@ def install_state(environ: Mapping[str, str] | None = None, euid: int | None = N
     be read without root is left as 'not known' (None)."""
     euid = os.geteuid() if euid is None else euid
     who = invoking_user(environ, euid)
-    installed = {p for p in all_feature_packages() if package_installed(p, run)}
+    known = [*all_feature_packages(), *NATIVE_PLAYER]
+    installed = {p for p in known if package_installed(p, run)}
     lists = package_lists_present()
-    unavailable = ({p for p in all_feature_packages() if p not in installed and not package_available(p, run)}
+    unavailable = ({p for p in known if p not in installed and not package_available(p, run)}
                    if lists else set())
     present = set()
     if stat.S_ISREG(_optional_app_mode(Path(INSTALLED_PATH))):
@@ -16611,6 +16626,8 @@ def _apt_step(key: str, state: PlannerState) -> list[PlanStep]:
     f = feature_row(key)
     if not f["apt"]:
         return []
+    if key == "media" and native_player_in_use(state):
+        return [_native_player_step(state)]
     have = [p for p in f["apt"] if p in state.get("installed", ())]
     need = [p for p in f["apt"] if p not in have]
     if need:
@@ -16637,6 +16654,15 @@ def _apt_step(key: str, state: PlannerState) -> list[PlanStep]:
                 text = f"{feature_row(key)['title']} is not available on this system: {not_in_sources(pkg)}"
             steps.append(_step(key, f"apt-missing-{pkg}", "note", text, False, ""))
     return steps
+
+
+def _native_player_step(state: PlannerState) -> PlanStep:
+    packages = (*NATIVE_PLAYER, *(p for p in feature_row("media")["apt"] if p != QT_PLAYER))
+    need = [p for p in packages if p not in state.get("installed", ())]
+    return _step("media", "apt", "apt", "Play through GStreamer, because Qt's own player does not fit this system. "
+                 + (f"Install the package{'s' if len(need) > 1 else ''} {', '.join(need)}." if need else
+                    "Its packages are already here."), True, "Remove with: sudo apt remove " + " ".join(need or packages),
+                 packages=packages, optional=())
 
 
 def _hold_step(key: str) -> list[PlanStep]:
@@ -17703,11 +17729,22 @@ def package_state(pkg: str, policy: AptPolicy) -> AptState:
     return "missing" if info["candidate"] else "unavailable"
 
 
+def _native_player_here(policy: AptPolicy) -> bool:
+    """Media plays through GStreamer here, so Qt's player is neither missing nor offered."""
+    if (policy.get(QT_PLAYER) or {}).get("installed"):
+        return False
+    who = invoking_user()
+    return bool(who and _user_marker_present(Path(media_home(who.pw_dir)) / "enabled")
+                and all(package_installed(p) for p in NATIVE_PLAYER))
+
+
 def feature_packages(key: str, policy: AptPolicy) -> FeaturePackages:
     """One feature's packages as data: each with its versions and state, and which are missing or upgradable."""
     f = feature_row(key)
     rows = []
     for pkg in f["apt"]:
+        if pkg == QT_PLAYER and package_state(pkg, policy) != "ok" and _native_player_here(policy):
+            continue
         info = policy.get(pkg) or {"installed": None, "candidate": None}
         rows.append({"name": pkg, "installed": info["installed"], "candidate": info["candidate"],
                      "state": package_state(pkg, policy)})
@@ -18160,6 +18197,13 @@ def fitting_plan(plan: list[PlanStep], state: PlannerState, asked: Iterable[str]
                       f"rails cannot be switched yet. When the system is up to date: sudo apt install {RAIL_PACKAGE}",
                       False, "") if step["id"] == "core.rail-tool" else step for step in plan]
         preview = plan_package_preview(plan, state)
+    absent = state.get("unavailable", ())
+    if ("media" in (preview.get("misfits") or {}) or QT_PLAYER in absent) and not set(NATIVE_PLAYER) & set(absent):
+        native = [_native_player_step(state) | {"requires": step.get("requires", ())} if step["id"] == "media.apt" else step
+                  for step in plan if step["id"] != f"media.apt-missing-{QT_PLAYER}"]
+        other = plan_package_preview(native, state)
+        if "media" not in (other.get("misfits") or {}):
+            plan, preview = native, other
     held = held_back(preview, asked)
     if held:
         plan = without_misfits(plan, held)

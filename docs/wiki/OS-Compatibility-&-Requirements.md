@@ -175,7 +175,9 @@ Latency and random I/O performance remain vastly better than SD or USB storage, 
 
 The bootstrap accepts systems identifying as Debian or Raspbian through ID or ID_LIKE in /etc/os-release. Use apt for the initial Python, sudo and curl prerequisites. Kali rolling and last snapshot map to the Debian 13 Meshtastic repository, as do Trixie and newer Debian suites. Bookworm maps to Debian 12. The controller skips the HackerGadgets-only board package, Meshtastic MUI, SDR++ Brown, PyGPSClient and tar1090 when the HackerGadgets package source is unavailable. Those vendor builds may conflict with a different distro's kernel or firmware.
 
-The controller prefers `pinctrl` and falls back to `gpioset` and `gpioget` from `gpiod` on systems without it. It handles the different version 1 and 2 command syntax. Version 1 cannot safely read an output without reconfiguring it, so rail readback may be unavailable. Verify board support, GPIO permissions and actual rail states on your chosen distribution.
+Ready-made Kali images are often some way behind Kali's own packages. Installing here does not need a full system upgrade, and we do not suggest one just for this: an upgrade can also replace the kernel your image was built with. If one feature's packages only fit by upgrading or removing others, that feature is left out, the plan says so, and everything else goes in. Add it later with `sudo aiov2_ctl --install --only` and its name.
+
+The controller prefers `pinctrl` and falls back to `gpioset` and `gpioget` from `gpiod` on systems without it. Kali images may have neither, so the installer adds `gpiod` on a Raspberry Pi board that lacks both. It handles the different version 1 and 2 command syntax. Version 1 cannot safely read an output without reconfiguring it, so rail readback may be unavailable. Verify board support, GPIO permissions and actual rail states on your chosen distribution.
 
 `aiov2_ctl --doctor` checks the kernel, the EEPROM date and the rest: see [Health Check](Health-Check).
 
