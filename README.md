@@ -178,7 +178,7 @@ See [CLI Usage](docs/wiki/CLI-Usage.md) for rail, boot, power, companion and net
 | `tests/` | Tests for the controller, app and engines. |
 | `docs/wiki/` | Guides also available from the in-app Wiki. |
 
-Bug reports go to [the issues on my fork](https://github.com/AceMedia/aiov2_ctl/issues) for now. The app prepares one for you in Settings > Debug.
+Bug reports go to [the issues here](https://github.com/hackergadgets/aiov2_ctl/issues). The app prepares one for you in Settings > Debug.
 
 See [Contributing](CONTRIBUTING.md), the [agent guide](docs/agent-guide.md), [plugin API](docs/plugin-api.md) and [design guide](docs/DESIGN.md).
 

@@ -19,7 +19,7 @@ import urllib.parse
 
 from . import data
 
-ISSUE_REPO = "AceMedia/aiov2_ctl"
+ISSUE_REPO = "hackergadgets/aiov2_ctl"
 LOG_KEEP_LINES = 400
 REPEAT_SECONDS = 60
 SESSION_ID = secrets.token_hex(6)  # local correlation only, regenerated for every app process

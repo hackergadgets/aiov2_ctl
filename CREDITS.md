@@ -4,6 +4,11 @@ The original **aiov2_ctl** is by **Vileer / Hacker Gadgets**, released under the
 licence (see [LICENSE](LICENSE), Copyright (c) 2025 hackergadgets). Everything
 added to it since is likewise MIT.
 
+## Community contributions
+
+**Jing Dong** (j1n6 on GitHub) contributed the tray's Services menu, which shows whether each service is missing, running or stopped
+and lets you start or stop it, along with a tray that waits for the desktop at login and cleaner installs and removals.
+
 ## Spectral
 
 Parts of this app were brought across from **Spectral** by **Stephen Paul**

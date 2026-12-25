@@ -25,7 +25,7 @@ The app can check your own uConsole. Press **What works on my kit** on the Help 
 | [Squelch](Squelch), Local AI, dictation and the AI Console | Local AI needs 4 GB of memory |
 | Wi-Fi scanning | With the uConsole's built-in Wi-Fi |
 | [Flipper Zero and ESP32 Marauder](Companion-Devices) | Over USB |
-| [IGA](IGA-Browser) and [Phone web access](Web-Access) | Optional. Web access is bench tested |
+| [IGA](IGA-Browser) and [Phone web access](Web-Access) | Optional |
 | 4G | With a USB modem. Bench tested. See [Wi-Fi and Bluetooth](Wi-Fi-and-Bluetooth) |
 
 ## With a USB receiver

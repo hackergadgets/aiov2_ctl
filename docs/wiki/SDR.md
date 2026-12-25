@@ -118,7 +118,7 @@ Slide the antenna and watch the bars. Changes under 1.5 dB are counted as no cha
 
 #### Compare two antennas
 
-This comparison is bench tested.
+This comparison is proven in use.
 
 1. Tune to the band you want, stop recording, turn off Bias-T and choose a fixed RF gain. Right-click **ANT** or type `test ab` in the frequency box and press Enter.
 2. Fit antenna A. Give it a new name and choose **Measure A**. The test finds up to six steady stations and saves a single pass. Listening resumes before you swap antennas.

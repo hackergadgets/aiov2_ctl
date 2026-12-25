@@ -4,7 +4,7 @@ The Decoders tab gathers the receive-only decoders this kit can run in one place
 
 Enable **Decoders** in **Settings > General**. Each card shows whether its tools are available. If you see **Set up**, use it to review the missing components. **Start** begins reception on a live card and **Stop** releases the receiver. Leaving the tab also releases it. Only one runner can use a dongle at a time.
 
-Each card starts with its mark. Every decoder card is **Bench tested** at the moment: it has been checked with recordings or made-up signals, and not yet marked as proven on the air. The DAB scan has found real stations on my kit, but playing one still needs a check. **What works on my kit** in Help and `aiov2_ctl --what-works` give the same marks.
+Each card starts with its mark. ADS-B is **Proven in use**. Every other decoder card is **Bench tested** at the moment: it has been checked with recordings or made-up signals, and not yet marked as proven on the air. The DAB scan has found real stations on my kit, but playing one still needs a check. **What works on my kit** in Help and `aiov2_ctl --what-works` give the same marks.
 
 <!-- image: tab-decoders.png - the Decoders tab running -->
 

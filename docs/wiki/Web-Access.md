@@ -1,6 +1,6 @@
 # Web Access
 
-The Web access tab opens a local HTTPS status page. It is bench tested, and still needs a proper check with a phone. Access starts off. When I open it, the page stays read only unless I separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
+The Web access tab opens a local HTTPS status page. It is proven in use with a phone. Access starts off. When I open it, the page stays read only unless I separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
 
 ## What the phone sees
 

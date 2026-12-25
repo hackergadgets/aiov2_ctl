@@ -258,7 +258,7 @@ Some images switch the CM5's own Ethernet port off, so the socket on an AIO boar
 
 If the port is still missing, `on` shows the small overlay that switches it back on and the lines it would add to `config.txt`, and changes nothing. With `sudo` and `--yes` it makes the change, keeps a backup of `config.txt` beside it, and needs a restart. `off` takes both out again. It refuses if the port is already there, on a CM4, if you have an Ethernet overlay of your own, or without `device-tree-compiler`.
 
-LOCOSP [worked out the cause and the overlay](https://forum.clockworkpi.com/t/20800/72), and Rex found the mistake in the image. The port has always worked on mine, so I have only tested this against made up files. If you need it, please tell me how it goes on [issue 542](https://github.com/AceMedia/aiov2_ctl/issues/542).
+LOCOSP [worked out the cause and the overlay](https://forum.clockworkpi.com/t/20800/72), and Rex found the mistake in the image. The port has always worked on mine, so I have only tested this against made up files. If you need it, please tell me how it goes. See [Help test](Help-Test).
 
 ## GPS satellites
 

@@ -58,4 +58,5 @@
 - [Common Fixes](Common-Fixes)
 - [Troubleshooting](Troubleshooting)
 - [Reporting Problems](Reporting-Problems)
+- [Help Test](Help-Test)
 - [Credits](Credits)

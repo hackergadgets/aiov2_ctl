@@ -43,13 +43,14 @@ def test_every_decoder_and_every_line_of_the_page_has_an_entry():
 
 def test_nothing_is_called_proven_that_was_not_seen():
     assert {key for key, entry in proven.TABLE.items() if entry.state == proven.PROVEN} == {
+        "flipper", "marauder", "iphone", "webaccess", "antenna_ab", "adsb",
         "rails", "kit_test", "install", "wifi_scan", "bt_scan", "gps", "mesh", "sdr", "fm", "record", "dab_scan", "media",
         "together", "squelch"}
 
 
 def test_the_tool_index_carries_the_mark():
     rows = {row["key"]: row for row in tool_index.rows()}
-    assert rows["sdr"]["mark"] == "Proven in use" and rows["adsb"]["mark"] == rows["sat"]["mark"] == "Bench tested"
+    assert rows["sdr"]["mark"] == "Proven in use" and rows["aprs"]["mark"] == rows["sat"]["mark"] == "Bench tested"
     assert rows["settings"]["mark"] == rows["no-jammer"]["mark"] == ""
     assert all(row["mark"] for row in rows.values() if row["tab"] == "Decoders" and row["group"] == "inside")
     assert rows["kit-works"]["tab"] == "Help"
@@ -60,8 +61,8 @@ def test_the_tool_index_carries_the_mark():
 def test_a_full_kit_is_ready_or_only_bench_tested():
     rows = found()
     assert {row.state for row in rows.values()} == {kw.READY, kw.BENCH} and not [row for row in rows.values() if row.action]
-    assert rows["gps"].state == rows["squelch"].state == kw.READY and rows["adsb"].state == rows["dab"].state == kw.BENCH
-    assert rows["adsb"].reason.startswith("Not proven yet: ") and rows["gps"].reason.startswith("Seen on a uConsole: ")
+    assert rows["gps"].state == rows["squelch"].state == kw.READY and rows["ais"].state == rows["dab"].state == kw.BENCH
+    assert rows["ais"].reason.startswith("Not proven yet: ") and rows["gps"].reason.startswith("Seen on a uConsole: ")
     areas = [row.area for row in kw.judge(facts())]
     assert areas == sorted(areas, key=kw.AREAS.index) and set(areas) == set(kw.AREAS)
 
@@ -252,7 +253,7 @@ def test_help_and_the_tool_index_open_it(win, monkeypatch):  # noqa: F811
     index.go.click()
     assert seen == [win, win]
     index.find_tool("ads-b")
-    assert index.tools.currentItem().text() == "Aircraft  [Bench tested]"
+    assert index.tools.currentItem().text() == "Aircraft  [Proven in use]"
     assert any(proven.MEANING in label.text() for label in index.findChildren(QLabel))
 
 

@@ -43,9 +43,9 @@ media = ["mutagen", "pyte"]
 all = ["aiov2-ctl[qt,browser,radio,media]"]
 
 [project.urls]
-Homepage = "https://github.com/AceMedia/aiov2_ctl"
-Issues = "https://github.com/AceMedia/aiov2_ctl/issues"
-Changelog = "https://github.com/AceMedia/aiov2_ctl/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/hackergadgets/aiov2_ctl"
+Issues = "https://github.com/hackergadgets/aiov2_ctl/issues"
+Changelog = "https://github.com/hackergadgets/aiov2_ctl/blob/main/CHANGELOG.md"
 
 [project.scripts]
 aiov2_ctl = "aiov2_ctl:main"

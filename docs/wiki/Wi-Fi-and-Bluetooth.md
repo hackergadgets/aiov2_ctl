@@ -133,7 +133,7 @@ aiov2_ctl --modem down
 aiov2_ctl --modem forget
 ```
 
-This gets the uConsole online over a USB 4G modem. I do not own one, so it has only been tested against made-up answers. If you try it, please tell me how it goes on [issue 548](https://github.com/AceMedia/aiov2_ctl/issues/548).
+This gets the uConsole online over a USB 4G modem. I do not own one, so it has only been tested against made-up answers. If you try it, please tell me how it goes. See [Help test](Help-Test).
 
 1. Plug the modem in and wait half a minute. `aiov2_ctl --modem` shows it, with its network and signal. If ModemManager is missing, it tells you which package to add.
 2. Run `setup` with the APN from your mobile provider. It shows what it will save and asks first.

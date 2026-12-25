@@ -1,6 +1,6 @@
 # Companion Devices
 
-Tools for a Flipper Zero and for ESP32 boards running Marauder, plugged into the uConsole. They are bench tested. They only apply when the device is plugged in; with nothing there, no port is opened.
+Tools for a Flipper Zero and for ESP32 boards running Marauder, plugged into the uConsole. They are proven in use with a real Flipper and a real board. They only apply when the device is plugged in; with nothing there, no port is opened.
 
 ## Finding them
 

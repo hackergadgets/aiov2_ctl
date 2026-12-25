@@ -92,7 +92,7 @@ class ReportTests(unittest.TestCase):
         fp = reports.crash_signature(self.CRASH)[0]
         self.assertEqual(reports.crash_title(self.CRASH), f"Crash {fp}: KeyError in wifi_ui.refresh")
         url = reports.find_url(self.CRASH)
-        self.assertTrue(url.startswith("https://github.com/AceMedia/aiov2_ctl/issues?q="))
+        self.assertTrue(url.startswith("https://github.com/hackergadgets/aiov2_ctl/issues?q="))
         self.assertIn(fp, url)
         for private in ("shane", "wlan0", "ops-agentic"):
             self.assertNotIn(private, url)
@@ -122,7 +122,7 @@ class ReportTests(unittest.TestCase):
 
     def test_issue_url_never_carries_the_report(self):
         url = reports.issue_url("Hi there")
-        self.assertTrue(url.startswith("https://github.com/AceMedia/aiov2_ctl/issues/new?"))
+        self.assertTrue(url.startswith("https://github.com/hackergadgets/aiov2_ctl/issues/new?"))
         self.assertIn("title=Hi+there", url)
         self.assertLess(len(url), 1000)
 
