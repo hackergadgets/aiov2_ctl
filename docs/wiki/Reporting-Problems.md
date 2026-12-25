@@ -1,6 +1,6 @@
 # Reporting Problems
 
-I keep logs and crash reports on the uConsole. Logging starts on by default on beta and off on stable. A saved choice takes priority. I review reports before sharing them.
+The app keeps logs and crash reports on the uConsole. Logging starts on by default on beta and off on stable. A saved choice takes priority. Review reports before sharing them.
 
 ## Checking the settings
 
@@ -32,7 +32,7 @@ The next time the app starts it shows a notice with two buttons:
 The checks:
 
 - **Quick check** looks at the battery, shows the D-pad moving round Home, and checks the speed of the processor and storage, the decoders and Wi-Fi. It switches nothing.
-- **GPS**, **Software radio** and **Internal USB** switch their rail on if it is off, look for the device, and switch it back off. I ask once before any of that.
+- **GPS**, **Software radio** and **Internal USB** switch their rail on if it is off, look for the device, and switch it back off. It asks once before any of that.
 - **LoRa** powers the radio without starting the mesh, asks the chip whether it is there, and powers it back off. If a mesh program is already using the radio, it leaves the radio to that program.
 - **Together** opens each part of the [Together](Together) tab and checks that it answers. It looks up London and Sheffield, never your own place or position. It plays nothing and sends no signal, and puts back the place you had open. With no network, the online steps are skipped.
 - **Everything** runs all of those, with Together only when its tab is on. What you plug in has its own checks, below.
@@ -60,7 +60,7 @@ The last results go into the report below. They hold no network names, addresses
 
 ## The report
 
-**Prepare report** shows versions, controller status, doctor output, the local self-check, recent app log and up to three saved crash reports. The field log is excluded. Automatic redaction can miss details in free text. I check for credentials, locations, device names and network details before sharing. **Save to file** writes a private copy on the kit. From a terminal, `aiov2_ctl --report` prints the same report, and `--save FILE` writes it to a file.
+**Prepare report** shows versions, controller status, doctor output, the local self-check, recent app log and up to three saved crash reports. The field log is excluded. Automatic redaction can miss details in free text. Check for credentials, locations, device names and network details before sharing. **Save to file** writes a private copy on the kit. From a terminal, `aiov2_ctl --report` prints the same report, and `--save FILE` writes it to a file.
 
 ## Sending it
 
@@ -72,4 +72,4 @@ Each crash has a short code, for example `Crash 390557c1: KeyError in wifi_ui.re
 
 ## Deleting it
 
-**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses, saved Flock sightings, recent encyclopedia entries and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. Encyclopedia entries I saved are kept. I save anything I want to keep elsewhere first. Copies of reports saved separately remain where I put them.
+**Settings > Debug > Delete local data** removes app and field logs, crash reports, remembered Bluetooth addresses, saved Flock sightings, recent encyclopedia entries and Everything sessions, including their bookmarks, recovery files and CSV, GPX and GeoJSON exports in the session folder. Encyclopedia entries you saved are kept. Save anything you want to keep elsewhere first. Copies of reports saved separately remain where you put them.

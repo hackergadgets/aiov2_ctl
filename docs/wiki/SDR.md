@@ -243,7 +243,7 @@ The strip under the waterfall names the part of the band you are in. Right-click
 
 ## Scan all / Hunt
 
-I added **HUNT** (Scan all / Hunt) to sweep the supported bands on the shared SDR and list signal hits. The Hunt window shows progress and counts, and tapping a hit tunes to it for listening. Turn on **Threshold watch** and choose the level in dB above noise to flag strong signals as they appear. It can use the available Wi-Fi survey, Bluetooth and mesh sources alongside the sweep. **Stop sweep** ends the hunt.
+We added **HUNT** (Scan all / Hunt) to sweep the supported bands on the shared SDR and list signal hits. The Hunt window shows progress and counts, and tapping a hit tunes to it for listening. Turn on **Threshold watch** and choose the level in dB above noise to flag strong signals as they appear. It can use the available Wi-Fi survey, Bluetooth and mesh sources alongside the sweep. **Stop sweep** ends the hunt.
 
 <!-- image: sdr-scan-all-hunt.png - Hunt progress, threshold watch and signal hits -->
 

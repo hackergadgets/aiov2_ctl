@@ -114,7 +114,7 @@ uConsole off.
   them back at any time. It is safe to run twice. A restart also clears everything.
 
 In the app it is under **Settings > Power > Light sleep**, off by default. It never starts by itself. The app cannot
-type your password, so if your account needs one for sudo, use the command in a terminal. It is bench tested, and I have not measured
+type your password, so if your account needs one for sudo, use the command in a terminal. It is bench tested, and we have not measured
 what it saves yet.
 
 The idea comes from uConsole-sleep by paragonnov, with testing notes from teo, korenl137 and opt385. mikevitelli
@@ -197,7 +197,7 @@ The CM5 runs its own fan from settings in `config.txt`. The first command says w
 | normal | Raspberry Pi's own defaults: 50, 60, 67.5 and 75 C |
 | cool | Starts earlier and reaches full speed sooner: 45, 53, 58 and 63 C |
 
-The cool values are the ones bored99 [shared on the ClockworkPi forum](https://forum.clockworkpi.com/t/fan-control-speed-control-on-hackergadget-board-cm5/21356), running on the HackerGadgets board. I have no fan on mine, so I have not been able to try them myself. If you do, please tell me how it goes. See [Help test](Help-Test).
+The cool values are the ones bored99 [shared on the ClockworkPi forum](https://forum.clockworkpi.com/t/fan-control-speed-control-on-hackergadget-board-cm5/21356), running on the HackerGadgets board. Shane's uConsole has no fan, so we have not been able to try them ourselves. If you do, please tell us how it goes. See [Help test](Help-Test).
 
 `--fan normal` takes the lines out again. If you have set the fan yourself in `config.txt`, this leaves your lines alone and says so. A CM4 has no fan control, so there is nothing to choose.
 
@@ -234,9 +234,9 @@ Set the size and restart first if your cells are not the standard ones.
 3. Unplug the charger and use the uConsole properly until it switches off. Leaving it idle has failed for people. Play a video, or run `aiov2_ctl --battery-calibrate load --yes`, which keeps half the processor busy and rests if it gets hot. Ctrl+C stops it.
 4. Charge it to full again without stopping.
 
-It runs until the battery is flat, so save your work first. With the safe shutdown on, it powers off tidily a little before that. I do not know if the gauge misses that last part. `sudo aiov2_ctl --battery-calibrate stop` turns calibration off at any time, and `aiov2_ctl --battery-calibrate` shows where it is. If the kernel has no calibrate control it says so and does nothing.
+It runs until the battery is flat, so save your work first. With the safe shutdown on, it powers off tidily a little before that. We do not know if the gauge misses that last part. `sudo aiov2_ctl --battery-calibrate stop` turns calibration off at any time, and `aiov2_ctl --battery-calibrate` shows where it is. If the kernel has no calibrate control it says so and does nothing.
 
-In the app both are under **Settings > Power > Battery size**. I have not run a full calibration on mine yet, so please tell me how yours goes. See [Help test](Help-Test).
+In the app both are under **Settings > Power > Battery size**. We have not run a full calibration on Shane's uConsole yet, so please tell us how yours goes. See [Help test](Help-Test).
 
 Thanks to PeterCxy for [the overlay](https://forum.clockworkpi.com/t/arch-linux-arm-for-uconsole-w-rpi-cm5/16382/42), Rex for [how to use it](https://forum.clockworkpi.com/t/uconsole-still-often-unpredictably-dying-at-50/19796/4), Wander_Menezes and nickwest for [worked values](https://forum.clockworkpi.com/t/good-runtime-but-inaccurate-charge-level-indicator-despite-calibration/22410/10), Codiator for [calibrating under load](https://forum.clockworkpi.com/t/good-runtime-but-inaccurate-charge-level-indicator-despite-calibration/22410/5) and yatli and joshg for the [calibrate control](https://forum.clockworkpi.com/t/9318).
 

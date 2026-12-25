@@ -1,6 +1,6 @@
 # Without the AIO Board
 
-I wrote this for a uConsole with the HackerGadgets AIO v2, but a good part of the app does not need it. This page says what to expect on a plain uConsole. It comes from how the app is written. I have not tested every line of it on a uConsole with no board.
+We wrote this for a uConsole with the HackerGadgets AIO v2, but a good part of the app does not need it. This page says what to expect on a plain uConsole. It comes from how the app is written. We have not tested every line of it on a uConsole with no board.
 
 ## Install
 

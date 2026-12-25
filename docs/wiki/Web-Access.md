@@ -1,6 +1,6 @@
 # Web Access
 
-The Web access tab opens a local HTTPS status page. It is proven in use with a phone. Access starts off. When I open it, the page stays read only unless I separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
+The Web access tab opens a local HTTPS status page. It is proven in use with a phone. Access starts off. When you open it, the page stays read only unless you separately allow five display settings, or the GPS, SDR and USB rails, on the kit.
 
 ## What the phone sees
 
@@ -8,7 +8,7 @@ A signed-in phone can see charge, voltage, charging state, current, power and kn
 
 The Power section shows the battery guard, gauge warning, safe shutdown and load shedding settings. It separates low voltage now from a warning earlier in this boot. A dash means the reading is unavailable. After 15 seconds without fresh status, the page clears the readings and hides the display controls until a successful refresh.
 
-**Health** appears only when the kit shares a usable reading. I can check uptime, the number of gauge samples ignored in the latest batch, the lowest measured voltage and the predicted minimum with another 0.5 A of load. The cut-out warning can reflect predicted voltage sag or a low supply voltage even when the measured minimum is above the threshold. The page shows only available fields and hides Health when the status expires. It uses the same status request as Battery.
+**Health** appears only when the kit shares a usable reading. You can check uptime, the number of gauge samples ignored in the latest batch, the lowest measured voltage and the predicted minimum with another 0.5 A of load. The cut-out warning can reflect predicted voltage sag or a low supply voltage even when the measured minimum is above the threshold. The page shows only available fields and hides Health when the status expires. It uses the same status request as Battery.
 
 **Temperature and services** shows the processor temperature and whether `gpsd`, `meshtasticd`, `readsb` and `rnsd` are running. That only means the program is running, not that its radio is working.
 
@@ -28,16 +28,16 @@ If no chosen adapter has an address, the badge says `Open, no adapter`: tick one
 
 ## Optional display settings
 
-After I open Web access on the kit, I can tick **Allow display changes this session**.
+After you open Web access on the kit, you can tick **Allow display changes this session**.
 This allows all paired, signed-in browsers with HTTPS access to change **Reduce motion**,
 **Edge glow**, **High contrast**, **Depth controls** and **Use theme colours for edge glow**.
 Turn theme colours off for individual port colours. The choice takes effect when edge glow is on. The controls appear on the next phone refresh. The kit's Web access
 badge shows when display changes are allowed. A tick shows the latest setting reported
 by the running app. A request is queued and the tick updates on a later refresh. If the
-app stops reporting a setting the tick disappears. I check the kit for save warnings
+app stops reporting a setting the tick disappears. Check the kit for save warnings
 before relying on the change after a restart.
 
-I untick the box to revoke permission. Closing access, reaching the time limit or
+Untick the box to revoke permission. Closing access, reaching the time limit or
 choosing **Forget paired devices** also cancels permission and discards pending changes.
 Each new window starts read only. Headless access stays read only. There is no remote
 control of tabs, radio settings, services, keyboard input or commands.
@@ -46,9 +46,9 @@ control of tabs, radio settings, services, keyboard input or commands.
 
 A second box, **Allow rail switching this session**, lets paired, signed-in browsers switch the **GPS**, **SDR** and **USB** rails. It is off for every new window and has nothing to do with the display box. The Web access badge says when it is on.
 
-- The rail is switched by the app itself, the same way as on Home. If Home would warn me first, the phone shows the same warning and asks. The app checks that warning again before it switches, and does nothing if it has changed.
+- The rail is switched by the app itself, the same way as on Home. If Home would warn you first, the phone shows the same warning and asks. The app checks that warning again before it switches, and does nothing if it has changed.
 - Turning USB off can cut the Wi-Fi the phone is using. The warning says so when the internal card is on that rail.
-- **LoRa is not offered.** Switching it on starts Meshtastic, which transmits, and nobody at the phone can see whether the antenna is fitted. I switch it on the kit.
+- **LoRa is not offered.** Switching it on starts Meshtastic, which transmits, and nobody at the phone can see whether the antenna is fitted. Switch it on the kit.
 - It is limited to 12 requests a minute, and it is cancelled by the same things that cancel the display permission.
 
 ## The pairing code
@@ -81,6 +81,6 @@ The security layer is from Spectral by Stephen Paul, used under the MIT licence.
 
 See also [Network Assessment](Network-Assessment) and [Power & Telemetry](Power-&-Telemetry).
 
-When I leave the tab, I can still see the countdown and choose **Close web access** on the kit. Closing the Ops app ends its access window. For headless use, see `aiov2_ctl --webaccess --help`.
+When you leave the tab, you can still see the countdown and choose **Close web access** on the kit. Closing the Ops app ends its access window. For headless use, see `aiov2_ctl --webaccess --help`.
 
 ![The Web access tab with the access window and adapter selection](img/demo/web-access.webp)

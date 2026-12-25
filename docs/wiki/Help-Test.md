@@ -1,6 +1,6 @@
 # Help test
 
-I use this on a CM5 with the AIO v2, a Flipper Zero, an iPhone, a NESDR and a Ham It Up. If your kit is different, I'd like to know how it runs. Pick a section and try as much or as little as you like.
+Shane uses this on a CM5 with the AIO v2, a Flipper Zero, an iPhone, a NESDR and a Ham It Up. If your kit is different, we'd like to know how it runs. Pick a section and try as much or as little as you like.
 
 ## Before you start
 
@@ -57,15 +57,15 @@ Plug it in with the Ops app open. It should offer to test it. If not, run `aiov2
 
 - **Sound:** choose it in **Settings > Audio** and press **Test sound**. Does the sound move when you unplug it and come back when you plug it in?
 - **USB 3:** run `aiov2_ctl --doctor` with it in each socket. Is the USB 3 line right?
-- **GPS stick:** the GPS tab follows the AIO board's GPS rail, so I'd like to know whether a stick works for you at all.
+- **GPS stick:** the GPS tab follows the AIO board's GPS rail, so we'd like to know whether a stick works for you at all.
 
-If the uConsole switches off when you plug something in, stop there and tell me the device and your cells.
+If the uConsole switches off when you plug something in, stop there and tell us the device and your cells.
 
 ## Mesh and LoRaWAN
 
 Fit the LoRa antenna before you switch the rail on, and use the region setting for where you are. Meshtastic transmits.
 
-- **Range:** how far apart are two nodes when messages stop being acknowledged? Tell me the antennas, the kind of ground, and the SNR and RSSI.
+- **Range:** how far apart are two nodes when messages stop being acknowledged? Tell us the antennas, the kind of ground, and the SNR and RSSI.
 - **Quick replies:** switch them on in **Settings > LoRa** and send one to another node.
 - **MeshCore:** see [MeshCore](MeshCore). Do you hear other nodes, and does switching back to Meshtastic work?
 - **LoRaWAN:** open **LoRa > LoRaWAN**, choose your region and a channel, and leave it for an hour. This only receives. Did it hear anything?
@@ -86,9 +86,9 @@ Only fly where and how you are allowed to.
 - **Meteor-M:** use **Schedule capture**, then **Decode Meteor-M**. Did you get a picture? See [Satellites](Satellites).
 - **VOR:** switch it on in **Settings > SDR**. How many degrees out is the bearing? Never use it for navigation.
 - **Fox hunt:** does the meter rise as you get closer? Only hunt transmitters that are allowed to be there.
-- **Other decoders:** see [Decoders](Decoders). I'd like to hear about weather balloons, NAVTEX and HFDL, and SAME alerts if you are in the United States.
+- **Other decoders:** see [Decoders](Decoders). We'd like to hear about weather balloons, NAVTEX and HFDL, and SAME alerts if you are in the United States.
 
-Rules on listening differ by country. In the UK you may not listen to messages that are not meant for you or the public, or pass on what they say. Tell me whether a decoder worked, not what it heard.
+Rules on listening differ by country. In the UK you may not listen to messages that are not meant for you or the public, or pass on what they say. Tell us whether a decoder worked, not what it heard.
 
 ## A walk with GPS
 

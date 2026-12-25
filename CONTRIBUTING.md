@@ -10,6 +10,8 @@ python3 -m py_compile aiov2_ctl.py
 python3 -m pytest -q
 ```
 
+Work goes into `dev`, then to `beta` as a numbered beta release, and on to `main` as a stable release once the update is confirmed. Base pull requests on `dev`.
+
 Use a disposable checkout or VM for install and update rehearsals. For device testing, record the branch, commit, board revision, Debian version and the checks performed.
 
 Check the Debug page's report preview before sharing it. Remove credentials, private network identifiers, locations and captures from reports.

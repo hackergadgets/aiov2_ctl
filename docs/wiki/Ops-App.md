@@ -11,7 +11,7 @@ Click a picture to see it full size.
 
 Only one copy of the app runs at a time. Start it again while it is already open, from the start menu or the tray, and the window already running is brought to the front instead of a second copy starting. Two copies would fight over the SDR dongle and peg a core, so this is deliberate.
 
-I use shared dialogs for confirmations, notices and errors across the app. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
+The app uses shared dialogs for confirmations, notices and errors throughout. They follow the selected skin, including its controls and focus styling. Enter presses the highlighted button and Esc closes it.
 
 ## Using the right button
 
@@ -26,19 +26,19 @@ To line up the lights with the cables on an AIO v2, open **Settings > General > 
 
 ## Kit modes
 
-I use **Settings > Kit modes** or the tray's **Kit modes** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Choosing a layout alone leaves rails and services unchanged. It never enables a missing tab.
+Use **Settings > Kit modes** or the tray's **Kit modes** menu to choose Aircraft, Mesh only, Walk survey or Low power. Each layout moves its available tabs just after the first tab and keeps the current page open. Choosing a layout alone leaves rails and services unchanged. It never enables a missing tab.
 
-Under **Edit a layout**, I pick a mode, enter the tab names in order, separated by commas, then choose **Save layout**. Edited layouts and the active choice are small JSON files under `$XDG_CONFIG_HOME/ops_gui/kit-modes/` (normally `~/.config/ops_gui/kit-modes/`). **Usual tab order** restores the saved order and turns drag reordering back on.
+Under **Edit a layout**, pick a mode, enter the tab names in order, separated by commas, then choose **Save layout**. Edited layouts and the active choice are small JSON files under `$XDG_CONFIG_HOME/ops_gui/kit-modes/` (normally `~/.config/ops_gui/kit-modes/`). **Usual tab order** restores the saved order and turns drag reordering back on.
 
 If another window changes the same layout while you edit, compare your draft with the latest saved tabs and setup. **Keep draft** leaves your edits in place. Choose **Save layout** separately to replace the reviewed version. **Discard draft and reload** loads the latest saved version instead.
 
-From the same desktop account with the Ops app installed, I can use `aiov2_ctl --mode list`, `aiov2_ctl --mode aircraft`, `aiov2_ctl --mode mesh-only`, `aiov2_ctl --mode walk-survey`, `aiov2_ctl --mode low-power` or `aiov2_ctl --mode off`. The app picks up tray and command line changes on the next refresh.
+From the same desktop account with the Ops app installed, you can use `aiov2_ctl --mode list`, `aiov2_ctl --mode aircraft`, `aiov2_ctl --mode mesh-only`, `aiov2_ctl --mode walk-survey`, `aiov2_ctl --mode low-power` or `aiov2_ctl --mode off`. The app picks up tray and command line changes on the next refresh.
 
 ### Apply setup and layout
 
-Older layouts that only list tabs keep **Tabs only** until I explicitly choose and save a setup. If another window changes my layout while I am editing, Settings reloads the saved choices and asks me to review them before saving again.
+Older layouts that only list tabs keep **Tabs only** until you explicitly choose and save a setup. If another window changes your layout while you are editing, Settings reloads the saved choices and asks you to review them before saving again.
 
-In **Settings > Kit modes**, I can edit the optional setup for each layout and save it. **Tabs only** disables setup for that mode. I use **Apply setup and layout** in Settings or the tray, or run `aiov2_ctl --mode aircraft --apply` with the chosen mode name. I review the changes and confirm each time. On the command line I type `APPLY`.
+In **Settings > Kit modes**, you can edit the optional setup for each layout and save it. **Tabs only** disables setup for that mode. Use **Apply setup and layout** in Settings or the tray, or run `aiov2_ctl --mode aircraft --apply` with the chosen mode name. Review the changes and confirm each time. On the command line, type `APPLY`.
 
 | Mode | Optional setup |
 |---|---|
@@ -47,9 +47,9 @@ In **Settings > Kit modes**, I can edit the optional setup for each layout and s
 | Walk survey | Power GPS. No survey starts automatically. |
 | Low power | Apply the temporary Battery profile for CPU speed and Wi-Fi power saving. No rails or services are stopped. |
 
-Setup requires a supported v2 board profile, current power readings and permission to use the controller and services. Mesh setup also needs the matching controller and an available radio silence guard. If an app already owns GPS or LoRa, I use Settings in that app. I finish active radio work before applying changes.
+Setup requires a supported v2 board profile, current power readings and permission to use the controller and services. Mesh setup also needs the matching controller and an available radio silence guard. If an app already owns GPS or LoRa, use Settings in that app. Finish active radio work before applying changes.
 
-I check Power and Services if setup fails. The layout only changes after verification. An earlier step such as powering SDR can remain in effect. Returning to the usual tab order leaves any applied setup alone.
+Check Power and Services if setup fails. The layout only changes after verification. An earlier step such as powering SDR can remain in effect. Returning to the usual tab order leaves any applied setup alone.
 
 ## Which tabs you see
 
@@ -128,7 +128,7 @@ Moving round with the D-pad:
 
 ## Guided tours
 
-I have built a guided tour into the window. On the first showing it explains the tab row and status row, then walks through the rails, vitals, live features and controls if Home is open. Follow **Next** and **Back**, or use **Skip** or the close button to leave it.
+The window has a guided tour built in. On the first showing it explains the tab row and status row, then walks through the rails, vitals, live features and controls if Home is open. Follow **Next** and **Back**, or use **Skip** or the close button to leave it.
 
 To replay the introduction, open Settings > General and press **General tour**. Open Home first for the full Home introduction. Each enabled section with a tour has its own walkthrough of its available controls. Open that section, press the **?** in the header and choose **Tour this section**. Settings > General also offers **Tour this section** for Settings itself. You can repeat any of these tours as often as you like.
 
@@ -137,7 +137,7 @@ To replay the introduction, open Settings > General and press **General tour**. 
 
 ## Live kit status
 
-I show the playing FM station and frequency in the bottom status bar. Long names scroll unless Reduce motion is on. Pause or stop playback to clear the station. The same space shows active decoders, their counts or status, and the SDR frequency when listening, scanning, holding or seeking. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
+The bottom status bar shows the playing FM station and frequency. Long names scroll unless Reduce motion is on. Pause or stop playback to clear the station. The same space shows active decoders, their counts or status, and the SDR frequency when listening, scanning, holding or seeking. The kit chips alongside it show the SDR rail, mesh state and unread messages, GPS fix and satellites, Wi-Fi, the clock and a link to Settings, as space permits.
 
 <!-- image: ops-kit-header.png - radio now-line and kit-status chips -->
 
@@ -286,13 +286,13 @@ A **4G modem** card appears when a USB modem is plugged in or a connection has b
 
 ### MQTT and Home Assistant
 
-I turn on **MQTT and Home Assistant** in Settings > Network, enter the broker
+Turn on **MQTT and Home Assistant** in Settings > Network, enter the broker
 and choose sources. **Save broker settings** does not connect. **Start bridge**
 saves the choices and starts publication for this session. **Stop bridge**,
 turning the feature off or closing the app ends it. The desktop and CLI share
 the same settings and only one session can run at a time.
 
-I use a trusted local network because MQTT here is unencrypted, including
+Use a trusted local network because MQTT here is unencrypted, including
 broker credentials. Editing the host or port clears credentials and sharing
 choices. The app reads existing battery, rail, GPS, sensor and mesh data. It
 does not start a receiver. GPS shares fix status and satellite count. **Share
@@ -613,7 +613,7 @@ Battery, power draw and the rails, with the power profiles, a report, light slee
 
 ### Together
 
-Places, their weather, world moments, radio stations and KiwiSDR receivers from my site to.gether.earth, and a local encyclopedia of what you opened. It is there when the Together feature is installed. See [Together](Together).
+Places, their weather, world moments, radio stations and KiwiSDR receivers from Shane's site to.gether.earth, and a local encyclopedia of what you opened. It is there when the Together feature is installed. See [Together](Together).
 
 ### IGA and Ghost hunt
 
@@ -641,7 +641,7 @@ Press **Offline maps** on the Map tab to save map tiles for an area to disk, so 
 
 ### Web access
 
-An opt-in status page a paired phone can reach over the local network. I can separately allow signed-in browsers to change motion, edge glow, glow colours, contrast and depth controls during the current HTTPS session, and with a second permission the GPS, SDR and USB rails. See [Web Access](Web-Access).
+An opt-in status page a paired phone can reach over the local network. You can separately allow signed-in browsers to change motion, edge glow, glow colours, contrast and depth controls during the current HTTPS session, and with a second permission the GPS, SDR and USB rails. See [Web Access](Web-Access).
 
 ### Room check
 
@@ -653,7 +653,7 @@ An opt-in status page a paired phone can reach over the local network. I can sep
 4. **Radio carriers.** The SDR sweeps the FM, PMR446, 433 MHz and 868 MHz bands. A carrier is listed only when it is steady and at least 10 dB stronger than in another look (20 dB on the FM band, where stations fade), so press **Look in another room first**, or compare with one kept from before. The last five looks are kept on the uConsole. Fox hunt on the SDR tab helps you walk towards one.
 5. **Network.** Reads the devices the uConsole has already talked to on its network and lists camera makers. That is often only the router, so a camera on the same network may not be listed. Nothing is sent. Join the room's network first.
 
-The one minute, 10 dB and half-of-the-passes figures are my own working figures, not a standard.
+The one minute, 10 dB and half-of-the-passes figures are our own working figures, not a standard.
 
 The usual question comes first when a rail is off. A step without its hardware is skipped, and the report says so. **Save report** writes a private text file to Files > notes. It never holds an address. What a device calls itself goes in only if you tick it. **Clear local data** removes the kept looks. Saved reports stay until you delete them.
 
@@ -770,7 +770,7 @@ Everything Flipper related is optional and only appears when one is plugged in.
 
 ### Features
 
-I check **Installed release** in the Updates card for the release on disk. It matches a local release tag or cached release reference to the exact checkout and checks the installed controller fingerprint. Local changes, missing or conflicting labels and mismatched controllers are shown separately. The comparison itself stays offline. **Settings > Debug > Prepare report** includes the full controller SHA-256 and the controller's own version string, which can still be a development version.
+Check **Installed release** in the Updates card for the release on disk. It matches a local release tag or cached release reference to the exact checkout and checks the installed controller fingerprint. Local changes, missing or conflicting labels and mismatched controllers are shown separately. The comparison itself stays offline. **Settings > Debug > Prepare report** includes the full controller SHA-256 and the controller's own version string, which can still be a development version.
 
 What the installer has set up, with a button to add or remove each feature. Adding or removing one runs the same installer as the command line and asks first. Removing never uninstalls a package, switches a rail or deletes your saved settings. **Open the installer window** does several at once and repairs what is missing. The update channel is here too: **Switch channel** moves between stable and beta, and switching to beta turns on crash saving. If an update was left unfinished, a note says which kind: a newer version fetched into the checkout but never put in place (the old one is still running), or a new version in place whose installer has not run. Update finishes either. A feature whose packages have updates waiting, or are missing, says so ("2 updates", "1 missing") and has an **Update** button that updates only that feature's packages. **Refresh package lists** fetches fresh lists, the one step that contacts the package servers. See [Installation](Installation) and [Updates and Channels](Updates-and-Channels).
 
@@ -782,9 +782,9 @@ The system's own package updates, read from the package lists already on the uCo
 
 ### Debug
 
-- **Keep a local log** defaults to on for beta and off for stable until I save a choice. Field logs can contain GPS positions and stay out of the report.
+- **Keep a local log** defaults to on for beta and off for stable until you save a choice. Field logs can contain GPS positions and stay out of the report.
 - **Save crash reports** controls local crash capture separately.
-- **Prepare report** shows a preview. I review it for private details before sharing. **Open a GitHub issue** copies the report for me to paste.
+- **Prepare report** shows a preview. Review it for private details before sharing. **Open a GitHub issue** copies the report for you to paste.
 - **Find this crash on GitHub** searches for reports with the same crash code.
 - **Delete local data** removes local logs, crash reports, remembered Bluetooth addresses, saved Flock sightings, recent encyclopedia entries and Everything sessions, including bookmarks, recovery files and exports in the session folder. Encyclopedia entries you saved are kept.
 
@@ -873,7 +873,7 @@ Enabled optional tabs appear in the tab strip straight away. Apps, Wiki, Ghost h
 
 ## Display
 
-Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** defaults on and remembers my choice. I choose Stock or AIO v2 and identify USB sockets in the [port activity settings](Spectral-Skin#edge-glow). Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
+Choose Pixel or one of Spectral's Orbiter, Cyber and Terminal looks in **Settings > General > Display**. **Depth controls** adds raised caps, recessed keyways, cassette-style function keys and circular keys. **Edge glow** defaults on and remembers your choice. Choose Stock or AIO v2 and identify USB sockets in the [port activity settings](Spectral-Skin#edge-glow). Theme and skin changes reuse cached assets and tab painting, skip redundant restyling and defer hidden page recolouring. Decoder tool lookups are cached and idle checks avoid unnecessary work. See [Spectral Skin](Spectral-Skin).
 
 <!-- image: settings-display-skins.png - the skin selector -->
 

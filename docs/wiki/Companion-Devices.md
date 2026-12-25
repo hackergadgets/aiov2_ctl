@@ -103,7 +103,7 @@ aiov2_ctl --flipper bridge --yes
 The USB-UART Bridge is an entry in the Flipper's GPIO app, and the Flipper has no command that starts it. This opens the GPIO app with the Flipper's `loader open` command and presses OK once with its `input send` command, as the bridge is the entry already chosen when that app opens. Then it checks that the Flipper's command line has gone and asks the Wi-Fi board for its `info`.
 
 - The Flipper must be on its home screen. If an app is open, nothing is pressed.
-- The press is only sent on official and Unleashed firmware, where I checked the menu. On anything else the GPIO app is opened and you choose the bridge yourself.
+- The press is only sent on official and Unleashed firmware, where we checked the menu. On anything else the GPIO app is opened and you choose the bridge yourself.
 - Press Back on the Flipper to end it. That cannot be done from here, because the bridge has the Flipper's only port.
 - This has been checked against a simulated Flipper only, and still needs a check on a real one.
 

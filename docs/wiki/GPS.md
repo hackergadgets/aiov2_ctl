@@ -19,7 +19,7 @@ A first fix can take several minutes, and may not come at all indoors.
 
 ## If the GPS is slow to start or seems silent
 
-`gpsd` works out the receiver's speed by listening. While the GPS rail is off there is nothing to hear, so it tries other speeds, and it can stay lost for half a minute after the rail comes on. Tick **Steady GPS** in the installer to fix it at the right speed. On mine the GPS was then heard about a second after power on, every time.
+`gpsd` works out the receiver's speed by listening. While the GPS rail is off there is nothing to hear, so it tries other speeds, and it can stay lost for half a minute after the rail comes on. Tick **Steady GPS** in the installer to fix it at the right speed. On Shane's uConsole the GPS was then heard about a second after power on, every time.
 
 ```bash
 sudo aiov2_ctl --install --only gpsspeed

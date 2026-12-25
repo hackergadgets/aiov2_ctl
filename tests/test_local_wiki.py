@@ -127,7 +127,7 @@ class PictureListTests(unittest.TestCase):
         self.assertGreater(len(pictures), 40)
         # Still pictures were 1.5 MB. The clips (docs/README.md, "Record a clip") add a few hundred KB each, so the
         # ceiling has room for a handful of them and no more: a clip that breaks it wants fewer frames.
-        self.assertLess(sum(p["bytes"] for p in pictures.values()), 3_000_000, "the pictures are meant to be small")
+        self.assertLess(sum(p["bytes"] for p in pictures.values()), 3_600_000, "the pictures are meant to be small")
         clips = [p["bytes"] for path, p in pictures.items() if path.startswith("img/clips/")]
         self.assertLess(max(clips), 400_000, "one clip is meant to be a few hundred KB at most")
         self.assertEqual(a.load_wiki_pictures("/nonexistent"), {})

@@ -125,14 +125,14 @@ crash if the app fell over. See [CLI Usage](CLI-Usage) for the full list.
 
 ### Checking a test session
 
-I use `aiov2_ctl --version` to check the current controller and `aiov2_ctl --crash list` to list saved
+Use `aiov2_ctl --version` to check the current controller and `aiov2_ctl --crash list` to list saved
 crashes without printing their contents. Settings > Debug controls logging and crash capture separately.
 When logging starts, the app records the controller version and fingerprint and the app revision if available.
 A short session ID links that line to crashes from the same app process, even if the kit has since been updated.
 
 Logs live in `${XDG_STATE_HOME:-$HOME/.local/state}/ops_gui`. The app log is `ops_gui.log`, crash files are in
 `crashes/` and daily `field-YYYYMMDD.jsonl` files may contain exact positions. Keep field logs private.
-The report preview and `aiov2_ctl --report` exclude field logs. I still review the preview for locations,
+The report preview and `aiov2_ctl --report` exclude field logs. Still review the preview for locations,
 network names and credentials before sharing. To keep a local copy in a new private directory, run as the desktop user:
 
 ```bash
@@ -352,7 +352,7 @@ For more info see: https://forum.clockworkpi.com/t/statement-regarding-aio-v2-in
 The AIO v2 board includes a **hardware real-time clock (RTC)**.  
 To retain correct time across power loss, the RTC requires a small button cell fitted to the AIO v2 board.
 
-The first version of this page called it an SR69 watch battery. The messages in `aiov2_ctl`, and owners on the ClockworkPi forum, say CR1220. I have not settled which is right for every board, so check the cell your board came with, or ask HackerGadgets, before you buy one.
+The first version of this page called it an SR69 watch battery. The messages in `aiov2_ctl`, and owners on the ClockworkPi forum, say CR1220. We have not settled which is right for every board, so check the cell your board came with, or ask HackerGadgets, before you buy one.
 
 Without this battery:
 
@@ -449,17 +449,17 @@ Shut down properly instead: use the desktop menu, or run `sudo systemctl powerof
 - snipeytje explains that the pin used to force it off changed between the CM4 and the CM5, so the button only works while the system is still responding: [forum thread](https://forum.clockworkpi.com/t/how-to-force-off-a-uconsole-without-removing-the-batteries-power-button-doesnt-do-it/20346).
 - Rex says the power chip stays powered after the CM5 loses power, so a full power off means taking the batteries out: [forum thread](https://forum.clockworkpi.com/t/uconsole-cm5-building/16784?page=2).
 
-If it is already stuck, unplug the charger, take the batteries out, wait a few seconds and put them back the right way round. Anything that was not saved is lost, so try SSH first if only the screen is dead. Some owners in [another thread](https://forum.clockworkpi.com/t/finally-hard-reset-button-fix/22729) made the button work again by soldering. I have not tried that, and one of them warns against using a CM5 changed that way in anything else.
+If it is already stuck, unplug the charger, take the batteries out, wait a few seconds and put them back the right way round. Anything that was not saved is lost, so try SSH first if only the screen is dead. Some owners in [another thread](https://forum.clockworkpi.com/t/finally-hard-reset-button-fix/22729) made the button work again by soldering. We have not tried that, and one of them warns against using a CM5 changed that way in anything else.
 
-These are other owners' reports. I have not tested them on every board, and nothing in `aiov2_ctl` changes what the button does.
+These are other owners' reports. We have not tested them on every board, and nothing in `aiov2_ctl` changes what the button does.
 
 ### An NVMe drive on a CM5 is unreliable
 
-Try PCIe Gen 2 in place of Gen 3. The [uconsole-cloud](https://github.com/mikevitelli/uconsole-cloud) project uses `dtparam=pciex1_gen=2` in `/boot/firmware/config.txt` for an SN770M drive, because Gen 3 was unstable on its uConsole. I have not tested this myself. Back up `config.txt` first, and restart after the change.
+Try PCIe Gen 2 in place of Gen 3. The [uconsole-cloud](https://github.com/mikevitelli/uconsole-cloud) project uses `dtparam=pciex1_gen=2` in `/boot/firmware/config.txt` for an SN770M drive, because Gen 3 was unstable on its uConsole. We have not tested this ourselves. Back up `config.txt` first, and restart after the change.
 
 ### The keyboard or trackball drops out when a USB device is plugged in
 
-On a CM5 this can be the main board's USB power dipping as the device starts. QuantumKraken on the ClockworkPi forum stopped it on their own board by replacing capacitor C513 with a 220uF one, tested with a few devices. SilentByte reported the dropouts first. That is a soldering repair on the main board, and I have not tried it. Read [the thread](https://forum.clockworkpi.com/t/19119) before doing anything. Plugging the device into a powered hub is worth trying first.
+On a CM5 this can be the main board's USB power dipping as the device starts. QuantumKraken on the ClockworkPi forum stopped it on their own board by replacing capacitor C513 with a 220uF one, tested with a few devices. SilentByte reported the dropouts first. That is a soldering repair on the main board, and we have not tried it. Read [the thread](https://forum.clockworkpi.com/t/19119) before doing anything. Plugging the device into a powered hub is worth trying first.
 
 ### Something else
 

@@ -69,6 +69,6 @@ See [CLI Usage](CLI-Usage) for headless tools.
 
 ## Network scan report
 
-After running a scan on the Network tab, press **Report** to open a draft report of the last result. I include the scan details and results and save the HTML as `report.html` in the scan's output folder. Review it before sharing.
+After running a scan on the Network tab, press **Report** to open a draft report of the last result. The app includes the scan details and results and saves the HTML as `report.html` in the scan's output folder. Review it before sharing.
 
 <!-- image: network-scan-report.png - the draft HTML network scan report -->

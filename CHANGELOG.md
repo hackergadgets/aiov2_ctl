@@ -40,6 +40,8 @@ The short version of the list below.
 - Running `install.sh` with an old, edited copy of the original in `~/aiov2_ctl` installs the new version. It used to install that old copy again. Your copy and your changes are left alone, and a new checkout is made in `~/aiov2_ctl-ace`.
 - Moving to another checkout, as you do when you come over from the fork, now takes the entry that opens the Ops app at login and the screensavers with it. They used to keep starting the old copy.
 
+- The readme is in a new order, with a table of features that links to each wiki page, and the wiki shows the update from the original and a first install as short clips.
+
 ## 0.1.0
 
 - The first release of this version on the main repository, `hackergadgets/aiov2_ctl`. Installs and updates come from there: `main` is Stable, `beta` is Beta, and `dev` is for development and is never offered in the app. Bug reports go to the issues there too, and the wiki has a Help test page if you want to try things on your kit.

@@ -42,7 +42,7 @@ Want only the rails and the command line? Use `sh install.sh --only core`, or `-
 Already have an older `aiov2_ctl`?
 
 - From HackerGadgets: press Update once in the tray, then open **AIO v2 Controller** and choose what you want. It starts with only what you had. See [Coming from the original](Installation#coming-from-the-original-aiov2_ctl).
-- From my fork, `AceMedia/aiov2_ctl`: see [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
+- From the AceMedia fork, `AceMedia/aiov2_ctl`: see [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
 
 Open a new shell and try:
 

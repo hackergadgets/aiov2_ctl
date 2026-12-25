@@ -18,7 +18,7 @@ The same card has the theme (System, Light or Dark), **High contrast**, the back
 
 ## Depth controls
 
-I added a **Depth controls** switch under Settings > General > Display. It is off by default. Switch it on to give each of the four looks raised, three-dimensional keys and sunken input fields. It changes at once, with no restart. Switch it off for flat controls.
+We added a **Depth controls** switch under Settings > General > Display. It is off by default. Switch it on to give each of the four looks raised, three-dimensional keys and sunken input fields. It changes at once, with no restart. Switch it off for flat controls.
 
 Each key has three layers: a socket that stays still, a body that moves and a cap in your feature colour. The socket is neutral, dark on the dark theme and lighter on the light one. The shape follows the look:
 
@@ -39,7 +39,7 @@ Every key does the same job either way. A paired phone can change this switch to
 
 ## Edge glow
 
-**Edge glow** is on by default and remembers my choice in **Settings > General > Display**. I can choose theme or per-port colours, and **Stock** or **AIO / custom** under **Port layout**. The click-through markers scale with the window. Full screen gives the closest match to the approximate positions from the ClockworkPi side view and HackerGadgets assembled board photos.
+**Edge glow** is on by default and remembers your choice in **Settings > General > Display**. You can choose theme or per-port colours, and **Stock** or **AIO / custom** under **Port layout**. The click-through markers scale with the window. Full screen gives the closest match to the approximate positions from the ClockworkPi side view and HackerGadgets assembled board photos.
 
 Dim marks locate sockets. Bright means linked or powered. The upper stripe shows input and the lower stripe output since the previous sample, normally two seconds ago. The right edge shows the audio jack (position only), micro-HDMI connection, USB-C external power and USB-A. **AIO / custom** adds left USB-C and RJ45, the internal USB-C and M.2 along the bottom edge, and the antennas along the top. On a uConsole without the board, choose **Stock**. Ethernet requires the upgrade adapter and one identifiable non-USB wired interface.
 

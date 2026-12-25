@@ -1,6 +1,6 @@
 # Installation
 
-`aiov2_ctl` installs itself and, if you want them, the tray, the ops app, the ops console and the radio tools. I use the controller’s feature registry and install plan for the terminal, picker and installer window.
+`aiov2_ctl` installs itself and, if you want them, the tray, the ops app, the ops console and the radio tools. The terminal, picker and installer window all use the controller’s feature registry and install plan.
 
 The installer:
 
@@ -14,7 +14,7 @@ Which section you need:
 - A new install: start at step 1.
 - Only the rails and the command line, with or without the tray: [The smallest install](#the-smallest-install).
 - You have the HackerGadgets version from before: [Coming from the original](#coming-from-the-original-aiov2_ctl).
-- You have my fork, `AceMedia/aiov2_ctl`: [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
+- You have the AceMedia fork, `AceMedia/aiov2_ctl`: [Moving over from the fork](Updates-and-Channels#moving-over-from-the-fork).
 - No AIO board: the same steps work. See [Without the AIO Board](Without-the-AIO-Board).
 
 ## 1. Download and bootstrap
@@ -26,7 +26,7 @@ curl -fsSLO https://raw.githubusercontent.com/hackergadgets/aiov2_ctl/main/insta
 sh install.sh
 ```
 
-I check the operating system, Python and that you are running as your own user before fetching anything. It makes a temporary working folder and removes it when it exits.
+The script checks the operating system, Python and that you are running as your own user before fetching anything. It makes a temporary working folder and removes it when it exits.
 
 <!-- image: installer-01-bootstrap.png - downloading and starting install.sh -->
 
@@ -43,6 +43,10 @@ sh install.sh --dry-run
 The first time, `sh install.sh` and `aiov2-ctl-setup` open a list in the terminal and you choose what to install. The usual set is ticked to start with. Press `n` for only what is needed or `a` for everything, and change any tick you like. You then see the plan, and nothing is installed until you say yes. If you had the original version, only what it gave you is ticked. Running either again keeps what you chose, and `--pick` opens the list again.
 
 With `--yes` nobody is asked. A new system then gets all public features except the IGA browser, the security tool groups (Network tools, Web and DNS tools, Password and hash tools, Wireless and capture tools), the amateur radio programs and companion USB permissions. Use `--only` or `--without` with it to choose, and `--all` for every public feature.
+
+This is a first install on a uConsole, from the two lines above to the start menu. The packages were already there, so yours will take longer:
+
+[![A first install in a terminal: the two lines, the list, the plan, and the result](img/clips/fresh-install.webp)](img/clips/fresh-install.webp)
 
 ### The smallest install
 
@@ -62,7 +66,7 @@ Add more later with `aiov2_ctl --installer`, or `sudo aiov2_ctl --install --pick
 
 ## 2. Choose the features
 
-I group the features into Required (core), Recommended (the usual set, ticked by default in the picker) and Optional (off by default in the picker). Selecting a feature automatically includes its prerequisites. The hidden operator-only active Wi-Fi feature requires an explicit selection.
+We group the features into Required (core), Recommended (the usual set, ticked by default in the picker) and Optional (off by default in the picker). Selecting a feature automatically includes its prerequisites. The hidden operator-only active Wi-Fi feature requires an explicit selection.
 
 | Key | What it is | In the usual set |
 |---|---|---|
@@ -184,7 +188,7 @@ The fonts, `age` and `qrencode` are optional when unavailable in the package sou
 
 Core copies the controller to `/usr/local/bin/aiov2_ctl`, installs Bash completion and enables `aiov2-rails-boot.service`. The boot service applies the saved GPS, LoRa, SDR and USB rail preferences on the next boot (all off by default). The install itself leaves the live rails alone. To add the optional Flipper USB permissions rule, plug in the device and tick its box or run `sudo aiov2_ctl --install --only flipper`. An ordinary update keeps an existing installation. The SDR feature installs a readsb recovery drop-in and enables the once-a-minute `aiov2-sdr-watchdog.timer`. It acts only when the radio and receiver are in use. Newly installed GPS, mesh and aircraft package services are switched back off so they do not run before you choose to use them.
 
-I write a scoped sudoers rule in `/etc/sudoers.d/aiov2_ctl` for the user who invoked sudo, validated before installation. It allows exact commands for saved boot rail states, boot device, specified services and other supported actions, including passive listening when selected. This lets the tray and app manage those settings without repeated password prompts.
+The installer writes a scoped sudoers rule in `/etc/sudoers.d/aiov2_ctl` for the user who invoked sudo, validated before installation. It allows exact commands for saved boot rail states, boot device, specified services and other supported actions, including passive listening when selected. This lets the tray and app manage those settings without repeated password prompts.
 
 ```bash
 aiov2_ctl --boot-rails-status
@@ -247,7 +251,7 @@ To remove an extra, use `sudo apt remove` with its package name, then delete its
 
 ## 7. Choose a channel and update
 
-I keep stable on the `main` branch and beta on the `beta` branch. Stable gets the tested version and beta gets changes earlier. There is a `dev` branch too, for development, which the app never offers. See [The branches](Updates-and-Channels#the-branches). Run these as yourself.
+We keep stable on the `main` branch and beta on the `beta` branch. Stable gets the tested version and beta gets changes earlier. There is a `dev` branch too, for development, which the app never offers. See [The branches](Updates-and-Channels#the-branches). Run these as yourself.
 
 ```bash
 aiov2_ctl --channel
@@ -292,6 +296,8 @@ See also: [Uninstall](Uninstall), [Updates and Channels](Updates-and-Channels), 
 
 If you installed the original `aiov2_ctl` from HackerGadgets, press **Update available** in its tray as usual. You only
 press it once, but it finishes in two steps, with a gap in the middle where nothing seems to happen.
+
+[![One press of Update available in the original tray, then AIO v2 Controller opens the installer with only what was there ticked](img/clips/upgrade.webp)](img/clips/upgrade.webp)
 
 1. **The download.** A terminal opens, downloads this version and closes. The tray you already have keeps working, and
    its rail switches still do what they did. Nothing tells you there is more to do, because the old tray does not know.

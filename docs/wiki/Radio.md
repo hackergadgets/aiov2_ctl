@@ -1,6 +1,6 @@
 # Radio
 
-I have dressed the retro FM tuner as a cassette radio deck, with its static reel window, lit FM scale, signal meter and transport-style keys over the shared SDR receiver. Receive only: nothing here can transmit.
+We have dressed the retro FM tuner as a cassette radio deck, with its static reel window, lit FM scale, signal meter and transport-style keys over the shared SDR receiver. Receive only: nothing here can transmit.
 
 The Radio tab is a friendly front end. It drives the one shared SDR engine that the [SDR](SDR) tab owns, with no second dongle owner and no new radio path. It stays inside the FM broadcast band (87.5 to 108 MHz) and does the simple thing: listen to local radio.
 

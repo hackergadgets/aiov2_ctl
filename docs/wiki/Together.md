@@ -1,6 +1,6 @@
 # Together
 
-[Together](https://to.gether.earth) is my site about places and the people in them. It has a free API that needs no key and no account. This optional tab uses it.
+[Together](https://to.gether.earth) is Shane's site about places and the people in them. It has a free API that needs no key and no account. This optional tab uses it.
 
 It is off by default. Add it in **Settings > Features > Together**, or with:
 
@@ -55,14 +55,14 @@ Each signal carries a random token made on your device, so that only you can rem
 
 To see signals from other stations, open the map on [to.gether.earth](https://to.gether.earth) and switch on **Volunteer stations sending signals**. Each place is an unnamed dot. Totals only show for a place once three or more devices are sending from it.
 
-If my site ever stops taking signals, the tab says so and does not try again until you press the button.
+If the site ever stops taking signals, the tab says so and does not try again until you press the button.
 
 ## Nearby, Night sky and Globe
 
 These work with no network, and nothing they use is sent anywhere.
 
-- **Nearby** finds the nearest town to my GPS position, or a place by name. Its **Near me** key works on the kit and sends nothing, unlike **Find me** on the Place page. Cities come with the app. **Get all towns** downloads every town and village from my site, about 12 MB, after asking.
-- **Night sky** shows the stars, constellations and Moon above the open place, or above my position. North is marked.
+- **Nearby** finds the nearest town to your GPS position, or a place by name. Its **Near me** key works on the kit and sends nothing, unlike **Find me** on the Place page. Cities come with the app. **Get all towns** downloads every town and village from the site, about 12 MB, after asking.
+- **Night sky** shows the stars, constellations and Moon above the open place, or above your position. North is marked.
 - **Globe** turns slowly with the real day and night edge. It is also one of the [screensavers](Ops-App).
 - The nearest place also shows on the GPS tab's Live page, under the saved waypoints when one is selected, for the start of a walk recorded in Everything, and for the start of a wardrive or Bluetooth log chosen in **Files > Survey and wardrive logs**.
 

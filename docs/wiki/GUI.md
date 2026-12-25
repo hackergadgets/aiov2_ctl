@@ -189,7 +189,7 @@ See [Installation](Installation) and [Uninstall](Uninstall).
 
 ## The Ops app
 
-The tray is the small tool. In the full-screen [Ops App](Ops-App), I use shared themed dialogs, a guided introduction and section tours, and optional raised controls. Display options are under Settings > General > Display, with individual section tours available from the header question mark. The full app also has a themed port-edge glow, I/O-style settings switches and a borderless status bar.
+The tray is the small tool. In the full-screen [Ops App](Ops-App), there are shared themed dialogs, a guided introduction and section tours, and optional raised controls. Display options are under Settings > General > Display, with individual section tours available from the header question mark. The full app also has a themed port-edge glow, I/O-style settings switches and a borderless status bar.
 
 ## If the tray does not appear
 

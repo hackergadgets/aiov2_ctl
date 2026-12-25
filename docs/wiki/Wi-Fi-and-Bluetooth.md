@@ -82,7 +82,7 @@ Lists the Bluetooth Low Energy devices advertising nearby: name, address, maker 
 
 ### Trackers near me
 
-Press **Trackers** on the Bluetooth page while the scan runs. It lists the item trackers heard here, whether each says it is away from its owner, and how long it has stayed near while saying so. Eight minutes or more is marked **Stayed near**. That figure is my own, chosen so one ten minute scan can reach it. The list is kept in memory only and leaves out anything you marked as yours.
+Press **Trackers** on the Bluetooth page while the scan runs. It lists the item trackers heard here, whether each says it is away from its owner, and how long it has stayed near while saying so. Eight minutes or more is marked **Stayed near**. That figure is our own, chosen so one ten minute scan can reach it. The list is kept in memory only and leaves out anything you marked as yours.
 
 What it reads from the passive scan, and where the values come from:
 
@@ -100,13 +100,13 @@ If one stays, walk somewhere else and look again. Then check bags, pockets and t
 
 ### Ring my tracker
 
-I added **Ring my tracker…** to the Bluetooth page for a tracker you own. Select a named tracker with a fixed address and mark it as yours. The button appears when the first and latest sightings are at least 30 minutes apart and the latest was within the last minute. The scan itself stays passive.
+We added **Ring my tracker…** to the Bluetooth page for a tracker you own. Select a named tracker with a fixed address and mark it as yours. The button appears when the first and latest sightings are at least 30 minutes apart and the latest was within the last minute. The scan itself stays passive.
 
-When you press the button, I check the existing BlueZ connection on the internal card using `busctl`. The tracker must already be paired, trusted, connected and offer the standard Immediate Alert Service. A tracker label alone does not establish support. I never initiate pairing, discovery or a connection here.
+When you press the button, the app checks the existing BlueZ connection on the internal card using `busctl`. The tracker must already be paired, trusted, connected and offer the standard Immediate Alert Service. A tracker label alone does not establish support. The app never initiates pairing, discovery or a connection here.
 
 Check the address in the confirmation. **No** is the default. **Yes** requests one mild alert after a second check. Radio silence blocks the request. The tracker decides how long to sound. Activity records cancellation, failure or BlueZ acceptance without the address. Acceptance cannot confirm you heard a sound.
 
-I took the idea from Stephen Paul's [Spectral tracker feature](https://github.com/stephenbuildsstuff/spectral/blob/03bb220081a10cb979cd83a4a0694973f77b7489/share/tagwatch.py) (MIT).
+We took the idea from Stephen Paul's [Spectral tracker feature](https://github.com/stephenbuildsstuff/spectral/blob/03bb220081a10cb979cd83a4a0694973f77b7489/share/tagwatch.py) (MIT).
 
 ## The wired network
 
@@ -133,7 +133,7 @@ aiov2_ctl --modem down
 aiov2_ctl --modem forget
 ```
 
-This gets the uConsole online over a USB 4G modem. I do not own one, so it has only been tested against made-up answers. If you try it, please tell me how it goes. See [Help test](Help-Test).
+This gets the uConsole online over a USB 4G modem. Shane does not own one, so it has only been tested against made-up answers. If you try it, please tell us how it goes. See [Help test](Help-Test).
 
 1. Plug the modem in and wait half a minute. `aiov2_ctl --modem` shows it, with its network and signal. If ModemManager is missing, it tells you which package to add.
 2. Run `setup` with the APN from your mobile provider. It shows what it will save and asks first.
@@ -144,7 +144,7 @@ This gets the uConsole online over a USB 4G modem. I do not own one, so it has o
 - IPv4 and IPv6 each have their own order. If your Wi-Fi has no IPv6 and the modem does, IPv6 traffic uses the modem while both are up. The command tells you when that happens.
 - Networks that only give IPv6 are fine for websites. A program that needs a plain IPv4 address may not work.
 - If your provider needs a user name, add it with `nmcli connection modify aiov2-modem gsm.username NAME`, then connect with `nmcli --ask connection up aiov2-modem`.
-- I never ask for a SIM PIN or keep one. For a locked SIM, `nmcli --ask connection up aiov2-modem` asks you for it and does not save it.
+- The app never asks for a SIM PIN or keeps one. For a locked SIM, `nmcli --ask connection up aiov2-modem` asks you for it and does not save it.
 - The phone number, IMEI and SIM numbers are never shown or logged.
 - Some USB sticks act as a small router and appear as a wired port, not as a modem. They need no setup, but they go ahead of Wi-Fi. To put one behind it, find its name with `nmcli connection`, then run `nmcli connection modify "NAME" ipv4.route-metric 700 ipv6.route-metric 700`.
 - Radio silence does not switch a modem off. Run `aiov2_ctl --modem down` or unplug it. `up` will not connect while radio silence is on.
@@ -183,7 +183,7 @@ With **Button and toggle sounds** enabled in Settings > Audio, the visible Sense
 
 Survey has subtabs for Access points, Devices, Probing, Channels, Drones and the Survey log. Select an access point and choose **Sense this network** to have Sense watch that one alone.
 
-I added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Files are in the WigleWifi-1.6 format. A Passpoint network's roaming consortium identifiers go in RCOIs and a Bluetooth device's company number in MfgrId, when they were heard. Otherwise those columns stay blank. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips. [Auracast broadcasts](Ops-App#bluetooth) are listed under the table when one is heard.
+We added the **Survey log** subtab to Wi-Fi Survey for logging a walk. Start logging and wait for a GPS fix to collect positions. Stop the walk to save the log in Files > Survey logs. The local logger uses the same WiGLE CSV writer as `--wardrive` and periodically checkpoints the walk for recovery. Files are in the WigleWifi-1.6 format. A Passpoint network's roaming consortium identifiers go in RCOIs and a Bluetooth device's company number in MfgrId, when they were heard. Otherwise those columns stay blank. Nothing is uploaded. Bluetooth device names, tracker hints and decoded advertisement fields are part of the main Bluetooth scan, with details in row tooltips. [Auracast broadcasts](Ops-App#bluetooth) are listed under the table when one is heard.
 
 With **Mark possible Flock cameras** on in Settings > Wi-Fi, both scans also mark devices that look like a Flock camera. A match is a hint, not proof. They can be drawn on the [map](Offline-Maps#flock-sightings).
 
@@ -198,7 +198,7 @@ For headless tools, see `aiov2_ctl --csi --help`, `--wardrive --help`, `--ble-ad
 
 ## Remote ID
 
-Drones broadcast Remote ID over Bluetooth, over Wi-Fi, or both. I list the
+Drones broadcast Remote ID over Bluetooth, over Wi-Fi, or both. The app lists the
 unverified reports from both in one place, and **Over** says which radio
 heard each one last.
 

@@ -31,11 +31,11 @@ The tab shows how many Meteor-M orbits it can use. It rejects bad checksums, mis
 
 ## Tune to a pass
 
-Start the [SDR](SDR) and choose a suitable mode first. In Satellites, select a pass and press **Tune to pass**. With a fix and orbit data I follow the shifting downlink once a second. Before the pass I tune to the predicted frequency at rise. Without that data I can still tune once to a listed downlink. Doppler updates never switch rails or change demodulation mode. The app may ask to power a rail when opening the tab.
+Start the [SDR](SDR) and choose a suitable mode first. In Satellites, select a pass and press **Tune to pass**. With a fix and orbit data the app follows the shifting downlink once a second. Before the pass it tunes to the predicted frequency at rise. Without that data you can still tune once to a listed downlink. Doppler updates never switch rails or change demodulation mode. The app may ask to power a rail when opening the tab.
 
-Use **Offset -** and **Offset +** or the bracket keys to adjust by 500 Hz. Press **0** to clear the offset. I keep it for the same pass. You can go straight to the SDR tab to listen and the follow carries on. **Stop follow**, opening any other tab, losing the receiver or reaching the end of a pass stops the updates.
+Use **Offset -** and **Offset +** or the bracket keys to adjust by 500 Hz. Press **0** to clear the offset. The app keeps it for the same pass. You can go straight to the SDR tab to listen and the follow carries on. **Stop follow**, opening any other tab, losing the receiver or reaching the end of a pass stops the updates.
 
-I pause following during manual and scheduled recordings. **Schedule capture** or **S** queues a fixed-frequency I/Q recording with a minute either side of the pass. For a Meteor-M satellite it asks whether to **Record I/Q** or **Decode Meteor-M**. To check or remove a job, open **Decode > Scheduled captures** on the SDR tab.
+Following pauses during manual and scheduled recordings. **Schedule capture** or **S** queues a fixed-frequency I/Q recording with a minute either side of the pass. For a Meteor-M satellite it asks whether to **Record I/Q** or **Decode Meteor-M**. To check or remove a job, open **Decode > Scheduled captures** on the SDR tab.
 
 ## What it cannot do
 
@@ -45,6 +45,6 @@ I pause following during manual and scheduled recordings. **Schedule capture** o
 
 ## Pictures
 
-The Satellites tab also browses the pictures from saved passes, grouped by pass. I show the pass name, picture number and filename, with a recording marker while a pass is being captured. Record a Meteor-M LRPT pass using SatDump on the [Decoders](Decoders) tab. When SatDump produces the images, they appear here. **Previous** and **Next** step through them, **Open in Files** shows the folder and **Weather decoder** opens the decoder card.
+The Satellites tab also browses the pictures from saved passes, grouped by pass. The tab shows the pass name, picture number and filename, with a recording marker while a pass is being captured. Record a Meteor-M LRPT pass using SatDump on the [Decoders](Decoders) tab. When SatDump produces the images, they appear here. **Previous** and **Next** step through them, **Open in Files** shows the folder and **Weather decoder** opens the decoder card.
 
 <!-- image: satellite-pictures.png - pictures grouped by recorded satellite pass -->

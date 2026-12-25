@@ -4,7 +4,7 @@ The Decoders tab gathers the receive-only decoders this kit can run in one place
 
 Enable **Decoders** in **Settings > General**. Each card shows whether its tools are available. If you see **Set up**, use it to review the missing components. **Start** begins reception on a live card and **Stop** releases the receiver. Leaving the tab also releases it. Only one runner can use a dongle at a time.
 
-Each card starts with its mark. ADS-B is **Proven in use**. Every other decoder card is **Bench tested** at the moment: it has been checked with recordings or made-up signals, and not yet marked as proven on the air. The DAB scan has found real stations on my kit, but playing one still needs a check. **What works on my kit** in Help and `aiov2_ctl --what-works` give the same marks.
+Each card starts with its mark. ADS-B is **Proven in use**. Every other decoder card is **Bench tested** at the moment: it has been checked with recordings or made-up signals, and not yet marked as proven on the air. The DAB scan has found real stations on Shane's kit, but playing one still needs a check. **What works on my kit** in Help and `aiov2_ctl --what-works` give the same marks.
 
 <!-- image: tab-decoders.png - the Decoders tab running -->
 
@@ -14,7 +14,7 @@ See [SDR](SDR) for tuning the dongle by hand, and [Applications](Applications) f
 
 ## Checking tools over SSH
 
-I use `aiov2_ctl --decode --check-tools` to check the executables for every headless decoder, or
+Use `aiov2_ctl --decode --check-tools` to check the executables for every headless decoder, or
 `aiov2_ctl --decode --check-tools aprs --json` for a single kind. The JSON list includes the required
 tools and any missing ones. A vertical bar separates alternatives. Exit code 0 means all selected tools
 were found on PATH or in local AIS or HFDL installations, 3 means a tool was missing and 2 means the arguments were invalid.
@@ -77,7 +77,7 @@ Ships and navigation buoys on the marine AIS channels. Needs `AIS-catcher`. Band
 Amateur-radio position reports, decoded through Direwolf. Needs `rtl_fm` and `direwolf`. Band: 2 m VHF (144.8 MHz in the UK and Europe).
 
 ### ADS-B aircraft
-Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The card reads `readsb.service` when it is running, and those aircraft are also on the Map tab. When it is not, **Start** listens with a private `readsb` as my own user and lists what it hears on the card, until I stop it or leave the tab. The status says which of the two it is. `readsb` ships in Debian 13 but not Debian 12.
+Aircraft positions from Mode S and ADS-B. Needs `readsb`. Band: 1090 MHz. The card reads `readsb.service` when it is running, and those aircraft are also on the Map tab. When it is not, **Start** listens with a private `readsb` as your own user and lists what it hears on the card, until you stop it or leave the tab. The status says which of the two it is. `readsb` ships in Debian 13 but not Debian 12.
 
 ### Weather satellites
 Use Satellites to find a Meteor-M pass. At the start of the pass press Start here, then Stop at the end. Check the pass folder in Files and open Satellites for pictures. An empty folder does not mean a picture was decoded. Needs `satdump` and `nice`. Choose **Fetch Meteor orbits** in [Satellites](Satellites) for pass times. The tab uses SGP4 without needing `python3-ephem`. NOAA APT is no longer broadcast, so Meteor-M LRPT is what works.
@@ -114,21 +114,21 @@ and (part) marks an incomplete message. Station names are estimates for waters
 around the British Isles because station letters are reused elsewhere.
 
 ### DAB radio
-I use **Start** to list DAB and DAB+ stations on VHF Band III (around 174 to 240 MHz).
+Use **Start** to list DAB and DAB+ stations on VHF Band III (around 174 to 240 MHz).
 Select a station and press Enter to play it. Esc stops playback. Scanning needs
 `welle-cli`. With a supported stream player such as `mpg123`, the card shows
 the broadcaster's DLS text and current slideshow picture when available.
 
 A broadcaster may include a logo in a slide. The [welle-cli service data](https://github.com/AlbrechtL/welle.io/blob/master/src/welle-cli/jsonconvert.cpp#L121-L139)
 and [slideshow endpoint](https://github.com/AlbrechtL/welle.io/blob/master/src/welle-cli/webradiointerface.cpp#L958-L984)
-provide no separate station logo. I leave the picture area empty when the station
+provide no separate station logo. The card leaves the picture area empty when the station
 has no slide.
 
 ### EPIRB beacons
 406 MHz distress-beacon bursts, decoded to a beacon identity. The card opens a saved I/Q recording and needs only NumPy. Decode only: this kit never synthesises a beacon.
 
 ### SAME weather alerts
-NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm` and NumPy. This is a United States service. The receiver decodes headers only. While it is running, I also show new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications. I cannot test SAME on the air from the UK, so it stays marked untested on the air until someone in the United States confirms it.
+NOAA Weather Radio alert headers on the 162 MHz channels, using `rtl_fm` and NumPy. This is a United States service. The receiver decodes headers only. While it is running, the app also shows new alerts as app-wide toasts, including the event, issuing organisation and affected states. Warnings and watches have different severity colours. SAME weather and emergency alerts are enabled by default in Settings > Notifications. Shane cannot test SAME on the air from the UK, so it stays marked untested on the air until someone in the United States confirms it.
 
 ### Alert watch
 Turn on **Settings > Notifications > Alert watch** to have an alert reach you on any screen. It is off by default. It takes alerts from three decoders:
