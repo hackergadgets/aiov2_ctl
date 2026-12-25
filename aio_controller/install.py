@@ -6342,6 +6342,15 @@ def _mend_packages_locked(opts: Mapping[str, Any], interactive: bool, ask: Calla
         release_lock(lock)
 
 
+def is_whole_install(opts: Mapping[str, Any], first: bool, new_machine: bool) -> bool:
+    """True when this run settles everything wanted here, so it is recorded as finished. Naming features with --only
+    adds to what is there, except on a new machine: there the names are all of it. The step inside an update that only
+    copies the program is never the whole of it."""
+    if opts["only"] is not None and not opts["whole"]:
+        return new_machine and not os.environ.get(PRIV_LOCK_ENV)
+    return first or not opts.get("pick")
+
+
 def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, state: dict[str, Any] | None = None,
                     execute: InstallExecutor = run_install, ask: Callable[[str], str] = input,
                     isatty: bool | None = None, euid: int | None = None, say: InstallerSay = print,
@@ -6469,7 +6478,7 @@ def install_command(args: Sequence[str], facts: dict[str, Any] | None = None, st
     keep = set(recorded_features(meta, state)) | (set(selected) - set(refused))
     # Even --all can omit a recorded hidden feature. A partial selection must never
     # replace the full recovery journal or advance its completion fingerprint.
-    full_install = (opts["only"] is None or opts["whole"]) and (first or not opts.get("pick")) and keep.issubset(selected)
+    full_install = is_whole_install(opts, first, first and not features_in_place(state)) and keep.issubset(selected)
     ctx = {"user": state.get("user"), "home": state.get("home"), "source": None, "added": set(),
            "features": [k for k in feature_keys() if k in keep],
            "requested": list(selected), "full_install": full_install}

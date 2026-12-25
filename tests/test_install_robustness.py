@@ -304,6 +304,19 @@ class JournalTests(unittest.TestCase):
         self.assertNotIn("installed_by", meta)
         self.assertEqual(meta["journal"], {"completed": True})   # the full install's journal is untouched
 
+    def test_naming_features_on_a_new_machine_is_the_whole_install(self):
+        opts = {"only": ["core"], "whole": False, "pick": False}
+        with mock.patch.dict(os.environ):
+            os.environ.pop(a.PRIV_LOCK_ENV, None)
+            self.assertTrue(a.is_whole_install(opts, True, True))
+            self.assertFalse(a.is_whole_install(opts, True, False))        # the original is here: its update goes on
+            self.assertFalse(a.is_whole_install(opts, False, False))       # adding a feature later
+            self.assertTrue(a.is_whole_install({**opts, "whole": True}, False, False))
+            self.assertTrue(a.is_whole_install({**opts, "only": None}, False, False))
+            self.assertFalse(a.is_whole_install({**opts, "only": None, "pick": True}, False, False))
+            os.environ[a.PRIV_LOCK_ENV] = "1"
+            self.assertFalse(a.is_whole_install(opts, True, True))         # an update's own first step
+
     def test_the_journal_lists_each_steps_outcome(self):
         outcomes = [({"id": "core.copy", "feature": "core", "kind": "copy"}, "done", ""),
                     ({"id": "x.note", "feature": "x", "kind": "note"}, "note", "hi"),

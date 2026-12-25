@@ -48,6 +48,7 @@ The short version of the list below.
 - What works on my kit has lines for the microphone and the speaker.
 - Coming from the original `aiov2_ctl`: one press of Update in its tray is enough. The original only copies one file, so the first time the new program is run after that, at the next login or when the tray is opened from the menu, the installer opens by itself with only what you already had ticked. Everything else, the Ops app included, is optional, and nothing is installed until you press Install. Closing it changes nothing, and it is offered again next time. It keeps your rails on boot, your Meshtastic setting and your login entry. In a terminal or over SSH, `aiov2_ctl --finish-update` shows the same list.
 - A first install with `sh install.sh` opens a list and you choose what goes in. `--yes` still installs without asking.
+- A first install with `--only` is recorded as finished. It used to say that its installer had not finished, although everything was in place.
 - The smallest install is easier to find in the docs: `sh install.sh --only core` is the command line and rails only, and `--only core,tray` adds the tray.
 - Stopping an active Wi-Fi run also ends a program the tool started at the very moment it was being stopped.
 - Debian 12: the Ops app starts again. It used parts of Qt newer than the 6.4 that Debian 12 has, to follow a light or dark desktop. There it now looks at the desktop's own colours as it starts, and follows a later change at the next start.
