@@ -9,7 +9,7 @@ Media is recommended and selected on a fresh standard install. If you left it ou
 ## What it plays, and how well
 
 The player uses Qt's own multimedia (QMediaPlayer with QAudioOutput, and QVideoWidget for video), which decodes
-through ffmpeg. There is no second backend: it does not reach for mpv or VLC.
+through ffmpeg. Where Qt's part does not fit your system, it plays through GStreamer instead. It does not use mpv or VLC.
 
 - **Audio** plays well: `mp3`, `flac`, `ogg`, `wav` and `m4a`.
 - **Video** (`mp4`, `mkv`, `webm` and `avi`) plays, but it is decoded in software on this board (the CM5 has no video decoder the player can use
@@ -25,6 +25,7 @@ called `media`. Either way the installer:
 
 - installs the package `python3-pyqt6.qtmultimedia`, with `python3-mutagen` for track details and `python3-numpy` for the
   visualiser where your system has them;
+- or, where that package does not fit your system, uses GStreamer: `python3-gi`, `gir1.2-gstreamer-1.0` and the `gstreamer1.0` base, good and libav plugins. This is for systems that are behind their own package sources, as Kali images often are. The tab looks and works the same;
 - writes an empty switch file, `~/.local/share/aiov2_ctl/media/enabled`.
 
 Restart the app to see the tab. Removing the feature takes away the switch file. Your media files are left exactly

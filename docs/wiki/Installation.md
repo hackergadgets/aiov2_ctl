@@ -156,7 +156,7 @@ The installer uses apt for the packages selected by the features. Here are the m
 | Console | `git`, `python3-textual`, `python3-numpy`, `python3-scipy` |
 | Wiki pictures | `qt6-image-formats-plugins` |
 | Browser | `python3-pyqt6.qtwebengine` |
-| Media | `python3-pyqt6.qtmultimedia`, `python3-mutagen`, `python3-numpy` |
+| Media | `python3-pyqt6.qtmultimedia` (or GStreamer where that does not fit), `python3-mutagen`, `python3-numpy` |
 | Terminal | `python3-pyte` |
 | Open windows | `wlrctl` |
 | Spoken voice | `espeak-ng` |

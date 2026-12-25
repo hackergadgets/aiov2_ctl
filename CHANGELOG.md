@@ -37,7 +37,8 @@ The short version of the list below.
 
 ## 0.1.2
 
-- One feature whose packages do not fit your system no longer stops the whole install. This happened on Kali images that are behind Kali's own packages, where Media could not go in without removing others. That feature is now left out by itself, the plan says why, and you can add it later.
+- One feature whose packages do not fit your system no longer stops the whole install. This happened on Kali images that are behind Kali's own packages. A feature like that is now left out by itself, the plan says why, and you can add it later.
+- The Media tab can play through GStreamer. The installer uses it where Qt's own player does not fit the system, as on those Kali images, and the tab looks and works the same.
 - On a Raspberry Pi board with nothing that can switch the power rails, such as Kali, the installer adds `gpiod`.
 - With `gpiod`, the rails' chip is found by its name. Its number can differ between kernels.
 
